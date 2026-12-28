@@ -181,6 +181,7 @@ with a fresh path under an existing private directory. Input rejection can
 precede directory creation. For initial tool failures, check `NEW_DIR/hax.log`
 and the CLI error. Inspect `selection.json`, `src/lib.rs`, `extract.log`, `prove.log`, `audit.log`
 and `replay.log` as available. Keep logs private. Each run checks fresh
-proofs. Use `--no-cache` to bypass shared Lake builds. Use `--timeout SECONDS`
+proofs. After an interruption, leave the lock file in place. Confirm earlier
+builds have stopped or use `--no-cache` to isolate Lake. Use `--timeout SECONDS`
 to change the default 2700-second budget when appropriate. After an
 authorized fix, rerun the same contracts and report the new evidence.

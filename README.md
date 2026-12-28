@@ -359,12 +359,12 @@ protects shared builds through replay.
 Every run creates a fresh Rust crate, extraction, proofs, audit and logs.
 Verificable disables Lake's external artifact store for its child processes.
 Use trusted local caches and treat shared links in retained directories as
-read-only. Lake build processes inherit the lock through an empty stdin.
-Interrupting the verifier can leave a build running. Before reusing the
-cache, confirm that the previous build has exited or point `XDG_CACHE_HOME`
-at a fresh absolute directory. To isolate a build, use `--no-cache` or set
-`Verifier::reuse_dependencies` to `false`. Cargo, hax, elan and Mathlib
-also maintain their own caches.
+read-only. On Unix a private process group and a pipe monitor the verifier
+during Lake commands. A detached worker that closes its lock can outlive
+an interruption. **Never delete the lock file.** Check that prior builds
+have stopped, set `XDG_CACHE_HOME` to a new absolute directory or run with
+`--no-cache`. The library equivalent is `Verifier::reuse_dependencies = false`.
+Cargo, hax, elan and Mathlib also maintain their own caches.
 
 ## Scope and trust
 
@@ -451,7 +451,7 @@ advantage over `grind`. The [unmodified upstream control](https://github.com/gos
 reports the same five discharges and tests cvc5 separately.
 
 A [Depot Ubuntu 24.04 x86-64 run](https://github.com/gosuda/verificable/actions/runs/52286852708)
-on four cores measured 187.73 seconds with an empty Verificable cache and
+on `depot-ubuntu-24.04-4` measured 187.73 seconds with an empty Verificable cache and
 20.12 seconds on the next invocation of the same packet example. These
 times include fresh extraction and replay and vary by machine and network.
 

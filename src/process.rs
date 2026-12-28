@@ -37,21 +37,76 @@ trait RunningChild {
     fn reap(&mut self);
 }
 
-impl RunningChild for Child {
+struct Tool {
+    child: Child,
+    #[cfg(unix)]
+    guard: Option<LakeGuard>,
+}
+
+#[cfg(unix)]
+fn kill_group(leader: &Child) {
+    if let Some(pid) = rustix::process::Pid::from_raw(leader.id() as i32) {
+        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+    }
+}
+
+// Lake runs outside the terminal's foreground group. Watch the verifier's
+// lifetime without installing process-wide signal handlers in library callers.
+// A worker that detaches into a different group can still outlive this guard.
+#[cfg(unix)]
+struct LakeGuard(Child);
+
+#[cfg(unix)]
+impl LakeGuard {
+    fn start(command: &mut Command, lock: Option<&File>) -> io::Result<Self> {
+        use std::os::unix::process::CommandExt;
+
+        // The shell never writes stdout. Keep an independent lock descriptor
+        // there even when Lake closes or redirects its own stdin. On EOF,
+        // signal the guard's private group, never a saved PID or the caller.
+        let leader = Command::new("/bin/sh")
+            .env_clear()
+            .args(["-c", "read -r unused || kill -s KILL 0"])
+            .stdin(Stdio::piped())
+            .stdout(inherited_lock(lock)?)
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()?;
+        command.process_group(leader.id() as i32);
+        Ok(Self(leader))
+    }
+}
+
+#[cfg(unix)]
+impl Drop for LakeGuard {
+    fn drop(&mut self) {
+        // Lake may have exited before one of its workers. Only signal the
+        // group while we still own its leader, before releasing the lock.
+        if matches!(self.0.try_wait(), Ok(None)) {
+            kill_group(&self.0);
+            let _ = self.0.kill();
+        }
+        let _ = self.0.wait();
+    }
+}
+
+impl RunningChild for Tool {
     fn poll(&mut self) -> io::Result<Option<ExitStatus>> {
-        self.try_wait()
+        self.child.try_wait()
     }
 
     fn stop(&mut self) {
         #[cfg(unix)]
-        if let Some(pid) = rustix::process::Pid::from_raw(self.id() as i32) {
-            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+        if let Some(guard) = self.guard.take() {
+            drop(guard);
+        } else {
+            kill_group(&self.child);
         }
-        let _ = self.kill();
+        let _ = self.child.kill();
     }
 
     fn reap(&mut self) {
-        let _ = self.wait();
+        let _ = self.child.wait();
     }
 }
 
@@ -79,6 +134,13 @@ impl<C: Clock> Runner<'_, C> {
                 // try_wait has already reaped this child, even if we observed it too late.
                 Ok(Some(status)) => return self.remaining(stage).map(|_| status),
                 Ok(None) => self.pause(stage, Duration::from_millis(40)),
+                // A host may have reaped the tool. Its PID is no longer ours.
+                #[cfg(unix)]
+                Err(error)
+                    if error.raw_os_error() == Some(rustix::io::Errno::CHILD.raw_os_error()) =>
+                {
+                    return Err(error.into());
+                }
                 Err(error) => Err(error.into()),
             };
             if let Err(error) = result {
@@ -115,7 +177,7 @@ impl Runner<'_> {
         command
             .args(args)
             .current_dir(cwd)
-            .stdin(noninteractive_input(lock)?)
+            .stdin(inherited_lock(lock)?)
             .stdout(output.try_clone()?)
             .stderr(output)
             .env("GIT_TERMINAL_PROMPT", "0")
@@ -145,16 +207,31 @@ impl Runner<'_> {
         if self.verbose {
             eprintln!("[{log}] {program} {}", args.join(" "));
         }
+        self.remaining(log)?;
         #[cfg(unix)]
-        {
+        let guard = if program == "lake" {
+            let guard = LakeGuard::start(&mut command, lock).map_err(|source| Error::Launch {
+                stage: "Lake guard",
+                source,
+            })?;
+            self.remaining(log)?;
+            Some(guard)
+        } else {
             use std::os::unix::process::CommandExt;
             command.process_group(0);
-        }
-        self.remaining(log)?;
-        let mut child = command
+            None
+        };
+        let child = command
             .spawn()
             .map_err(|source| Error::Launch { stage: log, source })?;
-        let status = self.wait_for_child(log, &mut child)?;
+        let status = self.wait_for_child(
+            log,
+            &mut Tool {
+                child,
+                #[cfg(unix)]
+                guard,
+            },
+        )?;
         if !status.success() {
             return Err(Error::Tool {
                 stage: log,
@@ -175,10 +252,10 @@ impl Runner<'_> {
     }
 }
 
-// Only shared Lake writers receive a duplicate of the locked descriptor.
+// Only shared Lake commands receive a duplicate of the locked descriptor.
 // The empty file still reads as EOF. If the parent dies without running
 // Drop, the child retains the OS lock while it holds this descriptor.
-fn noninteractive_input(lock: Option<&File>) -> io::Result<Stdio> {
+fn inherited_lock(lock: Option<&File>) -> io::Result<Stdio> {
     let Some(file) = lock else {
         return Ok(Stdio::null());
     };
@@ -205,6 +282,49 @@ mod tests {
     use super::*;
     use std::cell::Cell;
 
+    // A concurrent fork can briefly retain a descriptor until exec. Use
+    // wall time for real release checks, virtual time for budget arithmetic.
+    impl<'a> Runner<'a> {
+        pub(crate) fn for_test(dir: &'a Path) -> Self {
+            Self {
+                dir,
+                start: Instant::now(),
+                timeout: Duration::from_secs(3),
+                verbose: false,
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn losing_the_parent_stops_lake_even_if_it_replaces_stdin() {
+        use std::os::unix::process::ExitStatusExt;
+
+        let path = tempfile::NamedTempFile::new().unwrap();
+        let held = path.reopen().unwrap();
+        let next = path.reopen().unwrap();
+        held.try_lock().unwrap();
+        let mut command = Command::new("sleep");
+        command.arg("10").stdin(Stdio::null());
+        let mut guard = LakeGuard::start(&mut command, Some(&held)).unwrap();
+        let child = command.spawn().unwrap();
+        drop(held);
+        let contended = next.try_lock();
+        // Simulate dying without running Drop. Only EOF can trigger cleanup.
+        drop(guard.0.stdin.take());
+        let mut tool = Tool {
+            child,
+            guard: Some(guard),
+        };
+        let status = Runner::for_test(Path::new(".")).wait_for_child("build", &mut tool);
+        drop(tool);
+        assert!(matches!(contended, Err(fs::TryLockError::WouldBlock)));
+        assert_eq!(
+            status.unwrap().signal(),
+            Some(rustix::process::Signal::KILL.as_raw())
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn build_child_keeps_the_lock_after_abrupt_parent_exit() {
@@ -214,7 +334,7 @@ mod tests {
         held.try_lock().unwrap();
         let mut child = Command::new("sleep")
             .arg("30")
-            .stdin(noninteractive_input(Some(&held)).unwrap())
+            .stdin(inherited_lock(Some(&held)).unwrap())
             .spawn()
             .unwrap();
         drop(held); // Simulate process termination without an explicit unlock.
@@ -234,7 +354,7 @@ mod tests {
             }
         }
         next.set_len(1).unwrap();
-        assert!(noninteractive_input(Some(&next)).is_err());
+        assert!(inherited_lock(Some(&next)).is_err());
     }
 
     impl Clock for Cell<Duration> {
@@ -323,6 +443,18 @@ mod tests {
             Err(Error::Io(_))
         ));
         assert_eq!(failed.cleanup, ["stop", "reap"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lost_child_ownership_never_signals_the_old_pid() {
+        let runner = Runner::simulated(Duration::from_secs(1));
+        let mut lost = child(vec![Err(rustix::io::Errno::CHILD.into())]);
+        assert!(matches!(
+            runner.wait_for_child("build", &mut lost),
+            Err(Error::Io(_))
+        ));
+        assert!(lost.cleanup.is_empty());
     }
 
     #[cfg(unix)]

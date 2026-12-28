@@ -112,6 +112,9 @@ fn prepare(lean: &Path, targets: &[Target], selected: &[Selected]) -> Result<(),
     Ok(())
 }
 
+// Release by closing the last descriptor. File::unlock would also revoke
+// a worker's inherited lock. If a worker leaves the group and closes its
+// copy, wait for it to exit or use a fresh absolute XDG_CACHE_HOME.
 struct LakeLock(File);
 
 // These keys partition a trusted local cache. Lake still checks its own
@@ -139,14 +142,6 @@ fn cache_dir(reuse: bool, xdg: Option<PathBuf>, home: Option<PathBuf>) -> Option
         MANIFEST,
     ));
     Some(base.join("verificable").join(format!("lake-v1-{key}")))
-}
-
-impl Drop for LakeLock {
-    fn drop(&mut self) {
-        // A concurrent process launch can temporarily duplicate the descriptor.
-        // Release the lock here instead of waiting for the last copy to close.
-        let _ = self.0.unlock();
-    }
 }
 
 // Hold the lock on the shared packages through proof replay.
@@ -257,8 +252,9 @@ pub(crate) fn verify(
     if !version.lines().any(|line| line == LEAN_REV) {
         return Err(Error::Evidence("expected Lean 4.36.0".into()));
     }
-    let _lock = dependencies(runner, &lean, reuse)?;
-    let result = runner.run(
+    let guard = dependencies(runner, &lean, reuse)?;
+    let lock = guard.as_ref().map(|guard| &guard.0);
+    let result = runner.run_with_lock(
         &lean,
         "messages",
         "lake",
@@ -271,6 +267,7 @@ pub(crate) fn verify(
             ".lake/build/lib/lean/VerificableProof.olean",
             "VerificableProof.lean",
         ],
+        lock,
     );
     // Audit in a second process. Lean recovers from an open proof by inserting
     // sorryAx, so an in-process audit would generate spurious secondary errors.
@@ -300,19 +297,21 @@ pub(crate) fn verify(
         (None, Some("DIAGNOSTICS CLEAN")) => {}
         _ => return Err(Error::Evidence("inconsistent proof diagnostics".into())),
     }
-    let audit = runner.run(
+    let audit = runner.run_with_lock(
         &lean,
         "audit",
         "lake",
         &["env", "lean", "-DwarningAsError=true", "Check.lean"],
+        lock,
     )?;
     proof::check_calls(selected, &audit)?;
     let audited = proof::checked(input.mode, &input.targets, &log, &audit)?;
-    let replay = runner.run(
+    let replay = runner.run_with_lock(
         &lean,
         "replay",
         "lake",
         &["env", "leanchecker", "-v", "VerificableProof"],
+        lock,
     );
     audited.replayed(replay)
 }
@@ -340,7 +339,7 @@ mod tests {
     #[test]
     fn consecutive_workspaces_link_only_common_build_directories() {
         let cache = tempfile::tempdir().unwrap();
-        let runner = Runner::simulated(Duration::from_secs(1));
+        let runner = Runner::for_test(cache.path());
         let first = tempfile::tempdir().unwrap();
         let second = tempfile::tempdir().unwrap();
         let shared = |workspace: &Path| {
@@ -410,9 +409,8 @@ mod tests {
             link_packages(&owner, first.path(), cache.path()),
             Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::AlreadyExists
         ));
-        let next = Runner::simulated(Duration::from_secs(1));
+        let next = Runner::for_test(cache.path());
         let lock = link_packages(&next, second.path(), cache.path()).unwrap();
-        assert_eq!(next.start.elapsed(), Duration::ZERO);
         let probe = File::options()
             .write(true)
             .open(cache.path().join("lock"))
@@ -422,8 +420,15 @@ mod tests {
             Err(fs::TryLockError::WouldBlock)
         ));
         // Model a duplicate that is still open while the owner exits.
-        let _other_handle = lock.0.try_clone().unwrap();
+        let other_handle = lock.0.try_clone().unwrap();
         drop(lock);
-        probe.try_lock().unwrap();
+        #[cfg(unix)]
+        assert!(matches!(
+            probe.try_lock(),
+            Err(fs::TryLockError::WouldBlock)
+        ));
+        drop(other_handle);
+        let third = tempfile::tempdir().unwrap();
+        link_packages(&next, third.path(), cache.path()).unwrap();
     }
 }
