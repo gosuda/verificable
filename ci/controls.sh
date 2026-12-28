@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Run after a successful packaged verification, using the exact same extraction.
+set -euo pipefail
+cd "$1/proofs/lean"
+# Remove only the discharger. Require the normalized length goal to remain open.
+sed '/^  all_goals vrml$/d' VerificableProof.lean > Without.lean
+if timeout 120 lake env lean Without.lean >without.log 2>&1; then
+  echo 'normalization alone passed unexpectedly' >&2
+  exit 1
+fi
+cat without.log
+grep -q 'unsolved goals' without.log
+grep -q '⊢ .*length < 4097#u32.*length ≤ 4096#u32' without.log
+
+# Independent baseline with no Vermilion imports.
+sed -e '/^import Vermilion/d' -e '/^set_option trace.vrml/d' -e 's/^  all_goals vrml$/  all_goals grind/' VerificableProof.lean > Baseline.lean
+timeout 120 lake env lean -DwarningAsError=true Baseline.lean | tee baseline.log
+test "$(grep -c '^VERIFICABLE CHECKED subject\.' baseline.log)" -eq 2
