@@ -162,10 +162,12 @@ fn child_output_is_private_and_tool_evidence_and_timeout_are_distinct() {
     use std::os::unix::fs::PermissionsExt;
     let temp = tempfile::tempdir().unwrap();
     let cargo = temp.path().join("cargo");
-    for (script, code, status, kind) in [
-        ("exit 17", 3, "tool_error", "tool"),
-        ("exit 0", 3, "tool_error", "evidence"),
-        ("exec /bin/sleep 5", 124, "timeout", "timeout"),
+    // Only the sleeping child is meant to exercise the short deadline.
+    // A busy builder may need more than a second just to spawn the tool.
+    for (script, timeout, code, status, kind) in [
+        ("exit 17", "15", 3, "tool_error", "tool"),
+        ("exit 0", "15", 3, "tool_error", "evidence"),
+        ("exec /bin/sleep 5", "1", 124, "timeout", "timeout"),
     ] {
         fs::write(
             &cargo,
@@ -175,7 +177,7 @@ fn child_output_is_private_and_tool_evidence_and_timeout_are_distinct() {
         fs::set_permissions(&cargo, fs::Permissions::from_mode(0o700)).unwrap();
         let out = run(
             temp.path(),
-            &["--json", "--timeout", "1", "--verbose", "-"],
+            &["--json", "--timeout", timeout, "--verbose", "-"],
             PLAIN,
         );
         let v = rejected(out, code, status, kind);
