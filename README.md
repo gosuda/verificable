@@ -516,6 +516,11 @@ by OS, architecture, Aeneas CI mode, Lean and hax revisions, Lake manifest
 and tactic sources. Lake checks build traces on every run. A file lock
 protects shared builds through replay.
 
+Verificable checks a local record for all 12 Vermilion objects before reuse.
+If the record or a tactic object is missing or damaged, it rebuilds the
+tactics privately and leaves the suspect cache intact. This detects accidental
+damage. It cannot authenticate an untrusted cache.
+
 The shared cache holds dependencies only. It never stores your Rust input,
 proofs, verdicts or logs. Every run creates a fresh Rust crate, extraction,
 proofs and audit, then replays successful proofs.

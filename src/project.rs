@@ -13,6 +13,9 @@ use std::{
     time::Duration,
 };
 
+#[cfg(unix)]
+mod tactics;
+
 const LOCK: &str = include_str!("../lean/input.lock");
 const MANIFEST: &str = include_str!("../lean/lake-manifest.json");
 const HAX_REV: &str = "commit=c11a456ec29ac39154cd5e98bc5a9dab26496b39";
@@ -171,7 +174,11 @@ fn prepare(lean: &Path, input: &Input<'_>, selected: &[Selected]) -> Result<(), 
 // Release by closing the last descriptor. File::unlock would also revoke
 // a worker's inherited lock. If a worker leaves the group and closes its
 // copy, wait for it to exit or use a fresh absolute XDG_CACHE_HOME.
-struct LakeLock(File);
+struct LakeLock {
+    file: File,
+    #[cfg(unix)]
+    cache: PathBuf,
+}
 
 // These keys partition a trusted local cache. Lake still checks its own
 // dependency graph and module traces on every build, including warm runs.
@@ -221,58 +228,35 @@ fn link_packages(
         .read(true)
         .write(true)
         .open(cache.join("lock"))?;
-    let lock = loop {
+    loop {
         runner.remaining(STAGE)?;
         match file.try_lock() {
-            Ok(()) => break LakeLock(file),
+            Ok(()) => break,
             Err(fs::TryLockError::WouldBlock) => runner.pause(STAGE, Duration::from_millis(100))?,
             Err(fs::TryLockError::Error(error)) => return Err(error.into()),
         }
-    };
+    }
     runner.remaining(STAGE)?;
     let lake = lean.join(".lake");
     fs::create_dir(&lake)?;
     #[cfg(unix)]
     {
-        let tactics = cache.join(format!("vrml-{}", partition(TACTICS)));
-        // Never link the entire build tree. Subject, Audit and proof objects
-        // must stay private even when the caller retains this workspace.
-        for (shared, local) in [
-            (cache.join("packages"), "packages"),
-            (tactics.join("lib"), "build/lib/lean/Vermilion"),
-            (tactics.join("ir"), "build/ir/Vermilion"),
-        ] {
-            directories.create(&shared)?;
-            let link = lake.join(local);
-            directories.create(link.parent().unwrap())?;
-            std::os::unix::fs::symlink(shared.canonicalize()?, link)?;
-        }
+        let packages = cache.join("packages");
+        directories.create(&packages)?;
+        std::os::unix::fs::symlink(packages.canonicalize()?, lake.join("packages"))?;
     }
-    Ok(lock)
-}
-
-fn dependencies(runner: &Runner<'_>, lean: &Path, reuse: bool) -> Result<Option<LakeLock>, Error> {
-    let cache = cache_dir(
-        reuse,
-        env::var_os("XDG_CACHE_HOME").map(PathBuf::from),
-        env::var_os("HOME").map(PathBuf::from),
-    );
-    if runner.verbose {
-        match &cache {
-            Some(path) => eprintln!("[cache] shared Lake dependencies in {}", path.display()),
-            None => eprintln!("[cache] workspace-local Lake dependencies"),
-        }
-    }
-    let result = build_dependencies(runner, lean, cache.as_deref());
-    if cache.is_some() {
-        result.map_err(cache_help)
-    } else {
-        result
-    }
+    Ok(LakeLock {
+        file,
+        #[cfg(unix)]
+        cache: cache.to_owned(),
+    })
 }
 
 // Never delete a lock or retry against another graph on the user's behalf.
-fn cache_help(error: Error) -> Error {
+fn cache_help(shared: bool, error: Error) -> Error {
+    if !shared {
+        return error;
+    }
     const HELP: &str = "\nIf the shared Lake cache is damaged, retry with --no-cache or a fresh absolute XDG_CACHE_HOME. Do not delete the lock file.";
     match error {
         Error::Io(e) => Error::Io(std::io::Error::new(e.kind(), format!("{e}{HELP}"))),
@@ -300,8 +284,13 @@ fn build_dependencies(
         .transpose()?;
     let mut args = vec!["exe", "cache", "get"];
     args.extend(include_str!("../lean/mathlib-modules").split_whitespace());
-    let writer_lock = lock.as_ref().map(|guard| &guard.0);
+    let writer_lock = lock.as_ref().map(|guard| &guard.file);
     runner.run_with_lock(lean, "mathlib", "lake", &args, writer_lock)?;
+    #[cfg(unix)]
+    let pending = match &lock {
+        Some(guard) => guard.link_tactics(runner, lean)?,
+        None => None,
+    };
     runner.run_with_lock(
         lean,
         "build",
@@ -318,6 +307,10 @@ fn build_dependencies(
         return Err(Error::Evidence(
             "Lake changed the pinned dependency graph".into(),
         ));
+    }
+    #[cfg(unix)]
+    if let Some(new) = pending {
+        new.record(runner)?;
     }
     Ok(lock)
 }
@@ -339,10 +332,33 @@ pub(crate) fn verify(
     if !version.lines().any(|line| line == LEAN_REV) {
         return Err(Error::Evidence("expected Lean 4.36.0".into()));
     }
-    let guard = dependencies(runner, &lean, reuse)?;
-    let lock = guard.as_ref().map(|guard| &guard.0);
+    let cache = cache_dir(
+        reuse,
+        env::var_os("XDG_CACHE_HOME").map(PathBuf::from),
+        env::var_os("HOME").map(PathBuf::from),
+    );
+    if runner.verbose {
+        match &cache {
+            Some(path) => eprintln!("[cache] shared Lake dependencies in {}", path.display()),
+            None => eprintln!("[cache] workspace-local Lake dependencies"),
+        }
+    }
+    // The same shared objects remain in use through diagnostics, audit and replay.
+    verify_lean(runner, &lean, input, selected, cache.as_deref())
+        .map_err(|error| cache_help(cache.is_some(), error))
+}
+
+fn verify_lean(
+    runner: &Runner<'_>,
+    lean: &Path,
+    input: &Input<'_>,
+    selected: &[Selected],
+    cache: Option<&Path>,
+) -> Result<Report, Error> {
+    let guard = build_dependencies(runner, lean, cache)?;
+    let lock = guard.as_ref().map(|guard| &guard.file);
     let result = runner.run_with_lock(
-        &lean,
+        lean,
         "messages",
         "lake",
         &[
@@ -367,7 +383,7 @@ pub(crate) fn verify(
         return Err(Error::Evidence("oversized proof transcript".into()));
     }
     let log = runner.run(
-        &lean,
+        lean,
         "prove",
         "lean",
         &["--run", "Diagnostics.lean", "../../messages.log"],
@@ -385,7 +401,7 @@ pub(crate) fn verify(
         _ => return Err(Error::Evidence("inconsistent proof diagnostics".into())),
     }
     let audit = runner.run_with_lock(
-        &lean,
+        lean,
         "audit",
         "lake",
         &["env", "lean", "-DwarningAsError=true", "Check.lean"],
@@ -394,7 +410,7 @@ pub(crate) fn verify(
     proof::check_calls(selected, &audit, &input.direct_calls)?;
     let audited = proof::checked(input.mode, &input.targets, &log, &audit)?;
     let replay = runner.run_with_lock(
-        &lean,
+        lean,
         "replay",
         "lake",
         &["env", "leanchecker", "-v", "VerificableProof"],
@@ -447,14 +463,55 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn cache_advice_preserves_late_failures_and_never_labels_open_goals() {
+        use std::{os::unix::process::ExitStatusExt, process::ExitStatus};
+
+        for stage in ["messages", "prove", "audit", "replay"] {
+            let failure = || Error::Tool {
+                stage,
+                status: ExitStatus::from_raw(139 << 8),
+                diagnostic: "original transcript".into(),
+            };
+            let Error::Tool {
+                stage: seen,
+                status,
+                diagnostic,
+            } = cache_help(true, failure())
+            else {
+                panic!("cache advice changed the tool error");
+            };
+            assert_eq!(seen, stage);
+            assert_eq!(status.code(), Some(139));
+            assert!(diagnostic.starts_with("original transcript\n"));
+            assert_eq!(diagnostic.matches("--no-cache").count(), 1);
+            assert!(diagnostic.contains("XDG_CACHE_HOME"));
+            assert_eq!(
+                cache_help(false, failure()).to_string(),
+                failure().to_string()
+            );
+        }
+        let open = Error::OpenGoals {
+            diagnostic: "DIAGNOSTICS OPEN".into(),
+        };
+        assert!(
+            matches!(cache_help(true, open), Error::OpenGoals { diagnostic } if diagnostic == "DIAGNOSTICS OPEN")
+        );
+        assert!(matches!(
+            cache_help(true, Error::Timeout("replay")),
+            Error::Timeout("replay")
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn damaged_cache_advice_preserves_the_lock_and_timeout_errors() {
         let cache = tempfile::tempdir().unwrap();
         let workspace = tempfile::tempdir().unwrap();
         let lock = cache.path().join("lock");
         fs::write(&lock, b"not empty").unwrap();
         let runner = Runner::for_test(workspace.path());
-        let result =
-            build_dependencies(&runner, workspace.path(), Some(cache.path())).map_err(cache_help);
+        let result = build_dependencies(&runner, workspace.path(), Some(cache.path()))
+            .map_err(|e| cache_help(true, e));
         let Err(Error::Io(err)) = result else {
             panic!("nonempty cache lock must be refused before running Lake");
         };
@@ -464,7 +521,7 @@ mod tests {
         assert_eq!(fs::read(&lock).unwrap(), b"not empty");
         assert!(!workspace.path().join("mathlib.log").exists());
         assert!(matches!(
-            cache_help(Error::Timeout("Lean dependency lock")),
+            cache_help(true, Error::Timeout("Lean dependency lock")),
             Error::Timeout("Lean dependency lock")
         ));
     }
@@ -492,7 +549,8 @@ mod tests {
         let first = tempfile::tempdir().unwrap();
         let second = tempfile::tempdir().unwrap();
         let shared = |workspace: &Path| {
-            let _guard = link_packages(&runner, workspace, cache.path()).unwrap();
+            let guard = link_packages(&runner, workspace, cache.path()).unwrap();
+            let pending = guard.link_tactics(&runner, workspace).unwrap();
             let lake = workspace.join(".lake");
             let lib = lake.join("build/lib/lean");
             for dir in [&lake, &lib, &lake.join("build/ir")] {
@@ -507,6 +565,10 @@ mod tests {
             assert!(!lib.join("Audit.olean").exists());
             assert!(!lib.join("VerificableProof.olean").exists());
             fs::create_dir(lib.join("Subject")).unwrap();
+            if let Some(new) = pending {
+                tactics::write_test_objects(&lib.join("Vermilion"));
+                new.record(&runner).unwrap();
+            }
             [
                 lake.join("packages"),
                 lib.join("Vermilion"),
@@ -569,7 +631,7 @@ mod tests {
             Err(fs::TryLockError::WouldBlock)
         ));
         // Model a duplicate that is still open while the owner exits.
-        let other_handle = lock.0.try_clone().unwrap();
+        let other_handle = lock.file.try_clone().unwrap();
         drop(lock);
         #[cfg(unix)]
         assert!(matches!(

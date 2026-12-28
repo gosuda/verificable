@@ -275,8 +275,10 @@ and the CLI error. Inspect `selection.json`, `src/lib.rs`, `extract.log`, `prove
 and `replay.log` as available. Keep logs private. If ancestor Cargo or
 toolchain settings block extraction, use a clean `TMPDIR` or a fresh
 `--keep` path outside the project. The shared cache reuses dependencies
-only. Each run extracts the source and checks fresh proofs. After an
-interruption, leave the lock file in place. Confirm earlier
-builds have stopped or use `--no-cache` to isolate Lake. Use `--timeout SECONDS`
+only. Each run extracts the source and checks fresh proofs. Damaged shared
+tactic objects trigger a private rebuild that leaves the cache intact.
+For cache errors retry with a new absolute `XDG_CACHE_HOME` or `--no-cache`.
+After an interruption, leave the lock file in place and check that earlier
+builds have stopped. Use `--timeout SECONDS`
 to change the default 2700-second budget when appropriate. After an
 authorized fix, rerun the same contracts and report the new evidence.

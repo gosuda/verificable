@@ -1,6 +1,7 @@
 """Compare independent installed CLI calls on a fresh runner."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -12,11 +13,13 @@ def check(ok, message):
         raise SystemExit(message)
 
 
-def run(label):
+def run(label, cache_home=None):
     workspace = Path(sys.argv[1]) / label
     command = ["cargo", "verificable", "--verbose", "--keep", str(workspace), "cases/packet.rs"]
     external = workspace.parent / "unrelated-lake-store"
     env = os.environ.copy()
+    if cache_home is not None:
+        env["XDG_CACHE_HOME"] = str(cache_home)
     if label == "warm":
         env.update(LAKE_ARTIFACT_CACHE="true", LAKE_RESTORE_ARTIFACTS="true",
                    LAKE_CACHE_DIR=str(external))
@@ -69,7 +72,46 @@ def snapshot(workspace, root):
         result[name] = (resolved, stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
         print(f"{name} {resolved.relative_to(root)} inode={stat.st_ino} "
               f"bytes={stat.st_size} mtime_ns={stat.st_mtime_ns}")
-    return result
+    library = objects["vrml"].resolve(strict=True).parent
+    record = library.parent / "objects"
+    sources = Path("lean/Vermilion")
+    expected = {p.relative_to(sources).with_suffix(".olean") for p in sources.rglob("*.lean")}
+    lines = record.read_text().splitlines()
+    sizes = {Path(name): int(size) for _, size, name in (line.split() for line in lines)}
+    check(len(lines) == len(expected) == 12
+          and sizes == {p: (library / p).stat().st_size for p in expected},
+          "incomplete shared Vermilion object record")
+    return result, lines, record.stat().st_mtime_ns
+
+
+def check_recovery(cache, snapshot_before, verdict):
+    # Damage only a disposable copy. Keep the original tool downloads and
+    # dependency graph under the same lock as the two ordinary runs.
+    home = (Path(sys.argv[1]) / "damaged-cache").resolve()
+    home.mkdir()
+    for tool in ("hax", "mathlib"):
+        if (cache.parent / tool).is_dir():
+            (home / tool).symlink_to(cache.parent / tool, target_is_directory=True)
+    source = snapshot_before[0]["vrml"][0].parent.parent
+    replica = home / "verificable" / source.relative_to(cache)
+    shutil.copytree(source, replica)
+    for name in ("packages", "lock"):
+        (replica.parent / name).symlink_to(source.parent / name, target_is_directory=name == "packages")
+    obj = replica / "lib/Obligations.olean"
+    data = bytearray(obj.read_bytes())
+    data[-1] ^= 1
+    obj.write_bytes(data)
+    record = replica / "objects"
+    original = record.read_bytes()
+    workspace, output = run("recovered", home)
+    check(output == verdict, "recovery changed the verdict")
+    check(obj.read_bytes() == data and record.read_bytes() == original,
+          "recovery overwrote the damaged object or record")
+    local = workspace / "proofs/lean/.lake/build/lib/lean/Vermilion/Obligations.olean"
+    check(local.resolve(strict=True).is_relative_to(workspace)
+          and "Built Vermilion.Obligations " in (workspace / "build.log").read_text(),
+          "expected a private rebuild after a one-byte change")
+    print("Rechecked both theorems after rebuilding tactics privately. Damaged copy unchanged.")
 
 
 xdg = Path(os.getenv("XDG_CACHE_HOME", ""))
@@ -79,7 +121,7 @@ cold, first = run("good")
 before = snapshot(cold, cache)
 warm, second = run("warm")
 after = snapshot(warm, cache)
-check(before == after, "one or more shared objects were rebuilt")
+check(before == after, "shared objects or their Vermilion record changed")
 check(first == second, "verification results differ")
 for relative in [
     "src/lib.rs", "extract.log", "prove.log", "audit.log", "replay.log",
@@ -94,3 +136,5 @@ for relative in [
               f"{relative} escaped the fresh workspace")
     check(not (cold / relative).samefile(warm / relative), f"shared subject data in {relative}")
 print("Reused four common objects. Both runs built private subjects and checked fresh proofs.")
+check_recovery(cache, before, first)
+check(snapshot(warm, cache) == before, "recovery modified the original cache")
