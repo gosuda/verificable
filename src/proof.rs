@@ -92,15 +92,16 @@ pub(crate) fn scripts_for(
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty());
+    let theorem = |line: &str| line == "theorem" || line.starts_with("theorem ");
     let mut statements = Vec::new();
     while let Some(line) = lines.next() {
-        if line.starts_with("theorem ") {
+        if theorem(line) {
             return Err(Error::Evidence("hax theorem without @[spec]".into()));
         }
         if line != "@[spec]" {
             continue;
         }
-        let Some(header) = lines.next().filter(|l| l.starts_with("theorem ")) else {
+        let Some(header) = lines.next().filter(|line| theorem(line)) else {
             return Err(Error::Evidence(
                 "expected one hax theorem after @[spec]".into(),
             ));
@@ -383,6 +384,31 @@ mod tests {
         assert!(proof.contains("using \"vrml\""));
         assert!(!proof.contains("sorry"));
         assert!(audit.contains("Verificable.audit `subject.by 1 true"));
+    }
+
+    // hax starts a new line after `theorem` if the name is long, as it is for
+    // a method on a type such as ConnectionRateLimiterState.
+    #[test]
+    fn a_long_name_may_start_on_the_line_after_the_theorem_keyword() {
+        let wrapped = HEADER.replace(
+            "theorem «by».spec.proof (n",
+            "theorem\n  «by».spec.proof\n   (n",
+        );
+        assert_ne!(wrapped, HEADER);
+        assert_eq!(
+            scripts(&[target()], &wrapped).unwrap(),
+            scripts(&[target()], HEADER).unwrap()
+        );
+        for input in [
+            wrapped.replace("@[spec]\n", ""),
+            wrapped.replace("theorem\n", "theorems\n"),
+            "@[spec]\ntheorem\n".into(),
+        ] {
+            assert!(
+                matches!(scripts(&[target()], &input), Err(Error::Evidence(_))),
+                "{input}"
+            );
+        }
     }
 
     #[test]
