@@ -687,6 +687,33 @@ path outside the project. Verificable isolates Cargo build outputs, requests
 checked arithmetic and checks Charon's overflow settings and integer operations
 in the extracted LLBC before running Lean.
 
+### What CI reuses across runs
+
+[Verify](https://github.com/gosuda/verificable/actions/workflows/verify.yml),
+[Platforms](https://github.com/gosuda/verificable/actions/workflows/platforms.yml)
+and [Windows](https://github.com/gosuda/verificable/actions/workflows/windows.yml)
+use [Depot's GitHub Actions cache](https://depot.dev/docs/cache/integrations/github-actions)
+for public downloads. The key includes the OS, architecture, pinned tool
+versions, dependency manifests, lockfiles and cache scripts.
+
+- All four hosts reuse crates.io archives after checking their SHA-256
+  against `Cargo.lock` or `lean/input.lock`.
+- Linux and macOS also reuse the pinned `cargo-hax` archive and Mathlib
+  `.ltar` files. The installer checks the hax archive against the published
+  digest for that host. A checksum saved with each Mathlib download
+  lets CI discard damaged copies.
+
+CI saves new entries only on pushes to `main`, after the job's checks pass.
+To check reuse, run the same workflow on `main` with `registry` set to
+`false`. This run reads the cache and reports `cache-hit` and restored
+file counts. Tools download any missing files as usual. Pull requests,
+contract review and published-crate checks skip this cache.
+
+Even after a hit, Verify starts with an empty Verificable build cache and
+tests both reuse and recovery from a damaged copy. Each verification starts
+from the current Rust source. CI never reuses extracted code, proofs,
+audits or replay results across runs.
+
 ## Scope and trust
 
 - Use Rust 2024 and scalar `u8`, `u16`, `u32`, `u64` or `bool` values.
