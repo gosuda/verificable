@@ -22,6 +22,7 @@ EXPECTED = """
 intent::one_unit_is_enough
 intent::rejected_requests_preserve_the_slot
 intent::replaying_an_old_cancel_keeps_the_new_reservation
+invariants::a_grid_extension_counts_the_corner_once
 invariants::a_single_unit_then_full_capacity_can_each_be_refunded_only_once
 invariants::balance_changes_preserve_identity_through_the_last_allowed_increment
 invariants::reading_returns_the_full_unsigned_value
@@ -48,16 +49,16 @@ def read(root, relative):
 
 
 def stage(work, reviewed, candidate):
-    for folder in ("src", "tests", "cases", "demo/quota"):
+    for folder in ("src", "tests", "cases", "demo/quota", "demo/grid"):
         (work / folder).mkdir(parents=True)
     for ext in ("toml", "lock"):
         (work / f"Cargo.{ext}").write_bytes(read(reviewed, f"lean/input.{ext}"))
 
     # Compile the subjects as ordinary library modules, never with cfg(test).
     # Re-export them at the paths used by the unchanged reviewed tests.
-    modules = (*CASES, "quota")
+    modules = (*CASES, "grid", "quota")
     for name in modules:
-        relative = "demo/quota/quota.rs" if name == "quota" else f"cases/{name}.rs"
+        relative = f"cases/{name}.rs" if name in CASES else f"demo/{name}/{name}.rs"
         (work / f"src/{name}.rs").write_bytes(read(candidate, relative))
         (work / relative).write_text(f"pub use subject::{name}::*;\n")
     (work / "src/lib.rs").write_text(

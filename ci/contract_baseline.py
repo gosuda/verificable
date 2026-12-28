@@ -17,10 +17,11 @@ REGISTRATION = "tests/verificable.rs"
 SOURCES = (
     EVIDENCE, "demo/quota/quota.rs", "cases/account.rs", "cases/calls.rs",
     "cases/names.rs", "cases/packet.rs", "cases/plain.rs", "cases/reading.rs",
-    "cases/references.rs",
+    "cases/references.rs", "demo/grid/grid.rs",
 )
 EXAMPLES = ("ci/intent.rs", "tests/invariants.rs", "tests/packet.rs")
-POLICY = (".github", "ci", "tests", "Cargo.toml", "Cargo.lock", "lean", "src/bin/compare")
+POLICY = (".github", "ci", "tests", "Cargo.toml", "Cargo.lock", "lean", "src/bin/compare",
+          ":(glob)demo/**/*.sh")
 LIMIT = 2 * 1024 * 1024
 
 

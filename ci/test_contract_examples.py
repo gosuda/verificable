@@ -19,7 +19,7 @@ class Examples(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.candidate = Path(scratch.name) / "candidate"
         cases = ("account", "calls", "names", "packet", "plain", "reading", "references")
-        for relative in (QUOTA, *(f"cases/{name}.rs" for name in cases)):
+        for relative in (QUOTA, "demo/grid/grid.rs", *(f"cases/{name}.rs" for name in cases)):
             target = self.candidate / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / relative, target)
@@ -41,9 +41,13 @@ class Examples(unittest.TestCase):
             self.assertEqual(run.stdout, "")
         else:
             self.assertEqual(run.stdout.splitlines(), [
-                f"Reviewed examples: 12 run, {len(failures)} failed",
+                f"Reviewed examples: 13 run, {len(failures)} failed",
                 *(f"FAILED {name}" for name in failures),
             ])
+
+    def test_grid_must_include_the_new_corner(self):
+        self.replace("demo/grid/grid.rs", "- rows * columns", "- rows * columns - 1")
+        self.check(1, "invariants::a_grid_extension_counts_the_corner_once")
 
     def test_body_only_change_ignores_candidate_build_and_test_files(self):
         self.replace("cases/packet.rs", "length != 0", "length > 0")

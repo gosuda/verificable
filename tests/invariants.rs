@@ -5,6 +5,9 @@ mod account {
 mod calls {
     include!("../cases/calls.rs");
 }
+mod grid {
+    include!("../demo/grid/grid.rs");
+}
 mod names {
     include!("../cases/names.rs");
 }
@@ -35,6 +38,17 @@ fn saturating_and_conditional_increments_have_different_domains() {
             names::import,
         ] {
             assert_eq!(increment(x), x + 1);
+        }
+    }
+}
+
+#[test]
+fn a_grid_extension_counts_the_corner_once() {
+    for rows in 0u16..255 {
+        for columns in 0u16..255 {
+            // Count the new row (including its corner), then the old rows' extra cells.
+            let border = (0..=columns).count() + (0..rows).count();
+            assert_eq!(usize::from(grid::added_cells(rows, columns)), border);
         }
     }
 }
