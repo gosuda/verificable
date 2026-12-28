@@ -208,6 +208,11 @@ fn original_report_and_controls_remain_source_compatible() {
 #[test]
 fn unsupported_contract_aliases_cannot_disappear_from_a_scan() {
     for hidden in [
+        "#[r#cfg_attr(all(), hax_lib::ensures(|r| false))] fn guard(x:u8)->u8{x}",
+        "#[r#cfg_attr(all(), cfg_attr(all(), hax_lib::requires(false)))] fn g(x:u8)->u8{x}",
+        "#[cfg_attr(all(), r#cfg_attr(all(), r#hax_lib::r#ensures(|r| false)))] fn g(x:u8)->u8{x}",
+        "use hax_lib::ensures as post; #[r#cfg_attr(all(), r#cfg_attr(all(), post(|r| false)))] fn g(x:u8)->u8{x}",
+        "struct A{n:u8} impl A{ #[r#cfg_attr(all(), hax_lib::ensures(|r| false))] fn read(&self)->u8{self.n} }",
         "use hax_lib::ensures as post; #[post(|r| r == y)] fn g(y:u8)->u8{y}",
         "use hax_lib::{requires as need, ensures as post}; #[need(y > 1)] fn g(y:u8)->u8{y}",
         "use crate::{nested::{ensures as post}}; #[cfg_attr(test, post(|r| true))] fn g(){}",

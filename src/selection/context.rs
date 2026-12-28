@@ -305,7 +305,7 @@ impl<'ast> Visit<'ast> for Contracts<'_> {
             .segments
             .iter()
             .any(|s| self.0.contains(&canonical(&s.ident)))
-            || (p.is_ident("cfg_attr")
+            || (p.get_ident().is_some_and(|id| canonical(id) == "cfg_attr")
                 && matches!(&attr.meta, syn::Meta::List(l) if contract_tokens(l.tokens.clone(),self.0)));
     }
 }
