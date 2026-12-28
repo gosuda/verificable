@@ -149,11 +149,11 @@ passes five tests and replays two proofs. Vermilion discharges 10 goals for
 We edited both recordings to 32 seconds for synchronized playback. Their
 duration does not measure execution speed.
 
-[Verificable (ON)](https://raw.githubusercontent.com/gosuda/verificable/2f41826cf48676cb6b28eedaf51b62e52efe866c/demo/asciinema/reservations/verificable-on.gif)
-· [Normal Tests (OFF)](https://raw.githubusercontent.com/gosuda/verificable/2f41826cf48676cb6b28eedaf51b62e52efe866c/demo/asciinema/reservations/verificable-off.gif)
-· [Comparison cast](https://raw.githubusercontent.com/gosuda/verificable/2f41826cf48676cb6b28eedaf51b62e52efe866c/demo/asciinema/reservations/comparison.cast)
-· [ON cast](https://raw.githubusercontent.com/gosuda/verificable/2f41826cf48676cb6b28eedaf51b62e52efe866c/demo/asciinema/reservations/verificable-on.cast)
-· [OFF cast](https://raw.githubusercontent.com/gosuda/verificable/2f41826cf48676cb6b28eedaf51b62e52efe866c/demo/asciinema/reservations/verificable-off.cast)
+[Verificable (ON)](https://github.com/gosuda/verificable/blob/2f41826cf48676cb6b28eedaf51b62e52efe866c/demo/asciinema/reservations/verificable-on.gif)
+· [Normal Tests (OFF)](https://github.com/gosuda/verificable/blob/2f41826cf48676cb6b28eedaf51b62e52efe866c/demo/asciinema/reservations/verificable-off.gif)
+· [Comparison cast](https://github.com/gosuda/verificable/blob/2f41826cf48676cb6b28eedaf51b62e52efe866c/demo/asciinema/reservations/comparison.cast)
+· [ON cast](https://github.com/gosuda/verificable/blob/2f41826cf48676cb6b28eedaf51b62e52efe866c/demo/asciinema/reservations/verificable-on.cast)
+· [OFF cast](https://github.com/gosuda/verificable/blob/2f41826cf48676cb6b28eedaf51b62e52efe866c/demo/asciinema/reservations/verificable-off.cast)
 
 Run `bash demo/quota/reproduce.sh` in a checkout after installing the proof
 tools to reproduce both outcomes. Pass a new directory to keep the evidence.

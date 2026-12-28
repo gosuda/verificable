@@ -52,16 +52,18 @@ with tarfile.open(archive, "r:gz") as package:
           and manifest["dev-dependencies"]["proptest"]["features"] == ["std"],
           "expected proptest only as a minimal development dependency")
     readme = read("README.md").decode()
-    recordings = ("https://raw.githubusercontent.com/gosuda/verificable/"
-                  "2f41826cf48676cb6b28eedaf51b62e52efe866c/demo/asciinema/reservations/")
-    check(readme.startswith(f'# Verificable\n\n<img src="{recordings}comparison.gif" width="100%"')
+    recordings = "2f41826cf48676cb6b28eedaf51b62e52efe866c/demo/asciinema/reservations/"
+    inline = f"https://raw.githubusercontent.com/gosuda/verificable/{recordings}comparison.gif"
+    viewer = f"https://github.com/gosuda/verificable/blob/{recordings}"
+    check(readme.startswith(f'# Verificable\n\n<img src="{inline}" width="100%"')
           and readme.count("comparison.gif") == 1
           and "TESTS PASSED / BUG UNDETECTED" in readme.splitlines()[2]
           and "Give your agent a Rust project or file." in readme,
           "missing project/file intro or comparison at the top of README")
     for file in ["verificable-on.gif", "verificable-off.gif", "comparison.cast",
                  "verificable-on.cast", "verificable-off.cast"]:
-        check(readme.count(recordings + file) == 1, f"missing pinned recording: {file}")
+        check(readme.count(f"]({viewer}{file})") == 1 and readme.count(file) == 1,
+              f"expected one pinned GitHub file link for {file}")
     check("## Agent Skill" in readme and "## Why Verificable?" in readme
           and readme.count("```text\n$verificable ") == 3,
           "missing skill prompts or README anchors")
