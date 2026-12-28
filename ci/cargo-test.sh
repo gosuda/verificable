@@ -4,6 +4,8 @@ set -euo pipefail
 root="$1"
 mkdir "$root"
 export RUSTUP_TOOLCHAIN=1.100.1
+# shellcheck source=ci/official_cargo.sh
+source "$GITHUB_WORKSPACE/ci/official_cargo.sh"
 
 prepare() {
   cargo new --quiet --vcs none --edition 2024 --lib "$root/$1"

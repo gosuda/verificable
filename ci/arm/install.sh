@@ -6,6 +6,8 @@ python3 ci/package.py "$archive" "$RUNNER_TEMP/consumer"
 cd "$RUNNER_TEMP/consumer"
 cargo init --bin --vcs none --edition 2024
 if [[ $REGISTRY == true ]]; then
+  # shellcheck source=ci/official_cargo.sh
+  source "$GITHUB_WORKSPACE/ci/official_cargo.sh"
   cargo install --locked --root "$RUNNER_TEMP/install" --version '=0.1.2' verificable
   cargo add 'verificable@=0.1.2'
   grep -A3 '^name = "verificable"$' Cargo.lock | tee registry.txt

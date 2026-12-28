@@ -38,6 +38,12 @@ install = temp / "CLI install"
 package = temp / "archive" / name
 os.chdir(consumer)
 if registry == "true":
+    # Users run the Cargo that ships with Rust, so take the fork off PATH.
+    os.environ["PATH"] = os.pathsep.join(
+        entry for entry in os.environ["PATH"].split(os.pathsep) if Path(entry) != temp / "cargo-fork")
+    print("Published crate checks run", shutil.which("cargo"))
+    out, _ = cargo("--version")
+    check(out.strip() == "cargo 1.100.1 (3acc79c0c 2026-11-05)", "expected the official Cargo 1.100.1")
     cargo("install", "--locked", "--root", install, "--registry", "crates-io",
           "--version", f"={version}", "verificable")
     dependency = [f"verificable@={version}"]

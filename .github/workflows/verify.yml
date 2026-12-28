@@ -77,6 +77,7 @@ jobs:
           # The fork verifies its own copy outside target. Later steps use this one.
           tar -xzf target/package/verificable-0.1.2.crate -C target/package
           if [[ $REGISTRY == true ]]; then
+            source ci/official_cargo.sh
             cargo +1.100.1 install --locked --version '=0.1.2' verificable --root "$RUNNER_TEMP/install"
           else
             cargo +1.100.1 install --locked --path target/package/verificable-0.1.2 --root "$RUNNER_TEMP/install"
@@ -184,6 +185,7 @@ jobs:
           [dependencies]
           EOF
           if [[ $REGISTRY == true ]]; then
+            source "$GITHUB_WORKSPACE/ci/official_cargo.sh"
             cargo +1.100.1 add 'verificable@=0.1.2'
           else
             echo "verificable = { path = \"$GITHUB_WORKSPACE/target/package/verificable-0.1.2\" }" >> Cargo.toml

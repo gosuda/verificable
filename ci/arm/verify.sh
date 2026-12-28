@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# shellcheck source=ci/official_cargo.sh
+source "$GITHUB_WORKSPACE/ci/official_cargo.sh"
 cd "$RUNNER_TEMP/consumer"
 test "$(command -v cargo-verificable)" = "$RUNNER_TEMP/install/bin/cargo-verificable"
 cargo verificable --version | grep -Fx 'verificable 0.1.2'
