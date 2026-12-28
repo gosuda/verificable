@@ -25,6 +25,129 @@ fn init(root: &Path, args: &[&str]) -> Output {
         .unwrap()
 }
 
+const HOST: &str = "[package]\nname='verificable'\nversion='0.1.2'\nedition='2024'\n\
+                    repository='https://github.com/gosuda/verificable'\n";
+
+fn host_package(manifest: &str) -> tempfile::TempDir {
+    let dir = package("");
+    let root = dir.path();
+    fs::write(root.join("Cargo.toml"), manifest).unwrap();
+    fs::create_dir(root.join("src/bin")).unwrap();
+    fs::write(root.join("src/bin/cargo-verificable.rs"), "fn main() {}").unwrap();
+    fs::write(root.join("src/other.rs"), "fn main() {}").unwrap();
+    fs::create_dir(root.join("cases")).unwrap();
+    fs::write(
+        root.join("cases/packet.rs"),
+        include_str!("../cases/packet.rs"),
+    )
+    .unwrap();
+    dir
+}
+
+#[test]
+fn the_verificable_package_can_register_and_update_its_own_test() {
+    let dir = host_package(HOST);
+    let root = dir.path();
+    let file = "cases/packet.rs";
+    let result = init(root, &[file]);
+    assert!(result.status.success(), "{result:?}");
+    let original = fs::read(root.join(TEST)).unwrap();
+    assert!(init(root, &[file]).status.success());
+    assert_eq!(fs::read(root.join(TEST)).unwrap(), original);
+
+    let changed = include_str!("../cases/packet.rs").replace("x < 255", "x <= 254");
+    fs::write(root.join(file), &changed).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_cargo-verificable"))
+        .args(["verificable", "update-reduced", "--apply"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        fs::read_to_string(root.join(TEST))
+            .unwrap()
+            .contains("x <= 254")
+    );
+    assert_eq!(fs::read_to_string(root.join("Cargo.toml")).unwrap(), HOST);
+    assert!(!root.join("Cargo.lock").exists());
+    fs::write(root.join(TEST), "user test").unwrap();
+    assert_eq!(init(root, &[file]).status.code(), Some(2));
+    assert_eq!(fs::read_to_string(root.join(TEST)).unwrap(), "user test");
+}
+
+#[test]
+fn the_self_library_does_not_count_as_an_explicit_test() {
+    let manifest = HOST.replace("0.1.2", "0.1.3") + "autotests=false\n";
+    let dir = host_package(&manifest);
+    let root = dir.path();
+    for _ in 0..2 {
+        let out = init(root, &["cases/packet.rs"]);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            fs::read_to_string(root.join("Cargo.toml")).unwrap(),
+            format!("{manifest}\n[[test]]\nname = \"verificable\"\npath = \"{TEST}\"\n")
+        );
+    }
+}
+
+#[test]
+fn the_local_proof_platform_test_cannot_replace_an_external_registration() {
+    let host = host_package(HOST);
+    let app = package(DEV);
+    for dir in [&host, &app] {
+        assert!(init(dir.path(), &["src/lib.rs"]).status.success());
+    }
+    let generated = |dir: &tempfile::TempDir| fs::read_to_string(dir.path().join(TEST)).unwrap();
+    let ours = generated(&host);
+    let normal = generated(&app);
+    assert!(ours.contains("fn registration_requires_wsl()"));
+    assert!(ours.contains("#[cfg_attr(not(windows), test)]"));
+    assert!(!normal.contains("registration_requires_wsl"));
+    assert!(normal.contains("#[test]\nfn verify_source()"));
+
+    for (dir, other) in [(&app, &ours), (&host, &normal)] {
+        let root = dir.path();
+        fs::write(root.join(TEST), other).unwrap();
+        fs::write(root.join("src/lib.rs"), "pub fn f(x: u8) -> u8  { x }").unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_cargo-verificable"))
+            .args(["update-reduced", "--apply"])
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("expected an unedited"));
+        assert_eq!(generated(dir), *other);
+        assert_eq!(fs::read_dir(root.join("tests")).unwrap().count(), 1);
+    }
+}
+
+#[test]
+fn the_self_dependency_exception_requires_both_standard_cargo_targets() {
+    for manifest in [
+        HOST.replace("name='verificable'", "name='consumer'") + "[lib]\nname='verificable'",
+        HOST.replace("0.1.2", "0.1.1"),
+        HOST.replace("0.1.2", "0.1.2-rc.1"),
+        HOST.replace("gosuda", "another"),
+        format!("{HOST}autobins=false"),
+        format!("{HOST}[lib]\nname='other'"),
+        format!("{HOST}[lib]\npath='src/other.rs'"),
+        format!("{HOST}autobins=false\n[[bin]]\nname='cargo-verificable'\npath='src/other.rs'"),
+        format!("{HOST}[[test]]\nname='verificable'\npath='src/other.rs'"),
+        format!("{HOST}[[test]]\nname='verificable'\npath='{TEST}'\nharness=false"),
+    ] {
+        let dir = host_package(&manifest);
+        let root = dir.path();
+        let out = init(root, &["cases/packet.rs"]);
+        assert_eq!(out.status.code(), Some(2), "{manifest}: {out:?}");
+        assert!(!root.join("tests").exists());
+        assert!(!root.join("Cargo.lock").exists());
+        assert_eq!(
+            fs::read_to_string(root.join("Cargo.toml")).unwrap(),
+            manifest
+        );
+    }
+}
+
 #[test]
 fn only_direct_enabled_dependencies_opt_in() {
     for extra in [

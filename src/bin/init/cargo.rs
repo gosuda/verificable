@@ -178,6 +178,44 @@ fn check_dependency(package: &Value, workspace: &Path) -> Result<(), String> {
     Ok(())
 }
 
+// An integration test can use its own package's library. A matching crate
+// name alone is insufficient: require this project's normal Cargo layout.
+fn is_verificable(package: &Value) -> bool {
+    if package["name"] != "verificable"
+        || package["repository"] != env!("CARGO_PKG_REPOSITORY")
+        || !package["version"]
+            .as_str()
+            .and_then(|v| Version::parse(v).ok())
+            .is_some_and(|v| v >= MIN_API)
+    {
+        return false;
+    }
+    let Some(root) = package["manifest_path"]
+        .as_str()
+        .and_then(|p| Path::new(p).parent())
+    else {
+        return false;
+    };
+    let Ok(real_root) = root.canonicalize() else {
+        return false;
+    };
+    let Some(targets) = package["targets"].as_array() else {
+        return false;
+    };
+    let has = |kind: &str, name: &str, path: &str| {
+        let expected = root.join(path);
+        targets.iter().any(|t| {
+            t["kind"][0] == kind
+                && t["name"] == name
+                && t["src_path"].as_str().map(Path::new) == Some(expected.as_path())
+                && expected.is_file()
+                && same_file(t, &real_root.join(path))
+        })
+    };
+    has("lib", "verificable", "src/lib.rs")
+        && has("bin", "cargo-verificable", "src/bin/cargo-verificable.rs")
+}
+
 fn registered(package: &Value) -> Result<bool, String> {
     let root = Path::new(package["manifest_path"].as_str().ok_or(TARGET)?)
         .parent()
@@ -192,7 +230,7 @@ fn registered(package: &Value) -> Result<bool, String> {
         let src = Path::new(target["src_path"].as_str().ok_or(TARGET)?);
         let path = src == expected;
         let alias = resolved.as_ref().is_some_and(|p| same_file(target, p));
-        if !name && !path && !alias {
+        if !path && !alias && (!name || (target["kind"][0] == "lib" && is_verificable(package))) {
             continue;
         }
         if found
@@ -211,22 +249,37 @@ fn registered(package: &Value) -> Result<bool, String> {
     Ok(found)
 }
 
-pub(super) fn manifest_change(original: &str) -> Result<Option<String>, String> {
-    let doc = original
+fn parse_manifest(original: &str) -> Result<Table, String> {
+    original
         .parse::<Table>()
-        .map_err(|e| format!("invalid {MANIFEST}: {e}"))?;
+        .map_err(|e| format!("invalid {MANIFEST}: {e}"))
+}
+
+pub(super) struct ManifestPlan {
+    pub update: Option<String>,
+    pub own_library: bool,
+}
+
+pub(super) fn manifest_plan(original: &str) -> Result<ManifestPlan, String> {
+    let doc = parse_manifest(original)?;
     let package = doc
         .get("package")
         .and_then(toml::Value::as_table)
         .ok_or_else(|| format!("run init from a package directory. {ADD}"))?;
-    if !["dependencies", "dev-dependencies"]
+    let declared = ["dependencies", "dev-dependencies"]
         .iter()
-        .any(|key| doc.get(*key).and_then(|d| d.get("verificable")).is_some())
-    {
+        .any(|key| doc.get(*key).and_then(|d| d.get("verificable")).is_some());
+    if !declared && package.get("name").and_then(toml::Value::as_str) != Some("verificable") {
         return Err(ADD.into());
     }
     let (info, workspace) = metadata(Path::new(MANIFEST))?;
-    check_dependency(&info, &workspace)?;
+    let own_library = is_verificable(&info);
+    if !declared && !own_library {
+        return Err(ADD.into());
+    }
+    if declared {
+        check_dependency(&info, &workspace)?;
+    }
     let present = registered(&info)?;
     let tests = doc.get("test").and_then(toml::Value::as_array);
     // Cargo metadata does not expose harness=false and can omit incomplete targets.
@@ -242,7 +295,10 @@ pub(super) fn manifest_change(original: &str) -> Result<Option<String>, String> 
         .and_then(toml::Value::as_bool)
         .unwrap_or(info["edition"] != "2015" || tests.is_none());
     if auto || present {
-        return Ok(None);
+        return Ok(ManifestPlan {
+            update: None,
+            own_library,
+        });
     }
     let eol = if original.contains("\r\n") {
         "\r\n"
@@ -260,7 +316,10 @@ pub(super) fn manifest_change(original: &str) -> Result<Option<String>, String> 
     updated
         .parse::<Table>()
         .map_err(|e| format!("cannot append [[test]]: {e}"))?;
-    Ok(Some(updated))
+    Ok(ManifestPlan {
+        update: Some(updated),
+        own_library,
+    })
 }
 
 pub(super) fn confirm() -> Result<(), String> {
