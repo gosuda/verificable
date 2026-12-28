@@ -5,9 +5,11 @@ description: Check Rust functions and methods for panic freedom or hax_lib contr
 
 # Check Rust with Verificable 0.1.1
 
-Verify the user's actual file. Keep the implementation and contracts intact
-for the first run. Never weaken a postcondition, strengthen a precondition,
-drop a target or edit generated Lean to get a pass.
+For a Rust project or file, scan individual source files and select supported
+functions and methods in place. Report exclusions and avoid claiming whole-project
+coverage. Keep the implementation and contracts intact for the first run.
+Never weaken a postcondition, strengthen a precondition, drop a target or
+edit generated Lean to get a pass.
 
 ## Start with a scan
 

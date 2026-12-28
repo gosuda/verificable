@@ -52,12 +52,26 @@ with tarfile.open(archive, "r:gz") as package:
           and manifest["dev-dependencies"]["proptest"]["features"] == ["std"],
           "expected proptest only as a minimal development dependency")
     readme = read("README.md").decode()
+    recordings = ("https://raw.githubusercontent.com/gosuda/verificable/"
+                  "397a3be1ff841619c0a640477b9b76b8402b2819/demo/asciinema/reservations/")
+    check(readme.startswith(f'# Verificable\n\n<img src="{recordings}comparison.gif" width="100%"')
+          and readme.count("comparison.gif") == 1
+          and "Give your agent a Rust project or file." in readme,
+          "missing project/file intro or comparison at the top of README")
+    for file in ["verificable-on.gif", "verificable-off.gif", "comparison.cast",
+                 "verificable-on.cast", "verificable-off.cast"]:
+        check(readme.count(recordings + file) == 1, f"missing pinned recording: {file}")
+    check("## Agent Skill" in readme and "## Why Verificable?" in readme
+          and readme.count("```text\n$verificable ") == 3,
+          "missing skill prompts or README anchors")
     plain, reading, sample, consumer = re.findall(r"^```rust\n(.*?)^```$", readme, flags=re.S | re.M)
     check(plain.encode() == read("cases/plain.rs").split(b"\n#[cfg(test)]")[0],
           "README plain function drifted from tested source")
     check(reading.encode() == read("cases/reading.rs"), "README getter drifted from tested source")
     check(sample.encode() == read("cases/packet.rs"), "README example drifted from tested source")
     skill = read("skills/verificable/SKILL.md").decode()
+    check("Rust project or file" in skill and "scan individual source files" in skill,
+          "missing skill guidance on file-by-file project scope")
     check(re.findall(r"^```rust\n(.*?)^```$", skill, flags=re.S | re.M) == [sample],
           "Agent Skill example drifted from tested source")
     if len(sys.argv) > 2:

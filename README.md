@@ -1,15 +1,18 @@
 # Verificable
 
+<img src="https://raw.githubusercontent.com/gosuda/verificable/397a3be1ff841619c0a640477b9b76b8402b2819/demo/asciinema/reservations/comparison.gif" width="100%" alt="Verificable (ON) at left leaves a stale cancellation proof open. A separate Rust test confirms B lost its reservation. Normal Tests (OFF) at right pass.">
+
 [![Built with Depot](https://depot.dev/badges/built-with-depot.svg)](https://depot.dev?utm_source=gosuda)
 [![Verify](https://github.com/gosuda/verificable/actions/workflows/verify.yml/badge.svg)](https://github.com/gosuda/verificable/actions/workflows/verify.yml)
 [![crates.io](https://img.shields.io/crates/v/verificable.svg)](https://crates.io/crates/verificable)
 
 **Write contracts in Rust. Check the proofs with Lean 4.**
 
-Point your agent at a Rust file. Verificable checks supported functions and
-methods for panic freedom, then checks the contracts you write. You get
-the selected source ranges, Lean theorem names, proof steps, axioms and
-kernel replay results. No Lean code or project configuration is required.
+Give your agent a Rust project or file. The agent scans individual files,
+selects supported functions and methods, and checks panic freedom or the
+contracts you write. Verificable reports the selected scope, Lean theorems,
+goals, axioms and kernel replay results. Standalone checks need no handwritten
+Lean or project settings.
 
 ## Why Verificable?
 
@@ -98,10 +101,9 @@ and no preconditions, [the repaired example](https://github.com/gosuda/verificab
 passes five tests and replays two proofs. Vermilion discharges 10 goals for
 `try_reserve` and 13 for `cancel`. The example models sequential retries.
 
-<img src="https://raw.githubusercontent.com/gosuda/verificable/397a3be1ff841619c0a640477b9b76b8402b2819/demo/asciinema/reservations/comparison.gif" width="100%" alt="Verificable (ON) at left leaves a stale cancellation proof open. A separate Rust test confirms B lost its reservation. Normal Tests (OFF) at right pass.">
-
-The two recordings are edited to 32 seconds for synchronized playback.
-They do not measure execution speed.
+The [side-by-side demo](#verificable) plays Verificable (ON) on the left
+and Normal Tests (OFF) on the right. Both recordings are edited to 32
+seconds for synchronized playback. They do not measure execution speed.
 
 [Verificable (ON)](https://raw.githubusercontent.com/gosuda/verificable/397a3be1ff841619c0a640477b9b76b8402b2819/demo/asciinema/reservations/verificable-on.gif)
 · [Normal Tests (OFF)](https://raw.githubusercontent.com/gosuda/verificable/397a3be1ff841619c0a640477b9b76b8402b2819/demo/asciinema/reservations/verificable-off.gif)
