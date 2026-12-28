@@ -1,0 +1,23 @@
+name: Method proofs
+on:
+  push:
+    branches: [poc/method-lean]
+    paths:
+      - .github/workflows/method-lean.yml
+      - ci/method-lean/**
+permissions:
+  contents: read
+jobs:
+  methods:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      GIT_TERMINAL_PROMPT: "0"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust, hax and elan
+        run: bash ci/tools.sh
+      - name: Extract original methods, wrappers and obligations
+        run: bash ci/method-lean/extract.sh
