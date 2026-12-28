@@ -157,8 +157,21 @@ false where the unchanged contract requires true. CI checks this in both
 [native Rust](https://github.com/gosuda/verificable/blob/main/ci/negative.sh)
 and [Lean](https://github.com/gosuda/verificable/blob/main/ci/Witness.lean).
 
-[Watch five passing tests miss the 4096 boundary and see how verification exposes it](https://raw.githubusercontent.com/gosuda/verificable/2c44cb0f68cb671a63f7b656cb448dc2cbfd9f6f/demo/asciinema/verificable.gif)
-or [replay the terminal recording](https://github.com/gosuda/verificable/tree/2c44cb0f68cb671a63f7b656cb448dc2cbfd9f6f/demo/asciinema).
+### Watch the 4096 boundary check
+
+Both sides pass five tests that skip 4096. The right side stops there.
+On the left, Verificable also checks the contract and leaves a proof
+obligation open. Testing 4096 separately confirms the bug.
+
+<img src="https://raw.githubusercontent.com/gosuda/verificable/efc7c08c90293802e87d678b553b3127811ab8a0/demo/asciinema/comparison.gif" width="100%" alt="Verificable ON at left leaves a proof open and the 4096 input confirms the bug. Tests alone on the right pass with Verificable OFF.">
+
+Both recordings are edited to 32 seconds for side-by-side playback.
+The timing does not measure verification speed.
+
+[Verificable ON](https://raw.githubusercontent.com/gosuda/verificable/efc7c08c90293802e87d678b553b3127811ab8a0/demo/asciinema/verificable-on.gif)
+· [Tests only (OFF)](https://raw.githubusercontent.com/gosuda/verificable/efc7c08c90293802e87d678b553b3127811ab8a0/demo/asciinema/verificable-off.gif)
+· [Comparison cast](https://raw.githubusercontent.com/gosuda/verificable/efc7c08c90293802e87d678b553b3127811ab8a0/demo/asciinema/comparison.cast)
+· [Recordings and replay instructions](https://github.com/gosuda/verificable/tree/efc7c08c90293802e87d678b553b3127811ab8a0/demo/asciinema)
 
 ## Run with cargo test
 
