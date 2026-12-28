@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 jobs:
-  inspect:
+  compare:
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     env:
@@ -16,5 +16,11 @@ jobs:
           persist-credentials: false
       - name: Install pinned proof prerequisites
         run: bash ci/tools.sh
-      - name: Inspect generated Specs for the public test cases
+      - name: Build unmodified verifier
+        run: |
+          rustup toolchain install 1.100.1 --no-self-update --profile minimal
+          mkdir -p examples
+          cp ci/boolean-poc.rs examples/boolean-poc.rs
+          cargo +1.100.1 build --locked --bin cargo-verificable --example boolean-poc
+      - name: Compare original, reference, conditional and invalid contracts
         run: python3 ci/boolean-poc.py
