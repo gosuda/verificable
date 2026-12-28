@@ -57,11 +57,17 @@ pub(crate) fn scripts(targets: &[Target], template: &str) -> Result<(String, Str
             .iter()
             .find(|line| line.starts_with(&prefix) || line.starts_with(&escaped))
             .ok_or_else(|| Error::Evidence(format!("missing hax obligation for {name}")))?;
+        let pre = if target.requires {
+            format!(" _root_.subject.{name}.pre")
+        } else {
+            String::new()
+        };
         writeln!(
             script,
             r#"
 {statement} := by
   unfold _root_.subject.{name}.spec _root_.subject.{name}
+  unfold _root_.subject.{name}.post{pre}
   verificable_goals "{name}" => hax_mvcgen
   all_goals trace_state
   all_goals vrml"#
@@ -160,6 +166,7 @@ mod tests {
         let (proof, audit) = scripts(&[target()], HEADER).unwrap();
         assert!(proof.contains("theorem «by».spec.proof (n : Std.U8) : «by».spec n := by"));
         assert!(proof.contains("unfold _root_.subject.by.spec _root_.subject.by"));
+        assert!(proof.contains("unfold _root_.subject.by.post _root_.subject.by.pre"));
         assert!(proof.contains("=> hax_mvcgen"));
         assert!(proof.contains("all_goals vrml"));
         assert!(!proof.contains("sorry"));

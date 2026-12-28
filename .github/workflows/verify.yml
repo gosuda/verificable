@@ -121,11 +121,15 @@ jobs:
             grep -q "^verified subject.$name.spec.proof " names.out
           done
           grep -q '^replayed 6 theorem(s)' names.out
+          bash "$GITHUB_WORKSPACE/ci/maximum.sh" "$RUNNER_TEMP/names"
       - name: Show proof diagnostics on failure
         if: failure()
         run: |
           for dir in "$RUNNER_TEMP/good" "$RUNNER_TEMP/bad" "$RUNNER_TEMP/names"; do
             if test -d "$dir"; then
               tail -n 40 "$dir"/*.log
+              if test -f "$dir/proofs/lean/VerificableProof.lean"; then
+                cat "$dir/proofs/lean/Subject/Extraction/Specs.lean" "$dir/proofs/lean/VerificableProof.lean"
+              fi
             fi
           done
