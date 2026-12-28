@@ -5,10 +5,10 @@ cd "$1/proofs/lean"
 cat Subject/Extraction/{Funs,Specs}.lean VerificableProof.lean ../../prove.log
 awk '
   /^  verificable_goals "maximum"/ { drop = 1 }
-  drop && /^  all_goals vrml$/ { drop = 0; next }
+  drop && /^  verificable_each vrml$/ { drop = 0; next }
   { print }
 ' VerificableProof.lean > WithoutMaximum.lean
-test "$(grep -c '^  all_goals vrml$' WithoutMaximum.lean)" -eq 5
+test "$(grep -c '^  verificable_each vrml$' WithoutMaximum.lean)" -eq 5
 status=0
 timeout 120 lake env lean WithoutMaximum.lean > without-maximum.log 2>&1 || status=$?
 cat without-maximum.log

@@ -38,9 +38,12 @@ cargo +1.100.1 install --locked --root "$tools" --version '=0.1.0' verificable
 export PATH="$tools/bin:$PATH"
 ```
 
-For another Codex project, save [the skill from GitHub](https://raw.githubusercontent.com/gosuda/verificable/main/skills/verificable/SKILL.md)
-as `.agents/skills/verificable/SKILL.md` there. Preserve existing files.
-Offline, use the output of `cargo verificable --print-skill`.
+For user-wide installation with Node.js and Git, use
+`DISABLE_TELEMETRY=1 npx skills add gosuda/verificable --skill verificable --global`
+and choose compatible agents. Alternatively, save [the skill from GitHub](https://raw.githubusercontent.com/gosuda/verificable/main/skills/verificable/SKILL.md)
+or the output of `cargo verificable --print-skill` as `verificable/SKILL.md`
+in a supported skills directory. Preserve existing files. Each Cargo
+package opts into tests separately.
 
 ## Verify the file
 
@@ -50,7 +53,9 @@ by-value parameter and an explicit return type. Use lowercase ASCII names and
 operators, immutable lets and `if/else` are supported. Calls, other macros,
 modules, loops, mutation, references and generics are outside the subset.
 An inline private `#[cfg(test)] mod tests` may remain. Cargo runs those
-tests separately. Report unsupported code without claiming wider coverage.
+tests only for a file compiled into a test target. Registering a standalone
+file reads its text and leaves its unit tests unregistered.
+Report unsupported code without claiming wider coverage.
 Standalone checks require no project settings or handwritten Lean.
 
 - With no annotations, `mode=panic-freedom` checks every input for panics.

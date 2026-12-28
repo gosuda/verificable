@@ -90,7 +90,7 @@ proptest! {
         }
         let reversed: String = obligations.iter().rev().cloned().collect();
         let (proof, audit) = scripts(&targets, &reversed).unwrap();
-        prop_assert_eq!(proof.matches("all_goals vrml").count(), rows.len());
+        prop_assert_eq!(proof.matches("verificable_each vrml").count(), rows.len());
         for row in &rows {
             let name = &row.name;
             let declaration = format!("theorem {name}.spec.proof ");

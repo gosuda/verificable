@@ -40,3 +40,14 @@ elab "verificable_goals " fn:str " => " generate:tactic : tactic => do
   let goals ← getUnsolvedGoals
   if goals.isEmpty then throwError "no residual verification conditions for {fn.getString}"
   IO.println s!"VERIFICABLE GOALS {fn.getString} {goals.length}"
+  for goal in goals do
+    logInfo (← Meta.ppGoal goal)
+
+-- Keep the unused-tactic linter enabled. Lean flags all_goals on a
+-- singleton, and the number of conditions is only known after hax_mvcgen.
+open Lean Elab Tactic in
+elab "verificable_each " action:tactic : tactic => do
+  let goals ← getUnsolvedGoals
+  if goals.isEmpty then throwError "no goals to discharge"
+  if goals.length == 1 then evalTactic action
+  else evalTactic (← `(tactic| all_goals $action:tactic))

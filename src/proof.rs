@@ -79,8 +79,7 @@ pub(crate) fn scripts(targets: &[Target], template: &str) -> Result<(String, Str
   unfold _root_.subject.{name}.spec _root_.subject.{name}
   unfold _root_.subject.{name}.post{pre}
   verificable_goals "{name}" => hax_mvcgen
-  all_goals trace_state
-  all_goals vrml"#
+  verificable_each vrml"#
         )
         .unwrap();
         writeln!(
@@ -199,7 +198,7 @@ mod tests {
         assert!(proof.contains("unfold _root_.subject.by.spec _root_.subject.by"));
         assert!(proof.contains("unfold _root_.subject.by.post _root_.subject.by.pre"));
         assert!(proof.contains("=> hax_mvcgen"));
-        assert!(proof.contains("all_goals vrml"));
+        assert!(proof.contains("verificable_each vrml"));
         assert!(!proof.contains("sorry"));
         assert!(audit.contains("Verificable.audit `subject.by 1 true"));
     }

@@ -30,25 +30,26 @@ guides AI agents through setup, stronger contracts and fixes for failing checks.
 
 ## Agent Skill
 
-From your **project root**, install the
-[Verificable skill](https://github.com/gosuda/verificable/tree/main/skills/verificable)
-directly from GitHub with Node.js, npx and Git.
+Install the [Verificable skill](https://github.com/gosuda/verificable/tree/main/skills/verificable)
+for your AI agents across projects. You need Node.js, npx and Git.
 
 ```sh
-DISABLE_TELEMETRY=1 npx skills add gosuda/verificable --skill verificable -a codex
+DISABLE_TELEMETRY=1 npx skills add gosuda/verificable --skill verificable --global
 ```
 
-Select **Project** and answer **No** to the optional `find-skills` prompt.
-Keep existing files. The installer handles the clone. You only need Cargo
-and Lean when you [run a proof](#install-the-proof-tools).
+Choose your agents and **Symlink** to share `~/.agents/skills/verificable`.
+Answer **No** to the optional `find-skills` prompt. The installer handles
+the clone. Skills install per user. Each package opts into [Cargo tests](#run-with-cargo-test)
+separately. Only [proof runs](#install-the-proof-tools) need Cargo and Lean.
 
-**Without Node.js or Git**, ask your agent to save the
+**Without Node.js or Git**, save the
 [raw SKILL.md](https://raw.githubusercontent.com/gosuda/verificable/main/skills/verificable/SKILL.md)
-as `.agents/skills/verificable/SKILL.md`. For repeatable installs, replace
-`main` in the URL with a reviewed commit SHA.
+as `verificable/SKILL.md` in a skills directory your agent supports.
+Preserve existing files. For repeatable installs, replace `main` in the
+URL with a reviewed commit SHA.
 
-Open the project in [Codex](https://developers.openai.com/codex/skills/).
-Check that `/skills` lists `verificable`, then choose a prompt.
+Open your project and confirm that your agent lists `verificable`. Adjust
+the `$verificable` invocation below to match your agent's syntax.
 
 ### Check [one file](#verify-a-specific-rule)
 
@@ -71,12 +72,11 @@ $verificable Review the entire repository for invariants that the code relies on
 <details>
 <summary>Already have the CLI? Export its bundled skill offline</summary>
 
-Run this from the project root. The second `mkdir` protects existing files.
+Run this inside a skills directory your agent supports. The `mkdir`
+prevents overwriting an existing installation.
 
 ```sh
-mkdir -p .agents/skills &&
-  mkdir .agents/skills/verificable &&
-  cargo verificable --print-skill > .agents/skills/verificable/SKILL.md
+mkdir verificable && cargo verificable --print-skill > verificable/SKILL.md
 ```
 
 </details>
@@ -156,6 +156,9 @@ Here, **4096** is an independent counterexample. The implementation returns
 false where the unchanged contract requires true. CI checks this in both
 [native Rust](https://github.com/gosuda/verificable/blob/main/ci/negative.sh)
 and [Lean](https://github.com/gosuda/verificable/blob/main/ci/Witness.lean).
+
+[Watch five passing tests miss the 4096 boundary and see how verification exposes it](https://raw.githubusercontent.com/gosuda/verificable/2c44cb0f68cb671a63f7b656cb448dc2cbfd9f6f/demo/asciinema/verificable.gif)
+or [replay the terminal recording](https://github.com/gosuda/verificable/tree/2c44cb0f68cb671a63f7b656cb448dc2cbfd9f6f/demo/asciinema).
 
 ## Run with cargo test
 
@@ -259,9 +262,11 @@ also maintain their own caches.
   comparisons, Boolean operators, immutable lets and `if/else` expressions.
 - Production code excludes calls, other macros, modules, loops, mutation,
   references, generics, unsafe code and `cfg`. A private inline
-  `#[cfg(test)] mod tests { ... }` can remain in the file. Cargo runs its
-  unit tests separately. Verificable checks the production functions in
-  isolation from project settings. Translation or proof search may fail.
+  `#[cfg(test)] mod tests { ... }` can remain in the file. Cargo runs those
+  unit tests only for files compiled into a test target. Registering a
+  standalone file reads its text and checks its production functions in
+  isolation. It does not register unit tests inside it. Translation or proof
+  search may fail.
 
 **cargo hax → Charon → Aeneas → Lean** translates the Rust functions and contracts.
 Verificable takes theorem statements from `Subject/Extraction/ProofObligations.lean`,
