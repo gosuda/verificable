@@ -209,6 +209,7 @@ fn verify_source(
                 .as_ref()
                 .filter(|s| {
                     s.scope == Scope::File
+                        && s.blockers.is_empty()
                         && s.targets
                             .iter()
                             .map(|t| format!("subject.{}.spec.proof", t.extracted))

@@ -162,6 +162,19 @@ fn insertion(f: &syn::ItemFn) -> (proc_macro2::Span, &'static str) {
     }
 }
 
+// hax puts the result and all original arguments in one parameter list.
+// Body locals live in a different scope and need no renaming.
+fn result_binder(sig: &syn::Signature) -> String {
+    let mut name = String::from("verificable_result");
+    while sig.inputs.iter().any(|arg| {
+        let FnArg::Typed(arg) = arg else { return false };
+        matches!(&*arg.pat, Pat::Ident(id) if id.ident == name)
+    }) {
+        name.push('_');
+    }
+    name
+}
+
 pub(crate) fn test_module(item: &Item) -> bool {
     if let Item::Mod(m) = item
         && matches!(m.vis, syn::Visibility::Inherited)
@@ -180,7 +193,20 @@ pub(crate) fn test_module(item: &Item) -> bool {
 }
 
 pub(crate) fn parse(source: &str) -> Result<Input<'_>, Error> {
-    parse_with_calls(source, DirectCalls::new())
+    // Keep the strict grammar (no projections or calls), then require the
+    // same coverage checks as selection, including contracts in test modules.
+    // Selection uses parse_with_calls directly, never this strict entry point.
+    let input = parse_with_calls(source, DirectCalls::new())?;
+    let scan = crate::scan(source, None)?;
+    if !scan.blockers.is_empty() {
+        return Err(Error::Input(scan.blockers.join("; ")));
+    }
+    if scan.scope != crate::Scope::File {
+        return Err(Error::Input(
+            "strict verification requires a complete file".into(),
+        ));
+    }
+    Ok(input)
 }
 
 /// A call can only occupy the entire body of a selected free function.
@@ -333,7 +359,7 @@ pub(crate) fn parse_with_calls(
             if requires {
                 return Err(missing_contract(&name));
             }
-            plain.push((targets.len(), insertion(&f)));
+            plain.push((targets.len(), insertion(&f), result_binder(sig)));
         }
         targets.push(Target {
             name,
@@ -375,7 +401,7 @@ pub(crate) fn parse_with_calls(
     };
     let mut annotated = String::with_capacity(source.len());
     let mut previous = 0;
-    for (_, (span, token)) in plain {
+    for (_, (span, token), result) in plain {
         let offset = span.byte_range().start + bom;
         let Some(prefix) = source.get(previous..offset) else {
             return Err(Error::Input("invalid function source location".into()));
@@ -384,7 +410,7 @@ pub(crate) fn parse_with_calls(
             return Err(Error::Input("unexpected function source location".into()));
         }
         annotated.push_str(prefix);
-        annotated.push_str("#[hax_lib::ensures(|verificable_result| true)]\n");
+        annotated.push_str(&format!("#[hax_lib::ensures(|{result}| true)]\n"));
         previous = offset;
     }
     annotated.push_str(&source[previous..]);
