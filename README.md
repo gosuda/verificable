@@ -690,15 +690,10 @@ Cargo, hax, elan and Mathlib also maintain their own caches.
 See [setup and repeat verification costs](https://github.com/gosuda/verificable/issues/7)
 for measurements and remaining work.
 
-Choose a clean temporary directory. Extraction rejects ancestor
-`.cargo/config`, `.cargo/config.toml` and `rust-toolchain` files, including
-`rust-toolchain.toml`, above the workspace.
-If a project setting intervenes, use a fresh `TMPDIR` or a new `--keep`
-path outside the project. Verificable isolates Cargo build outputs, requests
-checked arithmetic and checks Charon's overflow settings and integer operations
-in the extracted LLBC before running Lean. It also refuses an extraction that
-refers to `core::num` functions such as `wrapping_add`, because the supported
-Rust subset cannot call them.
+Verificable isolates Cargo build outputs, requests checked arithmetic and checks
+Charon's overflow settings and integer operations in the extracted LLBC before
+running Lean. It also refuses an extraction that refers to `core::num` functions
+such as `wrapping_add`, because the supported Rust subset cannot call them.
 
 Cargo and rustup also obey settings that somebody else puts above the workspace.
 On Linux and macOS, Verificable therefore creates a workspace only below
@@ -724,22 +719,78 @@ permission bits, not access control lists. In WSL, choose a path in the Linux
 file system, because directories under `/mnt/c` usually look writable to everyone.
 Proofs do not run natively on Windows, so nothing is checked there.
 
+The shared cache needs private directories too. If `$XDG_CACHE_HOME` or `~/.cache`
+is not private, Verificable uses `.cache` in the home directory that `/etc/passwd`
+lists for you, or stops with exit 3.
+
 This rule keeps out other users. It cannot keep out other processes that run
 as you. They can change your files, settings and tools at any time, also
 during a run. Use a separate account or machine if you do not trust them.
 
-After extraction, Verificable asks the Cargo that hax used where it found each
-pinned dependency. Cargo must have unpacked every package into its own registry
-directory. A `paths` override, a vendored directory source or an unreadable
-answer ends with exit 3. Registry mirrors and local registries are supported,
-because Cargo checks their archives against the pinned `Cargo.lock`.
+### What a run takes from your setup
 
-Verificable still trusts the rest of your Cargo home. Cargo reads the settings
-there and runs the programs they name, such as a `rustc-wrapper` or a linker.
-Verificable does not compare the unpacked files in `registry/src` with their
-archives. Such a program or an edited file can change what gets proved, and
-none of the checks above rules that out.
-[Issue 8](https://github.com/gosuda/verificable/issues/8) tracks stricter isolation.
+Each command starts with an empty environment. Verificable passes only these
+variables from yours:
+
+- `PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, `TMPDIR`, `XDG_CACHE_HOME`,
+  `XDG_CONFIG_HOME` and `CI`
+- `RUSTUP_HOME`, `RUSTUP_TOOLCHAIN`, `RUSTUP_DIST_SERVER`, `RUSTUP_UPDATE_ROOT`
+  and `ELAN_HOME`
+- `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY`, also in lower case,
+  `SSL_CERT_FILE`, `SSL_CERT_DIR`, `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO` and
+  `SSH_AUTH_SOCK`
+- `SDKROOT`, `DEVELOPER_DIR`, `LIBRARY_PATH`, `LD_LIBRARY_PATH`,
+  `DYLD_LIBRARY_PATH` and every name that starts with `NIX_`
+- `CARGO_BUILD_JOBS` and `LEAN_NUM_THREADS`
+
+Other variables have no effect. This includes `CC`, `CFLAGS`, `LD_PRELOAD`,
+`RUSTC_WRAPPER`, `GIT_CONFIG_*` and `MATHLIB_CACHE_DIR`. If a command fails, the
+message names the variables that it did not receive. It never shows their values.
+
+Extraction works offline, with a Cargo home of its own inside the workspace. That
+home has only the crates from the pinned `Cargo.lock`. Verificable reads their
+archives from your Cargo home, compares the SHA-256 of each one with the lock and
+unpacks a fresh copy. If an archive is missing, it runs `cargo fetch --locked`
+first. Only this download uses your Cargo settings, your registry credentials and
+your whole environment, so a private mirror works. Verificable removes registry
+tokens from the output of this command. If an archive does not match, the run
+stops with exit 3 and names the file. Delete that file, so that Cargo downloads it
+again.
+
+Your Cargo settings therefore have no effect on extraction. Verificable supports
+registry mirrors and local registries. It does not support:
+
+- crates that exist only in a directory source, such as the output of
+  `cargo vendor`, because a directory source has no archives
+- a local registry that an `include`d Cargo file configures
+- a linker other than the `cc` on your `PATH`
+
+Cargo also reads the settings in the directories above a workspace. Verificable
+refuses `.cargo/config`, `.cargo/config.toml`, `rust-toolchain` and
+`rust-toolchain.toml` there. If a project has one of them, use a `TMPDIR` or a new
+`--keep` path outside that project.
+
+Your own Cargo home is the only exception. It can be above a workspace in
+`~/.cache`. Verificable then overrides compiler wrappers, linkers and flags such
+as those for `sccache` or `mold`. If the file has a setting that could still change
+the result, for example `[env]`, `paths`, `[patch]`, `build.rustc` or
+`build.target`, the run stops with exit 3. The message names the file and the
+setting. Remove the setting, or set `TMPDIR` to a private directory outside your
+home directory.
+
+cargo-hax installs Charon and Aeneas in the shared cache. Before each extraction,
+Verificable compares these programs with the SHA-256 of the official ones. If one
+differs, the run stops with exit 3 and names the directory to delete. The next run
+installs it again.
+
+Verificable still trusts these parts of your setup:
+
+- the programs on your `PATH`, such as Git and the C compiler, and the directories
+  in the library variables above
+- the toolchains that rustup and elan installed
+- cargo-hax, because you build it yourself and Verificable sees only its version
+- the Lake packages in the shared cache, which Lake pins by Git revision without
+  comparing every file, and the compiled Mathlib files that it downloads
 
 ### What CI reuses across runs
 
@@ -850,7 +901,7 @@ by exactly the new goal count. Rust tests check that the caller rejects sums
 above `usize::MAX`. Log parsing and the soundness of the verifier as a whole
 remain outside these proofs.
 
-Trust the toolchain, [your Cargo home](#reuse-dependencies), dependencies,
+Trust [parts of your setup](#what-a-run-takes-from-your-setup), dependencies,
 imports, translator, connector,
 [hax models](https://pereq.dev/hax/manual/faq/trust/) and Lean kernel.
 The audit checks specific structural properties. A general proof of

@@ -389,6 +389,12 @@ toolchain settings block extraction, use a clean `TMPDIR` or a fresh
 `--keep` path outside the project. If exit 3 names a directory that other
 users can change, choose a path whose parents only the user can write to.
 Never change permissions to get past this check without the user's approval.
+Commands receive only [listed variables](https://github.com/gosuda/verificable#what-a-run-takes-from-your-setup)
+and none of the user's Cargo settings. A failed command names the variables it
+did not receive. If exit 3 names a Cargo setting, prefer a `TMPDIR` outside the
+home directory over editing the user's file. If it names a crate archive or an
+extraction tool that differs from the official one, report it. With approval,
+delete exactly what the message names and rerun.
 The shared cache reuses dependencies only. Each run extracts the source and checks fresh proofs. Damaged shared
 tactic objects trigger a private rebuild that leaves the cache intact.
 For cache errors retry with a new absolute `XDG_CACHE_HOME` or `--no-cache`.
