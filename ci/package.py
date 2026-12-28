@@ -21,7 +21,8 @@ def check(condition, reason):
 archive = Path(sys.argv[1])
 prefix = "verificable-0.1.1/"
 tracked = git("ls-tree", "-r", "--name-only", "HEAD", "--", "src", "tests", "lean",
-              "cases", "skills/verificable", "README.md", "Cargo.lock", "LICENSE", "NOTICE").decode().splitlines()
+              "cases", "skills/verificable", "demo/quota/quota.rs", "demo/quota/reproduce.sh",
+              "README.md", "Cargo.lock", "LICENSE", "NOTICE").decode().splitlines()
 with tarfile.open(archive, "r:gz") as package:
     members = package.getmembers()
     check(all(m.isfile() and m.name.startswith(prefix) for m in members), "invalid entry")
@@ -51,9 +52,10 @@ with tarfile.open(archive, "r:gz") as package:
           and manifest["dev-dependencies"]["proptest"]["features"] == ["std"],
           "expected proptest only as a minimal development dependency")
     readme = read("README.md").decode()
-    plain, sample, consumer = re.findall(r"^```rust\n(.*?)^```$", readme, flags=re.S | re.M)
+    plain, reading, sample, consumer = re.findall(r"^```rust\n(.*?)^```$", readme, flags=re.S | re.M)
     check(plain.encode() == read("cases/plain.rs").split(b"\n#[cfg(test)]")[0],
           "README plain function drifted from tested source")
+    check(reading.encode() == read("cases/reading.rs"), "README getter drifted from tested source")
     check(sample.encode() == read("cases/packet.rs"), "README example drifted from tested source")
     skill = read("skills/verificable/SKILL.md").decode()
     check(re.findall(r"^```rust\n(.*?)^```$", skill, flags=re.S | re.M) == [sample],

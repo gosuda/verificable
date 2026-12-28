@@ -1,4 +1,8 @@
-//! Verify panic freedom or explicit `hax_lib` contracts for standalone Rust functions.
+//! Check panic freedom or explicit `hax_lib` contracts for Rust functions and methods.
+//!
+//! Use [`scan`] without proof tools, then [`verify_selected`] or [`verify_pinned`]
+//! for source selections. [`verify`] and [`verify_contracts`] keep their strict
+//! whole-file semantics. Windows users run proofs inside Linux using WSL.
 //!
 //! [The README](https://github.com/gosuda/verificable#readme) lists the supported
 //! subset, toolchain prerequisites and trust boundary. Use trusted inputs and tools.
@@ -119,7 +123,7 @@ pub fn verification_mode(source: &str) -> Result<Mode, Error> {
     Ok(input::parse(source)?.mode)
 }
 
-/// Evidence for an entire file. There is no partial success.
+/// Evidence for every requested target. See [`SelectionReport::scan`] for coverage.
 #[derive(Debug, Clone)]
 pub struct Report {
     /// Distinguishes explicit contracts from automatic panic-freedom checks.
@@ -198,13 +202,13 @@ impl Verifier {
     ) -> Result<Report, Error> {
         let scratch;
         let dir = if let Some(path) = &self.keep {
-            let mut builder = fs::DirBuilder::new();
             #[cfg(unix)]
             {
                 use std::os::unix::fs::DirBuilderExt;
-                builder.mode(0o700);
+                fs::DirBuilder::new().mode(0o700).create(path)?;
             }
-            builder.create(path)?;
+            #[cfg(not(unix))]
+            fs::create_dir(path)?;
             path.canonicalize()?
         } else {
             scratch = tempfile::Builder::new().prefix("verificable-").tempdir()?;
