@@ -705,8 +705,17 @@ On Linux and macOS, Verificable therefore creates a workspace only below
 directories that belong to you or root and that no other user can write to.
 A shared `TMPDIR` does not qualify, and neither does the usual `/tmp` on Linux.
 Verificable then uses `verificable/work` in `$XDG_CACHE_HOME` or `~/.cache`,
-which it creates with mode 0700. If that is not private either, the run stops
-with exit 3 and names the directory. `--verbose` prints the location.
+which it creates with mode 0700. If that is not private either, for example in a
+CI container whose `HOME` belongs to another user, it tries `.cache` in the home
+directory that `/etc/passwd` lists for you. `--verbose` prints the location.
+After a power loss, a `verificable-*` directory can remain there. You can delete
+it when no check is running.
+
+If none of them qualifies, the run stops with exit 3 and names the directories.
+Then set `TMPDIR` to an existing directory that you own, with parents that only
+you or root can write to. Verificable looks users and groups up in the local files
+only. With accounts from a service such as LDAP, it finds no other home directory
+and refuses directories that a group can write to.
 
 The parent directories of a `--keep` path follow the same rule, but there is no
 fallback. A directory that your own group can write to is accepted if the local

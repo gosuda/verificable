@@ -24,8 +24,11 @@ impl Workspace {
         if let Some(path) = keep {
             return Self::keep(path);
         }
-        let cache = cache_home(env::var_os("XDG_CACHE_HOME"), env::var_os("HOME"));
-        Self::scratch(&env::temp_dir(), cache)
+        let caches = [
+            cache_home(env::var_os("XDG_CACHE_HOME"), env::var_os("HOME")),
+            own_home().map(|home| home.join(".cache")),
+        ];
+        Self::scratch(&env::temp_dir(), &caches)
     }
 
     /// The canonical path.
@@ -52,26 +55,25 @@ impl Workspace {
 
     // Linux shares /tmp between all users by default. Fall back to a directory
     // of our own next to the dependency cache instead of refusing to run.
-    fn scratch(temp: &Path, cache: Option<PathBuf>) -> Result<Self, Error> {
+    fn scratch(temp: &Path, caches: &[Option<PathBuf>]) -> Result<Self, Error> {
         let mut parent = canonical(temp)?;
         if let Some(reason) = exposed(&parent)? {
-            let refuse = |other: String| {
+            let mut others = String::new();
+            let own = caches.iter().flatten().find_map(|cache| {
+                let own = cache.join("verificable/work");
+                private_directory(&own)
+                    .map_err(|e| others += &format!(" {} is no alternative: {e}.", own.display()))
+                    .ok()
+            });
+            if others.is_empty() {
+                others = " HOME names no directory to use instead.".into();
+            }
+            parent = own.ok_or_else(|| {
                 Error::Evidence(format!(
                     "{reason}, so another user could change the settings that apply to a \
-                     workspace there. {other}. Set TMPDIR to a directory that only you can write to"
+                     workspace there.{others} Set TMPDIR to a directory that only you can write to"
                 ))
-            };
-            let own =
-                cache.ok_or_else(|| refuse("HOME names no directory to use instead".into()))?;
-            let own = own.join("verificable/work");
-            // Look before creating anything. Nobody else can add the rest of
-            // the path once the existing part is private.
-            let existing = own.ancestors().find_map(|p| p.canonicalize().ok());
-            if let Some(other) = exposed(&existing.unwrap_or_default())? {
-                return Err(refuse(format!("{} is no better, {other}", own.display())));
-            }
-            private().recursive(true).create(&own)?;
-            parent = canonical(&own)?;
+            })?;
         }
         let mut builder = tempfile::Builder::new();
         builder.prefix("verificable-");
@@ -86,6 +88,20 @@ impl Workspace {
             _scratch: Some(scratch),
         })
     }
+}
+
+// Look before creating anything. Nobody else can add the rest of the path once
+// the existing part is private.
+fn private_directory(path: &Path) -> Result<PathBuf, String> {
+    let create = || {
+        let existing = path.ancestors().find_map(|p| p.canonicalize().ok());
+        if let Some(reason) = exposed(&existing.unwrap_or_default())? {
+            return Ok(Err(reason));
+        }
+        private().recursive(true).create(path)?;
+        path.canonicalize().map(Ok)
+    };
+    create().unwrap_or_else(|e: io::Error| Err(e.to_string()))
 }
 
 /// The base of the XDG cache directory. A relative setting has no meaning.
@@ -122,6 +138,30 @@ fn private() -> fs::DirBuilder {
 #[cfg(not(unix))]
 fn exposed(_dir: &Path) -> io::Result<Option<String>> {
     Ok(None)
+}
+
+#[cfg(not(unix))]
+fn own_home() -> Option<PathBuf> {
+    None
+}
+
+// CI containers often run as root with a HOME that belongs to the host's user.
+// The local user file still names a directory of our own.
+#[cfg(unix)]
+fn own_home() -> Option<PathBuf> {
+    let users = fs::read_to_string("/etc/passwd").ok()?;
+    listed_home(&users, rustix::process::geteuid().as_raw())
+}
+
+#[cfg(unix)]
+fn listed_home(users: &str, user: u32) -> Option<PathBuf> {
+    // name:password:UID:GID:comment:home:shell
+    let mut users = users
+        .lines()
+        .map(|line| line.split(':').collect::<Vec<_>>());
+    let fields = users.find(|fields| fields.get(2).and_then(|n| n.parse().ok()) == Some(user))?;
+    let home = PathBuf::from(fields.get(5)?);
+    home.is_absolute().then_some(home)
 }
 
 /// Explain which directory, from a canonical path up to the root, another user
@@ -213,7 +253,7 @@ mod tests {
     fn scratch_moves_out_of_a_directory_that_others_can_change() {
         let base = Workspace::create(None).unwrap();
         let base = base.dir();
-        let usual = Workspace::scratch(&folder(base.join("usual"), 0o755), None).unwrap();
+        let usual = Workspace::scratch(&folder(base.join("usual"), 0o755), &[]).unwrap();
         assert_eq!(usual.dir().parent(), Some(&*base.join("usual")));
         assert_eq!(mode(usual.dir()), 0o700);
 
@@ -223,7 +263,7 @@ mod tests {
             // An own directory below a shared one is no better.
             let nested = folder(shared.join("nested"), 0o700);
             for temp in [&shared, &nested] {
-                let workspace = Workspace::scratch(temp, Some(cache.clone())).unwrap();
+                let workspace = Workspace::scratch(temp, &[Some(cache.clone())]).unwrap();
                 let dir = workspace.dir().to_owned();
                 assert_eq!(dir.parent(), Some(&*cache.join("verificable/work")));
                 assert_eq!((mode(&dir), mode(&cache)), (0o700, 0o700));
@@ -234,13 +274,46 @@ mod tests {
                     usize::from(temp == &shared)
                 );
 
-                let missing = refused(Workspace::scratch(temp, None));
+                let missing = refused(Workspace::scratch(temp, &[None, None]));
                 assert!(missing.contains("HOME") && missing.contains("TMPDIR"));
-                let both = refused(Workspace::scratch(temp, Some(shared.join("cache"))));
+                let bad = Some(shared.join("cache"));
+                let both = refused(Workspace::scratch(temp, &[bad.clone(), None]));
                 let reason = format!("{} is writable by every user", shared.display());
                 assert_eq!(both.matches(&reason).count(), 2, "{both}");
+                // The home in the user file follows a HOME of somebody else.
+                let last = Workspace::scratch(temp, &[bad, Some(cache.clone())]).unwrap();
+                assert!(last.dir().starts_with(&cache));
                 assert!(!shared.join("cache").exists());
             }
+        }
+    }
+
+    #[test]
+    fn an_unusable_candidate_does_not_hide_the_next_one() {
+        let base = Workspace::create(None).unwrap();
+        let base = base.dir();
+        let shared = folder(base.join("shared"), 0o777);
+        // Nothing can be created below a file, whoever runs this test.
+        fs::write(base.join("file"), "").unwrap();
+        let file = Some(base.join("file"));
+        let good = Some(base.join("cache"));
+        let workspace = Workspace::scratch(&shared, &[file.clone(), good]).unwrap();
+        assert!(workspace.dir().starts_with(base.join("cache")));
+        let reason = refused(Workspace::scratch(&shared, &[file]));
+        assert!(reason.contains("file/verificable/work is no alternative"));
+    }
+
+    #[test]
+    fn the_user_file_names_the_home_of_the_effective_user() {
+        let users = "root:x:0:0:root:/root:/bin/sh
+short:x:7
+nobody:x:65534:65534::relative:/bin/sh
+ann:x:1000:1000:Ann:/home/ann:/bin/sh";
+        let home = |user| listed_home(users, user);
+        assert_eq!(home(0), Some("/root".into()));
+        assert_eq!(home(1000), Some("/home/ann".into()));
+        for user in [7, 65534, 1001] {
+            assert_eq!(home(user), None);
         }
     }
 
@@ -276,9 +349,10 @@ mod tests {
         let base = Workspace::create(None).unwrap();
         assert_eq!(exposed(base.dir()).unwrap(), None);
         let user = rustix::process::geteuid().as_raw();
-        let reason = exposed_by(base.dir(), user + 1).unwrap().unwrap();
-        let expected = format!("{} belongs to another user", base.dir().display());
-        assert_eq!(reason, expected);
+        // When root runs this test, root owns every parent.
+        let foreign =
+            (user != 0).then(|| format!("{} belongs to another user", base.dir().display()));
+        assert_eq!(exposed_by(base.dir(), user + 1).unwrap(), foreign);
         assert_eq!(exposed_by(Path::new("/"), user + 1).unwrap(), None);
     }
 
