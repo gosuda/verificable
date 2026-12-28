@@ -293,7 +293,7 @@ pub(crate) fn checked(
         ));
     }
     let mut proofs = Vec::new();
-    let mut discharged = 0usize;
+    let mut discharged = 0u64;
     for target in targets {
         let name = &target.name;
         let marker = format!("{name} ");
@@ -311,9 +311,12 @@ pub(crate) fn checked(
         if !closed.contains(&record.as_str()) {
             return Err(Error::Evidence(format!("missing discharge for {name}")));
         }
-        discharged = discharged
-            .checked_add(conditions)
-            .ok_or_else(|| Error::Evidence("invalid goal count".into()))?;
+        // Keep the host's usize bound even when the contract allows a wider sum.
+        let additional = conditions as u64;
+        if additional > usize::MAX as u64 - discharged {
+            return Err(Error::Evidence("invalid goal count".into()));
+        }
+        discharged = evidence::accumulate_goals(discharged, additional);
         let theorem = format!("subject.{name}.spec.proof");
         let marker = format!("{theorem} ");
         let axioms = checks
@@ -341,7 +344,7 @@ pub(crate) fn checked(
         .map(str::to_owned)
         .collect();
     let invalid = rungs.iter().any(|r| !NATIVE_TACTICS.contains(&r.as_str()));
-    if !evidence::complete_trace(discharged as u64, rungs.len() as u64, invalid) {
+    if !evidence::complete_trace(discharged, rungs.len() as u64, invalid) {
         return Err(Error::Evidence(
             "inconsistent Vermilion ladder trace".into(),
         ));
@@ -517,6 +520,33 @@ mod tests {
             .map(|(name, _)| name)
             .collect();
         assert_eq!(actual, NATIVE_TACTICS);
+    }
+
+    #[test]
+    fn reject_overflow_before_adding_untrusted_goal_counts() {
+        let targets = [
+            target(),
+            Target {
+                name: "next".into(),
+                ..target()
+            },
+        ];
+        let audit = "VERIFICABLE CHECKED subject.by.spec.proof propext\n\
+                     VERIFICABLE CHECKED subject.next.spec.proof propext\n";
+        for (first, second, reason) in [
+            (usize::MAX, 1, "invalid goal count"),
+            (1, usize::MAX, "invalid goal count"),
+            (usize::MAX - 1, 1, "inconsistent Vermilion ladder trace"),
+        ] {
+            let log = format!(
+                "VERIFICABLE GOALS by {first}\n\
+                 VERIFICABLE CLOSED by hax_mvcgen 1 {first} vrml\n\
+                 VERIFICABLE GOALS next {second}\n\
+                 VERIFICABLE CLOSED next hax_mvcgen 1 {second} vrml\n"
+            );
+            assert!(matches!(checked(Mode::Contracts, &targets, &log, audit),
+                Err(Error::Evidence(message)) if message == reason));
+        }
     }
 
     #[test]

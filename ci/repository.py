@@ -22,11 +22,14 @@ def test_log(path):
         check(unix not in lines and not proofs and not replays, "unexpected native Windows proof")
         return
     check(lines.count(unix) == 1 and windows not in lines, "expected one repository proof test")
+    check(sum(s.startswith("accumulate_goals precondition=witness ") for s in lines) == 1,
+          "missing accumulator precondition check")
     check(sorted(proofs) == [
+        "subject.accumulate_goals.spec.proof goals=4 closed_by=vrml",
         "subject.complete_records.spec.proof goals=8 closed_by=vrml",
         "subject.complete_trace.spec.proof goals=5 closed_by=vrml",
     ], "missing or unexpected repository theorem")
-    check(replays == ["replayed 2 theorem(s)"], "missing repository proof replay")
+    check(replays == ["replayed 3 theorem(s)"], "missing repository proof replay")
 
 
 test_log(sys.argv[1])
