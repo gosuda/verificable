@@ -204,6 +204,9 @@ fn failure(error: Error) -> (u8, String) {
 
 fn diagnostics(scan: &Scan) {
     for target in &scan.targets {
+        if target.requires {
+            eprintln!("verificable: {} {}", target.name, target.precondition);
+        }
         if target.normalized_postcondition {
             eprintln!(
                 "verificable: {} normalized_postcondition=true (typed Boolean equality in temporary Rust input)",

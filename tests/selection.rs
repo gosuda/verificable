@@ -376,3 +376,112 @@ fn boolean_postconditions_are_reported_on_the_original_function_only() {
     let previous = verificable::scan(include_str!("../cases/packet.rs"), None).unwrap();
     assert!(previous.targets.iter().all(|t| !t.normalized_postcondition));
 }
+
+#[test]
+fn reject_impossible_preconditions_before_strict_selected_and_pinned_runs() {
+    use verificable::Precondition;
+    let root = tempfile::tempdir().unwrap();
+    let keep = root.path().join("never");
+    let controls = Verifier {
+        keep: Some(keep.clone()),
+        timeout: Duration::ZERO,
+        ..Verifier::default()
+    };
+    for assumption in ["false", "x > 255", "x == 0 && x != 0"] {
+        let source = format!("#[hax_lib::requires({assumption})] {POST} {PURE}");
+        let inventory = scan(&source, None).unwrap();
+        assert!(matches!(
+            inventory.targets[0].precondition,
+            Precondition::Impossible(_)
+        ));
+        assert_eq!(
+            inventory.json()["targets"][0]["precondition"]["status"],
+            "impossible"
+        );
+        assert!(plan(&source, None).is_err());
+        assert!(verificable::verification_mode(&source).is_err());
+        assert!(matches!(controls.verify(&source), Err(Error::Input(_))));
+        assert!(matches!(
+            controls.verify_contracts(&source),
+            Err(Error::Input(_))
+        ));
+        assert!(matches!(
+            controls.verify_selected(&source, Some("pick")),
+            Err(Error::Input(_))
+        ));
+        assert!(matches!(
+            controls.verify_pinned(&source, None, &[("pick", Mode::Contracts)]),
+            Err(Error::Input(_))
+        ));
+        assert!(!keep.exists());
+    }
+    let account = include_str!("../cases/account.rs");
+    let invalid = account.replace("self.balance < 100", "self.balance > 0xffff_ffff");
+    let name = Some("Account::increment");
+    let inventory = scan(&invalid, name).unwrap();
+    assert!(matches!(
+        inventory.targets[0].precondition,
+        Precondition::Impossible(_)
+    ));
+    assert!(matches!(
+        controls.verify_selected(&invalid, name),
+        Err(Error::Input(_))
+    ));
+    assert!(!keep.exists());
+    let inventory = scan(account, name).unwrap();
+    assert_eq!(
+        inventory.targets[0].precondition,
+        Precondition::Witness(vec![
+            ("verificable_field0".into(), "0".into()),
+            ("verificable_field1".into(), "0".into()),
+        ])
+    );
+}
+
+#[test]
+fn bounded_precondition_diagnostics_do_not_claim_an_existence_proof() {
+    use verificable::Precondition;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("pre.rs");
+    for (condition, code, status) in [
+        ("x > 255", 2, "impossible"),
+        ("x > 254", 0, "witness"),
+        ("x * x == 3", 0, "unknown"),
+        ("x < 256", 0, "unknown"),
+    ] {
+        let src = format!("#[hax_lib::requires({condition})] {POST} {PURE}");
+        fs::write(&file, &src).unwrap();
+        let cli = || {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_cargo-verificable"));
+            cmd.env("PATH", "");
+            cmd
+        };
+        let out = cli().args(["scan", "--json"]).arg(&file).output().unwrap();
+        assert_eq!(out.status.code(), Some(code));
+        let inv = scan(&src, None).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap(),
+            inv.json()
+        );
+        assert_eq!(inv.json()["targets"][0]["precondition"]["status"], status);
+        if status == "witness" {
+            assert_eq!(
+                inv.targets[0].precondition,
+                Precondition::Witness(vec![("x".into(), "255".into())])
+            );
+        }
+        for args in [vec![], vec!["--strict"], vec!["--function", "pick"]] {
+            let out = cli().args(args).arg(&file).output().unwrap();
+            assert_eq!(out.status.code(), Some(if code == 2 { 2 } else { 3 }));
+            let stderr = String::from_utf8(out.stderr).unwrap();
+            assert!(
+                stderr.contains(&format!("precondition={status}")),
+                "{stderr}"
+            );
+            if status == "unknown" {
+                assert!(stderr.contains("satisfiability not established"));
+            }
+            assert!(out.stdout.is_empty());
+        }
+    }
+}

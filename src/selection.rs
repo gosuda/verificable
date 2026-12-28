@@ -47,6 +47,8 @@ pub struct Selected {
     pub mode: Mode,
     /// True when the check assumes an explicit precondition.
     pub requires: bool,
+    /// Static analysis of the precondition over the free function or method wrapper.
+    pub precondition: crate::Precondition,
     /// A typed Boolean comparison in the postcondition was rewritten as an
     /// equivalent conditional in the temporary Rust input for hax.
     pub normalized_postcondition: bool,
@@ -97,7 +99,7 @@ impl Scan {
             .map(|t| {
                 json!({
                     "name":t.name, "extracted":t.extracted, "mode":t.mode.to_string(),
-                    "requires":t.requires, "method":t.method, "types":t.types,
+                    "requires":t.requires, "precondition":t.precondition.json(), "method":t.method, "types":t.types,
                     "normalized_postcondition":t.normalized_postcondition,
                     "line":t.line, "start":t.start, "end":t.end
                 })
@@ -425,6 +427,9 @@ fn assemble<'a>(
                     .targets
                     .try_into()
                     .map_err(|_| Error::Input(format!("{name}: expected one extraction target")))?;
+                if let Some(reason) = target.blocker(&name) {
+                    scan.blockers.push(reason);
+                }
                 if mode.get_or_insert(input.mode) != &input.mode {
                     scan.blockers
                         .push(format!("{name}: mixed annotated and unannotated targets"));
@@ -456,6 +461,7 @@ fn assemble<'a>(
                         method,
                         types,
                         requires: target.requires,
+                        precondition: target.precondition.clone(),
                         normalized_postcondition: input.normalized_postcondition,
                         mode: input.mode,
                         line,

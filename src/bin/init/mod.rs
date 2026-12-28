@@ -36,6 +36,11 @@ fn verify_source() -> Result<(), Box<dyn std::error::Error>> {{
 {pins}    ];
     let report = verificable::verify_pinned(&source, {function:?}, expected)?;
     println!("verified {{expected:?}} in {{file}}\n{{report:#?}}");
+    for target in &report.scan.targets {{
+        if target.requires {{
+            println!("{{}} {{}}", target.name, target.precondition);
+        }}
+    }}
     for proof in &report.theorems {{
         let closer = if proof.used_vrml() {{ "vrml" }} else {{ "hax_mvcgen" }};
         println!("{{}} goals={{}} closed_by={{closer}}", proof.name, proof.conditions);

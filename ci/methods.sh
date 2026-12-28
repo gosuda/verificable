@@ -29,7 +29,14 @@ for method in Reading.get Meter.get Meter.smaller; do
 done
 grep -Fx 'replaying VerificableProof' owners/replay.log
 
-cargo verificable --keep account account.rs | tee account.txt
+sed 's/self.balance < 100/self.balance > 0xffff_ffff/' account.rs > impossible.rs
+code=0
+cargo verificable --function Account::increment --keep impossible impossible.rs 2> reason.txt || code=$?
+test "$code" = 2
+grep -F 'Account::increment: precondition=impossible' reason.txt
+test ! -d impossible
+cargo verificable --keep account account.rs 2>diagnostics.txt | tee account.txt
+grep -F 'Account::increment precondition=witness verificable_field0=0 verificable_field1=0' diagnostics.txt
 grep '^replayed 3 theorem(s)' account.txt
 for method in Account.impl.balance Account.set Account.increment; do
   test "$(grep '^VERIFICABLE METHOD ' account/audit.log | grep -Fc " subject.$method")" = 1

@@ -20,11 +20,13 @@
 mod boolean_contracts;
 mod input;
 mod methods;
+mod preconditions;
 mod process;
 mod project;
 mod proof;
 mod selection;
 
+pub use preconditions::Status as Precondition;
 pub use selection::{
     Excluded, Scan, Scope, Selected, SelectionReport, plan, scan, verify_pinned, verify_selected,
 };
@@ -121,7 +123,9 @@ impl std::fmt::Display for Mode {
 
 /// Parse the file and select its verification mode without running any proof tools.
 pub fn verification_mode(source: &str) -> Result<Mode, Error> {
-    Ok(input::parse(source)?.mode)
+    let input = input::parse(source)?;
+    input.check_assumptions()?;
+    Ok(input.mode)
 }
 
 /// Evidence for every requested target. See [`SelectionReport::scan`] for coverage.
@@ -187,6 +191,7 @@ impl Verifier {
     fn check(&self, source: &str, require_contracts: bool) -> Result<Report, Error> {
         let start = Instant::now();
         let input = input::parse(source)?;
+        input.check_assumptions()?;
         if require_contracts && input.mode != Mode::Contracts {
             return Err(Error::Input(
                 "explicit hax_lib::ensures contracts required".into(),

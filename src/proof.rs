@@ -259,6 +259,7 @@ mod tests {
             name: "by".into(),
             arity: 1,
             requires: true,
+            precondition: crate::Precondition::Witness(vec![("n".into(), "0".into())]),
         }
     }
 

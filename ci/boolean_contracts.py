@@ -18,7 +18,7 @@ post = (b"#[hax_lib::ensures(|sequence| sequence >= 0xFFFF_FFFD && "
 for case, contract in [("correct", post), ("false", post.replace(b"locktime > 0", b"locktime == 0"))]:
     path = root / f"{case}.rs"
     work = root / case
-    # Change only a scratch copy. Verify the original in its mixed-file context.
+    # Add a contract only to a scratch copy. Preserve the original function and its context.
     source = tx[:start] + contract + tx[start:]
     path.write_bytes(source)
     result = subprocess.run(
@@ -36,7 +36,11 @@ for case, contract in [("correct", post), ("false", post.replace(b"locktime > 0"
     if case == "correct":
         assert result.returncode == 0
         assert "verified subject.create_tx_sequence.spec.proof goals=2 " in result.stdout
-        assert "replayed 1 theorem(s) vrml=grind,grind" in result.stdout
+        assert "replayed 1 theorem(s) vrml=" in result.stdout
+        assert (work / "prove.log").read_text().count("[vrml.ladder] discharged by ") == 2
+        for line in result.stdout.splitlines():
+            if line.startswith(("verified ", "replayed ")):
+                print(line)
         assert (work / "replay.log").read_text().strip() == "replaying VerificableProof"
     else:
         assert result.returncode == 1 and "DIAGNOSTICS OPEN" in (work / "prove.log").read_text()
@@ -49,6 +53,7 @@ def expression(attribute):
 
 
 rust = body.decode() + """
+#[allow(unused_parens)] // Retain the exact emitted expressions for this native comparison.
 fn main() {
     for replaceable in [false, true] {
         for locktime in [0u32, 1, u32::MAX] {

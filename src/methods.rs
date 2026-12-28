@@ -347,6 +347,13 @@ fn project(
         name.push('_');
     }
     let wrapper = call.wrapper(s, &f.sig.ident, &name, pre.as_deref(), post.as_deref());
+    let precondition = if pre.is_some() {
+        let function = syn::parse_str::<syn::ItemFn>(&wrapper)
+            .map_err(|e| format!("invalid projected method wrapper: {e}"))?;
+        crate::preconditions::analyze(&function)
+    } else {
+        crate::Precondition::Absent
+    };
     Ok(Projection {
         owner: owner.into(),
         definition: definition.into(),
@@ -361,6 +368,7 @@ fn project(
                 call.fields.len() + call.args.len()
             },
             requires: pre.is_some(),
+            precondition,
         },
         mode,
     })

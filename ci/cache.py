@@ -1,4 +1,5 @@
 """Compare independent installed CLI calls on a fresh runner."""
+import json
 import os
 import subprocess
 import sys
@@ -25,6 +26,14 @@ def run(label):
     print(output, end="")
     print(f"{label} elapsed {time.monotonic() - start:.2f} s", flush=True)
     check(output.count(" mode=contracts\n") == 2, "expected two explicit contract proofs")
+    inventory = json.loads((workspace / "selection.json").read_text())
+    inc, valid = inventory["targets"]
+    check(inc["precondition"] == {"status": "witness", "inputs": [{"name": "x", "value": "0"}]}
+          and valid["precondition"] == {"status": "absent"}, "invalid assumption inventory")
+    check(not any(t["normalized_postcondition"] for t in inventory["targets"]),
+          "existing packet contracts must remain byte-identical")
+    check((workspace / "src/lib.rs").read_bytes() == Path("cases/packet.rs").read_bytes(),
+          "packet source changed")
     check(not external.exists(), "verification touched the caller's external Lake artifact store")
     build = (workspace / "build.log").read_text()
     for line in build.splitlines():

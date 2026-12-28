@@ -1,5 +1,5 @@
 //! Validate a small scalar language before preparing a temporary extraction copy.
-use crate::{Error, Mode};
+use crate::{Error, Mode, Precondition};
 use std::borrow::Cow;
 use syn::spanned::Spanned;
 use syn::{BinOp, Block, Expr, FnArg, Item, Lit, Pat, ReturnType, Stmt, Type, UnOp};
@@ -9,6 +9,7 @@ pub(crate) struct Target {
     pub name: String,
     pub arity: usize,
     pub requires: bool,
+    pub precondition: Precondition,
 }
 
 fn plain_name(ident: &syn::Ident) -> bool {
@@ -87,6 +88,27 @@ pub(crate) struct Input<'a> {
     pub source: Cow<'a, str>,
     pub normalized_postcondition: bool,
     pub targets: Vec<Target>,
+}
+
+impl Target {
+    pub(crate) fn blocker(&self, name: &str) -> Option<String> {
+        if self.requires == matches!(self.precondition, Precondition::Absent) {
+            Some(format!("{name}: inconsistent precondition inventory"))
+        } else if matches!(self.precondition, Precondition::Impossible(_)) {
+            Some(format!("{name}: {}", self.precondition))
+        } else {
+            None
+        }
+    }
+}
+
+impl Input<'_> {
+    pub(crate) fn check_assumptions(&self) -> Result<(), Error> {
+        if let Some(reason) = self.targets.iter().find_map(|t| t.blocker(&t.name)) {
+            return Err(Error::Input(reason));
+        }
+        Ok(())
+    }
 }
 
 // Use the parser's token locations, never a textual search for "fn". For
@@ -204,6 +226,7 @@ pub(crate) fn parse(source: &str) -> Result<Input<'_>, Error> {
             name,
             arity: sig.inputs.len(),
             requires,
+            precondition: crate::preconditions::analyze(&f),
         });
     }
     if targets.is_empty() {

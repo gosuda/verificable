@@ -86,6 +86,12 @@ incorrectly releases a newer reservation.
   and optionally a `#[hax_lib::requires]`. Mixed modes, unsupported explicit
   contracts and lone preconditions fail. Require this mode for functional guarantees.
 
+Inspect each `precondition`. Report `witness` as one concrete input and
+`absent` as unconditional. `impossible` blocks verification. For `unknown`,
+say that satisfiability remains unconfirmed even if the proof replays.
+Review assumptions against callers and try a concrete input. This bounded
+Rust check does not prove existence in Lean.
+
 Report `normalized_postcondition=true` when present. It marks an equivalent
 conditional for a typed Boolean equality in the temporary Rust input to hax.
 Check the original source and `--keep` copy separately.

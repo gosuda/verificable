@@ -331,6 +331,22 @@ creates nothing. Inspect `selection.json` and `src/lib.rs` to compare the
 selection and temporary input. Read `hax.log`, `extract.log`, `prove.log`, `audit.log`,
 `replay.log` and `proofs/lean/` as available. Keep these files private.
 
+### Check the assumptions
+
+`scan --json` includes a `precondition` per target. The Rust-side check
+looks for concrete inputs, including arguments of generated method wrappers.
+It runs before the proof tools.
+
+- `absent` means the check has no explicit input assumption.
+- `witness` lists one satisfying input in declaration order. For a flattened
+  method, `verificable_field0` is the first declared field.
+- `impossible` blocks the run with exit 2. For instance, no `u8` exceeds 255.
+- `unknown` means satisfiability is unresolved. Arithmetic and search limits
+  can cause this result. Review the assumption and provide a concrete case.
+  A conditional proof can still pass even if the precondition is never true.
+
+These diagnostics do not establish a Lean existence theorem.
+
 ## Reuse dependencies
 
 Verificable caches Lake packages and Vermilion build outputs under

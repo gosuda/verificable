@@ -124,6 +124,11 @@ proptest! {
         let j = (i + 1) % rows.len();
         let targets: Vec<_> = rows.iter().map(|row| Target {
             name: row.name.clone(), arity: row.arity, requires: row.pre,
+            precondition: if row.pre {
+                crate::Precondition::Unknown("synthetic obligation".into())
+            } else {
+                crate::Precondition::Absent
+            },
         }).collect();
         let goals: Vec<_> = rows.iter().map(|row|
             format!("VERIFICABLE GOALS {0} {1}\nVERIFICABLE CLOSED {0} hax_mvcgen 1 {1} vrml\n", row.name, row.goals)
