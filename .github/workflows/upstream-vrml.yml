@@ -23,7 +23,7 @@ jobs:
         working-directory: ${{ runner.temp }}/subject/proofs/lean
         shell: bash
         run: |
-          plugin=.lake/packages/cvc5/.lake/build/lib/libcvc5_cvc5.so
+          plugin="$PWD/libcvc5_cvc5.so"
           cp "$GITHUB_WORKSPACE/ci/Upstream.lean" .
           lake env lean --plugin="$plugin" Upstream.lean | tee proof.log
           # Check the two proof blocks separately. Empty goals and normalization

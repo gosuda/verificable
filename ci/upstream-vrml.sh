@@ -76,8 +76,16 @@ unpack_release() {
 }
 unpack_release cvc5 abdoo8080/lean-cvc5 8744fd2 d5f53cdd42ed2626fa92609ded62f48eeaae0a16f24e0c4bed53adf3a2778cfa
 unpack_release auto leanprover-community/lean-auto v4.36.0 17557601b1fa7d3bca07195cc232342013b09c1dbf31b97cea9ccc4f12250cea
+# lean-cvc5's Lake archive includes cvc5Enums.trace but omits the seven
+# static link inputs outside .lake/build. Supply its exact Linux bundle.
+curl -fsSL --retry 3 https://github.com/abdoo8080/cvc5/releases/download/cvc5-1.3.2/cvc5-Linux-x86_64-static.zip -o static.zip
+echo 'c58214b797c1f276920e09d873977ecd6e7ec929b08a0c1efe5db0bd1e68fdb2  static.zip' | sha256sum -c -
+unzip -q static.zip -d cvc5
+ls cvc5/cvc5-Linux-x86_64-static/lib/*.a
 cd ../..
-sha256sum .lake/packages/cvc5/.lake/build/lib/libcvc5_cvc5.so > plugin.sha256
+# Keep the checked plugin for the proof even if Lake relinks its own copy.
+cp .lake/packages/cvc5/.lake/build/lib/libcvc5_cvc5.so .
+sha256sum libcvc5_cvc5.so > plugin.sha256
 grep -rhE '^(public |meta |private )*import Mathlib(\.|$)' \
   .lake/packages/{aeneas/backends/lean/Aeneas*,hax/Hax,hax/CoreModels,smt/Smt} \
   upstream/lean/Vermilion | grep -oE 'Mathlib(\.[a-zA-Z0-9_]+)*' | sort -u > modules
