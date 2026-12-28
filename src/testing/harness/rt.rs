@@ -183,6 +183,7 @@ impl Arb for String {
                 out.push(char::arb(s));
             }
         });
+        out.shrink_to_fit();
         out
     }
     fn show(&self) -> String {
@@ -195,6 +196,8 @@ impl<T: Arb> Arb for Vec<T> {
         let planned = s.length();
         let mut out = Vec::new();
         s.repeat(planned, |s, _| out.push(T::arb(s)));
+        // Without spare capacity, Miri notices every access past the end.
+        out.shrink_to_fit();
         out
     }
     fn show(&self) -> String {
@@ -363,6 +366,8 @@ pub fn remember_panics(lines: u32) {
             .location()
             .filter(|at| at.file().ends_with("subject.rs") && at.line() <= lines)
             .map_or(String::new(), |at| format!(" (line {})", at.line()));
+        // A panic that cannot unwind ends the program. The parent reads this.
+        eprintln!("{}{text}{line}", choices::PANIC);
         let _ = PANIC.try_with(|slot| {
             if let Ok(mut slot) = slot.try_borrow_mut()
                 && slot.is_empty()
@@ -513,12 +518,7 @@ impl Program {
                 (Verdict::Filtered, _) => drop(FILTERED.fetch_add(1, Ordering::Relaxed)),
                 (Verdict::Fail(first), choices) => {
                     INPUTS.fetch_add(1, Ordering::Relaxed);
-                    let (choices, shrunk) = choices::shrink(
-                        choices,
-                        20_000,
-                        |candidate| matches!(self.run(candidate, None).0, Verdict::Fail(f) if f.kind == first.kind),
-                    );
-                    self.report(&choices, first, shrunk);
+                    self.simplify(choices, first, 20_000);
                     return;
                 }
             }
@@ -531,6 +531,15 @@ impl Program {
             observed.interleaved,
             observed.cancelled
         ));
+    }
+
+    fn simplify(&self, choices: Vec<u64>, first: Failure, attempts: usize) {
+        let same = |candidate: &[u64]| matches!(self.run(candidate, None).0, Verdict::Fail(f) if f.kind == first.kind);
+        let (choices, shrunk) = match attempts {
+            0 => (choices, false),
+            _ => choices::shrink(choices, attempts, same),
+        };
+        self.report(&choices, first, shrunk);
     }
 
     // A user function that is not deterministic can pass on the last run.
@@ -597,21 +606,24 @@ pub fn main(targets: &[Target], hints: Hints, lines: u32) {
         ("explore", [cases, limit]) => {
             program.explore(number(cases) as usize, number(limit) as usize);
         }
-        ("replay", [token]) => {
-            let choices = decode(token);
-            let verdict = program.run(&choices, None).0;
-            let count = match verdict {
-                Verdict::Filtered => &FILTERED,
-                _ => &INPUTS,
-            };
-            count.store(1, Ordering::Relaxed);
-            match verdict {
-                Verdict::Fail(failure) => program.report(&choices, failure, false),
-                _ => event(&format!(
-                    "{{\"event\":\"done\",{},\"exhaustive\":false,\"runs\":0,\"interleaved\":0,\"cancelled\":0}}",
-                    counts(),
-                )),
+        // Run recorded inputs and simplify the first one that fails.
+        ("run", [attempts, tokens @ ..]) => {
+            for token in tokens {
+                let choices = decode(token);
+                match program.run(&choices, None).0 {
+                    Verdict::Pass(_) => INPUTS.fetch_add(1, Ordering::Relaxed),
+                    Verdict::Filtered => FILTERED.fetch_add(1, Ordering::Relaxed),
+                    Verdict::Fail(first) => {
+                        INPUTS.fetch_add(1, Ordering::Relaxed);
+                        program.simplify(choices, first, number(attempts) as usize);
+                        return;
+                    }
+                };
             }
+            event(&format!(
+                "{{\"event\":\"done\",{},\"exhaustive\":false,\"runs\":0,\"interleaved\":0,\"cancelled\":0}}",
+                counts(),
+            ));
         }
         // Stop at the first candidate that kills the program. The parent
         // sees it as the last recorded case.
@@ -622,13 +634,15 @@ pub fn main(targets: &[Target], hints: Hints, lines: u32) {
             event("{\"event\":\"survived\"}");
         }
         ("show", [token]) => {
-            let input = (program.target.input)(&mut Source::replay(decode(token)));
+            let mut source = Source::replay(decode(token));
+            let input = (program.target.input)(&mut source);
             let input: Vec<_> = input
                 .iter()
                 .map(|(name, value)| format!("{}:{}", quote(name), quote(value)))
                 .collect();
             event(&format!(
-                "{{\"event\":\"input\",\"input\":{{{}}}}}",
+                "{{\"event\":\"input\",\"replay\":{},\"input\":{{{}}}}}",
+                quote(&choices::encode(&source.choices())),
                 input.join(",")
             ));
         }

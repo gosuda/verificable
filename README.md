@@ -267,7 +267,7 @@ cargo verificable doctor
 | References | Limited | One leading scalar [`&T` or `&mut T`](https://github.com/gosuda/verificable/blob/main/cases/references.rs), with `future(x)` for the final state. |
 | Generics | Unsupported | Concrete scalar signatures only for free functions. |
 | Async Rust | Unsupported | `async fn`, async blocks and `.await` are excluded. A synchronous helper in an async project can be checked separately. |
-| Unsafe Rust | Unsupported | Unsafe functions and blocks are outside the input language. |
+| Unsafe Rust | Unsupported | Unsafe functions and blocks are outside the input language. They can be [tested](#test-code-that-lean-cannot-check) with Miri, not proved. |
 | Whole modules and crates | Unsupported | Selection is per source file. Parent modules, features and the Cargo build graph stay outside the proof. |
 
 A file containing both an unannotated async function and an eligible
@@ -449,7 +449,11 @@ input can still fail. The command exits 6 for this result and never 0.
 | Class | What Lean cannot check | Required methods |
 | --- | --- | --- |
 | `loop` | Any loop other than the supported counter, also in a helper | `pbt` |
+| `unsafe` | An `unsafe` function or block, also in a helper | `pbt`, `miri` |
 | `other` | Slices, vectors, strings, shifts, signed numbers and other types or calls | `pbt` |
+
+A function in several classes needs the methods of all of them. If one of them
+cannot run, the function is `incomplete` and the result names it in `missing`.
 
 `pbt` runs 1000 different inputs that satisfy `requires`. `--cases N` changes
 the number. If there are at most 65,536 possible inputs, it runs all of them and
@@ -459,6 +463,17 @@ reports `exhaustive=true`. Inputs that `requires` rejects only count as
 then only looks for panics, arithmetic overflow, crashes and inputs that run
 for more than 10 seconds.
 
+`miri` runs 100 of these inputs again in [Miri](https://github.com/rust-lang/miri),
+which detects undefined behavior that an ordinary run does not show, such as a
+read past the end whose value is not used. `--miri-cases N` changes the number.
+This needs the nightly from the [proof tools](#install-the-proof-tools) with the
+`miri` and `rust-src` components. The command never installs them. The first run
+builds Miri's standard library, which can need a minute and the network. That
+time counts toward `--timeout`. For an `unsafe fn`, write the safety conditions
+in `requires`. Otherwise the test also calls the function with inputs that its
+callers must not use. Inline assembly, foreign functions and other operations
+that Miri does not support leave `miri` missing. Memory leaks are not reported.
+
 The generator builds numbers, `bool`, `char`, `String`, `&str`, slices, `Vec`,
 arrays, `Option`, `Result`, `Box`, `Cell`, `RefCell`, tuples of up to four values
 and structs and enums from the same file. It fills private fields too, so state
@@ -467,8 +482,8 @@ call and `future(x)` the value behind a `&mut` argument after it.
 
 The file must be self-contained. Generic functions, trait implementations,
 functions in modules, `cfg`, other crates, `crate::` paths, raw pointers and
-threads are `unsupported`, as are unsafe and async code for now. The result
-lists each of these functions with the reason. It never skips one silently.
+threads are `unsupported`, as is async code for now. The result lists each of
+these functions with the reason. It never skips one silently.
 
 ### Fix a failing input
 
@@ -479,6 +494,9 @@ input again. The `failure` line names the part that went wrong.
 - `function_panicked`: the function panicked or an operation overflowed.
 - `requires_panicked`: `requires` panicked, so the function did not run.
 - `ensures_panicked`: `ensures` panicked after the function returned.
+- `undefined_behavior`: Miri or a check in the standard library found undefined
+  behavior. Some of Miri's rules for references are experimental. The message
+  says when such a rule applies.
 - `crashed`: the process ended, for example because the stack overflowed.
 - `timed_out`: this input ran for more than 10 seconds.
 

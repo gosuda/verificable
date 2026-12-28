@@ -29,7 +29,7 @@ pub use report::{
 };
 
 use crate::{Error, Scope, Verifier};
-use run::Executable;
+use run::{Executable, Finding};
 use std::time::Instant;
 
 /// Test controls. The program runs in a private temporary workspace with an
@@ -39,6 +39,8 @@ pub struct Tester {
     /// Different inputs each function must run after `requires`. Default 1000.
     /// A run that finds fewer does not count, unless it tried every input.
     pub cases: usize,
+    /// How many of these inputs Miri repeats for unsafe code. Default 100.
+    pub miri_cases: usize,
     /// Changes which inputs run. Default 0, so repeated runs are identical.
     pub seed: u64,
     /// Run only this recorded input. Needs exactly one selected function.
@@ -53,6 +55,7 @@ impl Default for Tester {
     fn default() -> Self {
         Self {
             cases: 1000,
+            miri_cases: 100,
             seed: 0,
             replay: None,
             prove: false,
@@ -115,7 +118,7 @@ impl Tester {
     /// failures and timeouts, are in the report.
     pub fn test(&self, source: &str, function: Option<&str>) -> Result<TestReport, Error> {
         let start = Instant::now();
-        if self.cases == 0 {
+        if self.cases == 0 || self.miri_cases == 0 {
             return Err(Error::Input("at least one input is required".into()));
         }
         if let Some(token) = &self.replay
@@ -139,11 +142,13 @@ impl Tester {
             let functions: Vec<_> = runnable.iter().map(|&i| selected[i]).collect();
             let program = program::generate(source, &file, &functions)?;
             let result = self.verifier.workspace(start, |runner| {
-                let program = program.build(runner)?;
+                let executable = program.build(runner)?;
                 let program = Executable {
                     runner,
-                    program,
+                    program: executable,
                     seed: self.seed,
+                    lines: program.lines,
+                    miri: Default::default(),
                 };
                 self.execute(&mut report, &runnable, &program)
             });
@@ -173,11 +178,22 @@ impl Tester {
     ) -> Result<(), Error> {
         for (index, &i) in runnable.iter().enumerate() {
             let target = &mut report.targets[i];
-            let finding = match &self.replay {
-                Some(token) => program.replay(index, token),
+            let mut finding = match &self.replay {
+                Some(token) => program.replay(Method::Pbt, index, token),
                 None => program.explore(index, self.cases),
             };
-            target.methods = vec![finding.run];
+            let interpret = target.methods.iter().any(|m| m.method == Method::Miri);
+            target.methods.clear();
+            if interpret && finding.error.is_none() {
+                let miri = self.interpret(program, index, &mut finding);
+                target.methods.push(finding.run);
+                // Undefined behavior explains what the native run saw.
+                finding = Finding {
+                    failure: miri.failure.or(finding.failure),
+                    ..miri
+                };
+            }
+            target.methods.push(finding.run);
             target.failure = finding.failure;
             let any = |status| target.methods.iter().any(|m| m.status == status);
             target.status = if any(MethodStatus::TimedOut) {
@@ -194,6 +210,24 @@ impl Tester {
             }
         }
         Ok(())
+    }
+
+    fn interpret(&self, program: &Executable<'_>, index: usize, native: &mut Finding) -> Finding {
+        let token = match (&native.failure, &self.replay) {
+            (Some(failure), _) => &failure.replay,
+            (None, Some(token)) => token,
+            (None, None) => return program.interpret(index, native, self.miri_cases),
+        };
+        let mut miri = program.replay(Method::Miri, index, token);
+        match (&native.failure, &mut miri.failure) {
+            (Some(native), Some(failure)) => failure.shrunk = native.shrunk,
+            (Some(_), None) => {
+                miri.run.status = MethodStatus::Skipped;
+                miri.run.reason = Some("the native test already failed".into());
+            }
+            _ => {}
+        }
+        miri
     }
 
     /// Check that the source still matches the registration, then test and

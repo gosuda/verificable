@@ -1,26 +1,87 @@
 //! Start the test program and read its events. A result counts only when the
 //! program reports it, never because it exited with success.
-use super::{Failure, Kind, Method, MethodRun, MethodStatus, harness::choices};
+use super::{
+    Failure, Kind, Method, MethodRun, MethodStatus,
+    harness::choices::{self, PANIC},
+};
 use crate::{Error, process::Runner};
 use serde_json::Value;
 use std::{
+    cell::OnceCell,
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
+
+/// The nightly that the proof tools also use. Its Miri is known to work.
+pub(super) const NIGHTLY: &str = "nightly-2026-11-25";
+const NO_MIRI: &str = "Miri is not installed. Run rustup toolchain install nightly-2026-11-25 --profile minimal --component miri,rust-src";
+
+/// Starts the user's output from the lines that carry events.
+const MARK: &str = "@verificable-event ";
+
+/// Windows limits a command line to 32,767 characters.
+const ARGUMENTS: usize = 30_000;
 
 pub(super) struct Executable<'a> {
     pub runner: &'a Runner<'a>,
     pub program: PathBuf,
     pub seed: u64,
+    /// Length of the user's file. Later lines hold generated checks.
+    pub lines: usize,
+    /// Why Miri cannot run, or None when it can.
+    pub miri: OnceCell<Option<String>>,
+}
+
+/// Everything one start of the program recorded.
+#[derive(Default)]
+struct Record {
+    /// The input that was running last.
+    case: Option<Value>,
+    /// The last event that is not an input.
+    last: Option<Value>,
+    /// Inputs that satisfied `requires` and passed.
+    accepted: Vec<String>,
+}
+
+impl Record {
+    fn read<'t>(lines: impl Iterator<Item = &'t str>) -> Self {
+        let mut record = Self::default();
+        let mut previous: Option<(String, u64)> = None;
+        for line in lines {
+            // A killed program can leave an incomplete last line.
+            let Ok(event) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
+            let inputs = event["inputs"].as_u64().unwrap_or_default();
+            if let Some((replay, before)) = previous.take()
+                && inputs == before + 1
+            {
+                record.accepted.push(replay);
+            }
+            if event["event"] == "case" {
+                previous = Some((text(&event, "replay"), inputs));
+                record.case = Some(event);
+            } else {
+                record.last = Some(event);
+            }
+        }
+        record
+    }
 }
 
 /// How one start of the program ended.
 enum End {
-    /// The last event it reported.
+    /// It wrote a final event.
     Reported(Value),
-    /// It stopped without a result while running the input in this event.
-    Died { case: Value, message: String },
+    /// It stopped without one while running the input in this event.
+    Died {
+        case: Value,
+        kind: Kind,
+        message: String,
+    },
+    /// Miri cannot interpret an operation the function needs.
+    Refused(String),
 }
 
 /// What a method concluded about one function.
@@ -29,138 +90,332 @@ pub(super) struct Finding {
     pub failure: Option<Failure>,
     /// Set when no conclusion was possible. A failure can still be present.
     pub error: Option<Error>,
+    /// Inputs that passed, for a method that repeats them.
+    pub accepted: Vec<String>,
 }
 
 impl Finding {
-    fn new(run: MethodRun) -> Self {
+    pub fn new(method: Method) -> Self {
         Self {
-            run,
+            run: MethodRun::new(method),
             failure: None,
             error: None,
+            accepted: Vec::new(),
         }
     }
+
+    fn missing(&mut self, reason: String) {
+        self.run.status = MethodStatus::Missing;
+        self.run.reason = Some(reason);
+    }
+
+    fn count(&mut self, event: &Value) {
+        self.run.inputs += event["inputs"].as_u64().unwrap_or_default();
+        self.run.filtered += event["filtered"].as_u64().unwrap_or_default();
+    }
+}
+
+/// A panic that cannot unwind aborts the program. The standard library uses
+/// it when a caller breaks the safety condition of an unsafe function.
+fn fatal(log: &str) -> Option<(Option<Kind>, String)> {
+    if !log.contains("non-unwinding panic") {
+        return None;
+    }
+    let message = log.lines().rev().find_map(|l| l.strip_prefix(PANIC))?;
+    let kind = match message.starts_with("unsafe precondition(s) violated") {
+        true => Kind::UndefinedBehavior,
+        false => Kind::Crashed,
+    };
+    Some((Some(kind), message.chars().take(300).collect()))
 }
 
 const LOST: &str = "the test program ended before it ran an input";
 
-impl Executable<'_> {
-    fn start(&self, index: usize, arguments: &[&str]) -> Result<End, (Error, Option<Value>)> {
-        let path = self.runner.dir.join("events.jsonl");
-        let clear = match fs::remove_file(&path) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
-        };
-        clear.map_err(|e| (e.into(), None))?;
-        let (index, seed) = (index.to_string(), self.seed.to_string());
-        let mut all = vec![index.as_str(), "../events.jsonl", seed.as_str()];
-        all.extend(arguments);
-        let result = self.runner.run_subject("test", &self.program, &all);
-        let text = fs::read_to_string(&path).unwrap_or_default();
-        let mut case = None;
-        let mut last = None;
-        for line in text.lines() {
-            // A killed program can leave an incomplete last line.
-            let Ok(event) = serde_json::from_str::<Value>(line) else {
-                continue;
-            };
-            if event["event"] == "case" {
-                case = Some(event);
-            } else {
-                last = Some(event);
-            }
+/// Split arguments that do not fit in one command line.
+fn batches(tokens: &[String]) -> Vec<&[String]> {
+    let mut all = Vec::new();
+    let (mut start, mut size) = (0, 0);
+    for (i, token) in tokens.iter().enumerate() {
+        if size + token.len() + 1 > ARGUMENTS && i > start {
+            all.push(&tokens[start..i]);
+            (start, size) = (i, 0);
         }
-        let message = match result {
-            Ok(()) => "exited before it finished".to_owned(),
+        size += token.len() + 1;
+    }
+    all.push(&tokens[start..]);
+    all
+}
+
+/// Evenly spaced inputs, always with the first and the last.
+fn sample(accepted: &[String], count: usize) -> Vec<String> {
+    match accepted.len() {
+        n if n <= count => accepted.to_vec(),
+        n if count > 1 => (0..count)
+            .map(|i| accepted[i * (n - 1) / (count - 1)].clone())
+            .collect(),
+        _ => accepted[..count].to_vec(),
+    }
+}
+
+impl Executable<'_> {
+    fn start(
+        &self,
+        method: Method,
+        index: usize,
+        arguments: &[&str],
+    ) -> Result<(End, Vec<String>), (Error, Option<Value>)> {
+        let native = method != Method::Miri;
+        let sink = if native {
+            "../events.jsonl"
+        } else {
+            MARK.trim()
+        };
+        let (index, seed) = (index.to_string(), self.seed.to_string());
+        let mut all = vec![index.as_str(), sink, seed.as_str()];
+        all.extend(arguments);
+        let (result, output) = if native {
+            let path = self.runner.dir.join("events.jsonl");
+            match fs::remove_file(&path) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    return Err((error.into(), None));
+                }
+                _ => {}
+            }
+            let result = self.runner.run_subject("test", &self.program, &all);
+            (result, fs::read_to_string(&path).unwrap_or_default())
+        } else {
+            let mut command = vec!["run", "--locked", "--offline", "--"];
+            command.extend(all);
+            let result = self.cargo_miri("miri", &command);
+            (result, self.log("miri"))
+        };
+        let record = match native {
+            true => Record::read(output.lines()),
+            false => Record::read(output.lines().filter_map(|l| l.strip_prefix(MARK))),
+        };
+        let (kind, message) = match result {
+            Ok(()) => (Kind::Crashed, "exited before it finished".to_owned()),
             Err(Error::Tool {
                 status, diagnostic, ..
             }) => {
-                let detail = diagnostic.lines().rev().find(|l| !l.trim().is_empty());
-                format!(
-                    "{status}. {}",
-                    detail
-                        .unwrap_or_default()
-                        .chars()
-                        .take(300)
-                        .collect::<String>()
-                )
+                let log = if native { self.log("test") } else { output };
+                let miri = (!native).then(|| self.diagnose(&log)).flatten();
+                match fatal(&log).or(miri) {
+                    Some((Some(kind), message)) => (kind, message),
+                    Some((None, message)) => return Ok((End::Refused(message), Vec::new())),
+                    None => {
+                        let detail = diagnostic.lines().rev().find(|l| !l.trim().is_empty());
+                        let detail: String = detail.unwrap_or_default().chars().take(300).collect();
+                        (Kind::Crashed, format!("{status}. {detail}"))
+                    }
+                }
             }
-            Err(error) => return Err((error, case)),
+            Err(error) => return Err((error, record.case)),
         };
-        match (last, case) {
+        match (record.last, record.case) {
             (Some(event), _) if event["event"] == "unchecked" => Err((
                 Error::Evidence("the test program was built without overflow checks or debug assertions. A Cargo setting outside the workspace turned them off".into()),
                 None,
             )),
-            (Some(event), _) => Ok(End::Reported(event)),
-            (None, Some(case)) => Ok(End::Died { case, message }),
+            (Some(event), _) => Ok((End::Reported(event), record.accepted)),
+            (None, Some(case)) => Ok((End::Died { case, kind, message }, record.accepted)),
             (None, None) => Err((Error::Evidence(format!("{LOST} ({message})")), None)),
         }
     }
 
-    fn input(&self, index: usize, replay: &str) -> Vec<(String, String)> {
-        match self.start(index, &["show", replay]) {
-            Ok(End::Reported(event)) => fields(&event["input"]),
-            _ => Vec::new(),
+    fn cargo_miri(&self, log: &'static str, arguments: &[&str]) -> Result<(), Error> {
+        let mut all = vec!["run", NIGHTLY, "cargo", "miri"];
+        all.extend(arguments);
+        self.runner
+            .run(self.runner.dir, log, "rustup", &all)
+            .map(drop)
+    }
+
+    fn log(&self, name: &str) -> String {
+        let bytes = fs::read(self.runner.dir.join(format!("{name}.log"))).unwrap_or_default();
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    /// Missing Miri and undefined behavior both exit 1, so check first. This
+    /// installs nothing. `cargo miri setup` could, if the sources were absent.
+    fn miri(&self) -> Result<&Option<String>, Error> {
+        if let Some(known) = self.miri.get() {
+            return Ok(known);
+        }
+        let missing = |result: Result<(), Error>| match result {
+            Err(error @ Error::Timeout(_)) => Err(error),
+            other => Ok(other.is_err()),
+        };
+        let sysroot = ["run", NIGHTLY, "rustc", "--print", "sysroot"];
+        let found = self
+            .runner
+            .run(self.runner.dir, "miri-sysroot", "rustup", &sysroot);
+        let absent = missing(found.map(drop))?
+            || !Path::new(self.log("miri-sysroot").trim())
+                .join("lib/rustlib/src/rust/library/std/Cargo.toml")
+                .is_file()
+            || missing(self.cargo_miri("miri-version", &["--version"]))?;
+        let reason = if absent {
+            Some(NO_MIRI.to_owned())
+        } else if missing(self.cargo_miri("miri-setup", &["setup"]))? {
+            let log = self.log("miri-setup");
+            let detail = log.lines().rev().find(|l| !l.trim().is_empty());
+            Some(format!(
+                "cargo miri setup failed: {}",
+                detail.unwrap_or_default()
+            ))
+        } else {
+            None
+        };
+        Ok(self.miri.get_or_init(|| reason))
+    }
+
+    /// The first error Miri printed. No kind means that it cannot continue
+    /// for a reason that says nothing about the function.
+    fn diagnose(&self, log: &str) -> Option<(Option<Kind>, String)> {
+        let start = log.find("\nerror: ")? + "\nerror: ".len();
+        let error = &log[start..];
+        let first = error.lines().next()?;
+        // The error itself can be inside the standard library. Name the
+        // first line of the user's file in the backtrace.
+        let line = error.split("subject.rs:").skip(1).find_map(|rest| {
+            let digits = rest.split(|c: char| !c.is_ascii_digit()).next()?;
+            digits
+                .parse::<usize>()
+                .ok()
+                .filter(|line| *line <= self.lines)
+        });
+        let place = line.map_or(String::new(), |line| format!(" (line {line})"));
+        if let Some(message) = first.strip_prefix("Undefined Behavior: ") {
+            let note = match error.contains("rules it violated are still experimental") {
+                true => ". This rule for references is still experimental in Miri",
+                false => "",
+            };
+            Some((
+                Some(Kind::UndefinedBehavior),
+                format!("{message}{place}{note}"),
+            ))
+        } else if first.starts_with("abnormal termination") {
+            Some((Some(Kind::Crashed), format!("{first}{place}")))
+        } else {
+            Some((None, format!("Miri stopped: {first}{place}")))
+        }
+    }
+
+    /// Fill in the input without running the function.
+    fn describe(&self, index: usize, failure: &mut Failure) {
+        let show = ["show", failure.replay.as_str()];
+        if let Ok((End::Reported(event), _)) = self.start(Method::Pbt, index, &show) {
+            failure.input = fields(&event["input"]);
+            // Shrinking drops choices that equal the simplest value.
+            failure.replay = text(&event, "replay");
         }
     }
 
     /// Each start runs simpler inputs until one kills the program again.
-    fn reduce(&self, index: usize, first: String) -> (String, bool) {
+    fn reduce(&self, method: Method, index: usize, first: String, kind: Kind) -> (String, bool) {
         let limit = Instant::now() + Duration::from_secs(60);
         let mut replay = first;
-        while Instant::now() < limit {
+        'again: loop {
             let Some(choices) = choices::decode(&replay) else {
                 return (replay, false);
             };
-            let candidates: Vec<_> = choices::simpler(&choices)
-                .iter()
-                .map(|c| choices::encode(c))
-                .take(500)
-                .collect();
-            let mut arguments = vec!["try"];
-            arguments.extend(candidates.iter().map(String::as_str));
-            match self.start(index, &arguments) {
-                Ok(End::Died { case, .. }) if case["replay"] != replay.as_str() => {
-                    replay = text(&case, "replay");
+            let simpler = choices::simpler(&choices);
+            let candidates: Vec<_> = simpler.iter().map(|c| choices::encode(c)).collect();
+            for batch in batches(&candidates) {
+                if Instant::now() > limit {
+                    return (replay, false);
                 }
-                Ok(End::Reported(_)) => return (replay, true),
-                _ => return (replay, false),
+                let mut arguments = vec!["try"];
+                arguments.extend(batch.iter().map(String::as_str));
+                match self.start(method, index, &arguments) {
+                    Ok((
+                        End::Died {
+                            case, kind: next, ..
+                        },
+                        _,
+                    )) if next == kind => {
+                        replay = text(&case, "replay");
+                        continue 'again;
+                    }
+                    Ok((End::Reported(_), _)) => {}
+                    _ => return (replay, false),
+                }
             }
+            return (replay, true);
         }
-        (replay, false)
     }
 
     pub fn explore(&self, index: usize, cases: usize) -> Finding {
-        let mut finding = Finding::new(MethodRun::new(Method::Pbt));
-        self.conclude(
-            index,
-            &["explore", &cases.to_string(), "65536"],
-            &mut finding,
-        );
-        let run = &mut finding.run;
-        if run.status == MethodStatus::Passed && !run.exhaustive && run.inputs < cases as u64 {
-            run.status = MethodStatus::Missing;
-            run.reason = Some(format!(
-                "only {} of {cases} required inputs ran. requires rejected {} others",
-                run.inputs, run.filtered
+        let mut finding = Finding::new(Method::Pbt);
+        let arguments = ["explore", &cases.to_string(), "65536"];
+        self.conclude(index, &arguments, true, &mut finding);
+        let MethodRun {
+            inputs,
+            filtered,
+            exhaustive,
+            status,
+            ..
+        } = finding.run;
+        if status == MethodStatus::Passed && !exhaustive && inputs < cases as u64 {
+            finding.missing(format!(
+                "only {inputs} of {cases} required inputs ran. requires rejected {filtered} others"
             ));
-        } else if run.status == MethodStatus::Passed && run.inputs == 0 {
-            run.status = MethodStatus::Missing;
-            run.reason = Some(format!(
-                "requires rejected all {} possible inputs",
-                run.filtered
-            ));
+        } else if status == MethodStatus::Passed && inputs == 0 {
+            finding.missing(format!("requires rejected all {filtered} possible inputs"));
         }
         finding
     }
 
+    /// Repeat inputs that passed natively, under Miri.
+    pub fn interpret(&self, index: usize, native: &Finding, cases: usize) -> Finding {
+        let mut finding = Finding::new(Method::Miri);
+        let tokens = sample(&native.accepted, cases);
+        if tokens.is_empty() {
+            finding.missing("no input passed the other tests".into());
+            return finding;
+        }
+        if !self.ready(&mut finding) {
+            return finding;
+        }
+        for batch in batches(&tokens) {
+            let mut arguments = vec!["run", "200"];
+            arguments.extend(batch.iter().map(String::as_str));
+            self.conclude(index, &arguments, true, &mut finding);
+            if finding.run.status != MethodStatus::Passed {
+                return finding;
+            }
+        }
+        finding.run.exhaustive = native.run.exhaustive && tokens.len() == native.accepted.len();
+        if finding.run.inputs < tokens.len() as u64 {
+            finding.missing(
+                "some inputs did not run again, so the function is not deterministic".into(),
+            );
+        }
+        finding
+    }
+
+    fn ready(&self, finding: &mut Finding) -> bool {
+        match self.miri() {
+            Ok(None) => return true,
+            Ok(Some(reason)) => finding.missing(reason.clone()),
+            Err(error) => {
+                finding.run.status = MethodStatus::TimedOut;
+                finding.error = Some(error);
+            }
+        }
+        false
+    }
+
     /// Run one recorded input. Passing it says nothing about other inputs.
-    pub fn replay(&self, index: usize, token: &str) -> Finding {
-        let mut finding = Finding::new(MethodRun::new(Method::Pbt));
-        self.conclude(index, &["replay", token], &mut finding);
+    pub fn replay(&self, method: Method, index: usize, token: &str) -> Finding {
+        let mut finding = Finding::new(method);
+        if method == Method::Miri && !self.ready(&mut finding) {
+            return finding;
+        }
+        self.conclude(index, &["run", "0", token], false, &mut finding);
         if finding.run.status == MethodStatus::Passed {
-            finding.run.status = MethodStatus::Missing;
-            finding.run.reason = Some(match finding.run.inputs {
+            finding.missing(match finding.run.inputs {
                 0 => "requires now rejects the replayed input".into(),
                 _ => "the replayed input passes. Run without --replay to test the function".into(),
             });
@@ -168,71 +423,64 @@ impl Executable<'_> {
         finding
     }
 
-    fn conclude(&self, index: usize, arguments: &[&str], finding: &mut Finding) {
-        let count = |run: &mut MethodRun, event: &Value| {
-            run.inputs = event["inputs"].as_u64().unwrap_or_default();
-            run.filtered = event["filtered"].as_u64().unwrap_or_default();
-        };
-        let end = match self.start(index, arguments) {
+    fn conclude(&self, index: usize, arguments: &[&str], shrink: bool, finding: &mut Finding) {
+        let method = finding.run.method;
+        let (end, accepted) = match self.start(method, index, arguments) {
             Ok(end) => end,
             Err((error, case)) => {
-                finding.run.status = match error {
-                    Error::Timeout(_) => MethodStatus::TimedOut,
-                    _ => MethodStatus::Missing,
-                };
-                finding.run.reason = Some(match case {
-                    Some(case) => {
-                        count(&mut finding.run, &case);
-                        format!("stopped while running input {}", text(&case, "replay"))
-                    }
+                finding.missing(match &case {
+                    Some(case) => format!("stopped while running input {}", text(case, "replay")),
                     None => "stopped before it ran an input".into(),
                 });
+                if let Error::Timeout(_) = error {
+                    finding.run.status = MethodStatus::TimedOut;
+                }
+                finding.count(&case.unwrap_or_default());
                 finding.error = Some(error);
                 return;
             }
         };
-        let (kind, message, replay) = match end {
+        finding.accepted = accepted;
+        let mut failure = Failure {
+            kind: Kind::Crashed,
+            method,
+            message: String::new(),
+            input: Vec::new(),
+            result: None,
+            replay: String::new(),
+            shrunk: false,
+            reproduced: true,
+        };
+        match end {
+            End::Refused(reason) => return finding.missing(reason),
             End::Reported(event) => {
-                count(&mut finding.run, &event);
+                finding.count(&event);
                 finding.run.exhaustive = event["exhaustive"] == true;
+                failure.replay = text(&event, "replay");
                 match event["event"].as_str() {
                     Some("done") => {
                         finding.run.status = MethodStatus::Passed;
                         return;
                     }
                     Some("fail") => {
-                        finding.run.status = MethodStatus::Failed;
                         let Some(kind) = event["kind"].as_str().and_then(Kind::parse) else {
                             finding.error = Some(Error::Evidence("unknown test failure".into()));
                             return;
                         };
-                        finding.failure = Some(Failure {
-                            kind,
-                            method: finding.run.method,
-                            message: text(&event, "message"),
-                            input: fields(&event["input"]),
-                            result: event["result"].as_str().map(str::to_owned),
-                            replay: text(&event, "replay"),
-                            shrunk: event["shrunk"] == true,
-                            reproduced: event["reproduced"] == true,
-                        });
-                        return;
+                        finding.run.status = MethodStatus::Failed;
+                        failure.kind = kind;
+                        failure.message = text(&event, "message");
+                        failure.input = fields(&event["input"]);
+                        failure.result = event["result"].as_str().map(str::to_owned);
+                        failure.shrunk = event["shrunk"] == true;
+                        failure.reproduced = event["reproduced"] == true;
                     }
                     Some("slow") => {
-                        let replay = text(&event, "replay");
                         finding.run.status = MethodStatus::TimedOut;
                         finding.run.reason = Some("one input ran for more than 10 seconds".into());
-                        finding.failure = Some(Failure {
-                            kind: Kind::TimedOut,
-                            method: finding.run.method,
-                            message: "no result after 10 seconds".into(),
-                            input: self.input(index, &replay),
-                            result: None,
-                            replay,
-                            shrunk: false,
-                            reproduced: true,
-                        });
-                        return;
+                        failure.kind = Kind::TimedOut;
+                        failure.message = "no result after 10 seconds".into();
+                        self.describe(index, &mut failure);
                     }
                     _ => {
                         finding.error = Some(Error::Evidence("incomplete test events".into()));
@@ -240,28 +488,31 @@ impl Executable<'_> {
                     }
                 }
             }
-            End::Died { case, message } => {
-                count(&mut finding.run, &case);
+            End::Died {
+                case,
+                kind,
+                message,
+            } => {
+                finding.count(&case);
                 // The input that killed the program ran too.
                 finding.run.inputs += 1;
-                (Kind::Crashed, message, text(&case, "replay"))
+                finding.run.status = MethodStatus::Failed;
+                failure.kind = kind;
+                failure.message = message;
+                failure.replay = text(&case, "replay");
+                if shrink {
+                    (failure.replay, failure.shrunk) =
+                        self.reduce(method, index, failure.replay, kind);
+                    // The simpler input can break another line.
+                    let last = ["run", "0", failure.replay.as_str()];
+                    if let Ok((End::Died { message, .. }, _)) = self.start(method, index, &last) {
+                        failure.message = message;
+                    }
+                }
+                self.describe(index, &mut failure);
             }
-        };
-        let (replay, shrunk) = match arguments[0] {
-            "explore" => self.reduce(index, replay),
-            _ => (replay, false),
-        };
-        finding.run.status = MethodStatus::Failed;
-        finding.failure = Some(Failure {
-            kind,
-            method: finding.run.method,
-            message,
-            input: self.input(index, &replay),
-            result: None,
-            replay,
-            shrunk,
-            reproduced: true,
-        });
+        }
+        finding.failure = Some(failure);
     }
 }
 

@@ -10,7 +10,7 @@ use std::{
 };
 use verificable::testing::Tester;
 
-const USAGE: &str = "usage: cargo verificable test [--json] [--prove] [--function NAME] [--cases N] [--seed N] [--replay TOKEN] [--timeout SECONDS] [--keep NEW_DIR] [--no-cache] [--verbose] [--] FILE.rs";
+const USAGE: &str = "usage: cargo verificable test [--json] [--prove] [--function NAME] [--cases N] [--miri-cases N] [--seed N] [--replay TOKEN] [--timeout SECONDS] [--keep NEW_DIR] [--no-cache] [--verbose] [--] FILE.rs";
 
 struct Request {
     tester: Tester,
@@ -46,6 +46,10 @@ fn parse(args: Vec<OsString>) -> Option<Request> {
             Some("--cases") => {
                 let cases = number(args.next()).filter(|n| (1..=10_000_000).contains(n))?;
                 tester.cases = cases as usize;
+            }
+            Some("--miri-cases") => {
+                let cases = number(args.next()).filter(|n| (1..=1_000_000).contains(n))?;
+                tester.miri_cases = cases as usize;
             }
             Some("--seed") => tester.seed = number(args.next())?,
             Some("--replay") => tester.replay = Some(args.next()?.into_string().ok()?),

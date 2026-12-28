@@ -3,6 +3,9 @@
 //! rebuilds the same run and shrinking it simplifies every part at once.
 //! Verificable compiles this file both into itself and into each test program.
 
+/// Starts a line that repeats a panic message for the parent process.
+pub const PANIC: &str = "@verificable-panic ";
+
 /// SplitMix64. The same seed gives the same inputs on every platform.
 #[derive(Clone)]
 pub struct Rng(u64);

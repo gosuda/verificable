@@ -57,6 +57,15 @@ fn configure_extraction(command: &mut Command, root: &Path) {
     }
 }
 
+/// The caller's Miri flags could turn checks off, so none of them apply.
+/// Leaked memory is not undefined behavior.
+fn configure_miri(command: &mut Command) {
+    if let Some(sysroot) = env::var_os("MIRI_SYSROOT") {
+        command.env("MIRI_SYSROOT", sysroot);
+    }
+    command.env("MIRIFLAGS", "-Zmiri-ignore-leaks");
+}
+
 /// Time since verification began, shared by all command and lock waits.
 pub(crate) trait Clock {
     fn elapsed(&self) -> Duration;
@@ -330,9 +339,11 @@ impl Runner<'_> {
         if extraction {
             configure_extraction(&mut command, cwd);
         }
-        if program == "rustup" {
+        if program == "rustup" && log == "dependencies" {
             // hax compiles with this cfg, which enables more dependencies.
             command.env("RUSTFLAGS", "-Coverflow-checks=yes --cfg hax");
+        } else if program == "rustup" {
+            configure_miri(&mut command);
         }
         if self.verbose {
             eprintln!("[{log}] {program} {}", args.join(" "));

@@ -19,7 +19,7 @@ const HELP: &str = concat!(
     "\
 cargo verificable [--json] [--strict|--function NAME] [--keep NEW_DIR] [--timeout SECONDS] [--no-cache] [--verbose] [--] FILE.rs
 cargo verificable doctor
-cargo verificable test [--json] [--prove] [--function NAME] [--cases N] [--seed N] [--replay TOKEN] [--timeout SECONDS] [--keep NEW_DIR] [--no-cache] [--verbose] [--] FILE.rs
+cargo verificable test [--json] [--prove] [--function NAME] [--cases N] [--miri-cases N] [--seed N] [--replay TOKEN] [--timeout SECONDS] [--keep NEW_DIR] [--no-cache] [--verbose] [--] FILE.rs
 cargo verificable scan [--json] [--function NAME] [--] FILE.rs
 cargo verificable compare --baseline OLD.rs [--json] [--recheck] [--function NAME] NEW.rs
 cargo verificable init [--test] [--function NAME] [--] [FILE.rs]

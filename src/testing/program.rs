@@ -197,8 +197,10 @@ pub(super) fn check(function: &Function) -> Result<&Plan, String> {
 }
 
 pub(super) struct Program {
-    pub subject: String,
-    pub main: String,
+    subject: String,
+    main: String,
+    /// Length of the user's file at the start of `subject`.
+    pub lines: usize,
 }
 
 pub(super) fn generate(
@@ -246,12 +248,16 @@ pub(super) fn generate(
         .filter(|t| !t.is_empty())
         .take(256)
         .collect();
+    let lines = text.lines().count();
     let main = format!(
         "#![allow(warnings)]\nmod choices;\nmod rt;\nmod subject;\n\nfn main() {{\n    \
-         rt::main(&[{targets}], choices::Hints {{ numbers: &{numbers:?}, texts: &{texts:?} }}, {});\n}}\n",
-        text.lines().count(),
+         rt::main(&[{targets}], choices::Hints {{ numbers: &{numbers:?}, texts: &{texts:?} }}, {lines});\n}}\n",
     );
-    Ok(Program { subject, main })
+    Ok(Program {
+        subject,
+        main,
+        lines,
+    })
 }
 
 impl Program {

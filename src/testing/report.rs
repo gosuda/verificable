@@ -55,7 +55,8 @@ impl Class {
     pub fn methods(self) -> Option<&'static [Method]> {
         match self {
             Self::Loop | Self::Other => Some(&[Method::Pbt]),
-            Self::Unsafe | Self::Async => None,
+            Self::Unsafe => Some(&[Method::Pbt, Method::Miri]),
+            Self::Async => None,
         }
     }
 }
@@ -123,6 +124,8 @@ names! {
         RequiresPanicked = "requires_panicked",
         /// Evaluating `ensures` panicked after the function returned.
         EnsuresPanicked = "ensures_panicked",
+        /// Miri detected undefined behavior.
+        UndefinedBehavior = "undefined_behavior",
         /// The process died, for example from a signal.
         Crashed = "crashed",
         /// This input did not finish within ten seconds.

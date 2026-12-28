@@ -9,6 +9,8 @@ use std::{
 };
 use verificable::testing::{Method, MethodStatus, Pin, Status, Tester};
 
+mod unsafe_code;
+
 fn command(args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_cargo-verificable"));
     command.args(["verificable", "test"]).args(args);
@@ -641,11 +643,6 @@ fn everything_that_cannot_be_tested_is_listed_with_a_reason() {
             "struct A<T>(T); impl<T> A<T> { fn f(&self) { loop {} } }",
             "A<T>::f",
             "plain type",
-        ),
-        (
-            "pub fn f(p: &[u8]) -> u8 { for _ in p {} unsafe { *p.as_ptr() } }",
-            "f",
-            "unsafe",
         ),
         ("pub async fn f(x: u8) -> u8 { x }", "f", "async"),
     ];

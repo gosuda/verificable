@@ -1,6 +1,6 @@
 ---
 name: verificable
-description: Check Rust functions and methods for panic freedom or hax_lib contracts with Verificable, test loops with generated inputs, register cargo tests, and diagnose open goals and tool failures.
+description: Check Rust functions and methods for panic freedom or hax_lib contracts with Verificable, test loops and unsafe code with generated inputs, register cargo tests, and diagnose open goals and tool failures.
 ---
 
 # Check Rust with Verificable 0.1.2
@@ -276,9 +276,9 @@ pub fn valid_length(length: u32) -> bool {
 ## Test code that Lean cannot check
 
 Use `cargo verificable test FILE.rs` when `scan` excludes a function because of
-a loop, a slice, a vector or another unsupported type or operation. It runs
-`requires` and `ensures` as property-based tests. Version 0.2.0 adds it. It
-needs no hax or Lean. It executes the code, so use it only on trusted files.
+a loop, unsafe code, a slice, a vector or another unsupported type or operation.
+It runs `requires` and `ensures` as property-based tests. Version 0.2.0 adds it.
+It needs no hax or Lean. It executes the code, so use it only on trusted files.
 
 ```sh
 cargo verificable test --json src/search.rs
@@ -292,7 +292,15 @@ correct for all inputs. Say which functions were only tested, with `methods`,
 | Class | Required methods |
 | --- | --- |
 | `loop` | `pbt` |
+| `unsafe` | `pbt`, `miri` |
 | `other` | `pbt` |
+
+A function in several classes needs all of their methods. `miri` repeats inputs in
+Miri to find undefined behavior behind a correct result. Without the pinned
+nightly and its `miri` and `rust-src` components, unsafe code stays `incomplete`
+with `missing: ["miri"]`. Install them only when authorized. Never report unsafe
+code as tested without Miri. State the safety conditions of an `unsafe fn` in
+`requires`, from its safety comment.
 
 Follow the exit code.
 
