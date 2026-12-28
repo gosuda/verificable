@@ -1,3 +1,4 @@
+mod doctor;
 mod init;
 
 use std::{
@@ -12,22 +13,25 @@ use verificable::{Error, Scan, Scope, Verifier};
 
 const HELP: &str = "\
 cargo verificable [--strict|--function NAME] [--keep NEW_DIR] [--timeout SECONDS] [--no-cache] [--verbose] [--] FILE.rs
+cargo verificable doctor
 cargo verificable scan [--json] [--function NAME] [--] FILE.rs
 cargo verificable init [--function NAME] [--] [FILE.rs]
 cargo verificable {--help|--version|--print-skill}
 
 Verify explicit hax_lib contracts or panic freedom for closed scalar targets.
 scan inventories targets and exclusions without proof tools or verification.
+doctor checks local prerequisites offline. It does not install tools or run proofs.
+Use native Linux GNU x86-64/arm64 or macOS arm64 for proofs. On Windows use WSL.
 --function selects exactly one source name. --strict requires a standalone file.
 Automatic partial verification reports its exclusions and exits 4.
 Use - for stdin. Mixed and incomplete contracts are rejected.
-Requires cargo-hax 0.5.1, rustup, elan/Lake, Git and a C toolchain.
+Proofs require cargo-hax 0.5.1, rustup, elan/Lake, Git, curl and a C toolchain.
 First use downloads tools and dependencies. The default timeout is 2700 seconds.
 --keep retains the workspace and logs after input validation.
 --no-cache builds dependencies in the fresh workspace instead of sharing them.
 --print-skill prints the bundled Agent Skill without running verification.
 init registers a cargo test for FILE.rs (default src/lib.rs) in the current package.
-Run cargo add --dev verificable first. init itself does not verify the file.
+Run cargo add --dev 'verificable@=0.1.1' first. init itself does not verify the file.
 
 Exit codes: 0 success, 1 open proof, 2 usage or input, 3 tool or evidence error,
 4 partial coverage, 124 timeout.";
@@ -48,6 +52,12 @@ fn run() -> Result<(), (u8, String)> {
         args.next();
     }
     let usage = || (2, HELP.to_owned());
+    if args.peek().is_some_and(|a| a == "doctor") {
+        if args.len() != 1 {
+            return Err(usage());
+        }
+        return doctor::run();
+    }
     if args.peek().is_some_and(|a| a == "init") {
         args.next();
         let function = if args.peek().is_some_and(|arg| arg == "--function") {

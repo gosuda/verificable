@@ -54,6 +54,10 @@ check(exe.is_file() and Path(shutil.which("cargo-verificable") or "") == exe, "w
 out, _ = cargo("verificable", "--version")
 check(out.strip() == f"verificable {version}", "wrong CLI version")
 
+out, err = cargo("verificable", "doctor", expected=3)
+check(not out and "WSL" in err and "No proof was run." in err and "Linux Rust" in err,
+      "doctor must give WSL instructions without attempting a native proof")
+
 # Resolve the README application's normal dependency independently of the CLI.
 (consumer / "Cargo.toml").write_text('[package]\nname = "consumer"\nversion = "0.0.0"\nedition = "2024"\n')
 cargo("add", *dependency)

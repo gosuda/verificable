@@ -116,7 +116,8 @@ tools to reproduce both outcomes. Pass a new directory to keep the evidence.
 
 **Start with the source.** Install the CLI and run `cargo verificable scan --json FILE.rs`
 to see eligible targets, modes and exclusions without Lean. Run
-`cargo verificable doctor` to check prerequisites. Install just the missing
+`cargo verificable doctor` to check prerequisites offline. It exits 3 with
+setup instructions if a local check fails. Install just the missing
 tools before running a proof.
 
 [hax supports](https://pereq.dev/hax/manual/) Linux x86-64, Linux arm64
@@ -449,9 +450,9 @@ baseline with `grind` alone also succeeds, so these examples show no
 advantage over `grind`. The [unmodified upstream control](https://github.com/gosuda/verificable/actions/runs/52264858119)
 reports the same five discharges and tests cvc5 separately.
 
-A [Linux x86-64 registry run](https://github.com/gosuda/verificable/actions/runs/52280805948)
-of 0.1.0 measured 295.61 seconds with an empty Verificable cache and
-25.07 seconds on the next invocation of the same packet example. These
+A [Depot Ubuntu 24.04 x86-64 run](https://github.com/gosuda/verificable/actions/runs/52286852708)
+on four cores measured 187.73 seconds with an empty Verificable cache and
+20.12 seconds on the next invocation of the same packet example. These
 times include fresh extraction and replay and vary by machine and network.
 
 [CI](https://github.com/gosuda/verificable/actions/workflows/verify.yml)

@@ -20,6 +20,8 @@ cargo verificable scan --json packet.rs
 cargo verificable doctor
 ```
 
+`doctor` checks local tools offline. Exit 3 calls for reviewing the missing
+prerequisites or platform instructions. It never installs tools or runs proofs.
 Review `targets`, `excluded`, `blockers` and source byte ranges. Scanning
 does not prove anything or check which parent modules and features Cargo
 activates. Never report a syntax candidate as verified. Resolve blockers

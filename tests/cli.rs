@@ -93,3 +93,26 @@ fn native_windows_never_attests_or_forwards_inputs() {
         assert!(!keep.join(log).exists());
     }
 }
+
+#[test]
+fn doctor_is_a_separate_offline_check_and_never_reports_proof_success() {
+    let result = cli().env("PATH", "").arg("doctor").output().unwrap();
+    assert_eq!(result.status.code(), Some(3));
+    assert!(result.stdout.is_empty());
+    let err = String::from_utf8(result.stderr).unwrap();
+    assert!(err.contains("Local prerequisites only. No proof was run."));
+    if cfg!(windows) {
+        assert!(err.contains("WSL"));
+    }
+    for args in [
+        ["doctor", "packet.rs"],
+        ["doctor", "--version"],
+        ["doctor", "--help"],
+        ["doctor", "--json"],
+        ["doctor", "--keep"],
+    ] {
+        let out = cli().args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+    }
+}
