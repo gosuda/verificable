@@ -43,6 +43,8 @@ jobs:
       - name: Isolate pull request Rust toolchains
         if: github.event_name == 'pull_request'
         run: echo "RUSTUP_HOME=$RUNNER_TEMP/rustup" >> "$GITHUB_ENV"
+      - name: Install the pinned Cargo fork
+        run: python3 -B ci/install_cargo.py
       - name: Restore dependency downloads
         id: downloads
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.registry))

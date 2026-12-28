@@ -40,8 +40,13 @@ jobs:
             echo "LAKE_ARTIFACT_CACHE=false"
             echo "LAKE_CACHE_DIR=$RUNNER_TEMP/lake"
           } >> "$GITHUB_ENV"
-      - name: Test the dependency download filters
-        run: python3 -B ci/test_download_cache.py
+      - name: Test the Cargo installer and the download filters
+        run: |
+          for suite in install_cargo download_cache; do
+            python3 -B "ci/test_$suite.py"
+          done
+      - name: Install the pinned Cargo fork
+        run: python3 -B ci/install_cargo.py
       - name: Restore dependency downloads
         id: downloads
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.registry))
@@ -53,11 +58,19 @@ jobs:
       - name: Inspect the Cargo archive and install the candidate
         run: |
           rustup toolchain install 1.100.1 --no-self-update --profile minimal --component clippy,rustfmt
+          python3 -B ci/install_cargo.py --check
           cargo +1.100.1 fmt --all --check
           cargo +1.100.1 clippy --locked --all-targets -- -D warnings
           cargo +1.100.1 package --locked --list
           cargo +1.100.1 package --locked
           python3 ci/package.py target/package/verificable-0.1.2.crate "$RUNNER_TEMP/consumer"
+          # Releases use the Cargo that ships with Rust. Its archive must match.
+          rustup run 1.100.1 cargo --version | grep -Fx 'cargo 1.100.1 (3acc79c0c 2026-11-05)'
+          rustup run 1.100.1 cargo package --locked --no-verify --target-dir "$RUNNER_TEMP/official"
+          sha256sum target/package/verificable-0.1.2.crate "$RUNNER_TEMP/official/package/verificable-0.1.2.crate"
+          cmp target/package/verificable-0.1.2.crate "$RUNNER_TEMP/official/package/verificable-0.1.2.crate"
+          # The fork verifies its own copy outside target. Later steps use this one.
+          tar -xzf target/package/verificable-0.1.2.crate -C target/package
           if [[ $REGISTRY == true ]]; then
             cargo +1.100.1 install --locked --version '=0.1.2' verificable --root "$RUNNER_TEMP/install"
           else
@@ -81,6 +94,10 @@ jobs:
       - name: Run the full suite and replay the repository contract on Rust 1.89
         run: |
           rustup toolchain install 1.89.0 --no-self-update --profile minimal
+          # The fork runs its own Cargo with every toolchain. Take it off PATH
+          # so this step still tests the Cargo and rustc released as 1.89.0.
+          export PATH="${PATH//"$RUNNER_TEMP/cargo-fork:"/}"
+          cargo +1.89.0 --version | grep -Fx 'cargo 1.89.0 (c24e10642 2025-06-23)'
           cargo +1.89.0 test --locked --target-dir "$RUNNER_TEMP/msrv" -- --show-output | tee "$RUNNER_TEMP/msrv.log"
           python3 ci/repository.py "$RUNNER_TEMP/msrv.log"
       - name: Build and test from source before adding the installed CLI to PATH

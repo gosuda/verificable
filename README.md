@@ -191,7 +191,10 @@ duration does not measure execution speed.
 The **minimum supported Rust version (MSRV)** for the CLI and library
 is [Rust 1.89.0](https://github.com/gosuda/verificable/blob/main/Cargo.toml).
 [CI](https://github.com/gosuda/verificable/blob/main/.github/workflows/verify.yml)
-runs the full test suite on 1.89.0 and uses 1.100.1 for installation.
+runs the full test suite with the official Cargo and rustc 1.89.0. It builds
+and installs the CLI with rustc 1.100.1 and a pinned release of the
+[huacnlee/cargo](https://github.com/huacnlee/cargo) fork. You do not need the
+fork to install or use Verificable.
 For proofs, hax also needs `nightly-2026-11-25` to extract Rust code.
 
 **Start with the source.** Install the CLI and run `cargo verificable scan --json FILE.rs`

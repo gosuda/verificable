@@ -82,7 +82,8 @@ def run(work, args, env):
 
 
 def build(work):
-    keep = ("PATH", "HOME", "TMPDIR", "CARGO_HOME", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN")
+    keep = ("PATH", "HOME", "TMPDIR", "CARGO_HOME", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN",
+            "CARGO_FORK_AUTO_UPDATE", "CARGO_SHARED_DEPS", "CARGO_SHARE_WORKSPACE_UNITS")
     env = {k: os.environ[k] for k in keep if k in os.environ}
     env.update(CARGO_TARGET_DIR=str(work / "target"), CARGO_BUILD_BUILD_DIR=str(work / "target"))
     result = run(work, ["cargo", "test", "--locked", "--offline", "--no-run",

@@ -19,6 +19,7 @@ rustup toolchain install nightly-2026-11-25 --no-self-update --profile minimal -
 for toolchain in 1.100.1 nightly-2026-11-25; do
   rustup run "$toolchain" rustc -vV | grep -Fx "host: $host"
 done
+python3 -B "$(dirname "$0")/../install_cargo.py" --check
 
 bash "$(dirname "$0")/../install-hax.sh" "$RUNNER_TEMP/bin"
 cd "$RUNNER_TEMP"

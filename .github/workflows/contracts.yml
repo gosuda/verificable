@@ -22,6 +22,11 @@ concurrency:
 env:
   GIT_TERMINAL_PROMPT: "0"
   RUSTUP_TOOLCHAIN: 1.100.1
+  # Build every crate for one checkout only, as the Cargo released with Rust
+  # does. Reviewed and proposed sources never share compiled units, and this
+  # workflow neither restores nor saves a cache.
+  CARGO_SHARED_DEPS: "0"
+  CARGO_SHARE_WORKSPACE_UNITS: "0"
   BASE_SHA: ${{ github.event_name == 'push' && github.sha || github.event.pull_request.base.sha }}
   HEAD_SHA: ${{ github.event_name == 'push' && github.sha || github.event.pull_request.head.sha }}
   PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -40,12 +45,17 @@ jobs:
         with:
           ref: ${{ env.BASE_SHA }}
           persist-credentials: false
+      - name: Install the pinned Cargo fork with a job-local Cargo home
+        run: |
+          echo "CARGO_HOME=$RUNNER_TEMP/cargo" >> "$GITHUB_ENV"
+          python3 -I ci/install_cargo.py
       - name: Build the reviewed CLI
         run: |
           if [[ $GITHUB_EVENT_NAME != push ]]; then
             [[ $PR_NUMBER =~ ^[1-9][0-9]*$ ]]
           fi
           rustup toolchain install 1.100.1 --no-self-update --profile minimal
+          python3 -I ci/install_cargo.py --check
           cargo build --locked --bin cargo-verificable
           echo "$PWD/target/debug" >> "$GITHUB_PATH"
       - name: Exercise review, registration and provenance checks
@@ -77,12 +87,15 @@ jobs:
             echo "LAKE_ARTIFACT_CACHE=false"
             echo "LAKE_CACHE_DIR=$RUNNER_TEMP/lake"
           } >> "$GITHUB_ENV"
+      - name: Install the pinned Cargo fork
+        run: python3 -I ci/install_cargo.py
       - name: Install proof tools when a protected source changed
         if: needs.inspect.outputs.proofs == 'true'
         run: bash ci/tools.sh
       - name: Build from the base and fetch its locked example dependencies
         run: |
           rustup toolchain install 1.100.1 --no-self-update --profile minimal
+          python3 -I ci/install_cargo.py --check
           cargo build --locked --bin cargo-verificable
           echo "$PWD/target/debug" >> "$GITHUB_PATH"
           sample=$(mktemp -d)
