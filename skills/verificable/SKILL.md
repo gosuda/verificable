@@ -105,7 +105,13 @@ Verify the original path. Use `cargo verificable --function create_tx_sequence t
 or `cargo verificable --function Reading::get src/lib.rs` to check a named
 target in place. Report its source name, extracted wrapper and exclusions.
 Bare `cargo verificable FILE.rs` attempts all eligible targets.
-Use `--strict` for standalone files of free functions.
+Use `--strict` for standalone files of free functions without calls.
+
+For a [same-file helper](https://github.com/gosuda/verificable/blob/main/cases/calls.rs),
+run the default check on the file to prove both functions. The caller's
+entire body must be one direct call using scalar parameters. The helper
+must have no calls or `requires`. Keep this input to free functions and
+an optional test module. Check both theorem names and the argument order.
 
 External constants or calls, aliases, arbitrary macros, unsafe code, loops
 and generics fall outside the subset. Use property tests for loops, integration

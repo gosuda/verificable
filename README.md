@@ -224,6 +224,14 @@ selected proofs. Review the exclusions before choosing a narrower scope.
 `--strict` requires a complete standalone file of free functions. Missing
 targets, unsupported explicit contracts and mixed contract modes block a run.
 
+For a [same-file call](https://github.com/gosuda/verificable/blob/main/cases/calls.rs)
+such as `choose(y, x)`, run `cargo verificable cases/calls.rs`
+from the repository root. The caller's entire body must be one direct call
+using scalar parameters. The helper must have no calls or `requires`. Keep
+the file to free functions and an optional test module. The default command
+and `verify_selected(source, None)` check both contracts and the argument
+order. Selecting only the caller fails. The strict APIs still exclude calls.
+
 ## Try it in an empty directory
 
 Save this as `plain.rs` and run `cargo verificable plain.rs`.
@@ -463,7 +471,8 @@ Cargo, hax, elan and Mathlib also maintain their own caches.
 - Omit contracts entirely or give each eligible target one `#[hax_lib::ensures]`
   and at most one `#[hax_lib::requires]`. Unsupported explicit contracts
   block selection. A private inline `#[cfg(test)] mod tests` may remain.
-- Targets must be self-contained. External constants, arbitrary calls,
+- Apart from the [one-step calls](#check-a-function-in-place) described above,
+  targets must be self-contained. External constants, other calls,
   macro expansion, conditional definitions, unsafe code, generics, escaping
   borrows, aliasing and loops fall outside the subset. Use property tests
   for loops, integration tests for calls and schedule-aware concurrency
