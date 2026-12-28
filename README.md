@@ -696,8 +696,10 @@ Rust subset cannot call them.
 Use a temporary directory that only you can write to. Cargo reads settings from
 the directories above the workspace, so another user who can write to a shared
 `/tmp` could change what gets proved or run a program as you. On such a host,
-set `TMPDIR` to a private directory. The same applies to the parent directories
-of a `--keep` path.
+set `TMPDIR` to a directory outside `/tmp` whose parent directories only you or
+root can write to, for example one in your home directory. A private directory
+inside `/tmp` is not enough. The same applies to the parent directories of a
+`--keep` path.
 
 After extraction, Verificable asks the Cargo that hax used where it found each
 pinned dependency. Cargo must have unpacked every package into its own registry
