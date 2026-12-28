@@ -1,0 +1,24 @@
+name: Boolean postcondition experiment
+on:
+  push:
+    branches: [poc/boolean-contracts]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      GIT_TERMINAL_PROMPT: "0"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install pinned proof prerequisites
+        run: bash ci/tools.sh
+      - name: Build unmodified verifier
+        run: |
+          rustup toolchain install 1.100.1 --no-self-update --profile minimal
+          cargo +1.100.1 build --locked --bin cargo-verificable
+      - name: Compare original, reference, conditional and invalid contracts
+        run: python3 ci/boolean-poc.py
