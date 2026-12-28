@@ -30,8 +30,8 @@ fn ancestor_settings_are_refused_for_scratch_and_retained_workspaces() {
         ("rust-toolchain", "stable\n"),
         ("rust-toolchain.toml", "[toolchain]\nchannel = 'stable'\n"),
     ] {
-        let root = tempfile::tempdir().unwrap();
-        let project = root.path().join("project");
+        let root = verificable::Workspace::create(None).unwrap();
+        let project = root.dir().join("project");
         let tmp = project.join("nested");
         let keep = tmp.join("keep");
         fs::create_dir_all(project.join(".cargo")).unwrap();
@@ -39,7 +39,7 @@ fn ancestor_settings_are_refused_for_scratch_and_retained_workspaces() {
         fs::write(project.join(file), contents).unwrap();
 
         for path in [None, Some(keep.as_path())] {
-            let message = run(root.path(), &tmp, path, None);
+            let message = run(root.dir(), &tmp, path, None);
             assert!(message.contains(file), "{message}");
             assert!(message.contains("TMPDIR") && message.contains("--keep"));
             assert_eq!(tmp.read_dir().unwrap().count(), usize::from(path.is_some()));
@@ -52,26 +52,57 @@ fn ancestor_settings_are_refused_for_scratch_and_retained_workspaces() {
 
 #[test]
 fn the_users_cargo_home_is_distinct_from_a_project_configuration() {
-    // This fixture supplies its own HOME. An inherited TMPDIR under the real
-    // home would expose that user's Cargo settings as a second ancestor.
-    let root = tempfile::tempdir_in("/tmp").unwrap();
-    let cargo = root.path().join(".cargo");
-    let tmp = root.path().join("tmp");
+    // This fixture supplies its own HOME. If your own Cargo settings are in a
+    // parent of the workspace, set TMPDIR to a private directory elsewhere.
+    let root = verificable::Workspace::create(None).unwrap();
+    let cargo = root.dir().join(".cargo");
+    let tmp = root.dir().join("tmp");
     fs::create_dir(&cargo).unwrap();
     fs::create_dir(&tmp).unwrap();
     fs::write(cargo.join("config.toml"), "[net]\noffline = true\n").unwrap();
     for home in [None, Some(cargo.as_path())] {
-        let message = run(root.path(), &tmp, None, home);
+        let message = run(root.dir(), &tmp, None, home);
         assert!(message.contains("cannot start hax"), "{message}");
     }
-    let message = run(
-        root.path(),
-        &tmp,
-        None,
-        Some(&root.path().join("elsewhere")),
-    );
+    let message = run(root.dir(), &tmp, None, Some(&root.dir().join("elsewhere")));
     assert!(message.contains(".cargo/config.toml"), "{message}");
     assert_eq!(tmp.read_dir().unwrap().count(), 0);
+}
+
+#[test]
+fn a_directory_that_others_can_change_never_holds_a_workspace() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = verificable::Workspace::create(None).unwrap();
+    let shared = root.dir().join("shared");
+    fs::create_dir_all(shared.join(".cargo")).unwrap();
+    fs::write(
+        shared.join(".cargo/config.toml"),
+        "[build]\nrustflags = []\n",
+    )
+    .unwrap();
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o1777)).unwrap();
+
+    // Cargo reads the settings of every parent, so a private directory
+    // inside the shared one is not enough.
+    let nested = shared.join("nested");
+    fs::create_dir(&nested).unwrap();
+    fs::set_permissions(&nested, fs::Permissions::from_mode(0o700)).unwrap();
+
+    for tmp in [&shared, &nested] {
+        // Without --keep the run continues in the user's own cache directory.
+        let message = run(root.dir(), tmp, None, None);
+        assert!(message.contains("cannot start hax"), "{message}");
+        let own = root.dir().join(".cache/verificable/work");
+        assert_eq!(own.read_dir().unwrap().count(), 0);
+
+        let message = run(root.dir(), tmp, Some(&tmp.join("keep")), None);
+        let reason = format!("{} is writable by every user", shared.display());
+        assert!(message.contains(&reason), "{message}");
+        assert!(message.contains("--keep"), "{message}");
+        assert!(!tmp.join("keep").exists());
+    }
+    assert_eq!(nested.read_dir().unwrap().count(), 0);
 }
 
 // Stand-ins for Cargo and rustup record their environment and arguments. They
@@ -95,19 +126,19 @@ exec /usr/bin/sed "s|WORKSPACE|$PWD|" "$RECORD/metadata.json"
 "#;
 
 struct Tools {
-    root: tempfile::TempDir,
+    root: verificable::Workspace,
 }
 
 impl Tools {
     fn new() -> Self {
         use std::os::unix::fs::PermissionsExt;
 
-        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let root = verificable::Workspace::create(None).unwrap();
         for dir in ["bin", "tmp", "record", "home"] {
-            fs::create_dir(root.path().join(dir)).unwrap();
+            fs::create_dir(root.dir().join(dir)).unwrap();
         }
         for (name, script) in [("cargo", CARGO), ("rustup", RUSTUP)] {
-            let path = root.path().join("bin").join(name);
+            let path = root.dir().join("bin").join(name);
             fs::write(&path, script).unwrap();
             fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
         }
@@ -117,7 +148,7 @@ impl Tools {
     fn package(&self, dir: &str, name: &str, source: Option<&str>) -> serde_json::Value {
         let manifest = self
             .root
-            .path()
+            .dir()
             .join(dir)
             .join(format!("{name}-0.5.1/Cargo.toml"));
         fs::create_dir_all(manifest.parent().unwrap()).unwrap();
@@ -137,7 +168,7 @@ impl Tools {
             macros,
             self.package(registry, "hax-lib-macros-types", crates_io),
         ]});
-        let dir = self.root.path();
+        let dir = self.root.dir();
         fs::write(dir.join("record/metadata.json"), format!("{metadata}\n")).unwrap();
         let output = Command::new(env!("CARGO_BIN_EXE_cargo-verificable"))
             .env_clear()
@@ -183,7 +214,7 @@ fn caller_settings_never_reach_any_cargo_that_checks_or_extracts() {
     );
     // The dependency check passed. The empty extraction was refused next.
     assert!(message.contains("overflow-checks=true"), "{message}");
-    let record = tools.root.path().join("record");
+    let record = tools.root.dir().join("record");
     for (file, flags) in [
         ("hax---version.env", "-Coverflow-checks=yes"),
         ("check---locked.env", "-Coverflow-checks=yes"),

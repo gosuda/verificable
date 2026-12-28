@@ -3,6 +3,7 @@ use crate::{
     input::Input,
     process::{Clock, Runner, cargo_home},
     proof,
+    workspace::cache_home,
 };
 use serde_json::Value;
 use std::{
@@ -324,9 +325,7 @@ fn cache_dir(reuse: bool, xdg: Option<PathBuf>, home: Option<PathBuf>) -> Option
     if !reuse || !cfg!(unix) {
         return None;
     }
-    let base = xdg
-        .filter(|p| p.is_absolute())
-        .or_else(|| home.filter(|p| p.is_absolute()).map(|p| p.join(".cache")))?;
+    let base = cache_home(xdg, home)?;
     let key = partition((
         env::consts::OS,
         env::consts::ARCH,

@@ -693,13 +693,24 @@ in the extracted LLBC before running Lean. It also refuses an extraction that
 refers to `core::num` functions such as `wrapping_add`, because the supported
 Rust subset cannot call them.
 
-Use a temporary directory that only you can write to. Cargo reads settings from
-the directories above the workspace, so another user who can write to a shared
-`/tmp` could change what gets proved or run a program as you. On such a host,
-set `TMPDIR` to a directory outside `/tmp` whose parent directories only you or
-root can write to, for example one in your home directory. A private directory
-inside `/tmp` is not enough. The same applies to the parent directories of a
-`--keep` path.
+Cargo and rustup also obey settings that somebody else puts above the workspace.
+On Linux and macOS, Verificable therefore creates a workspace only below
+directories that belong to you or root and that no other user can write to.
+A shared `TMPDIR` does not qualify, and neither does the usual `/tmp` on Linux.
+Verificable then uses `verificable/work` in `$XDG_CACHE_HOME` or `~/.cache`,
+which it creates with mode 0700. If that is not private either, the run stops
+with exit 3 and names the directory. `--verbose` prints the location.
+
+The parent directories of a `--keep` path follow the same rule, but there is no
+fallback. A directory that your own group can write to is accepted if the local
+user and group files show nobody else in that group. The check reads owners and
+permission bits, not access control lists. In WSL, choose a path in the Linux
+file system, because directories under `/mnt/c` usually look writable to everyone.
+Proofs do not run natively on Windows, so nothing is checked there.
+
+This rule keeps out other users. It cannot keep out other processes that run
+as you. They can change your files, settings and tools at any time, also
+during a run. Use a separate account or machine if you do not trust them.
 
 After extraction, Verificable asks the Cargo that hax used where it found each
 pinned dependency. Cargo must have unpacked every package into its own registry

@@ -6,8 +6,8 @@ const COUNT: &str = "pub fn count(x: u8) -> u8 { let mut i = 0u8; while i < x { 
 
 // Stop before the first external tool, retaining the actual extraction input.
 fn projection(src: &str, requested: Option<&str>) -> String {
-    let scratch = tempfile::tempdir().unwrap();
-    let keep = scratch.path().join("evidence");
+    let scratch = verificable::Workspace::create(None).unwrap();
+    let keep = scratch.dir().join("evidence");
     let verifier = Verifier {
         timeout: Duration::ZERO,
         keep: Some(keep.clone()),

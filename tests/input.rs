@@ -43,16 +43,16 @@ fn input_rejection_does_not_create_a_workspace() {
 
 #[test]
 fn retained_workspaces_are_never_reused() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("prove.log"), "previous run").unwrap();
+    let temp = verificable::Workspace::create(None).unwrap();
+    std::fs::write(temp.dir().join("prove.log"), "previous run").unwrap();
     let settings = Verifier {
-        keep: Some(dir.path().to_owned()),
+        keep: Some(temp.dir().to_owned()),
         ..Verifier::default()
     };
     let result = settings.verify(include_str!("../cases/packet.rs"));
     assert!(matches!(result, Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::AlreadyExists));
     assert_eq!(
-        std::fs::read_to_string(dir.path().join("prove.log")).unwrap(),
+        std::fs::read_to_string(temp.dir().join("prove.log")).unwrap(),
         "previous run"
     );
 }

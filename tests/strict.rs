@@ -143,8 +143,8 @@ fn automatic_postconditions_use_a_fresh_name_per_function() {
         annotated.push_str(&format!("#[hax_lib::ensures(|{name}| true)]\n{item}\n"));
     }
     for strict in [false, true] {
-        let dir = tempfile::tempdir().unwrap();
-        let keep = dir.path().join("proof");
+        let temp = verificable::Workspace::create(None).unwrap();
+        let keep = temp.dir().join("proof");
         let verifier = Verifier {
             timeout: Duration::ZERO,
             keep: Some(keep.clone()),

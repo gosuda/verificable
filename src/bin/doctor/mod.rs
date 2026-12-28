@@ -416,16 +416,16 @@ pub(super) fn run() -> Result<(), (u8, String)> {
     let gnu = cfg!(target_env = "gnu");
     #[cfg(unix)]
     let result = {
-        let dir = tempfile::tempdir().map_err(|_| {
+        let dir = verificable::Workspace::create(None).map_err(|error| {
             (
                 3,
-                format!("{NO_PROOF}\ndoctor needs a writable temporary directory. Check TMPDIR."),
+                format!("{NO_PROOF}\ndoctor needs a private temporary directory. {error}"),
             )
         })?;
         let path = env::var_os("PATH").unwrap_or_default();
         let deadline = Instant::now() + Duration::from_secs(15);
         diagnose(os, arch, gnu, |program, args| {
-            probe(dir.path(), &path, deadline, program, args)
+            probe(dir.dir(), &path, deadline, program, args)
         })
     };
     #[cfg(not(unix))]

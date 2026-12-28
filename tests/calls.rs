@@ -7,8 +7,8 @@ const POST: &str = "#[hax_lib::ensures(|r| r <= 10)]";
 
 // A zero timeout stops at the first tool, after writing the checked projection.
 fn projection(src: &str) -> String {
-    let temp = tempfile::tempdir().unwrap();
-    let keep = temp.path().join("evidence");
+    let temp = verificable::Workspace::create(None).unwrap();
+    let keep = temp.dir().join("evidence");
     let verifier = Verifier {
         keep: Some(keep.clone()),
         timeout: Duration::ZERO,

@@ -118,7 +118,7 @@ fn unresolved_arithmetic_cannot_start_a_proof() {
 
 #[test]
 fn launch_failure_preserves_selection_witness_and_keep_inventory() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = verificable::Workspace::create(None).unwrap();
     let src = format!("// PRIVATE source\n{PACKET}");
     let args = [
         "--function",
@@ -129,7 +129,7 @@ fn launch_failure_preserves_selection_witness_and_keep_inventory() {
         "held",
         "-",
     ];
-    let out = run(temp.path(), &args, &src);
+    let out = run(temp.dir(), &args, &src);
     let kind = if cfg!(windows) { "evidence" } else { "launch" };
     let v = rejected(out, 3, "tool_error", kind);
     assert_eq!(v["scope"], "function");
@@ -141,13 +141,12 @@ fn launch_failure_preserves_selection_witness_and_keep_inventory() {
     );
     assert_eq!(v["excluded"][0]["name"], "valid_length");
     let saved: Value =
-        serde_json::from_slice(&fs::read(temp.path().join("held/selection.json")).unwrap())
-            .unwrap();
+        serde_json::from_slice(&fs::read(temp.dir().join("held/selection.json")).unwrap()).unwrap();
     for field in ["scope", "targets", "excluded", "blockers", "excludes_debug"] {
         assert_eq!(v[field], saved[field]);
     }
     let out = run(
-        temp.path(),
+        temp.dir(),
         &["--strict", "--json", "--keep", "held", "-"],
         PACKET,
     );
