@@ -9,6 +9,19 @@ Give your agent one Rust file. Verificable reports each function's theorem,
 goal count, axioms and kernel replay result. You write no Lean and configure
 no project.
 
+## Why Verificable?
+
+[`cargo hax into lean`](https://pereq.dev/hax/manual/lean/tutorial/panic-freedom/)
+extracts Rust and its contracts into a Lean project with proof obligations.
+You still need to prove them by hand or with automation.
+Use hax directly for complex crates or custom proofs.
+
+For a [supported file](#scope-and-trust), `cargo verificable packet.rs`
+runs hax and Vermilion's `vrml`, audits the expected theorems and their
+axioms, and reports success only after Lean's kernel replays the proofs.
+Distinct exit codes let an agent tell open goals from invalid input, tool
+failures and timeouts.
+
 ## Agent Skill
 
 From your **project root**, install the
