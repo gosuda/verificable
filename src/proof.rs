@@ -1,4 +1,4 @@
-use crate::{Error, Report, Theorem, input::Target};
+use crate::{Error, Mode, Report, Theorem, input::Target};
 use std::fmt::Write;
 
 const PRELUDE: &str = r#"import Subject.Extraction
@@ -112,7 +112,12 @@ impl Audited {
 }
 
 /// Require positive, per-declaration evidence in addition to the exit code.
-pub(crate) fn checked(targets: &[Target], log: &str, audit: &str) -> Result<Audited, Error> {
+pub(crate) fn checked(
+    mode: Mode,
+    targets: &[Target],
+    log: &str,
+    audit: &str,
+) -> Result<Audited, Error> {
     let goals: Vec<_> = log
         .lines()
         .filter_map(|l| l.strip_prefix("VERIFICABLE GOALS "))
@@ -166,6 +171,7 @@ pub(crate) fn checked(targets: &[Target], log: &str, audit: &str) -> Result<Audi
         return Err(Error::Evidence("no Vermilion ladder discharge".into()));
     }
     Ok(Audited(Report {
+        mode,
         theorems: proofs,
         rungs,
     }))
@@ -220,7 +226,7 @@ mod tests {
     fn no_verdict_without_goal_ladder_and_unique_approved_axiom_evidence() {
         let goals = "VERIFICABLE GOALS by 1\n[vrml.ladder] discharged by omega\n";
         let audit = "VERIFICABLE CHECKED subject.by.spec.proof propext,Quot.sound\n";
-        let report = checked(&[target()], goals, audit)
+        let report = checked(Mode::Contracts, &[target()], goals, audit)
             .unwrap()
             .replayed(Ok("replaying VerificableProof\n".into()))
             .unwrap();
@@ -233,7 +239,7 @@ mod tests {
             goals.replace("vrml.ladder", "noop"),
             goals.repeat(2),
         ] {
-            assert!(checked(&[target()], &bad, audit).is_err());
+            assert!(checked(Mode::Contracts, &[target()], &bad, audit).is_err());
         }
         for bad in [
             String::new(),
@@ -243,7 +249,7 @@ mod tests {
             audit.replace("propext", "unapproved"),
             audit.replace("propext", "Quot.sound"),
         ] {
-            assert!(checked(&[target()], goals, &bad).is_err());
+            assert!(checked(Mode::Contracts, &[target()], goals, &bad).is_err());
         }
     }
 }

@@ -1,4 +1,4 @@
-//! Verify standalone Rust functions annotated with `hax_lib` contracts.
+//! Verify panic freedom or explicit `hax_lib` contracts for standalone Rust functions.
 //!
 //! [The README](https://github.com/gosuda/verificable#readme) lists the supported
 //! subset, toolchain prerequisites and trust boundary. Use trusted inputs and tools.
@@ -82,9 +82,34 @@ pub struct Theorem {
     pub axioms: Vec<String>,
 }
 
+/// Property checked for every function in a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Check all explicit preconditions and postconditions, including panic freedom.
+    Contracts,
+    /// Check panic freedom for all inputs. No functional behavior is inferred.
+    PanicFreedom,
+}
+
+impl std::fmt::Display for Mode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Contracts => "contracts",
+            Self::PanicFreedom => "panic-freedom",
+        })
+    }
+}
+
+/// Parse the file and select its verification mode without running any proof tools.
+pub fn verification_mode(source: &str) -> Result<Mode, Error> {
+    Ok(input::parse(source)?.mode)
+}
+
 /// Evidence for an entire file. There is no partial success.
 #[derive(Debug, Clone)]
 pub struct Report {
+    /// Distinguishes explicit contracts from automatic panic-freedom checks.
+    pub mode: Mode,
     /// One entry for every input function.
     pub theorems: Vec<Theorem>,
     /// Successful Vermilion ladder rungs in trace order.
@@ -117,16 +142,37 @@ impl Default for Verifier {
     }
 }
 
-/// Verify every function in the supplied Rust source using the default controls.
+/// Verify all explicit contracts or, in a wholly unannotated file, panic freedom.
+/// Mixed and incomplete contracts are rejected. Use [`verify_contracts`] when
+/// removing all contracts must be an error.
 pub fn verify(source: &str) -> Result<Report, Error> {
     Verifier::default().verify(source)
+}
+
+/// Require explicit postconditions for every function and check them.
+pub fn verify_contracts(source: &str) -> Result<Report, Error> {
+    Verifier::default().verify_contracts(source)
 }
 
 impl Verifier {
     /// Check a fresh extraction using the pinned Lean toolchain and tactic modules.
     pub fn verify(&self, source: &str) -> Result<Report, Error> {
+        self.check(source, false)
+    }
+
+    /// Run with these controls and reject a file lacking explicit contracts.
+    pub fn verify_contracts(&self, source: &str) -> Result<Report, Error> {
+        self.check(source, true)
+    }
+
+    fn check(&self, source: &str, require_contracts: bool) -> Result<Report, Error> {
         let start = Instant::now();
-        let targets = input::parse(source)?;
+        let input = input::parse(source)?;
+        if require_contracts && input.mode != Mode::Contracts {
+            return Err(Error::Input(
+                "explicit hax_lib::ensures contracts required".into(),
+            ));
+        }
         let scratch;
         let dir = if let Some(path) = &self.keep {
             let mut builder = fs::DirBuilder::new();
@@ -147,6 +193,6 @@ impl Verifier {
             timeout: self.timeout,
             verbose: self.verbose,
         };
-        project::verify(&runner, source, &targets, self.reuse_dependencies)
+        project::verify(&runner, &input, self.reuse_dependencies)
     }
 }

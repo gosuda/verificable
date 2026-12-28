@@ -32,7 +32,11 @@ fn information_flags_only_succeed_alone() {
 fn separator_turns_a_leading_dash_into_a_path() {
     let dir = tempfile::tempdir().unwrap();
     for name in ["-case.rs", "--help", "--version", "--print-skill"] {
-        fs::write(dir.path().join(name), "fn no_contract(x: u8) -> u8 { x }").unwrap();
+        fs::write(
+            dir.path().join(name),
+            "#[hax_lib::requires(x > 0)] fn no_contract(x: u8) -> u8 { x }",
+        )
+        .unwrap();
         let output = cli()
             .args(["--", name])
             .current_dir(dir.path())

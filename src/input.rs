@@ -1,5 +1,7 @@
-//! A small, explicit input language. Cargo sees the original file unchanged.
-use crate::Error;
+//! A small, explicit input language. Preserve all user-written Rust verbatim.
+use crate::{Error, Mode};
+use std::borrow::Cow;
+use syn::spanned::Spanned;
 use syn::{BinOp, Block, Expr, FnArg, Item, Lit, Pat, ReturnType, Stmt, Type, UnOp};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -80,7 +82,22 @@ fn expression(expr: &Expr) -> bool {
     }
 }
 
-pub(crate) fn parse(source: &str) -> Result<Vec<Target>, Error> {
+pub(crate) struct Input<'a> {
+    pub mode: Mode,
+    pub source: Cow<'a, str>,
+    pub targets: Vec<Target>,
+}
+
+// Use the parser's token locations, never a textual search for "fn". For
+// public functions the new attribute must come before the visibility.
+fn insertion(f: &syn::ItemFn) -> (proc_macro2::Span, &'static str) {
+    match f.vis {
+        syn::Visibility::Inherited => (f.sig.fn_token.span, "fn"),
+        _ => (f.vis.span(), "pub"),
+    }
+}
+
+pub(crate) fn parse(source: &str) -> Result<Input<'_>, Error> {
     let file = syn::parse_file(source)?;
     if file.shebang.is_some() || !file.attrs.is_empty() || file.items.is_empty() {
         return Err(Error::Input(
@@ -88,7 +105,22 @@ pub(crate) fn parse(source: &str) -> Result<Vec<Target>, Error> {
         ));
     }
     let mut targets = Vec::new();
+    let mut plain = Vec::new();
     for item in file.items {
+        // Keep this module in the copied source. Rust excludes it from the
+        // library build used for extraction and includes it under cargo test.
+        if let Item::Mod(m) = &item
+            && matches!(m.vis, syn::Visibility::Inherited)
+            && m.ident == "tests"
+            && m.content.is_some()
+            && let [attr] = m.attrs.as_slice()
+            && attr.path().is_ident("cfg")
+            && attr
+                .parse_args::<syn::Ident>()
+                .is_ok_and(|flag| flag == "test")
+        {
+            continue;
+        }
         let Item::Fn(f) = item else {
             return Err(Error::Input("only free functions are supported".into()));
         };
@@ -111,7 +143,7 @@ pub(crate) fn parse(source: &str) -> Result<Vec<Target>, Error> {
         }
         let mut requires = false;
         let mut ensures = false;
-        for attr in f.attrs {
+        for attr in &f.attrs {
             let path = attr.path();
             if path.is_ident("doc")
                 && matches!(&attr.meta, syn::Meta::NameValue(x)
@@ -154,9 +186,10 @@ pub(crate) fn parse(source: &str) -> Result<Vec<Target>, Error> {
             }
         }
         if !ensures {
-            return Err(Error::Input(format!(
-                "{name} needs #[hax_lib::ensures(|result| ...)]"
-            )));
+            if requires {
+                return Err(missing_contract(&name));
+            }
+            plain.push((targets.len(), insertion(&f)));
         }
         targets.push(Target {
             name,
@@ -164,5 +197,81 @@ pub(crate) fn parse(source: &str) -> Result<Vec<Target>, Error> {
             requires,
         });
     }
-    Ok(targets)
+    if targets.is_empty() {
+        return Err(Error::Input(
+            "expected at least one production function".into(),
+        ));
+    }
+    if plain.is_empty() {
+        return Ok(Input {
+            mode: Mode::Contracts,
+            source: Cow::Borrowed(source),
+            targets,
+        });
+    }
+    if plain.len() != targets.len() {
+        return Err(missing_contract(&targets[plain[0].0].name));
+    }
+    // syn::parse_file strips a UTF-8 BOM before computing spans.
+    let bom = if source.starts_with('\u{feff}') {
+        '\u{feff}'.len_utf8()
+    } else {
+        0
+    };
+    let mut annotated = String::with_capacity(source.len());
+    let mut previous = 0;
+    for (_, (span, token)) in plain {
+        let offset = span.byte_range().start + bom;
+        let Some(prefix) = source.get(previous..offset) else {
+            return Err(Error::Input("invalid function source location".into()));
+        };
+        if !source[offset..].starts_with(token) {
+            return Err(Error::Input("unexpected function source location".into()));
+        }
+        annotated.push_str(prefix);
+        annotated.push_str("#[hax_lib::ensures(|verificable_result| true)]\n");
+        previous = offset;
+    }
+    annotated.push_str(&source[previous..]);
+    Ok(Input {
+        mode: Mode::PanicFreedom,
+        source: Cow::Owned(annotated),
+        targets,
+    })
+}
+
+fn missing_contract(name: &str) -> Error {
+    Error::Input(format!("{name} needs #[hax_lib::ensures(|result| ...)]"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_insert_attributes_at_real_function_boundaries() {
+        let marker = "#[hax_lib::ensures(|verificable_result| true)]\n";
+        for bom in ["", "\u{feff}"] {
+            let source = format!(
+                "{bom}// é 🚀 fn ghost()\r\n/// {{{{\r\npub(crate) fn bump(x: u8) -> u8 {{ x + 1 }}\n\
+                 /* fn pretend() */ fn extra(n: u8) -> u8 {{ n + 2 }}\n\
+                 #[cfg(test)] mod tests {{ #[test] fn ordinary() {{ assert!(true); }} }}"
+            );
+            let input = parse(&source).unwrap();
+            assert_eq!(input.mode, Mode::PanicFreedom);
+            assert_eq!(input.targets.len(), 2);
+            assert_eq!(input.source.replace(marker, ""), source);
+            assert!(
+                input
+                    .source
+                    .contains(&format!("{marker}pub(crate) fn bump"))
+            );
+            assert!(input.source.contains(&format!("{marker}fn extra")));
+            let reparsed = parse(&input.source).unwrap();
+            assert_eq!(reparsed.mode, Mode::Contracts);
+            assert_eq!(reparsed.targets, input.targets);
+        }
+        let source = include_str!("../cases/packet.rs");
+        assert!(matches!(parse(source).unwrap().source, Cow::Borrowed(s) if s == source));
+    }
 }

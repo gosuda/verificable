@@ -6,7 +6,7 @@ fn unsupported_or_incomplete_input_is_rejected_before_launch() {
     for text in [
         "",
         "// no functions",
-        "fn unchecked(x: u8) -> u8 { x }",
+        "#[hax_lib::requires(x > 0)] fn unchecked(x: u8) -> u8 { x }",
         "#[hax_lib::ensures(|r| r == x)] unsafe fn f(x: u8) -> u8 { x }",
         "#[cfg(any())] #[hax_lib::ensures(|r| r == x)] fn f(x: u8) -> u8 { x }",
         "#[hax_lib::ensures(|r| true)] fn f(x: u8) -> u8 { panic!() }",
@@ -64,4 +64,39 @@ fn one_contract_cannot_cover_another_function() {
         include_str!("../cases/packet.rs")
     );
     assert!(matches!(verify(&source), Err(Error::Input(message)) if message.contains("extra")));
+}
+
+#[test]
+fn distinguishes_plain_files_from_explicit_contracts_before_launch() {
+    use verificable::{Mode, verification_mode, verify_contracts};
+    let plain = include_str!("../cases/plain.rs");
+    let contracts = include_str!("../cases/packet.rs");
+    assert_eq!(verification_mode(plain).unwrap(), Mode::PanicFreedom);
+    assert_eq!(verification_mode(contracts).unwrap(), Mode::Contracts);
+    assert!(matches!(verify_contracts(plain), Err(Error::Input(_))));
+    let settings = Verifier {
+        timeout: Duration::ZERO,
+        ..Verifier::default()
+    };
+    assert!(matches!(settings.verify(plain), Err(Error::Timeout("hax"))));
+    assert!(matches!(
+        settings.verify_contracts(contracts),
+        Err(Error::Timeout("hax"))
+    ));
+    for invalid in [
+        format!("{plain}\n{contracts}"),
+        format!("{contracts}\n{plain}"),
+        "#[cfg(test)] mod tests {}".to_owned(),
+        format!("{plain}\nmod production {{}}"),
+        format!("{plain}\n#[cfg(any())] mod tests {{}}"),
+        format!("{plain}\n#[cfg(test)] mod tests;"),
+        format!("{plain}\n#[cfg(test)] pub mod tests {{}}"),
+        format!("{plain}\n#[cfg(test)] mod more {{}}"),
+        "fn f(x: u8) -> u8 { assert!(x < 255); x + 1 }".to_owned(),
+    ] {
+        assert!(
+            matches!(verification_mode(&invalid), Err(Error::Input(_))),
+            "{invalid}"
+        );
+    }
 }

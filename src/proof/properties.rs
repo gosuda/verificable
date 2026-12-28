@@ -83,7 +83,7 @@ proptest! {
         let j = (i + 1) % rows.len();
         let source: Vec<_> = rows.iter().map(Row::source).collect();
         let obligations: Vec<_> = rows.iter().map(Row::obligation).collect();
-        let targets = input::parse(&source.join("\n// harmless comment\n")).unwrap();
+        let targets = input::parse(&source.join("\n// harmless comment\n")).unwrap().targets;
         prop_assert_eq!(targets.len(), rows.len());
         for (row, target) in rows.iter().zip(&targets) {
             prop_assert_eq!((&row.name, row.arity, row.pre), (&target.name, target.arity, target.requires));
@@ -134,7 +134,7 @@ proptest! {
         ).collect();
         let log = format!("trace\n{}{}", goals.join("\n"), trace);
         let audit: String = checks.iter().rev().cloned().collect();
-        let audited = || checked(&targets, &log, &audit).unwrap();
+        let audited = || checked(Mode::Contracts, &targets, &log, &audit).unwrap();
         let marker = "replaying VerificableProof\n";
         let report = audited().replayed(Ok(marker.to_owned())).unwrap();
         prop_assert_eq!(report.theorems.len(), rows.len());
@@ -143,7 +143,7 @@ proptest! {
             prop_assert_eq!(proof.conditions, row.goals);
             prop_assert_eq!(proof.axioms.join(","), row.axioms);
         }
-        prop_assert!(checked(&targets, &goals.concat(), &audit).is_err());
+        prop_assert!(checked(Mode::Contracts, &targets, &goals.concat(), &audit).is_err());
         let name = &rows[i].name;
         for bad in [
             Ok(String::new()),
@@ -168,7 +168,7 @@ proptest! {
             goals[i].replace(name, "wrong"),
             format!("VERIFICABLE GOALS {name} 0\n"),
         ] {
-            prop_assert!(checked(&targets, &(replace(&goals, i, bad) + &trace), &audit).is_err());
+            prop_assert!(checked(Mode::Contracts, &targets, &(replace(&goals, i, bad) + &trace), &audit).is_err());
         }
         for bad in [
             String::new(),
@@ -177,7 +177,7 @@ proptest! {
             format!("VERIFICABLE CHECKED subject.{name}.spec.proof propext,sorryAx\n"),
             format!("VERIFICABLE CHECKED subject.{name}.spec.proof untrusted.{name}\n"),
         ] {
-            prop_assert!(checked(&targets, &log, &replace(&checks, i, bad)).is_err());
+            prop_assert!(checked(Mode::Contracts, &targets, &log, &replace(&checks, i, bad)).is_err());
         }
     }
 }

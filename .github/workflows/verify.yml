@@ -68,6 +68,8 @@ jobs:
         run: bash ci/controls.sh "$RUNNER_TEMP/good"
       - name: Re-extract a boundary regression and reproduce it in Rust
         run: bash ci/negative.sh "$RUNNER_TEMP/good" "$RUNNER_TEMP/bad"
+      - name: Check ordinary Rust and reproduce an overflow at 255
+        run: bash ci/plain.sh "$RUNNER_TEMP/plain"
       - name: Install the project-local Agent Skill and verify its Rust example
         working-directory: ${{ runner.temp }}/consumer
         run: |
@@ -129,7 +131,7 @@ jobs:
       - name: Show proof diagnostics on failure
         if: failure()
         run: |
-          for dir in "$RUNNER_TEMP/good" "$RUNNER_TEMP/warm" "$RUNNER_TEMP/bad" "$RUNNER_TEMP/names"; do
+          for dir in "$RUNNER_TEMP/good" "$RUNNER_TEMP/warm" "$RUNNER_TEMP/bad" "$RUNNER_TEMP/names" "$RUNNER_TEMP/plain/good" "$RUNNER_TEMP/plain/bad"; do
             if test -d "$dir"; then
               tail -n 40 "$dir"/*.log
               if test -f "$dir/proofs/lean/VerificableProof.lean"; then

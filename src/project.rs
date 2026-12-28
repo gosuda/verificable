@@ -1,6 +1,6 @@
 use crate::{
     Error, Report,
-    input::Target,
+    input::{Input, Target},
     process::{Clock, Runner},
     proof,
 };
@@ -223,14 +223,9 @@ fn dependencies(runner: &Runner<'_>, lean: &Path, reuse: bool) -> Result<Option<
     Ok(lock)
 }
 
-pub(crate) fn verify(
-    runner: &Runner<'_>,
-    source: &str,
-    targets: &[Target],
-    reuse: bool,
-) -> Result<Report, Error> {
-    let lean = extract(runner, source)?;
-    prepare(&lean, targets)?;
+pub(crate) fn verify(runner: &Runner<'_>, input: &Input<'_>, reuse: bool) -> Result<Report, Error> {
+    let lean = extract(runner, &input.source)?;
+    prepare(&lean, &input.targets)?;
     let version = runner.run(&lean, "lean", "lean", &["--githash"])?;
     if !version.lines().any(|line| line == LEAN_REV) {
         return Err(Error::Evidence("expected Lean 4.36.0".into()));
@@ -284,7 +279,7 @@ pub(crate) fn verify(
         "lake",
         &["env", "lean", "-DwarningAsError=true", "Check.lean"],
     )?;
-    let audited = proof::checked(targets, &log, &audit)?;
+    let audited = proof::checked(input.mode, &input.targets, &log, &audit)?;
     let replay = runner.run(
         &lean,
         "replay",

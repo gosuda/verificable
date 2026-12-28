@@ -12,7 +12,8 @@ const HELP: &str = "\
 cargo verificable [--keep NEW_DIR] [--timeout SECONDS] [--no-cache] [--verbose] [--] FILE.rs
 cargo verificable {--help|--version|--print-skill}
 
-Verify all hax_lib contracts in a standalone scalar Rust file. Use - for stdin.
+Verify explicit hax_lib contracts or panic freedom in a wholly unannotated file.
+Use - for stdin. Mixed and incomplete contracts are rejected.
 Requires cargo-hax 0.5.1, rustup, elan/Lake, Git and a C toolchain.
 First use downloads tools and dependencies. The default timeout is 2700 seconds.
 --keep retains the workspace and logs after input validation.
@@ -98,10 +99,11 @@ fn run() -> Result<(), (u8, String)> {
     })?;
     for theorem in &report.theorems {
         println!(
-            "verified {} goals={} axioms={}",
+            "verified {} goals={} axioms={} mode={}",
             theorem.name,
             theorem.conditions,
-            theorem.axioms.join(",")
+            theorem.axioms.join(","),
+            report.mode
         );
     }
     println!(
