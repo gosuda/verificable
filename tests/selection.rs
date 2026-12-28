@@ -146,7 +146,16 @@ fn scoped_registration_preserves_assumptions_and_whole_file_coverage() {
         ("increment", Mode::Contracts),
     ];
     let check = |src: &str, scope, conditional: &[&str]| {
-        controls.verify_pinned_scope(src, None, &pins, scope, conditional)
+        let preflight = scan(src, None)
+            .unwrap()
+            .validate_pinned_scope(&pins, scope, conditional);
+        let proof = controls.verify_pinned_scope(src, None, &pins, scope, conditional);
+        match (&preflight, &proof) {
+            (Ok(()), Err(Error::Timeout("hax"))) => {}
+            (Err(Error::Input(first)), Err(Error::Input(second))) => assert_eq!(first, second),
+            _ => panic!("scan and verification disagree: {preflight:?}, {proof:?}"),
+        }
+        proof
     };
     let allowed = ["increment"];
     for scope in [Scope::File, Scope::Partial] {

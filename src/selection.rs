@@ -158,6 +158,34 @@ impl Scan {
         }
         Ok(())
     }
+
+    /// Check the names, modes, coverage and conditional targets saved by a
+    /// [scoped registration](verify_pinned_scope) without running proof tools.
+    /// This checks the scan only. It does not compare contract expressions
+    /// or verify that the implementation satisfies them.
+    pub fn validate_pinned_scope(
+        &self,
+        expected: &[(&str, Mode)],
+        scope: Scope,
+        conditional: &[&str],
+    ) -> Result<(), Error> {
+        self.validate_pins(expected)?;
+        if self.scope != scope && (scope, self.scope) != (Scope::Partial, Scope::File) {
+            return Err(Error::Input(format!(
+                "registered scope {scope} changed to {}, review and re-register",
+                self.scope
+            )));
+        }
+        for t in &self.targets {
+            if t.requires && !conditional.contains(&t.name.as_str()) {
+                return Err(Error::Input(format!(
+                    "{}: new precondition on an unconditional contract, review and re-register",
+                    t.name
+                )));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Audited and replayed proofs with their original source coverage.
@@ -605,22 +633,7 @@ impl Verifier {
         conditional: &[&str],
     ) -> Result<SelectionReport, Error> {
         self.selection(source, function, |scan| {
-            scan.validate_pins(expected)?;
-            if scan.scope != scope && (scope, scan.scope) != (Scope::Partial, Scope::File) {
-                return Err(Error::Input(format!(
-                    "registered scope {scope} changed to {}, review and re-register",
-                    scan.scope
-                )));
-            }
-            for t in &scan.targets {
-                if t.requires && !conditional.contains(&t.name.as_str()) {
-                    return Err(Error::Input(format!(
-                        "{}: new precondition on an unconditional contract, review and re-register",
-                        t.name
-                    )));
-                }
-            }
-            Ok(())
+            scan.validate_pinned_scope(expected, scope, conditional)
         })
     }
 
