@@ -58,6 +58,7 @@ fn prepare(lean: &Path, targets: &[Target]) -> Result<(), Error> {
     }
     modules!(
         "Audit.lean",
+        "Diagnostics.lean",
         "Vermilion/Metadata.lean",
         "Vermilion/Obligations.lean",
         "Vermilion/Prelude.lean",
@@ -73,7 +74,8 @@ fn prepare(lean: &Path, targets: &[Target]) -> Result<(), Error> {
     );
     let extraction = lean.join("Subject/Extraction");
     let template = fs::read_to_string(extraction.join("ProofObligations.lean"))?;
-    let script = proof::script(targets, &template)?;
+    let (script, audit) = proof::scripts(targets, &template)?;
+    fs::write(lean.join("Check.lean"), audit)?;
     fs::write(lean.join("VerificableProof.lean"), script)?;
     Ok(())
 }
@@ -143,20 +145,55 @@ pub(crate) fn verify(
         return Err(Error::Evidence("expected Lean 4.36.0".into()));
     }
     let _lock = dependencies(runner, &lean)?;
-    let log = runner.run(
+    let result = runner.run(
         &lean,
-        "prove",
+        "messages",
         "lake",
         &[
             "env",
             "lean",
+            "--json",
             "-DwarningAsError=true",
             "-o",
             ".lake/build/lib/lean/VerificableProof.olean",
             "VerificableProof.lean",
         ],
+    );
+    // Audit in a second process. Lean recovers from an open proof by inserting
+    // sorryAx, so an in-process audit would generate spurious secondary errors.
+    let failed = match result {
+        Ok(_) => None,
+        Err(Error::Tool { status, .. }) if status.code() == Some(1) => Some(status),
+        Err(error) => return Err(error),
+    };
+    if runner.dir.join("messages.log").metadata()?.len() > 4 * 1024 * 1024 {
+        return Err(Error::Evidence("oversized proof transcript".into()));
+    }
+    let log = runner.run(
+        &lean,
+        "prove",
+        "lean",
+        &["--run", "Diagnostics.lean", "../../messages.log"],
     )?;
-    let theorems = proof::checked(targets, &log)?;
+    match (failed, log.lines().last()) {
+        (Some(_), Some("DIAGNOSTICS OPEN")) => return Err(Error::OpenGoals { diagnostic: log }),
+        (Some(status), _) => {
+            return Err(Error::Tool {
+                stage: "prove",
+                status,
+                diagnostic: log,
+            });
+        }
+        (None, Some("DIAGNOSTICS CLEAN")) => {}
+        _ => return Err(Error::Evidence("inconsistent proof diagnostics".into())),
+    }
+    let audit = runner.run(
+        &lean,
+        "audit",
+        "lake",
+        &["env", "lean", "-DwarningAsError=true", "Check.lean"],
+    )?;
+    let theorems = proof::checked(targets, &format!("{log}\n{audit}"))?;
     let rungs: Vec<_> = log
         .lines()
         .filter_map(|l| l.trim().strip_prefix("[vrml.ladder] discharged by "))

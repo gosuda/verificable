@@ -9,7 +9,7 @@ use std::{
 use verificable::{Error, Verifier};
 
 const HELP: &str = "\
-cargo verificable [--keep NEW_DIR] [--timeout SECONDS] [--verbose] FILE.rs
+cargo verificable [--keep NEW_DIR] [--timeout SECONDS] [--verbose] [--] FILE.rs
 
 Verify all hax_lib contracts in a standalone scalar Rust file. Use - for stdin.
 Requires cargo-hax 0.5.1, rustup, elan/Lake, Git and a C toolchain.
@@ -34,11 +34,8 @@ fn run() -> Result<(), (u8, String)> {
     if args.peek().is_some_and(|a| a == "verificable") {
         args.next();
     }
-    let mut verifier = Verifier::default();
-    let mut file: Option<OsString> = None;
-    let usage = || (2, HELP.to_owned());
-    while let Some(arg) = args.next() {
-        match arg.to_str() {
+    if args.len() == 1 {
+        match args.peek().and_then(|arg| arg.to_str()) {
             Some("-h" | "--help") => {
                 println!("{HELP}");
                 return Ok(());
@@ -46,6 +43,18 @@ fn run() -> Result<(), (u8, String)> {
             Some("-V" | "--version") => {
                 println!("verificable {}", env!("CARGO_PKG_VERSION"));
                 return Ok(());
+            }
+            _ => {}
+        }
+    }
+    let mut verifier = Verifier::default();
+    let mut file: Option<OsString> = None;
+    let usage = || (2, HELP.to_owned());
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--") if file.is_none() && args.len() == 1 => {
+                file = args.next();
+                break;
             }
             Some("--verbose") => verifier.verbose = true,
             Some("--keep") => verifier.keep = Some(args.next().ok_or_else(usage)?.into()),
@@ -72,15 +81,7 @@ fn run() -> Result<(), (u8, String)> {
     .map_err(|error| (2, format!("cannot read {path:?}: {error}")))?;
     let report = verifier.verify(&source).map_err(|error| {
         let code = match &error {
-            Error::Tool {
-                stage: "prove",
-                status,
-                diagnostic,
-            } if status.code() == Some(1)
-                && diagnostic.contains("vrml: no ladder rung closed the goal") =>
-            {
-                1
-            }
+            Error::OpenGoals { .. } => 1,
             Error::Input(_) | Error::Syntax(_) => 2,
             Error::Timeout(_) => 124,
             _ => 3,

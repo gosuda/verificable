@@ -3,6 +3,9 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+defaults:
+  run:
+    shell: bash
 permissions:
   contents: read
 jobs:
@@ -25,6 +28,7 @@ jobs:
           cargo +1.100.1 test --locked
           cargo +1.100.1 package --locked --list
           cargo +1.100.1 package --locked
+          python3 ci/package.py target/package/verificable-0.1.0.crate "$RUNNER_TEMP/consumer"
           cargo +1.100.1 install --locked --path target/package/verificable-0.1.0 --root "$RUNNER_TEMP/install"
           echo "$RUNNER_TEMP/install/bin" >> "$GITHUB_PATH"
       - name: Verify the Rust contracts with the installed crate
@@ -34,18 +38,48 @@ jobs:
           cd "$RUNNER_TEMP/good"
           cat hax.log extract.log
           cat proofs/lean/Subject/Extraction/{Funs,Specs,ProofObligations}.lean
-          cat proofs/lean/VerificableProof.lean prove.log replay.log
+          cat proofs/lean/{VerificableProof,Check}.lean prove.log audit.log replay.log
           grep -q '^VERIFICABLE GOALS increment 2$' prove.log
           grep -q '^VERIFICABLE GOALS valid_length 3$' prove.log
           test "$(grep -c '^\[vrml.ladder\] discharged by grind' prove.log)" -eq 5
+      - name: Reject changed obligations and ambiguous proof errors
+        working-directory: ${{ runner.temp }}/good/proofs/lean
+        run: |
+          cp "$GITHUB_WORKSPACE/ci/AuditTests.lean" .
+          lake env lean AuditTests.lean
+          python3 "$GITHUB_WORKSPACE/ci/diagnostics.py"
       - name: Run normalization and grind controls
         run: bash ci/controls.sh "$RUNNER_TEMP/good"
       - name: Re-extract a boundary regression and reproduce it in Rust
         run: bash ci/negative.sh "$RUNNER_TEMP/good" "$RUNNER_TEMP/bad"
+      - name: Run the README library example from an independent Cargo project
+        working-directory: ${{ runner.temp }}/consumer
+        run: |
+          cat > Cargo.toml <<EOF
+          [package]
+          name = "consumer"
+          version = "0.1.0"
+          edition = "2024"
+          [dependencies]
+          verificable = { path = "$GITHUB_WORKSPACE/target/package/verificable-0.1.0" }
+          EOF
+          cargo +1.100.1 run | tee consumer.out
+          grep -q '^subject.increment.spec.proof: 2 goals' consumer.out
+          grep -q '^subject.valid_length.spec.proof: 3 goals' consumer.out
+      - name: Check Lean keywords in Rust identifiers
+        run: |
+          cp cases/names.rs "$RUNNER_TEMP/-names.rs"
+          cd "$RUNNER_TEMP"
+          cargo verificable --keep names -- -names.rs | tee names.out
+          cat names/proofs/lean/Subject/Extraction/ProofObligations.lean
+          for name in by end fun theorem import; do
+            grep -q "^verified subject.$name.spec.proof " names.out
+          done
+          grep -q '^replayed 5 theorem(s)' names.out
       - name: Show proof diagnostics on failure
         if: failure()
         run: |
-          for dir in "$RUNNER_TEMP/good" "$RUNNER_TEMP/bad"; do
+          for dir in "$RUNNER_TEMP/good" "$RUNNER_TEMP/bad" "$RUNNER_TEMP/names"; do
             if test -d "$dir"; then
               tail -n 40 "$dir"/*.log
             fi

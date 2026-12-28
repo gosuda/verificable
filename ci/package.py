@@ -1,0 +1,49 @@
+"""Check archive contents against the exact committed tree and extract README samples."""
+import hashlib
+import json
+import re
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args])
+
+
+def check(condition, reason):
+    if not condition:
+        raise SystemExit(reason)
+
+
+archive = Path(sys.argv[1])
+prefix = "verificable-0.1.0/"
+tracked = git("ls-tree", "-r", "--name-only", "HEAD", "--", "src", "tests", "lean",
+              "cases", "README.md", "Cargo.lock", "LICENSE", "NOTICE").decode().splitlines()
+with tarfile.open(archive, "r:gz") as package:
+    members = package.getmembers()
+    check(all(m.isfile() and m.name.startswith(prefix) for m in members), "invalid entry")
+    names = [m.name[len(prefix):] for m in members]
+    expected = tracked + [".cargo_vcs_info.json", "Cargo.toml.orig", "Cargo.toml"]
+    check(sorted(names) == sorted(expected), f"archive inventory mismatch: {set(names) ^ set(expected)}")
+
+    def read(name):
+        return package.extractfile(prefix + name).read()
+
+    vcs = json.loads(read(".cargo_vcs_info.json"))
+    check(vcs["git"]["sha1"] == git("rev-parse", "HEAD").decode().strip()
+          and not vcs["git"].get("dirty") and not vcs["path_in_vcs"], "wrong source revision")
+    for path in tracked + ["Cargo.toml.orig"]:
+        original = "Cargo.toml" if path == "Cargo.toml.orig" else path
+        check(read(path) == git("show", f"HEAD:{original}"), f"unexpected package bytes for {path}")
+    readme = read("README.md").decode()
+    sample, consumer = re.findall(r"^```rust\n(.*?)^```$", readme, flags=re.S | re.M)
+    check(sample.encode() == read("cases/packet.rs"), "README example drifted from tested source")
+    if len(sys.argv) > 2:
+        dest = Path(sys.argv[2])
+        (dest / "src").mkdir(parents=True)
+        (dest / "packet.rs").write_text(sample)
+        (dest / "src/main.rs").write_text(consumer)
+print("verified", len(names), "files at", vcs["git"]["sha1"])
+print("archive sha256", hashlib.sha256(archive.read_bytes()).hexdigest())

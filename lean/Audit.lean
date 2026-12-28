@@ -35,7 +35,8 @@ def audit (fn : Name) (arity : Nat) (hasPre : Bool) : Elab.Command.CommandElabM 
 end Verificable
 
 open Lean Elab Tactic in
-elab "verificable_goals " fn:str : tactic => do
+elab "verificable_goals " fn:str " => " generate:tactic : tactic => do
+  evalTactic generate
   let goals ← getUnsolvedGoals
   if goals.isEmpty then throwError "no residual verification conditions for {fn.getString}"
   IO.println s!"VERIFICABLE GOALS {fn.getString} {goals.length}"

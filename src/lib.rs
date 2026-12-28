@@ -47,7 +47,13 @@ pub enum Error {
         /// OS error when launching the tool.
         source: io::Error,
     },
-    /// A tool exited unsuccessfully, possibly with a proof error.
+    /// The entire failing Lean stream contained only exhausted-ladder errors.
+    #[error("Vermilion left a goal open\n{diagnostic}")]
+    OpenGoals {
+        /// Human-readable proof transcript.
+        diagnostic: String,
+    },
+    /// A tool exited unsuccessfully or proof diagnostics were ambiguous.
     #[error("{stage} failed ({status})\n{diagnostic}")]
     Tool {
         /// Stage name.

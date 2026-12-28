@@ -14,5 +14,7 @@ grep -q '⊢ .*length < 4097#u32.*length ≤ 4096#u32' without.log
 
 # Independent baseline with no Vermilion imports.
 sed -e '/^import Vermilion/d' -e '/^set_option trace.vrml/d' -e 's/^  all_goals vrml$/  all_goals grind/' VerificableProof.lean > Baseline.lean
-timeout 120 lake env lean -DwarningAsError=true Baseline.lean | tee baseline.log
+sed 's/^import VerificableProof$/import Baseline/' Check.lean > CheckBaseline.lean
+timeout 120 lake env lean -DwarningAsError=true -o .lake/build/lib/lean/Baseline.olean Baseline.lean
+timeout 120 lake env lean -DwarningAsError=true CheckBaseline.lean | tee baseline.log
 test "$(grep -c '^VERIFICABLE CHECKED subject\.' baseline.log)" -eq 2

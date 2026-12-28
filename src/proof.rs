@@ -16,8 +16,8 @@ namespace subject
 
 /// Use hax's theorem statements verbatim except for layout. Never infer a
 /// replacement proposition from the Rust names or the example contracts.
-pub(crate) fn script(targets: &[Target], template: &str) -> Result<String, Error> {
-    let mut lines = template.lines().map(str::trim).peekable();
+pub(crate) fn scripts(targets: &[Target], template: &str) -> Result<(String, String), Error> {
+    let mut lines = template.lines().map(str::trim);
     let mut statements = Vec::new();
     while let Some(line) = lines.next() {
         if !line.starts_with("theorem ") {
@@ -39,6 +39,7 @@ pub(crate) fn script(targets: &[Target], template: &str) -> Result<String, Error
     if targets.is_empty()
         || statements.len() != targets.len()
         || template.matches(":= by sorry").count() != targets.len()
+        || template.lines().filter(|l| l.trim() == "@[spec]").count() != targets.len()
     {
         return Err(Error::Evidence(format!(
             "expected {} obligations, found {}",
@@ -47,31 +48,36 @@ pub(crate) fn script(targets: &[Target], template: &str) -> Result<String, Error
         )));
     }
     let mut script = String::from(PRELUDE);
+    let mut audit = String::from("import VerificableProof\nimport Audit\n");
     for target in targets {
         let name = &target.name;
         let prefix = format!("theorem {name}.spec.proof ");
+        let escaped = format!("theorem «{name}».spec.proof ");
         let statement = statements
             .iter()
-            .find(|line| line.starts_with(&prefix))
+            .find(|line| line.starts_with(&prefix) || line.starts_with(&escaped))
             .ok_or_else(|| Error::Evidence(format!("missing hax obligation for {name}")))?;
         writeln!(
             script,
             r#"
 {statement} := by
-  unfold {name}.spec {name}
-  hax_mvcgen
-  verificable_goals "{name}"
+  unfold subject.{name}.spec subject.{name}
+  verificable_goals "{name}" => hax_mvcgen
   all_goals trace_state
-  all_goals vrml
-
-#print axioms {name}.spec.proof
+  all_goals vrml"#
+        )
+        .unwrap();
+        writeln!(
+            audit,
+            r#"
+#print axioms subject.{name}.spec.proof
 run_cmd Verificable.audit `subject.{name} {} {}"#,
             target.arity, target.requires
         )
         .unwrap();
     }
     script.push_str("\nend subject\n");
-    Ok(script)
+    Ok((script, audit))
 }
 
 /// Require positive, per-declaration evidence in addition to the exit code.

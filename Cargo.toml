@@ -9,7 +9,12 @@ repository = "https://github.com/gosuda/verificable"
 readme = "README.md"
 keywords = ["verification", "contracts", "hax", "lean", "vermilion"]
 categories = ["development-tools", "command-line-utilities"]
-include = ["src/**", "tests/**", "lean/**", "cases/*.rs", "README.md", "LICENSE", "NOTICE"]
+include = [
+    "/src/**/*.rs", "/tests/**/*.rs", "/cases/*.rs",
+    "/lean/**/*.lean", "/lean/input.toml", "/lean/input.lock",
+    "/lean/lake-manifest.json", "/lean/mathlib-modules",
+    "/README.md", "/LICENSE", "/NOTICE",
+]
 
 [dependencies]
 syn = { version = "3", features = ["full"] }

@@ -33,7 +33,7 @@ fn body(block: &Block) -> bool {
         return false;
     };
     expression(out) && statements.iter().all(|stmt| {
-        matches!(stmt, Stmt::Local(local) if local.attrs.is_empty() && binding(&local.pat)
+        matches!(stmt, Stmt::Local(local) if local.attrs.is_empty() && local.modifiers.require_empty().is_ok() && binding(&local.pat)
             && local.init.as_ref().is_some_and(|init| init.diverge.is_none() && expression(&init.expr)))
     })
 }

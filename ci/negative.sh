@@ -10,11 +10,9 @@ test "$status" -eq 1
 test ! -e "$bad/replay.log"
 grep -q 'vrml: no ladder rung closed the goal' "$bad/prove.log"
 grep -q '⊢ .*length < 4096#u32.*length ≤ 4096#u32' "$bad/prove.log"
-grep -q '^VERIFICABLE CHECKED subject.increment.spec.proof ' "$bad/prove.log"
-if grep -q '^VERIFICABLE CHECKED subject.valid_length.spec.proof ' "$bad/prove.log"; then
-  echo 'the mutated contract was accepted' >&2
-  exit 1
-fi
+grep -q '^VERIFICABLE GOALS valid_length 3$' "$bad/prove.log"
+grep -q '^DIAGNOSTICS OPEN$' "$bad/prove.log"
+test ! -e "$bad/audit.log"
 a="$good/proofs/lean/Subject/Extraction"
 b="$bad/proofs/lean/Subject/Extraction"
 cmp "$a/Specs.lean" "$b/Specs.lean"
