@@ -109,14 +109,22 @@ jobs:
             mkdir .agents/skills/verificable &&
             cargo verificable --print-skill > .agents/skills/verificable/SKILL.md
           cmp .agents/skills/verificable/SKILL.md "$GITHUB_WORKSPACE/skills/verificable/SKILL.md"
-          # Also exercise the skill's crates.io installation path for hax.
-          tools=$(mktemp -d)
-          cargo +1.100.1 install --locked --root "$tools" --version '=0.5.1' cargo-hax
-          export PATH="$tools/bin:$PATH"
+          # PRs reuse only this job's checksum-verified hax distribution.
+          # Pushes and dispatches also exercise the skill's crates.io install.
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            tools="$RUNNER_TEMP"
+          else
+            tools=$(mktemp -d)
+            cargo +1.100.1 install --locked --root "$tools" --version '=0.5.1' cargo-hax
+            export PATH="$tools/bin:$PATH"
+          fi
           test "$(command -v cargo-hax)" = "$tools/bin/cargo-hax"
           cargo verificable --version | grep -Fx 'verificable 0.1.2'
           cargo hax --version 2>&1 | tee hax-version.txt
           grep -Fx 'version=0.5.1' hax-version.txt
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            grep -Fx 'commit=c11a456ec29ac39154cd5e98bc5a9dab26496b39' hax-version.txt
+          fi
           rustup run nightly-2026-11-25 rustc --version
           elan run leanprover/lean4:v4.36.0 lean --version
           cargo verificable packet.rs | tee skill.out
