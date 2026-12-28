@@ -4,12 +4,10 @@ host=$1
 case "$host" in
   aarch64-unknown-linux-gnu)
     test "$(uname -sm)" = "Linux aarch64"
-    hax=618e430d96a855bfa2fca1a68354c343e9931c5b9d623e29167ccdcb048ac8e3
     elan=bcbd317af7c5b6a14c55cbaa601045f4bd2513ec36ae38cc0764bd894e270695
     ;;
   aarch64-apple-darwin)
     test "$(uname -sm)" = "Darwin arm64"
-    hax=fd7716eb410bcdf67b63e54da6857ba523f303c26c5f8fa9f8dcf0c06f91f9f1
     elan=168e74a381e01c4d6d322f04dc72ab08fec416cbfb3aaa7805f209231f61acf6
     ;;
   *) echo "Unsupported host $host" >&2; exit 1 ;;
@@ -22,11 +20,8 @@ for toolchain in 1.100.1 nightly-2026-11-25; do
   rustup run "$toolchain" rustc -vV | grep -Fx "host: $host"
 done
 
+bash "$(dirname "$0")/../install-hax.sh" "$RUNNER_TEMP/bin"
 cd "$RUNNER_TEMP"
-mkdir bin
-curl -fsSL --retry 3 "https://github.com/pereq-dev/hax/releases/download/cargo-hax-v0.5.1/cargo-hax-$host.tar.zst" -o hax.tar.zst
-echo "$hax  hax.tar.zst" | shasum -a 256 -c -
-zstd -dc hax.tar.zst | tar -xf - -C bin cargo-hax
 curl -fsSL --retry 3 "https://github.com/leanprover/elan/releases/download/v4.5.0/elan-$host.tar.gz" -o elan.tar.gz
 echo "$elan  elan.tar.gz" | shasum -a 256 -c -
 tar -xzf elan.tar.gz elan-init
