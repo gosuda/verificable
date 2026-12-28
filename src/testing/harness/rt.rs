@@ -9,7 +9,7 @@ use std::{
     io::Write,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
-        Mutex,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -18,7 +18,8 @@ use std::{
 /// A value the runner can build from choices and print as an input.
 pub trait Arb: Sized {
     fn arb(s: &mut Source) -> Self;
-    fn show(&self) -> String;
+    /// Exclusive access can read a lock without locking it.
+    fn show(&mut self) -> String;
 }
 
 macro_rules! unsigned {
@@ -27,7 +28,7 @@ macro_rules! unsigned {
             fn arb(s: &mut Source) -> Self {
                 s.number(<$t>::MAX as u64) as $t
             }
-            fn show(&self) -> String {
+            fn show(&mut self) -> String {
                 self.to_string()
             }
         }
@@ -49,7 +50,7 @@ macro_rules! signed {
                 let magnitude = (choice >> 1) as $t;
                 if choice & 1 == 0 { magnitude } else { -magnitude - 1 }
             }
-            fn show(&self) -> String {
+            fn show(&mut self) -> String {
                 self.to_string()
             }
         }
@@ -65,7 +66,7 @@ impl Arb for u128 {
         });
         u128::from(high) << 64 | u128::from(s.number(u64::MAX))
     }
-    fn show(&self) -> String {
+    fn show(&mut self) -> String {
         self.to_string()
     }
 }
@@ -80,7 +81,7 @@ impl Arb for i128 {
             -magnitude - 1
         }
     }
-    fn show(&self) -> String {
+    fn show(&mut self) -> String {
         self.to_string()
     }
 }
@@ -89,7 +90,7 @@ impl Arb for bool {
     fn arb(s: &mut Source) -> Self {
         s.draw(1, |_, rng| rng.up_to(1)) == 1
     }
-    fn show(&self) -> String {
+    fn show(&mut self) -> String {
         self.to_string()
     }
 }
@@ -108,7 +109,7 @@ impl Arb for char {
             char::from_u32(choice as u32 - 95).unwrap_or(char::REPLACEMENT_CHARACTER)
         }
     }
-    fn show(&self) -> String {
+    fn show(&mut self) -> String {
         format!("{self:?}")
     }
 }
@@ -148,7 +149,7 @@ macro_rules! float {
                     <$t>::from_bits((choice - WHOLE) as $bits)
                 }
             }
-            fn show(&self) -> String {
+            fn show(&mut self) -> String {
                 format!("{self:?}")
             }
         }
@@ -159,7 +160,7 @@ float!(f64, u64);
 
 impl Arb for () {
     fn arb(_: &mut Source) -> Self {}
-    fn show(&self) -> String {
+    fn show(&mut self) -> String {
         "()".into()
     }
 }
@@ -186,7 +187,7 @@ impl Arb for String {
         out.shrink_to_fit();
         out
     }
-    fn show(&self) -> String {
+    fn show(&mut self) -> String {
         format!("{self:?}")
     }
 }
@@ -200,12 +201,12 @@ impl<T: Arb> Arb for Vec<T> {
         out.shrink_to_fit();
         out
     }
-    fn show(&self) -> String {
-        list(self.iter())
+    fn show(&mut self) -> String {
+        list(self.iter_mut())
     }
 }
 
-fn list<'a, T: Arb + 'a>(items: impl Iterator<Item = &'a T>) -> String {
+fn list<'a, T: Arb + 'a>(items: impl Iterator<Item = &'a mut T>) -> String {
     format!("[{}]", items.map(Arb::show).collect::<Vec<_>>().join(", "))
 }
 
@@ -213,8 +214,8 @@ impl<T: Arb, const N: usize> Arb for [T; N] {
     fn arb(s: &mut Source) -> Self {
         std::array::from_fn(|_| T::arb(s))
     }
-    fn show(&self) -> String {
-        list(self.iter())
+    fn show(&mut self) -> String {
+        list(self.iter_mut())
     }
 }
 
@@ -222,7 +223,7 @@ impl<T: Arb> Arb for Option<T> {
     fn arb(s: &mut Source) -> Self {
         (s.draw(1, |_, rng| rng.up_to(3).min(1)) == 1).then(|| T::arb(s))
     }
-    fn show(&self) -> String {
+    fn show(&mut self) -> String {
         match self {
             Some(value) => format!("Some({})", value.show()),
             None => "None".into(),
@@ -238,7 +239,7 @@ impl<T: Arb, E: Arb> Arb for Result<T, E> {
             Ok(T::arb(s))
         }
     }
-    fn show(&self) -> String {
+    fn show(&mut self) -> String {
         match self {
             Ok(value) => format!("Ok({})", value.show()),
             Err(value) => format!("Err({})", value.show()),
@@ -250,7 +251,7 @@ impl<T: Arb> Arb for Box<T> {
     fn arb(s: &mut Source) -> Self {
         Box::new(T::arb(s))
     }
-    fn show(&self) -> String {
+    fn show(&mut self) -> String {
         (**self).show()
     }
 }
@@ -259,12 +260,8 @@ impl<T: Arb> Arb for Cell<T> {
     fn arb(s: &mut Source) -> Self {
         Cell::new(T::arb(s))
     }
-    fn show(&self) -> String {
-        // Swap in the simplest value to print one that is not Copy.
-        let value = self.replace(T::arb(&mut Source::replay(Vec::new())));
-        let text = format!("Cell::new({})", value.show());
-        self.set(value);
-        text
+    fn show(&mut self) -> String {
+        format!("Cell::new({})", self.get_mut().show())
     }
 }
 
@@ -272,13 +269,70 @@ impl<T: Arb> Arb for RefCell<T> {
     fn arb(s: &mut Source) -> Self {
         RefCell::new(T::arb(s))
     }
-    fn show(&self) -> String {
-        match self.try_borrow() {
-            Ok(value) => format!("RefCell::new({})", value.show()),
-            Err(_) => "RefCell::new(<borrowed>)".into(),
+    fn show(&mut self) -> String {
+        format!("RefCell::new({})", self.get_mut().show())
+    }
+}
+
+impl<T: Arb> Arb for Arc<T> {
+    fn arb(s: &mut Source) -> Self {
+        Arc::new(T::arb(s))
+    }
+    fn show(&mut self) -> String {
+        match Arc::get_mut(self) {
+            Some(value) => format!("Arc::new({})", value.show()),
+            None => "Arc::new(<shared>)".into(),
         }
     }
 }
+
+macro_rules! lock {
+    ($($t:ident)*) => {$(
+        impl<T: Arb> Arb for $t<T> {
+            fn arb(s: &mut Source) -> Self {
+                $t::new(T::arb(s))
+            }
+            fn show(&mut self) -> String {
+                let value = self.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner);
+                format!(concat!(stringify!($t), "::new({})"), value.show())
+            }
+        }
+    )*};
+}
+macro_rules! atomic {
+    ($value:ident => $read:expr; $($t:ident)*) => {$(
+        impl Arb for atomic::$t {
+            fn arb(s: &mut Source) -> Self {
+                Self::new(Arb::arb(s))
+            }
+            fn show(&mut self) -> String {
+                let $value = self;
+                format!(concat!(stringify!($t), "::new({})"), $read)
+            }
+        }
+    )*};
+}
+/// Tests of async code replace these types, and use this macro again. The
+/// second part says how to read an atomic outside a test run.
+macro_rules! synchronized {
+    ([$($sync:tt)*] $value:ident => $read:expr) => {
+        const _: () = {
+            use $($sync)*::{Condvar, Mutex, RwLock, atomic};
+            impl Arb for Condvar {
+                fn arb(_: &mut Source) -> Self {
+                    Self::new()
+                }
+                fn show(&mut self) -> String {
+                    "Condvar::new()".into()
+                }
+            }
+            lock!(Mutex RwLock);
+            atomic!($value => $read; AtomicBool AtomicU8 AtomicU16 AtomicU32 AtomicU64
+                AtomicUsize AtomicI8 AtomicI16 AtomicI32 AtomicI64 AtomicIsize);
+        };
+    };
+}
+synchronized!([std::sync] value => value.get_mut());
 
 macro_rules! tuple {
     ($($t:ident $i:tt),+) => {
@@ -286,7 +340,7 @@ macro_rules! tuple {
             fn arb(s: &mut Source) -> Self {
                 ($($t::arb(s),)+)
             }
-            fn show(&self) -> String {
+            fn show(&mut self) -> String {
                 format!("({},)", [$(self.$i.show()),+].join(", "))
             }
         }
@@ -311,7 +365,7 @@ pub trait NoDebug {
 }
 impl<T> NoDebug for Shown<'_, T> {}
 
-pub type Input = Vec<(&'static str, String)>;
+pub type Input = Vec<(String, String)>;
 
 #[derive(Clone, Default, Debug, PartialEq)]
 pub struct Failure {
@@ -319,14 +373,21 @@ pub struct Failure {
     pub message: String,
     pub input: Input,
     pub result: Option<String>,
+    /// Which call ran at each step, starting at one. Empty for one call.
+    pub order: Vec<usize>,
 }
 
-/// What one run observed besides passing. Only async targets fill this in.
-#[derive(Clone, Copy, Default)]
+/// What a passing run did. Only async functions differ from the default.
+#[derive(Clone, Default)]
 pub struct Observed {
-    pub runs: u64,
-    pub interleaved: u64,
-    pub cancelled: u64,
+    /// The run did not do what the method is about, for example because no
+    /// call was dropped. It must not count as a tested input.
+    pub idle: bool,
+    pub cancelled: bool,
+    /// The order of the calls, if they overlapped.
+    pub order: Option<Vec<usize>>,
+    /// The future is not Send, so calls never overlap between awaits.
+    pub local: bool,
 }
 
 pub enum Verdict {
@@ -433,8 +494,7 @@ fn event(line: &str) {
 fn begin(choices: &[u64]) {
     let token = choices::encode(choices);
     event(&format!(
-        "{{\"event\":\"case\",\"replay\":{},{}}}",
-        quote(&token),
+        "{{\"event\":\"case\",\"replay\":\"{token}\",{}}}",
         counts()
     ));
     *CURRENT.lock().unwrap() = Some((Instant::now(), token));
@@ -470,23 +530,23 @@ struct Program {
 }
 
 impl Program {
-    fn run(&self, choices: &[u64], seed: Option<u64>) -> (Verdict, Vec<u64>) {
-        let mut source = match seed {
-            Some(seed) => Source::resume(choices.to_vec(), seed, self.hints),
-            None => Source::replay(choices.to_vec()),
-        };
+    fn run(&self, choices: &[u64]) -> (Verdict, Vec<u64>) {
+        let mut source = Source::replay(choices.to_vec());
         begin(choices);
         let verdict = (self.target.run)(&mut source);
         end();
         (verdict, source.choices())
     }
 
-    fn explore(&self, cases: usize, limit: usize) {
-        let all = choices::enumerate(limit, |s| drop((self.target.input)(s)));
+    /// `fixed` starts every input. With `scheduled`, the choices after the
+    /// arguments decide which call runs next.
+    fn explore(&self, cases: usize, limit: usize, fixed: &[u64], scheduled: bool) {
+        let all = choices::enumerate(fixed, limit, |s| drop((self.target.input)(s)));
         let exhaustive = all.is_some();
-        let mut seeds = choices::Rng::new(self.seed);
+        let mut rng = choices::Rng::new(self.seed);
         let mut seen = HashSet::new();
-        let mut observed = Observed::default();
+        let mut orders = HashSet::new();
+        let (mut cancelled, mut idle, mut local) = (0u64, 0u64, false);
         let mut pending = all.map(Vec::into_iter);
         for attempt in 0.. {
             let choices = match &mut pending {
@@ -500,20 +560,28 @@ impl Program {
                     {
                         break;
                     }
-                    let mut source = Source::random(seeds.next(), self.hints);
+                    let mut source = Source::resume(fixed.to_vec(), rng.next(), self.hints);
                     drop((self.target.input)(&mut source));
-                    source.choices()
+                    let mut choices = source.choices();
+                    if scheduled {
+                        choices.extend(choices::schedule(&mut rng));
+                    }
+                    choices
                 }
             };
             if !exhaustive && !seen.insert(choices.clone()) {
                 continue;
             }
-            match self.run(&choices, Some(seeds.next())) {
+            match self.run(&choices) {
                 (Verdict::Pass(run), _) => {
-                    INPUTS.fetch_add(1, Ordering::Relaxed);
-                    observed.runs += run.runs;
-                    observed.interleaved += run.interleaved;
-                    observed.cancelled += run.cancelled;
+                    local |= run.local;
+                    orders.extend(run.order);
+                    if run.idle {
+                        idle += 1;
+                    } else {
+                        cancelled += u64::from(run.cancelled);
+                        INPUTS.fetch_add(1, Ordering::Relaxed);
+                    }
                 }
                 (Verdict::Filtered, _) => drop(FILTERED.fetch_add(1, Ordering::Relaxed)),
                 (Verdict::Fail(first), choices) => {
@@ -524,48 +592,96 @@ impl Program {
             }
         }
         event(&format!(
-            "{{\"event\":\"done\",{},\"exhaustive\":{exhaustive},\
-             \"runs\":{},\"interleaved\":{},\"cancelled\":{}}}",
+            "{{\"event\":\"done\",{},\"exhaustive\":{exhaustive},\"orders\":{},\
+             \"cancelled\":{cancelled},\"idle\":{idle},\"local\":{local}}}",
             counts(),
-            observed.runs,
-            observed.interleaved,
-            observed.cancelled
+            orders.len(),
         ));
     }
 
     fn simplify(&self, choices: Vec<u64>, first: Failure, attempts: usize) {
-        let same = |candidate: &[u64]| matches!(self.run(candidate, None).0, Verdict::Fail(f) if f.kind == first.kind);
-        let (choices, shrunk) = match attempts {
-            0 => (choices, false),
-            _ => choices::shrink(choices, attempts, same),
+        // Every deadlock leaks the stacks of the calls that never end.
+        let attempts = match first.kind {
+            "deadlock" => attempts.min(2_000),
+            _ => attempts,
         };
+        let same = |candidate: &[u64]| matches!(self.run(candidate).0, Verdict::Fail(f) if f.kind == first.kind);
+        let (mut choices, mut shrunk) = match attempts {
+            0 => (choices, false),
+            _ => choices::shrink(choices, attempts, &same),
+        };
+        // Fewer calls or smaller arguments can need another order to fail.
+        let mut rng = choices::Rng::new(self.seed);
+        let mut left = attempts / 4;
+        'again: while shrunk && choices.first() > Some(&0) {
+            for simpler in choices::simpler(&self.arguments(&choices)) {
+                let arguments = self.arguments(&simpler);
+                for _ in 0..20 {
+                    if left == 0 {
+                        break 'again;
+                    }
+                    left -= 1;
+                    let mut candidate = arguments.clone();
+                    candidate.extend(choices::schedule(&mut rng));
+                    if same(&candidate) {
+                        (choices, shrunk) = choices::shrink(candidate, attempts, &same);
+                        continue 'again;
+                    }
+                }
+            }
+            break;
+        }
         self.report(&choices, first, shrunk);
+    }
+
+    /// The choices without the ones that only decide the order.
+    fn arguments(&self, choices: &[u64]) -> Vec<u64> {
+        let mut source = Source::replay(choices.to_vec());
+        drop((self.target.input)(&mut source));
+        source.choices()
+    }
+
+    /// The input these choices stand for, and the choices without zeros that
+    /// only end the schedule.
+    fn input(&self, choices: &[u64]) -> (Input, String) {
+        let mut source = Source::replay(choices.to_vec());
+        let input = (self.target.input)(&mut source);
+        let mut all = source.choices();
+        let used = all.len();
+        all.extend(choices.iter().skip(used));
+        choices::trim(&mut all, used);
+        (input, choices::encode(&all))
     }
 
     // A user function that is not deterministic can pass on the last run.
     // Report the failure that was seen rather than losing it.
     fn report(&self, choices: &[u64], first: Failure, shrunk: bool) {
-        let (verdict, used) = self.run(choices, None);
+        let (verdict, used) = self.run(choices);
         let (failure, reproduced) = match verdict {
             Verdict::Fail(again) => (again, true),
             _ => (first, false),
         };
-        let input: Vec<_> = failure
-            .input
-            .iter()
-            .map(|(name, value)| format!("{}:{}", quote(name), quote(value)))
-            .collect();
+        let (_, token) = self.input(&used);
         event(&format!(
-            "{{\"event\":\"fail\",\"kind\":{},\"message\":{},\"input\":{{{}}},\"result\":{},\
-             \"replay\":{},\"shrunk\":{shrunk},\"reproduced\":{reproduced},{}}}",
+            "{{\"event\":\"fail\",\"kind\":{},\"message\":{},\"input\":{},\"result\":{},\
+             \"order\":{:?},\"replay\":{},\"shrunk\":{shrunk},\"reproduced\":{reproduced},{}}}",
             quote(failure.kind),
             quote(&failure.message),
-            input.join(","),
+            object(&failure.input),
             failure.result.as_deref().map_or("null".into(), quote),
-            quote(&choices::encode(&used)),
+            failure.order,
+            quote(&token),
             counts(),
         ));
     }
+}
+
+fn object(input: &Input) -> String {
+    let fields: Vec<_> = input
+        .iter()
+        .map(|(name, value)| format!("{}:{}", quote(name), quote(value)))
+        .collect();
+    format!("{{{}}}", fields.join(","))
 }
 
 /// `INDEX SINK SEED COMMAND ...`, written only by the parent process.
@@ -603,14 +719,15 @@ pub fn main(targets: &[Target], hints: Hints, lines: u32) {
     }
     let decode = |text: &String| choices::decode(text).expect("a replay token");
     match (command.as_str(), rest) {
-        ("explore", [cases, limit]) => {
-            program.explore(number(cases) as usize, number(limit) as usize);
+        ("explore", [cases, limit, fixed, scheduled]) => {
+            let (cases, limit) = (number(cases) as usize, number(limit) as usize);
+            program.explore(cases, limit, &decode(fixed), scheduled == "scheduled");
         }
         // Run recorded inputs and simplify the first one that fails.
         ("run", [attempts, tokens @ ..]) => {
             for token in tokens {
                 let choices = decode(token);
-                match program.run(&choices, None).0 {
+                match program.run(&choices).0 {
                     Verdict::Pass(_) => INPUTS.fetch_add(1, Ordering::Relaxed),
                     Verdict::Filtered => FILTERED.fetch_add(1, Ordering::Relaxed),
                     Verdict::Fail(first) => {
@@ -621,29 +738,24 @@ pub fn main(targets: &[Target], hints: Hints, lines: u32) {
                 };
             }
             event(&format!(
-                "{{\"event\":\"done\",{},\"exhaustive\":false,\"runs\":0,\"interleaved\":0,\"cancelled\":0}}",
-                counts(),
+                "{{\"event\":\"done\",{},\"exhaustive\":false}}",
+                counts()
             ));
         }
         // Stop at the first candidate that kills the program. The parent
         // sees it as the last recorded case.
         ("try", tokens) => {
             for token in tokens {
-                program.run(&decode(token), None);
+                program.run(&decode(token));
             }
             event("{\"event\":\"survived\"}");
         }
         ("show", [token]) => {
-            let mut source = Source::replay(decode(token));
-            let input = (program.target.input)(&mut source);
-            let input: Vec<_> = input
-                .iter()
-                .map(|(name, value)| format!("{}:{}", quote(name), quote(value)))
-                .collect();
+            let (input, token) = program.input(&decode(token));
             event(&format!(
-                "{{\"event\":\"input\",\"replay\":{},\"input\":{{{}}}}}",
-                quote(&choices::encode(&source.choices())),
-                input.join(",")
+                "{{\"event\":\"input\",\"replay\":{},\"input\":{}}}",
+                quote(&token),
+                object(&input),
             ));
         }
         _ => panic!("unknown command"),

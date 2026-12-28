@@ -2,13 +2,14 @@
 //! per function and the shared runtime.
 use super::{
     analyze::{self, File, Function, Plan},
-    contract,
+    asynchronous, contract,
     types::{Param, Pass},
 };
 use crate::{
-    Error,
-    process::Runner,
+    Error, dependencies,
+    process::{Runner, cargo_home},
     project::check_dependencies,
+    settings::check_parents,
 };
 use proc_macro2::{TokenStream, TokenTree};
 use std::{
@@ -18,24 +19,87 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(super) const NAME: &str = "verificable-subject";
+const NAME: &str = "verificable-subject";
+const LOCAL: [&str; 4] = [
+    NAME,
+    "verificable-runtime",
+    "verificable-std",
+    "verificable-tokio",
+];
 
-const MANIFEST: &str = r#"[package]
-name = "verificable-subject"
-version = "0.0.0"
-edition = "2024"
-publish = false
+/// How the generated program runs a function.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Flavor {
+    /// Call it once per input. The program has no dependencies.
+    Direct,
+    /// Run overlapping calls of an `async fn` in controlled orders.
+    Shuttle,
+    /// Run an `async fn` with the original std types, which Miri can do.
+    Plain,
+}
 
+impl Flavor {
+    /// Below the private directory. Each program is a workspace of its own,
+    /// so a failed download only affects the functions that need it.
+    pub fn directory(self) -> &'static str {
+        match self {
+            Self::Direct => "direct",
+            Self::Shuttle => "shuttle",
+            Self::Plain => "plain",
+        }
+    }
+}
+
+const PROFILE: &str = "
 [workspace]
 
 [profile.dev]
 overflow-checks = true
 debug-assertions = true
-panic = "unwind"
+panic = \"unwind\"
 debug = 0
-"#;
+";
 
-const LOCK: &str = r#"version = 4
+fn manifest(name: &str, dependencies: &[&str]) -> String {
+    let dependencies: String = dependencies.iter().map(|d| format!("{d}\n")).collect();
+    format!(
+        "[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\npublish = false\n\n\
+         [dependencies]\n{dependencies}"
+    )
+}
+
+/// Pins shuttle and everything below it with checksums.
+const SHUTTLE: &str = include_str!("harness/shuttle.lock");
+const PLAIN: &str = r#"version = 4
+
+[[package]]
+name = "verificable-runtime"
+version = "0.0.0"
+
+[[package]]
+name = "verificable-std"
+version = "0.0.0"
+dependencies = [
+ "verificable-runtime",
+]
+
+[[package]]
+name = "verificable-subject"
+version = "0.0.0"
+dependencies = [
+ "verificable-runtime",
+ "verificable-std",
+ "verificable-tokio",
+]
+
+[[package]]
+name = "verificable-tokio"
+version = "0.0.0"
+dependencies = [
+ "verificable-runtime",
+]
+"#;
+const DIRECT: &str = r#"version = 4
 
 [[package]]
 name = "verificable-subject"
@@ -62,7 +126,7 @@ fn literals(stream: TokenStream, numbers: &mut BTreeSet<u64>, texts: &mut BTreeS
 /// How a call or a contract refers to argument `i` of the stored tuple.
 fn place(param: &Param, tuple: &str, i: usize) -> String {
     let borrow = match param.pass {
-        Pass::Value => "",
+        Pass::Value | Pass::Counted => "",
         Pass::Shared => "&",
         Pass::Mutable => "&mut ",
     };
@@ -101,6 +165,9 @@ fn bindings(params: &[Param], post: bool) -> String {
 }
 
 fn checker(index: usize, name: &str, plan: &Plan) -> Result<String, String> {
+    if plan.overlap.is_some() {
+        return asynchronous::checker(index, name, plan);
+    }
     let owner = plan.owner.as_deref();
     let types: String = plan
         .params
@@ -114,7 +181,7 @@ fn checker(index: usize, name: &str, plan: &Plan) -> Result<String, String> {
         .enumerate()
         .map(|(i, p)| {
             format!(
-                "({:?}, crate::rt::Arb::show(&verificable_args.{i})), ",
+                "({:?}.into(), crate::rt::Arb::show(&mut verificable_args.{i})), ",
                 p.name
             )
         })
@@ -123,13 +190,13 @@ fn checker(index: usize, name: &str, plan: &Plan) -> Result<String, String> {
         "type Args{index} = ({types});\n\
          fn make_{index}(s: &mut crate::choices::Source) -> Args{index} {{ ({build}) }}\n\
          pub fn input_{index}(s: &mut crate::choices::Source) -> crate::rt::Input {{\n\
-         let verificable_args = make_{index}(s);\n::std::vec![{shown}]\n}}\n"
+         let mut verificable_args = make_{index}(s);\n::std::vec![{shown}]\n}}\n"
     );
     let fail = |kind: &str, message: &str, result: &str| {
         format!(
             "return crate::rt::Verdict::Fail(crate::rt::Failure {{ kind: {kind:?}, message: {message}, \
              input: input_{index}(&mut crate::choices::Source::replay(verificable_choices.clone())), \
-             result: {result} }})"
+             result: {result}, order: ::std::vec::Vec::new() }})"
         )
     };
     let _ = write!(
@@ -201,6 +268,7 @@ pub(super) fn check(function: &Function) -> Result<&Plan, String> {
 }
 
 pub(super) struct Program {
+    flavor: Flavor,
     subject: String,
     main: String,
     /// Length of the user's file at the start of `subject`.
@@ -211,6 +279,7 @@ pub(super) fn generate(
     source: &str,
     file: &File,
     functions: &[&Function],
+    flavor: Flavor,
 ) -> Result<Program, Error> {
     let plans: Vec<_> = functions
         .iter()
@@ -253,11 +322,22 @@ pub(super) fn generate(
         .take(256)
         .collect();
     let lines = text.lines().count();
+    let modules = match flavor {
+        Flavor::Direct => "mod choices;\nmod rt;\nmod subject;\n",
+        // Every path to std or tokio in the user's file now leads to the
+        // replacements, also through aliases, macros and core.
+        _ => {
+            "extern crate verificable_std as std;\nextern crate verificable_std as core;\n\
+             extern crate verificable_tokio as tokio;\nuse verificable_runtime::{choices, rt, tasks};\n\
+             mod subject;\n"
+        }
+    };
     let main = format!(
-        "#![allow(warnings)]\nmod choices;\nmod rt;\nmod subject;\n\nfn main() {{\n    \
+        "#![allow(warnings)]\n{modules}\nfn main() {{\n    \
          rt::main(&[{targets}], choices::Hints {{ numbers: &{numbers:?}, texts: &{texts:?} }}, {lines});\n}}\n",
     );
     Ok(Program {
+        flavor,
         subject,
         main,
         lines,
@@ -265,19 +345,52 @@ pub(super) fn generate(
 }
 
 impl Program {
-    /// Compile it with the user's Cargo and return the executable.
-    pub fn build(&self, runner: &Runner<'_>) -> Result<PathBuf, Error> {
-        self.write(runner.dir)?;
-        fs::create_dir(runner.dir.join("run"))?;
+    pub fn overlapping(&self) -> bool {
+        self.flavor != Flavor::Direct
+    }
+
+    pub fn dir(&self, runner: &Runner<'_>) -> PathBuf {
+        runner.dir.join(self.flavor.directory())
+    }
+
+    /// Write it and confirm where every package comes from. An error text
+    /// means that the pinned dependencies could not be downloaded.
+    pub fn prepare(&self, runner: &Runner<'_>) -> Result<Result<(), String>, Error> {
+        let dir = self.dir(runner);
+        self.write(&dir)?;
+        if self.flavor == Flavor::Shuttle {
+            // A setting that stops proofs also ends this run.
+            check_parents(&dir, cargo_home().as_deref())?;
+            match dependencies::pin(runner, &dir, SHUTTLE, cargo_home()) {
+                Ok(()) => {}
+                Err(Error::Tool { diagnostic, .. }) => {
+                    let line = diagnostic.lines().find_map(|l| l.strip_prefix("error: "));
+                    return Ok(Err(line.unwrap_or("cargo fetch failed").to_owned()));
+                }
+                Err(Error::Evidence(reason)) => return Ok(Err(reason)),
+                Err(error) => return Err(error),
+            }
+        }
         // The same check as for proofs. A Cargo setting could add or replace
         // a package without changing Cargo.lock.
         let arguments = ["metadata", "--locked", "--offline", "--format-version", "1"];
-        let metadata = runner.run(runner.dir, "dependencies", "cargo", &arguments)?;
-        check_dependencies(&metadata, runner.dir, &[NAME], &[])?;
+        let metadata = runner.run(&dir, "dependencies", "cargo", &arguments)?;
+        let (local, pinned) = match self.flavor {
+            Flavor::Direct => (&LOCAL[..1], Vec::new()),
+            Flavor::Shuttle => (&LOCAL[..], registry(SHUTTLE)),
+            Flavor::Plain => (&LOCAL[..], Vec::new()),
+        };
+        check_dependencies(&metadata, &dir, local, &pinned)?;
+        Ok(Ok(()))
+    }
+
+    /// Compile it with the user's Cargo and return the executable.
+    pub fn compile(&self, runner: &Runner<'_>) -> Result<PathBuf, Error> {
+        let dir = self.dir(runner);
         let arguments = ["build", "--locked", "--offline"];
-        runner.run(runner.dir, "test-build", "cargo", &arguments)?;
+        runner.run(&dir, "test-build", "cargo", &arguments)?;
         let binary = format!("target/debug/{NAME}{}", std::env::consts::EXE_SUFFIX);
-        let program = runner.dir.join(binary);
+        let program = dir.join(binary);
         if !program.is_file() {
             let reason = "cargo built no test program at the expected path";
             return Err(Error::Evidence(reason.into()));
@@ -286,15 +399,60 @@ impl Program {
     }
 
     fn write(&self, root: &Path) -> io::Result<()> {
-        fs::create_dir(root.join("src"))?;
-        fs::write(root.join("Cargo.toml"), MANIFEST)?;
-        fs::write(root.join("Cargo.lock"), LOCK)?;
-        fs::write(
-            root.join("src/choices.rs"),
-            include_str!("harness/choices.rs"),
-        )?;
-        fs::write(root.join("src/rt.rs"), include_str!("harness/rt.rs"))?;
-        fs::write(root.join("src/subject.rs"), &self.subject)?;
-        fs::write(root.join("src/main.rs"), &self.main)
+        let choices = include_str!("harness/choices.rs");
+        let rt = include_str!("harness/rt.rs");
+        let mut files = vec![
+            ("src/subject.rs", self.subject.clone()),
+            ("src/main.rs", self.main.clone()),
+        ];
+        let (lock, flavor, shuttle) = match self.flavor {
+            Flavor::Direct => (DIRECT, "", ""),
+            Flavor::Shuttle => (
+                SHUTTLE,
+                include_str!("harness/shuttle.rs"),
+                "shuttle = \"=0.9.12\"",
+            ),
+            Flavor::Plain => (PLAIN, include_str!("harness/plain.rs"), ""),
+        };
+        files.push(("Cargo.lock", lock.into()));
+        if self.flavor == Flavor::Direct {
+            files.push(("Cargo.toml", manifest(NAME, &[]) + PROFILE));
+            files.push(("src/choices.rs", choices.into()));
+            files.push(("src/rt.rs", rt.into()));
+        } else {
+            let runtime = "verificable-runtime = { path = \"../verificable-runtime\" }";
+            let own = LOCAL[1..]
+                .iter()
+                .map(|name| format!("{name} = {{ path = \"{name}\" }}"))
+                .collect::<Vec<_>>();
+            let own: Vec<_> = own.iter().map(String::as_str).collect();
+            files.extend([
+                ("Cargo.toml", manifest(NAME, &own) + PROFILE),
+                ("verificable-runtime/Cargo.toml", manifest(LOCAL[1], &[shuttle])),
+                ("verificable-runtime/src/lib.rs", "#![allow(warnings)]\npub mod choices;\n#[macro_use]\npub mod rt;\npub mod flavor;\npub mod tasks;\n".into()),
+                ("verificable-runtime/src/choices.rs", choices.into()),
+                ("verificable-runtime/src/rt.rs", rt.into()),
+                ("verificable-runtime/src/tasks.rs", include_str!("harness/tasks.rs").into()),
+                ("verificable-runtime/src/flavor.rs", flavor.into()),
+                ("verificable-std/Cargo.toml", manifest(LOCAL[2], &[runtime])),
+                ("verificable-std/src/lib.rs", include_str!("harness/std.rs").into()),
+                ("verificable-tokio/Cargo.toml", manifest(LOCAL[3], &[runtime])),
+                ("verificable-tokio/src/lib.rs", include_str!("harness/tokio.rs").into()),
+            ]);
+        }
+        for (path, contents) in files {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().expect("a file below the root"))?;
+            fs::write(path, contents)?;
+        }
+        Ok(())
     }
+}
+
+/// The packages in a lock file that come from a registry.
+fn registry(lock: &str) -> Vec<&str> {
+    lock.split("[[package]]")
+        .filter(|package| package.contains("\nsource = "))
+        .filter_map(|package| package.split('"').nth(1))
+        .collect()
 }

@@ -266,7 +266,7 @@ cargo verificable doctor
 | Mutable state and structs | Limited | [`&mut self` methods](https://github.com/gosuda/verificable/blob/main/cases/account.rs) can check the result, changed fields and preserved fields. |
 | References | Limited | One leading scalar [`&T` or `&mut T`](https://github.com/gosuda/verificable/blob/main/cases/references.rs), with `future(x)` for the final state. |
 | Generics | Unsupported | Concrete scalar signatures only for free functions. |
-| Async Rust | Unsupported | `async fn`, async blocks and `.await` are excluded. A synchronous helper in an async project can be checked separately. |
+| Async Rust | Unsupported | `async fn`, async blocks and `.await` are excluded. They can be [tested](#test-an-async-function) with overlapping and dropped calls, not proved. A synchronous helper in an async project can be checked separately. |
 | Unsafe Rust | Unsupported | Unsafe functions and blocks are outside the input language. They can be [tested](#test-code-that-lean-cannot-check) with Miri, not proved. |
 | Whole modules and crates | Unsupported | Selection is per source file. Parent modules, features and the Cargo build graph stay outside the proof. |
 
@@ -438,7 +438,7 @@ cargo verificable test insert.rs
 
 ```text
 tested insert line=1 class=loop property=contracts requires=true
-  pbt passed inputs=1000 filtered=906 exhaustive=false
+  pbt passed inputs=1000 filtered=918 exhaustive=false
 seed=0 scope=file: 0 proved, 1 tested. Tested means that no tried input failed. It is not a proof
 ```
 
@@ -450,6 +450,7 @@ input can still fail. The command exits 6 for this result and never 0.
 | --- | --- | --- |
 | `loop` | Any loop other than the supported counter, also in a helper | `pbt` |
 | `unsafe` | An `unsafe` function or block, also in a helper | `pbt`, `miri` |
+| `async` | An `async fn` | `pbt`, `schedules`, `cancellation` |
 | `other` | Slices, vectors, strings, shifts, signed numbers and other types or calls | `pbt` |
 
 A function in several classes needs the methods of all of them. If one of them
@@ -475,25 +476,139 @@ callers must not use. Inline assembly, foreign functions and other operations
 that Miri does not support leave `miri` missing. Memory leaks are not reported.
 
 The generator builds numbers, `bool`, `char`, `String`, `&str`, slices, `Vec`,
-arrays, `Option`, `Result`, `Box`, `Cell`, `RefCell`, tuples of up to four values
-and structs and enums from the same file. It fills private fields too, so state
+arrays, `Option`, `Result`, `Box`, `Cell`, `RefCell`, `Arc`, `Mutex`, `RwLock`,
+`Condvar`, atomics, tuples of up to four values and structs and enums from the
+same file. It fills private fields too, so state
 a type's invariant in `requires`. In `ensures`, `x` is the value before the
 call and `future(x)` the value behind a `&mut` argument after it.
 
 The file must be self-contained. Generic functions, trait implementations,
 functions in modules, `cfg`, other crates, `crate::` paths, raw pointers and
-threads are `unsupported`, as is async code for now. The result lists each of
-these functions with the reason. It never skips one silently.
+threads are `unsupported`. The result lists each of these functions with the
+reason. It never skips one silently.
+
+### Test an async function
+
+An `async fn` can be correct when it runs alone and still fail when another call
+runs in between, or when its caller drops it at an `.await`. A dropped call
+returns nothing, so `ensures` cannot describe that case. State what must still
+hold in a `cancel_invariant`. Save this as `bank.rs`.
+
+```rust
+use tokio::sync::Mutex;
+
+pub struct Bank {
+    from: Mutex<u32>,
+    to: Mutex<u32>,
+}
+
+fn total(bank: &Bank) -> u64 {
+    let (from, to) = (bank.from.try_lock().unwrap(), bank.to.try_lock().unwrap());
+    u64::from(*from) + u64::from(*to)
+}
+
+#[hax_lib::attributes]
+impl Bank {
+    #[hax_lib::requires(total(self) <= 1_000_000)]
+    #[cfg_attr(any(), verificable::cancel_invariant(total(self) == old(total(self))))]
+    pub async fn transfer(&self, amount: u32) -> bool {
+        let mut from = self.from.lock().await;
+        if *from < amount {
+            return false;
+        }
+        *from -= amount;
+        *self.to.lock().await += amount;
+        true
+    }
+}
+```
+
+```sh
+cargo verificable test --function Bank::transfer bank.rs
+```
+
+```text
+failed Bank::transfer line=15 class=async property=contracts requires=true note: every tokio lock().await can wait, although tokio only does that for a free lock when the task used up its budget.
+  pbt passed inputs=1000 filtered=1300 exhaustive=false
+  schedules passed inputs=1000 filtered=2104 exhaustive=false orders=385
+  cancellation failed inputs=13 filtered=26 exhaustive=false
+  failure invariant_violated method=cancellation
+    amount = 1
+    dropped = at wait 2
+    self = Bank { from: Mutex::new(1), to: Mutex::new(0) }
+    replay: cargo verificable test --function Bank::transfer --replay v1-02010000020100 -- bank.rs
+seed=0 scope=function: 1 with a failing input
+```
+
+The money is gone if the caller drops the call while it waits for the second
+lock. Taking both locks before the first change passes every method.
+
+- `pbt` makes one call per input.
+- `schedules` makes two or three calls that share the same `&T` and `Arc<T>`
+  arguments. Another call can continue at every `.await`, lock and atomic
+  operation. `inputs` only counts runs whose calls overlapped, and `orders` the
+  different orders among them. It tries many orders, not all of them.
+- `cancellation` drops at least one call at the wait that the result names, while
+  the others continue. `inputs` only counts runs that dropped an unfinished call.
+
+Compiling your project ignores `cancel_invariant`, because `any()` is never true.
+Write it in exactly this form. Any other `cfg_attr` on a tested function is
+refused, and so is an invariant that uses no `&T`, `&mut T` or `Arc<T>` argument. A name stands
+for the state after every call ended or was dropped, and `old(...)` for the state
+before the first call. The invariant is checked for all three methods.
+`requires` must hold before the first call. If it no longer holds when a later
+call is about to begin, that call does not start.
+
+If a call can be dropped midway and there is no invariant, `cancellation` is
+`missing` and the function `incomplete`. A method is `not_applicable`, with the
+reason, if the function has no `.await` that can wait or no argument that
+other calls or a later caller can see.
+
+You do not add a test scheduler to your project. Keep the ordinary types. In the
+test program, these are replaced with versions that switch between calls:
+
+- `Mutex`, `RwLock`, `Condvar` and `atomic` from `std::sync`
+- `tokio::sync::Mutex` and `tokio::task::yield_now`
+
+Everything else in `tokio`, `std::thread` and other types from `std::sync` such as
+`mpsc`, `Barrier` and `OnceLock` make the function `unsupported`. So do statics,
+`thread_local!`, `extern crate`, files, sockets, child processes and macros such
+as `tokio::select!`, which could hide an `.await`. If the check overlooks such a
+type, the test program does not compile and the command exits 3.
+
+The replacements come from [shuttle](https://github.com/awslabs/shuttle) 0.9.12.
+The first async test downloads it and its dependencies with pinned
+checksums. If that fails, `schedules` and `cancellation` are `missing`.
+
+An async result has these limits. The line of the function shows the ones
+that apply as a `note`.
+
+- Weaker memory orderings are tested as `SeqCst`, so a defect that only a weaker
+  ordering allows is not found.
+- Every `lock().await` of a tokio `Mutex` can wait, even if the lock is free. Real
+  tokio does that only when the task used up its
+  [budget](https://docs.rs/tokio/latest/tokio/task/coop/index.html), so a failure
+  can need a busy task. Waiting calls get the lock in the same order as in tokio.
+- If the future is `Send`, another call can also continue between two `.await`s, as
+  on several threads. A runtime with one thread does not produce these orders.
+  If the future is not `Send`, calls only switch at an `.await`.
+- Only calls of the same function overlap. To overlap different methods, test an
+  `async fn` with an enum argument that chooses which one to call.
 
 ### Fix a failing input
 
 A failure prints the simplest input found and a command that runs only that
-input again. The `failure` line names the part that went wrong.
+input again, with the same order of calls and the same dropped calls. The `failure` line names the part that went wrong.
 
 - `ensures_violated`: the result does not satisfy `ensures`.
 - `function_panicked`: the function panicked or an operation overflowed.
 - `requires_panicked`: `requires` panicked, so the function did not run.
 - `ensures_panicked`: `ensures` panicked after the function returned.
+- `invariant_violated`: `cancel_invariant` does not hold after the calls ended
+  or were dropped.
+- `invariant_panicked`: `cancel_invariant` panicked.
+- `deadlock`: every call that is left waits forever, or a call waits for a lock
+  that it holds itself.
 - `undefined_behavior`: Miri or a check in the standard library found undefined
   behavior. Some of Miri's rules for references are experimental. The message
   says when such a rule applies.
@@ -524,7 +639,8 @@ signature, a required method or the list of functions changes. It accepts
 functions that were only tested, so read its output to see which ones are proved.
 
 `--json` prints one result. Each target has `status`, `classes`, `methods`,
-`missing` and `failure`. A method has `inputs`, `filtered` and `exhaustive`.
+`missing`, `failure` and `notes`. A method has `inputs`, `filtered`, `exhaustive`
+and `orders`. The `order` of a failure names the call that ran at each step.
 `verified` is true only if every selected function was proved.
 
 **The test runs your code.** Only test files that you trust. The program gets a

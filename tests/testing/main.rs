@@ -9,6 +9,7 @@ use std::{
 };
 use verificable::testing::{Method, MethodStatus, Pin, Status, Tester};
 
+mod asynchronous;
 mod unsafe_code;
 
 fn command(args: &[&str]) -> Command {
@@ -547,7 +548,7 @@ pub fn environment(a: bool) {
     assert_eq!(value["exit_code"], 6, "{value}");
     assert!(keep.join("run/mark").is_file());
     assert!(
-        fs::read_to_string(keep.join("src/subject.rs"))
+        fs::read_to_string(keep.join("direct/src/subject.rs"))
             .unwrap()
             .contains("pub fn environment")
     );
@@ -670,6 +671,11 @@ fn everything_that_cannot_be_tested_is_listed_with_a_reason() {
             "order",
         ),
         (
+            "macro_rules! m { ($a:ident) => { std::$a::spawn(|| {}) } } pub fn f(x: u8) { m!(thread); }",
+            "f",
+            "order",
+        ),
+        (
             "pub fn f(x: u8) -> impl Iterator<Item = u8> { 0..x }",
             "f",
             "impl Trait",
@@ -721,7 +727,6 @@ fn everything_that_cannot_be_tested_is_listed_with_a_reason() {
             "A<T>::f",
             "plain type",
         ),
-        ("pub async fn f(x: u8) -> u8 { x }", "f", "async"),
     ];
     for (source, name, reason) in cases {
         let value = planned(source);

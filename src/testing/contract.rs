@@ -207,6 +207,66 @@ pub(super) fn rewrite(
     Ok(out.into_iter().collect())
 }
 
+/// Names in an invariant stand for the final state, and `old(...)` for the
+/// state before the calls. Arguments passed by value do not outlive a call.
+pub(super) fn rewrite_invariant(
+    stream: TokenStream,
+    params: &[Param],
+    owner: Option<&str>,
+    old: &str,
+) -> Result<TokenStream, String> {
+    let names = Contracts {
+        invariant: Some(stream.clone()),
+        ..Contracts::default()
+    }
+    .names();
+    let named = |value: bool| {
+        params
+            .iter()
+            .find(|p| (p.pass == Pass::Value) == value && names.contains(&p.name))
+    };
+    if let Some(param) = named(true) {
+        return Err(format!(
+            "cancel_invariant cannot use {}, which is passed by value and does not outlive the call",
+            param.name
+        ));
+    }
+    if named(false).is_none() {
+        return Err("cancel_invariant must use an argument that outlives the call".into());
+    }
+    let stream = initial(
+        stream,
+        &old.parse().map_err(|e| format!("invalid name: {e}"))?,
+    );
+    rewrite(stream, params, owner, false)
+}
+
+/// Turn `old(EXPR)` into a block that binds the initial state.
+fn initial(stream: TokenStream, bindings: &TokenStream) -> TokenStream {
+    let mut out = Vec::new();
+    let mut tokens = stream.into_iter().peekable();
+    while let Some(token) = tokens.next() {
+        out.push(match token {
+            TokenTree::Ident(id)
+                if id == "old" && matches!(tokens.peek(), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis) =>
+            {
+                let mut body = bindings.clone();
+                body.extend(tokens.next());
+                // Parentheses keep `old(a) < b` an expression at the start.
+                let block = Group::new(Delimiter::Brace, body);
+                Group::new(Delimiter::Parenthesis, TokenTree::from(block).into()).into()
+            }
+            TokenTree::Group(g) => {
+                let mut group = Group::new(g.delimiter(), initial(g.stream(), bindings));
+                group.set_span(g.span());
+                group.into()
+            }
+            other => other,
+        });
+    }
+    out.into_iter().collect()
+}
+
 fn ident(name: &str) -> TokenTree {
     Ident::new(name, Span::call_site()).into()
 }

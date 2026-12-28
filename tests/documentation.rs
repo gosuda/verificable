@@ -1,6 +1,6 @@
 //! The README, the skill and the program must describe the same behavior.
 use std::process::Command;
-use verificable::testing::{Class, Kind, Tester};
+use verificable::testing::{Class, Kind, Status, Tester};
 
 const README: &str = include_str!("../README.md");
 const SKILL: &str = include_str!("../skills/verificable/SKILL.md");
@@ -46,14 +46,7 @@ fn both_documents_list_the_required_methods_of_every_class() {
     for class in Class::ALL {
         for text in [section(README), section(SKILL)] {
             let name = format!("`{class}`");
-            let Some(methods) = class.methods() else {
-                assert!(
-                    !text.contains(&format!("| {name} |")),
-                    "{class} is not implemented"
-                );
-                continue;
-            };
-            let methods: Vec<_> = methods.iter().map(|m| format!("`{m}`")).collect();
+            let methods: Vec<_> = class.methods().iter().map(|m| format!("`{m}`")).collect();
             let expected = format!("| {} |", methods.join(", "));
             assert!(
                 row(text, &name).ends_with(&expected),
@@ -91,9 +84,67 @@ fn the_readme_explains_every_kind_of_failure() {
 }
 
 #[test]
-fn the_readme_example_prints_the_documented_result() {
+fn the_readme_examples_print_the_documented_results() {
     let text = section(README);
     let report = Tester::default().test(block(text, "rust"), None).unwrap();
     assert_eq!(report.text("insert.rs"), block(text, "text"));
     assert_eq!(report.exit_code(), 6);
+
+    let text = text
+        .split_once("### Test an async function")
+        .expect("the example")
+        .1;
+    let source = block(text, "rust");
+    let name = Some("Bank::transfer");
+    let report = Tester::default().test(source, name).unwrap();
+    assert_eq!(report.text("bank.rs"), block(text, "text"));
+    assert_eq!(report.exit_code(), 7);
+    // The text also says how to fix it.
+    let second = "        *self.to.lock().await += amount;\n";
+    let both = source.replace(second, "        *to += amount;\n").replace(
+        "        if *from",
+        "        let mut to = self.to.lock().await;\n        if *from",
+    );
+    assert_ne!(both, source);
+    let report = Tester::default().test(&both, name).unwrap();
+    assert_eq!(report.exit_code(), 6, "{}", report.text("bank.rs"));
+}
+
+/// The plan runs nothing, so it shows what the analysis accepts.
+#[test]
+fn both_documents_name_what_async_tests_replace_and_refuse() {
+    let supported = |code: &str| {
+        let source = format!("pub async fn f(x: &std::sync::atomic::AtomicU8) {{ {code} }}");
+        let report = Tester::default().plan(&source, None).unwrap();
+        report.targets[0].status != Status::Unsupported
+    };
+    for (names, code) in [
+        ("`Mutex`", "std::sync::Mutex::new(1);"),
+        ("`RwLock`", "std::sync::RwLock::new(1);"),
+        ("`Condvar`", "std::sync::Condvar::new();"),
+        ("`atomic`", "std::sync::atomic::AtomicBool::new(true);"),
+        ("`tokio::sync::Mutex`", "tokio::sync::Mutex::new(1);"),
+        (
+            "`tokio::task::yield_now`",
+            "tokio::task::yield_now().await;",
+        ),
+    ] {
+        assert!(supported(code), "{names}");
+        for text in [section(README), section(SKILL)] {
+            assert!(text.contains(names), "{names}");
+        }
+    }
+    for (names, code) in [
+        ("`mpsc`", "std::sync::mpsc::channel::<u8>();"),
+        ("`Barrier`", "std::sync::Barrier::new(1);"),
+        ("`OnceLock`", "std::sync::OnceLock::<u8>::new();"),
+        ("`std::thread`", "std::thread::yield_now();"),
+        ("`thread_local!`", "thread_local! { static A: u8 = 0; }"),
+        ("`tokio::select!`", "tokio::select! { _ = g() => {} }"),
+    ] {
+        assert!(!supported(code), "{names}");
+        for text in [section(README), section(SKILL)] {
+            assert!(text.contains(names), "{names}");
+        }
+    }
 }

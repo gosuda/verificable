@@ -7,7 +7,7 @@ use std::process::Command;
 const INSTALL: &str =
     "rustup toolchain install nightly-2026-11-25 --profile minimal --component miri,rust-src";
 
-fn miri() -> bool {
+pub(super) fn miri() -> bool {
     let run = |args: &[&str]| {
         let output = Command::new("rustup")
             .args(["run", "nightly-2026-11-25"])
@@ -71,7 +71,7 @@ fn helper(data: &[u8]) -> u8 { unsafe { *data.get_unchecked(0) } }
 pub fn assembly(a: bool) -> bool { unsafe { std::arch::asm!("nop") }; a }
 "#;
 
-fn method<'a>(target: &'a Value, name: &str) -> &'a Value {
+pub(super) fn method<'a>(target: &'a Value, name: &str) -> &'a Value {
     let methods = target["methods"].as_array().unwrap();
     methods.iter().find(|m| m["name"] == name).unwrap()
 }

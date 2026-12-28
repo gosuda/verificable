@@ -70,8 +70,9 @@ with tarfile.open(archive, "r:gz") as package:
     check("## Agent Skill" in readme and "## Why Verificable?" in readme
           and readme.count("```text\n$verificable ") == 3,
           "missing skill prompts or README anchors")
-    # tests/documentation.rs runs the property test example.
-    plain, reading, sample, _tested, consumer = re.findall(r"^```rust\n(.*?)^```$", readme, flags=re.S | re.M)
+    # tests/documentation.rs runs the examples for loops and async functions.
+    plain, reading, sample, _loop, tested, consumer = re.findall(
+        r"^```rust\n(.*?)^```$", readme, flags=re.S | re.M)
     check(plain.encode() == read("cases/plain.rs").split(b"\n#[cfg(test)]")[0],
           "README plain function drifted from tested source")
     check(reading.encode() == read("cases/reading.rs"), "README getter drifted from tested source")
@@ -85,8 +86,8 @@ with tarfile.open(archive, "r:gz") as package:
               "install commands must target the packaged release")
     check("Rust project or file" in skill and "scan individual source files" in skill,
           "missing skill guidance on file-by-file project scope")
-    check(re.findall(r"^```rust\n(.*?)^```$", skill, flags=re.S | re.M) == [sample],
-          "Agent Skill example drifted from tested source")
+    verified, invariant = re.findall(r"^```rust\n(.*?)^```$", skill, flags=re.S | re.M)
+    check(verified == sample and invariant in tested, "Agent Skill example drifted from tested source")
     if len(sys.argv) > 2:
         dest = Path(sys.argv[2])
         (dest / "src").mkdir(parents=True)

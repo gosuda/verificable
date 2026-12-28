@@ -25,7 +25,13 @@ const ARGUMENTS: usize = 30_000;
 
 pub(super) struct Executable<'a> {
     pub runner: &'a Runner<'a>,
+    /// The Cargo workspace of the program.
+    pub dir: PathBuf,
+    /// The native executable. For a program that only Miri runs, it is
+    /// another one with the same functions.
     pub program: PathBuf,
+    /// The first choice of every input selects one of the async methods.
+    pub overlapping: bool,
     pub seed: u64,
     /// Length of the user's file. Later lines hold generated checks.
     pub lines: usize,
@@ -92,6 +98,10 @@ pub(super) struct Finding {
     pub error: Option<Error>,
     /// Inputs that passed, for a method that repeats them.
     pub accepted: Vec<String>,
+    /// Passing runs in which no call overlapped or no call was dropped.
+    pub idle: u64,
+    /// A future is not Send, so its calls only switched at an await.
+    pub local: bool,
 }
 
 impl Finding {
@@ -101,6 +111,8 @@ impl Finding {
             failure: None,
             error: None,
             accepted: Vec::new(),
+            idle: 0,
+            local: false,
         }
     }
 
@@ -226,9 +238,7 @@ impl Executable<'_> {
     fn cargo_miri(&self, log: &'static str, arguments: &[&str]) -> Result<(), Error> {
         let mut all = vec!["run", NIGHTLY, "cargo", "miri"];
         all.extend(arguments);
-        self.runner
-            .run(self.runner.dir, log, "rustup", &all)
-            .map(drop)
+        self.runner.run(&self.dir, log, "rustup", &all).map(drop)
     }
 
     fn log(&self, name: &str) -> String {
@@ -320,8 +330,9 @@ impl Executable<'_> {
             let Some(choices) = choices::decode(&replay) else {
                 return (replay, false);
             };
-            let simpler = choices::simpler(&choices);
-            let candidates: Vec<_> = simpler.iter().map(|c| choices::encode(c)).collect();
+            let candidates: Vec<_> = choices::simpler(&choices)
+                .map(|c| choices::encode(&c))
+                .collect();
             for batch in batches(&candidates) {
                 if Instant::now() > limit {
                     return (replay, false);
@@ -346,31 +357,63 @@ impl Executable<'_> {
         }
     }
 
-    pub fn explore(&self, index: usize, cases: usize) -> Finding {
-        let mut finding = Finding::new(Method::Pbt);
-        let arguments = ["explore", &cases.to_string(), "65536"];
+    /// The method that a recorded input belongs to.
+    pub fn method(&self, token: &str) -> Method {
+        let choices = choices::decode(token).unwrap_or_default();
+        match choices.first() {
+            Some(1) if self.overlapping => Method::Schedules,
+            Some(2..) if self.overlapping => Method::Cancellation,
+            _ => Method::Pbt,
+        }
+    }
+
+    pub fn explore(&self, method: Method, index: usize, cases: usize) -> Finding {
+        let mut finding = Finding::new(method);
+        let (fixed, limit, order) = match method {
+            Method::Schedules => ("v1-01", "0", "scheduled"),
+            Method::Cancellation => ("v1-02", "0", "scheduled"),
+            _ if self.overlapping => ("v1-00", "65536", "single"),
+            _ => ("v1-", "65536", "single"),
+        };
+        let arguments = ["explore", &cases.to_string(), limit, fixed, order];
         self.conclude(index, &arguments, true, &mut finding);
-        let MethodRun {
-            inputs,
-            filtered,
-            exhaustive,
-            status,
-            ..
-        } = finding.run;
-        if status == MethodStatus::Passed && !exhaustive && inputs < cases as u64 {
+        let run = &finding.run;
+        let (inputs, filtered) = (run.inputs, run.filtered);
+        if run.status != MethodStatus::Passed {
+            return finding;
+        }
+        let what = match method {
+            Method::Schedules => "had overlapping calls and a checked contract",
+            Method::Cancellation => "dropped a call before it finished",
+            _ => "ran",
+        };
+        if !run.exhaustive && inputs < cases as u64 {
+            let idle = finding.idle;
             finding.missing(format!(
-                "only {inputs} of {cases} required inputs ran. requires rejected {filtered} others"
+                "only {inputs} of {cases} required inputs {what}. requires rejected {filtered} others{}",
+                match method {
+                    Method::Pbt => String::new(),
+                    _ => format!(" and {idle} ran without it"),
+                }
             ));
-        } else if status == MethodStatus::Passed && inputs == 0 {
+        } else if inputs == 0 {
             finding.missing(format!("requires rejected all {filtered} possible inputs"));
+        } else if method == Method::Schedules && run.orders < Some(2) {
+            finding.missing("the calls overlapped in one order only".into());
         }
         finding
     }
 
     /// Repeat inputs that passed natively, under Miri.
-    pub fn interpret(&self, index: usize, native: &Finding, cases: usize) -> Finding {
+    pub fn interpret(
+        &self,
+        index: usize,
+        accepted: &[String],
+        exhaustive: bool,
+        cases: usize,
+    ) -> Finding {
         let mut finding = Finding::new(Method::Miri);
-        let tokens = sample(&native.accepted, cases);
+        let tokens = sample(accepted, cases);
         if tokens.is_empty() {
             finding.missing("no input passed the other tests".into());
             return finding;
@@ -386,7 +429,7 @@ impl Executable<'_> {
                 return finding;
             }
         }
-        finding.run.exhaustive = native.run.exhaustive && tokens.len() == native.accepted.len();
+        finding.run.exhaustive = exhaustive && tokens.len() == accepted.len();
         if finding.run.inputs < tokens.len() as u64 {
             finding.missing(
                 "some inputs did not run again, so the function is not deterministic".into(),
@@ -447,6 +490,7 @@ impl Executable<'_> {
             message: String::new(),
             input: Vec::new(),
             result: None,
+            order: Vec::new(),
             replay: String::new(),
             shrunk: false,
             reproduced: true,
@@ -456,6 +500,11 @@ impl Executable<'_> {
             End::Reported(event) => {
                 finding.count(&event);
                 finding.run.exhaustive = event["exhaustive"] == true;
+                finding.idle = event["idle"].as_u64().unwrap_or_default();
+                finding.local = event["local"] == true;
+                if matches!(method, Method::Schedules | Method::Cancellation) {
+                    finding.run.orders = event["orders"].as_u64();
+                }
                 failure.replay = text(&event, "replay");
                 match event["event"].as_str() {
                     Some("done") => {
@@ -472,6 +521,8 @@ impl Executable<'_> {
                         failure.message = text(&event, "message");
                         failure.input = fields(&event["input"]);
                         failure.result = event["result"].as_str().map(str::to_owned);
+                        let order = event["order"].as_array().into_iter().flatten();
+                        failure.order = order.filter_map(Value::as_u64).collect();
                         failure.shrunk = event["shrunk"] == true;
                         failure.reproduced = event["reproduced"] == true;
                     }

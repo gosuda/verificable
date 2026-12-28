@@ -3,8 +3,9 @@
 //! cannot be tested is reported with a reason. Nothing is skipped silently.
 use super::{
     Class,
+    asynchronous::{self, Overlap},
     contract::{self, Contracts},
-    types::{self, Param, Types},
+    types::{self, Param, Pass, Types},
 };
 use crate::Error;
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
@@ -37,6 +38,8 @@ pub(super) struct Plan {
     pub owner: Option<String>,
     pub contracts: Contracts,
     pub unsafe_call: bool,
+    /// Set for an `async fn`, and for others that use a replaced type.
+    pub overlap: Option<Overlap>,
     /// Top-level items this function needs, including its own.
     pub items: BTreeSet<usize>,
 }
@@ -57,12 +60,14 @@ pub(super) struct File {
 
 /// What the tokens of a declaration say about how it runs.
 #[derive(Clone, Copy, Default)]
-struct Traits {
+pub(super) struct Traits {
     unsafety: bool,
     loops: bool,
-    awaits: bool,
+    pub awaits: bool,
     concurrent: bool,
     conditional: bool,
+    /// Names a memory ordering weaker than `SeqCst`.
+    pub weak: bool,
 }
 
 impl Traits {
@@ -72,16 +77,28 @@ impl Traits {
         self.awaits |= other.awaits;
         self.concurrent |= other.concurrent;
         self.conditional |= other.conditional;
+        self.weak |= other.weak;
     }
 }
 
 #[derive(Clone, Default)]
-struct Mentions {
-    names: HashSet<String>,
+pub(super) struct Mentions {
+    pub names: HashSet<String>,
     /// First segments of paths such as `rand::random`.
     roots: HashSet<String>,
-    traits: Traits,
+    /// Paths with several segments, as written.
+    pub paths: HashSet<Vec<String>>,
+    /// Macros that are called, without their path.
+    pub macros: HashSet<String>,
+    pub traits: Traits,
 }
+
+/// Words that can stand before a path or a negation without being part of it.
+const KEYWORDS: [&str; 24] = [
+    "as", "async", "await", "break", "const", "continue", "dyn", "else", "for", "if", "impl", "in",
+    "let", "loop", "match", "move", "mut", "ref", "return", "static", "type", "use", "where",
+    "while",
+];
 
 impl Mentions {
     fn new(stream: TokenStream) -> Self {
@@ -113,8 +130,20 @@ impl Mentions {
                 _ => continue,
             };
             let id = id.trim_start_matches("r#").to_owned();
-            let nested = punct(i.checked_sub(1), ':') && punct(i.checked_sub(2), ':');
+            // A macro variable stands for tokens that the call spells out.
+            if punct(i.checked_sub(1), '$') && id != "crate" {
+                continue;
+            }
+            // `a::b` and `Vec::<u8>::new` continue a path. `::std` starts one.
+            let nested = punct(i.checked_sub(1), ':')
+                && punct(i.checked_sub(2), ':')
+                && match i.checked_sub(3).and_then(|i| tokens.get(i)) {
+                    Some(TokenTree::Ident(id)) => !KEYWORDS.iter().any(|k| id == k),
+                    Some(TokenTree::Punct(p)) => p.as_char() == '>',
+                    _ => false,
+                };
             match id.as_str() {
+                "Relaxed" | "Acquire" | "Release" | "AcqRel" => self.traits.weak = true,
                 "unsafe" => self.traits.unsafety = true,
                 "while" | "loop" => self.traits.loops = true,
                 // for<'a> introduces lifetimes, not iteration.
@@ -124,13 +153,32 @@ impl Mentions {
                 "cfg" => self.traits.conditional |= punct(Some(i + 1), '!'),
                 "spawn" | "scope" | "Builder" => {
                     self.traits.concurrent |= nested
-                        && matches!(i.checked_sub(3).and_then(|i| tokens.get(i)),
-                            Some(TokenTree::Ident(id)) if id == "thread");
+                        && (punct(i.checked_sub(4), '$')
+                            || matches!(i.checked_sub(3).and_then(|i| tokens.get(i)),
+                                Some(TokenTree::Ident(id)) if id == "thread"));
                 }
                 _ => {}
             }
-            if !nested && punct(Some(i + 1), ':') && punct(Some(i + 2), ':') {
-                self.roots.insert(id.clone());
+            if !nested {
+                let mut path = vec![id.clone()];
+                let mut next = i + 1;
+                while punct(Some(next), ':')
+                    && punct(Some(next + 1), ':')
+                    && let Some(TokenTree::Ident(id)) = tokens.get(next + 2)
+                {
+                    path.push(id.to_string().trim_start_matches("r#").to_owned());
+                    next += 3;
+                }
+                if punct(Some(next), '!')
+                    && matches!(tokens.get(next + 1), Some(TokenTree::Group(_)))
+                    && !KEYWORDS.contains(&path[path.len() - 1].as_str())
+                {
+                    self.macros.extend(path.last().cloned());
+                }
+                if punct(Some(i + 1), ':') && punct(Some(i + 2), ':') {
+                    self.roots.insert(id.clone());
+                    self.paths.insert(path);
+                }
             }
             self.names.insert(id);
         }
@@ -171,12 +219,17 @@ fn roots(tree: &UseTree, out: &mut HashSet<String>) {
     }
 }
 
-fn glob(tree: &UseTree) -> bool {
+/// The path before every `*` in an import.
+fn globs(tree: &UseTree, prefix: &[String], out: &mut Vec<Vec<String>>) {
     match tree {
-        UseTree::Glob(_) => true,
-        UseTree::Path(p) => glob(&p.tree),
-        UseTree::Group(g) => g.items.iter().any(glob),
-        _ => false,
+        UseTree::Glob(_) => out.push(prefix.to_vec()),
+        UseTree::Path(p) => {
+            let mut path = prefix.to_vec();
+            path.push(p.ident.to_string());
+            globs(&p.tree, &path, out);
+        }
+        UseTree::Group(g) => g.items.iter().for_each(|tree| globs(tree, prefix, out)),
+        _ => {}
     }
 }
 
@@ -187,14 +240,26 @@ struct Unit {
 }
 
 /// One top-level item and what it takes to keep it in the test program.
-struct Node {
+pub(super) struct Node {
     names: Vec<String>,
     /// Names or imports that cannot be looked up are always kept.
     always: bool,
-    mentions: Mentions,
+    pub mentions: Mentions,
     roots: HashSet<String>,
     units: Vec<Unit>,
     foreign: bool,
+    pub kind: Kind,
+}
+
+/// Items that tests of async code treat differently.
+pub(super) enum Kind {
+    /// Full imported paths, and the paths before a `*`.
+    Use(Vec<Vec<String>>, Vec<Vec<String>>),
+    ExternCrate,
+    /// A static that keeps a value from one run to the next.
+    State(String),
+    MacroRules(String),
+    Other,
 }
 
 fn node(item: &Item, read: &dyn Fn(Range<usize>) -> Mentions) -> Node {
@@ -202,7 +267,8 @@ fn node(item: &Item, read: &dyn Fn(Range<usize>) -> Mentions) -> Node {
     let mut units = Vec::new();
     let mut paths = HashSet::new();
     let (mut always, mut foreign) = (false, false);
-    let whole = read(item.span().byte_range());
+    let mut kind = Kind::Other;
+    let mut whole = read(item.span().byte_range());
     let body = |sig: &Signature, block: &Block| {
         read(sig.span().byte_range().start..block.span().byte_range().end)
     };
@@ -231,13 +297,20 @@ fn node(item: &Item, read: &dyn Fn(Range<usize>) -> Mentions) -> Node {
         Item::Use(u) => {
             let mut map = HashMap::new();
             imports(&u.tree, &[], &mut map);
-            names.extend(map.into_keys());
+            // In `use std::{cell::Cell}`, `cell` is not the root of a path.
+            whole.roots.clear();
+            whole.paths.clear();
             roots(&u.tree, &mut paths);
-            always = glob(&u.tree);
+            let mut all = Vec::new();
+            globs(&u.tree, &[], &mut all);
+            always = !all.is_empty();
+            kind = Kind::Use(map.values().cloned().collect(), all);
+            names.extend(map.into_keys());
         }
         Item::Macro(m) => match &m.ident {
             Some(id) => {
                 names.push(id.to_string());
+                kind = Kind::MacroRules(id.to_string());
                 units.push(Unit {
                     name: Some(id.to_string()),
                     mentions: whole.clone(),
@@ -260,6 +333,12 @@ fn node(item: &Item, read: &dyn Fn(Range<usize>) -> Mentions) -> Node {
         | Item::Static(syn::ItemStatic { ident, .. })
         | Item::Trait(syn::ItemTrait { ident, .. }) => {
             names.push(ident.to_string());
+            if let Item::Static(s) = item
+                && (matches!(s.mutability, syn::StaticMutability::Mut(_))
+                    || !types::constant(&s.ty))
+            {
+                kind = Kind::State(ident.to_string());
+            }
             units.push(Unit {
                 name: Some(ident.to_string()),
                 mentions: whole.clone(),
@@ -279,6 +358,7 @@ fn node(item: &Item, read: &dyn Fn(Range<usize>) -> Mentions) -> Node {
         Item::ExternCrate(e) => {
             paths.insert(e.ident.to_string());
             always = true;
+            kind = Kind::ExternCrate;
         }
         _ => always = true,
     }
@@ -289,6 +369,7 @@ fn node(item: &Item, read: &dyn Fn(Range<usize>) -> Mentions) -> Node {
         roots: paths,
         units,
         foreign,
+        kind,
     }
 }
 
@@ -364,7 +445,14 @@ impl Analysis<'_> {
         let mut names = mentions.names.clone();
         names.extend(contracts.names());
         let items = closure(self.nodes, site.item, &names);
-        self.self_contained(&items)?;
+        let asynchronous = sig.asyncness.is_some();
+        let kept: Vec<_> = items
+            .iter()
+            .filter_map(|&i| self.nodes[i].as_ref())
+            .collect();
+        // Only the program for async functions replaces tokio.
+        let replaced = asynchronous || asynchronous::tokio(&kept);
+        self.self_contained(&items, replaced)?;
 
         let mut params = Vec::new();
         for arg in &sig.inputs {
@@ -376,7 +464,12 @@ impl Analysis<'_> {
                 FnArg::Typed(arg) => match &*arg.pat {
                     Pat::Ident(id) if id.by_ref.is_none() && id.subpat.is_none() => {
                         let name = id.ident.to_string();
-                        self.types.param(&name, &arg.ty, site.owner.as_deref())?
+                        let owner = site.owner.as_deref();
+                        let mut param = self.types.param(&name, &arg.ty, owner)?;
+                        if sig.asyncness.is_some() && self.types.counted(&arg.ty) {
+                            param.pass = Pass::Counted;
+                        }
+                        param
                     }
                     _ => return Err("arguments need a plain name".into()),
                 },
@@ -395,7 +488,6 @@ impl Analysis<'_> {
         let start = Mentions { names, ..mentions };
         let traits = reach(self.nodes, &items, &start);
         let unsafe_call = matches!(sig.safety, syn::Safety::Unsafe(_));
-        let asynchronous = sig.asyncness.is_some();
         let mut classes = Vec::new();
         if traits.loops {
             classes.push(Class::Loop);
@@ -403,8 +495,15 @@ impl Analysis<'_> {
         if traits.unsafety || unsafe_call {
             classes.push(Class::Unsafe);
         }
+        if replaced {
+            asynchronous::refuse(&kept, self.types)?;
+        }
+        let mut overlap = replaced.then(Overlap::default);
         if asynchronous {
             classes.push(Class::Async);
+            overlap = Some(Overlap::new(
+                &kept, self.types, &params, &contracts, &start, traits,
+            ));
         } else if traits.concurrent || traits.awaits {
             return Err("a synchronous function that starts threads or futures cannot be tested, because their order cannot be controlled".into());
         } else if contracts.invariant.is_some() {
@@ -419,12 +518,13 @@ impl Analysis<'_> {
             owner: site.owner,
             contracts,
             unsafe_call,
+            overlap,
             items,
         })
     }
 
     /// The test program contains this file only.
-    fn self_contained(&self, items: &BTreeSet<usize>) -> Result<(), String> {
+    fn self_contained(&self, items: &BTreeSet<usize>, tokio: bool) -> Result<(), String> {
         for node in items.iter().filter_map(|&i| self.nodes[i].as_ref()) {
             if node.foreign {
                 return Err("depends on a function from another language".into());
@@ -443,6 +543,7 @@ impl Analysis<'_> {
                     );
                 }
                 let known = matches!(root.as_str(), "std" | "core" | "alloc" | "self")
+                    || tokio && root == "tokio"
                     || self.types.declared.contains(root)
                     || self.types.imported(root);
                 if !known {

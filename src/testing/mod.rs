@@ -5,7 +5,9 @@
 //!
 //! Unlike a proof, a test executes the code. Only test sources you trust.
 mod analyze;
+mod asynchronous;
 mod contract;
+mod execute;
 mod program;
 mod prove;
 mod report;
@@ -29,7 +31,6 @@ pub use report::{
 };
 
 use crate::{Error, Scope, Verifier};
-use run::{Executable, Finding};
 use std::time::Instant;
 
 /// Test controls. The program runs in a private temporary workspace with an
@@ -139,18 +140,8 @@ impl Tester {
         };
         let runnable = with(&report, Status::Incomplete);
         if !runnable.is_empty() {
-            let functions: Vec<_> = runnable.iter().map(|&i| selected[i]).collect();
-            let program = program::generate(source, &file, &functions)?;
             let result = self.verifier.workspace(start, |runner| {
-                let executable = program.build(runner)?;
-                let program = Executable {
-                    runner,
-                    program: executable,
-                    seed: self.seed,
-                    lines: program.lines,
-                    miri: Default::default(),
-                };
-                self.execute(&mut report, &runnable, &program)
+                self.execute(source, &file, runner, &selected, &runnable, &mut report)
             });
             report.error = result.err();
         }
@@ -170,66 +161,6 @@ impl Tester {
         Ok(report)
     }
 
-    fn execute(
-        &self,
-        report: &mut TestReport,
-        runnable: &[usize],
-        program: &Executable<'_>,
-    ) -> Result<(), Error> {
-        for (index, &i) in runnable.iter().enumerate() {
-            let target = &mut report.targets[i];
-            let mut finding = match &self.replay {
-                Some(token) => program.replay(Method::Pbt, index, token),
-                None => program.explore(index, self.cases),
-            };
-            let interpret = target.methods.iter().any(|m| m.method == Method::Miri);
-            target.methods.clear();
-            if interpret && finding.error.is_none() {
-                let miri = self.interpret(program, index, &mut finding);
-                target.methods.push(finding.run);
-                // Undefined behavior explains what the native run saw.
-                finding = Finding {
-                    failure: miri.failure.or(finding.failure),
-                    ..miri
-                };
-            }
-            target.methods.push(finding.run);
-            target.failure = finding.failure;
-            let any = |status| target.methods.iter().any(|m| m.status == status);
-            target.status = if any(MethodStatus::TimedOut) {
-                Status::TimedOut
-            } else if target.failure.is_some() {
-                Status::Failed
-            } else if target.missing().is_empty() {
-                Status::Tested
-            } else {
-                Status::Incomplete
-            };
-            if let Some(error) = finding.error {
-                return Err(error);
-            }
-        }
-        Ok(())
-    }
-
-    fn interpret(&self, program: &Executable<'_>, index: usize, native: &mut Finding) -> Finding {
-        let token = match (&native.failure, &self.replay) {
-            (Some(failure), _) => &failure.replay,
-            (None, Some(token)) => token,
-            (None, None) => return program.interpret(index, native, self.miri_cases),
-        };
-        let mut miri = program.replay(Method::Miri, index, token);
-        match (&native.failure, &mut miri.failure) {
-            (Some(native), Some(failure)) => failure.shrunk = native.shrunk,
-            (Some(_), None) => {
-                miri.run.status = MethodStatus::Skipped;
-                miri.run.reason = Some("the native test already failed".into());
-            }
-            _ => {}
-        }
-        miri
-    }
-
     /// Check that the source still matches the registration, then test and
     /// prove everything in it. Accept exit codes 0 and 6 of the report.
     pub fn check_registered(
@@ -245,10 +176,9 @@ impl Tester {
         };
         let plan = self.plan(source, function)?;
         for target in &plan.targets {
-            let methods: Vec<_> = target.methods.iter().map(|m| m.method).collect();
             let same = |pin: &Pin<'_>| {
                 pin.name == target.name
-                    && pin.methods == methods
+                    && pin.methods == target.required()
                     && target.status != Status::Unsupported
             };
             if !pins.iter().any(same) {

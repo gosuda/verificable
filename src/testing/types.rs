@@ -8,6 +8,8 @@ pub(super) enum Pass {
     Value,
     Shared,
     Mutable,
+    /// An `Arc` passed by value. Overlapping calls get clones of one `Arc`.
+    Counted,
 }
 
 /// One argument: an owned value the runner stores and how the call uses it.
@@ -24,6 +26,11 @@ impl Param {
     pub fn mutable(&self) -> bool {
         self.pass == Pass::Mutable
     }
+
+    /// True when overlapping calls use the same object.
+    pub fn shared(&self) -> bool {
+        matches!(self.pass, Pass::Shared | Pass::Counted)
+    }
 }
 
 enum Shape {
@@ -36,9 +43,36 @@ enum Shape {
 pub(super) struct Types {
     text: String,
     shapes: HashMap<String, Shape>,
-    imports: HashMap<String, Vec<String>>,
+    /// Full paths behind the names that this file imports.
+    pub imports: HashMap<String, Vec<String>>,
     /// Types, modules, traits and other names this file declares.
     pub declared: HashSet<String>,
+}
+
+const ATOMICS: [&str; 11] = [
+    "AtomicBool",
+    "AtomicU8",
+    "AtomicU16",
+    "AtomicU32",
+    "AtomicU64",
+    "AtomicUsize",
+    "AtomicI8",
+    "AtomicI16",
+    "AtomicI32",
+    "AtomicI64",
+    "AtomicIsize",
+];
+
+/// Types that change through a shared reference.
+fn interior(path: &[&str]) -> bool {
+    match path {
+        ["std", "cell", "Cell" | "RefCell"]
+        | ["std" | "tokio", "sync", "Mutex"]
+        | ["std", "sync", "RwLock"] => true,
+        // One name alone comes from `use std::sync::atomic::*`.
+        ["std", "sync", "atomic", name] | [name] => ATOMICS.contains(name),
+        _ => false,
+    }
 }
 
 const NUMBERS: [&str; 14] = [
@@ -251,11 +285,15 @@ impl Types {
         let arity = match full.as_slice() {
             [name] if NUMBERS.contains(name) => 0,
             ["bool" | "char" | "String"] | ["std", "string", "String"] => 0,
+            ["std", "sync", "Condvar"] => 0,
             ["Vec" | "Option" | "Box"]
             | ["std", "vec", "Vec"]
             | ["std", "option", "Option"]
             | ["std", "boxed", "Box"]
-            | ["std", "cell", "Cell" | "RefCell"] => 1,
+            | ["std", "cell", "Cell" | "RefCell"]
+            | ["std", "sync", "Arc" | "Mutex" | "RwLock"]
+            | ["tokio", "sync", "Mutex"] => 1,
+            ["std", "sync", "atomic", name] | [name] if ATOMICS.contains(name) => 0,
             ["Result"] | ["std", "result", "Result"] => 2,
             _ => return unknown(),
         };
@@ -265,6 +303,47 @@ impl Types {
         arguments
             .into_iter()
             .try_for_each(|ty| self.buildable(ty, owner, seen))
+    }
+
+    /// True when a value of this type can change behind a shared reference.
+    /// Only called for types that have a generator.
+    pub fn changes(&self, source: &str) -> bool {
+        syn::parse_str(source).is_ok_and(|ty| self.reaches(&ty, &interior))
+    }
+
+    /// Whether a copy of an `Arc` in this type can give other code access to
+    /// state that a call changes.
+    pub fn shares(&self, source: &str) -> bool {
+        let arc = |path: &[&str]| path == ["std", "sync", "Arc"];
+        self.changes(source) && syn::parse_str(source).is_ok_and(|ty| self.reaches(&ty, &arc))
+    }
+
+    pub fn tokio_lock(&self, source: &str) -> bool {
+        let lock = |path: &[&str]| path == ["tokio", "sync", "Mutex"];
+        syn::parse_str(source).is_ok_and(|ty| self.reaches(&ty, &lock))
+    }
+
+    /// Whether this type or anything stored in it has such a path.
+    fn reaches(&self, ty: &Type, test: &dyn Fn(&[&str]) -> bool) -> bool {
+        contains(ty, &|ty| {
+            let Type::Path(p) = ty else { return false };
+            let full = self.path(&p.path);
+            let full: Vec<_> = full.iter().map(String::as_str).collect();
+            let name = p.path.get_ident().map(ToString::to_string);
+            let any = |fields: &Fields| fields.iter().any(|f| self.reaches(&f.ty, test));
+            test(&full)
+                || match name.and_then(|name| self.shapes.get(&name)) {
+                    Some(Shape::Struct(fields)) => any(fields),
+                    Some(Shape::Enum(variants)) => variants.iter().any(|(_, fields)| any(fields)),
+                    Some(Shape::Alias(ty)) => self.reaches(ty, test),
+                    _ => false,
+                }
+        })
+    }
+
+    /// An `Arc` argument stands for state that other calls also hold.
+    pub fn counted(&self, ty: &Type) -> bool {
+        matches!(ty, Type::Path(p) if self.path(&p.path) == ["std", "sync", "Arc"])
     }
 
     /// Local types with a generator, ready to be implemented once each.
@@ -300,7 +379,7 @@ impl Types {
             };
             out.push_str(&format!(
                 "impl crate::rt::Arb for {name} {{\n    fn arb(s: &mut crate::choices::Source) -> Self {{ {build} }}\n    \
-                 fn show(&self) -> ::std::string::String {{ match self {{ {show} }} }}\n}}\n"
+                 fn show(&mut self) -> ::std::string::String {{ match self {{ {show} }} }}\n}}\n"
             ));
         }
         out
@@ -352,6 +431,20 @@ fn pieces(path: &str, label: &str, fields: &Fields) -> (String, String) {
     };
     let arguments: String = bound.iter().map(|b| format!(", {}", shown(b))).collect();
     (pattern, format!("::std::format!({template:?}{arguments})"))
+}
+
+/// A static of this type holds the same value in every run.
+pub(super) fn constant(ty: &Type) -> bool {
+    match ty {
+        Type::Reference(r) => r.mutability.is_none() && constant(&r.elem),
+        Type::Slice(s) => constant(&s.elem),
+        Type::Array(a) => constant(&a.elem),
+        Type::Tuple(t) => t.elems.iter().all(constant),
+        Type::Path(p) => p.path.get_ident().is_some_and(|id| {
+            NUMBERS.iter().any(|n| id == n) || id == "bool" || id == "char" || id == "str"
+        }),
+        _ => false,
+    }
 }
 
 pub(super) fn opaque(ty: &Type) -> bool {

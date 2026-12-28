@@ -50,13 +50,13 @@ names! {
 }
 
 impl Class {
-    /// Every method that a function of this class must pass. A function in
-    /// several classes needs all of them. None means not supported yet.
-    pub fn methods(self) -> Option<&'static [Method]> {
+    /// Every method that a function of this class must pass, unless it does
+    /// not apply. A function in several classes needs all of them.
+    pub fn methods(self) -> &'static [Method] {
         match self {
-            Self::Loop | Self::Other => Some(&[Method::Pbt]),
-            Self::Unsafe => Some(&[Method::Pbt, Method::Miri]),
-            Self::Async => None,
+            Self::Loop | Self::Other => &[Method::Pbt],
+            Self::Unsafe => &[Method::Pbt, Method::Miri],
+            Self::Async => &[Method::Pbt, Method::Schedules, Method::Cancellation],
         }
     }
 }
@@ -88,6 +88,8 @@ names! {
         TimedOut = "timeout",
         /// Not needed after an earlier method failed.
         Skipped = "skipped",
+        /// Cannot find anything in this function. The reason says why.
+        NotApplicable = "not_applicable",
     }
 }
 
@@ -124,6 +126,12 @@ names! {
         RequiresPanicked = "requires_panicked",
         /// Evaluating `ensures` panicked after the function returned.
         EnsuresPanicked = "ensures_panicked",
+        /// The state after the calls does not satisfy `cancel_invariant`.
+        InvariantViolated = "invariant_violated",
+        /// Evaluating `cancel_invariant` panicked.
+        InvariantPanicked = "invariant_panicked",
+        /// Calls of the function wait forever.
+        Deadlock = "deadlock",
         /// Miri detected undefined behavior.
         UndefinedBehavior = "undefined_behavior",
         /// The process died, for example from a signal.
@@ -140,12 +148,16 @@ pub struct MethodRun {
     pub method: Method,
     /// Its result.
     pub status: MethodStatus,
-    /// Different inputs that satisfied `requires` and ran.
+    /// Different inputs that satisfied `requires` and ran. For schedules,
+    /// only inputs whose calls overlapped. For cancellation, only inputs in
+    /// which a call was dropped before it finished.
     pub inputs: u64,
     /// Different inputs that `requires` rejected.
     pub filtered: u64,
     /// True when the inputs are all possible ones.
     pub exhaustive: bool,
+    /// Different orders in which calls overlapped. Only for async methods.
+    pub orders: Option<u64>,
     /// Why the method did not pass, unless it found a failure.
     pub reason: Option<String>,
 }
@@ -158,6 +170,7 @@ impl MethodRun {
             inputs: 0,
             filtered: 0,
             exhaustive: false,
+            orders: None,
             reason: None,
         }
     }
@@ -165,7 +178,8 @@ impl MethodRun {
     fn json(&self) -> Value {
         json!({
             "name": self.method.as_str(), "status": self.status.as_str(), "inputs": self.inputs,
-            "filtered": self.filtered, "exhaustive": self.exhaustive, "reason": self.reason,
+            "filtered": self.filtered, "exhaustive": self.exhaustive, "orders": self.orders,
+            "reason": self.reason,
         })
     }
 }
@@ -183,6 +197,8 @@ pub struct Failure {
     pub input: Vec<(String, String)>,
     /// The returned value, if the function returned and its type has Debug.
     pub result: Option<String>,
+    /// Which call ran at each step, starting at one. Empty for one call.
+    pub order: Vec<u64>,
     /// The recorded choices behind this input.
     pub replay: String,
     /// True when no simpler variant fails.
@@ -200,7 +216,7 @@ impl Failure {
             .collect();
         json!({
             "kind": self.kind.as_str(), "method": self.method.as_str(), "message": self.message,
-            "input": input, "result": self.result, "replay": self.replay, "shrunk": self.shrunk,
+            "input": input, "result": self.result, "order": self.order, "replay": self.replay, "shrunk": self.shrunk,
             "reproduced": self.reproduced,
         })
     }
@@ -221,7 +237,8 @@ pub struct TestTarget {
     pub status: Status,
     /// Empty when the function belongs to the proof language.
     pub classes: Vec<Class>,
-    /// `contracts` when an `ensures` was checked, otherwise `panic_freedom`.
+    /// `contracts` when an `ensures` or `cancel_invariant` was checked,
+    /// otherwise `panic_freedom`.
     pub property: &'static str,
     /// True when `requires` limited the inputs.
     pub requires: bool,
@@ -235,9 +252,20 @@ pub struct TestTarget {
     pub failure: Option<Failure>,
     /// Why the function was not tested or proved.
     pub reason: Option<String>,
+    /// Limits of the result, for example how memory orderings were treated.
+    pub notes: Vec<String>,
 }
 
 impl TestTarget {
+    /// The methods that must pass, without those that do not apply.
+    pub fn required(&self) -> Vec<Method> {
+        self.methods
+            .iter()
+            .filter(|m| m.status != MethodStatus::NotApplicable)
+            .map(|m| m.method)
+            .collect()
+    }
+
     /// Required methods that did not run completely.
     pub fn missing(&self) -> Vec<Method> {
         self.methods
@@ -257,6 +285,7 @@ impl TestTarget {
             "precondition": self.precondition.as_ref().map(Precondition::json),
             "outside_proof": self.outside_proof, "methods": methods, "missing": missing,
             "failure": self.failure.as_ref().map(Failure::json), "reason": self.reason,
+            "notes": self.notes,
         })
     }
 }
@@ -277,12 +306,21 @@ impl fmt::Display for TestTarget {
         if let Some(reason) = &self.reason {
             write!(f, ": {reason}")?;
         }
+        for note in &self.notes {
+            write!(f, " note: {note}.")?;
+        }
         for run in &self.methods {
-            write!(
-                f,
-                "\n  {} {} inputs={} filtered={} exhaustive={}",
-                run.method, run.status, run.inputs, run.filtered, run.exhaustive
-            )?;
+            write!(f, "\n  {} {}", run.method, run.status)?;
+            if run.status != MethodStatus::NotApplicable {
+                write!(
+                    f,
+                    " inputs={} filtered={} exhaustive={}",
+                    run.inputs, run.filtered, run.exhaustive
+                )?;
+            }
+            if let Some(orders) = run.orders {
+                write!(f, " orders={orders}")?;
+            }
             match &run.reason {
                 Some(reason) => write!(f, ": {reason}")?,
                 None if run.status == MethodStatus::Missing => write!(f, ": did not run")?,
@@ -301,6 +339,10 @@ impl fmt::Display for Failure {
         }
         if let Some(result) = &self.result {
             write!(f, "\n    result = {result}")?;
+        }
+        if !self.order.is_empty() {
+            let order: Vec<_> = self.order.iter().map(u64::to_string).collect();
+            write!(f, "\n    order of calls: {}", order.join(" "))?;
         }
         if !self.message.is_empty() {
             write!(f, "\n    message: {}", self.message)?;
@@ -455,6 +497,7 @@ pub(super) fn target(function: &Function, file: &analyze::File) -> TestTarget {
         methods: Vec::new(),
         failure: None,
         reason: None,
+        notes: Vec::new(),
     };
     let contracts = |explicit| {
         if explicit {
@@ -486,21 +529,22 @@ pub(super) fn target(function: &Function, file: &analyze::File) -> TestTarget {
     };
     target.classes = plan.classes.clone();
     target.requires = plan.contracts.requires.is_some();
-    target.property = contracts(plan.contracts.ensures.is_some());
-    let mut methods: Vec<Method> = Vec::new();
-    for class in &plan.classes {
-        let Some(required) = class.methods() else {
-            target.reason = Some(format!("{class} code cannot be tested yet"));
-            return target;
-        };
-        methods.extend(
-            required
-                .iter()
-                .filter(|m| !methods.contains(m))
-                .collect::<Vec<_>>(),
-        );
+    target.property =
+        contracts(plan.contracts.ensures.is_some() || plan.contracts.invariant.is_some());
+    for method in plan.classes.iter().flat_map(|class| class.methods()) {
+        if target.methods.iter().all(|run| run.method != *method) {
+            target.methods.push(MethodRun::new(*method));
+        }
+    }
+    if let Some(overlap) = &plan.overlap {
+        target.notes = overlap.notes.clone();
+        for (method, status, reason) in &overlap.skipped {
+            for run in target.methods.iter_mut().filter(|m| m.method == *method) {
+                run.status = *status;
+                run.reason = Some(reason.clone());
+            }
+        }
     }
     target.status = Status::Incomplete;
-    target.methods = methods.into_iter().map(MethodRun::new).collect();
     target
 }

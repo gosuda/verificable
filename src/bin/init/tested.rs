@@ -1,7 +1,7 @@
 //! Register a Cargo test that runs `cargo verificable test --prove`.
 use super::{MANIFEST, Slot, cargo, install, manifest, package_file};
 use std::{fs, path::Path};
-use verificable::testing::{Status, TestReport, Tester};
+use verificable::testing::{MethodRun, MethodStatus, Status, TestReport, Tester};
 
 const TESTED: Slot = Slot {
     name: "verificable_tested",
@@ -27,10 +27,19 @@ fn contents(
                 target.reason.as_deref().unwrap_or("no reason recorded")
             ));
         }
+        // Such a method stays missing, so the registered test could not pass.
+        let blocked = |m: &MethodRun| {
+            m.reason
+                .clone()
+                .filter(|_| m.status == MethodStatus::Missing)
+        };
+        if let Some(advice) = target.methods.iter().find_map(blocked) {
+            return Err(format!("{} cannot be fully tested: {advice}", target.name));
+        }
         let methods: String = target
-            .methods
+            .required()
             .iter()
-            .map(|m| format!("Method::{:?}, ", m.method))
+            .map(|m| format!("Method::{m:?}, "))
             .collect();
         let header = super::header_of(&source[target.start..target.end])
             .ok_or_else(|| format!("cannot locate the original header of {}", target.name))?;
@@ -90,7 +99,7 @@ pub(super) fn register(input: &Path, function: Option<&str>) -> Result<(), Strin
         .map_err(|e| format!("cannot register {test}: {e}. {MANIFEST} is unchanged"))?;
     println!("Registered {test} for {file:?}.");
     for target in &plan.targets {
-        let methods: Vec<_> = target.methods.iter().map(|m| m.method.as_str()).collect();
+        let methods: Vec<_> = target.required().iter().map(|m| m.as_str()).collect();
         match methods.is_empty() {
             true => println!("  {} must be proved by Lean", target.name),
             false => println!("  {} is tested with {}", target.name, methods.join(", ")),

@@ -30,6 +30,8 @@ Verify explicit hax_lib contracts or panic freedom for closed scalar targets.
 --json returns one result. Only file_verified=true covers the whole file.
 scan inventories targets and exclusions without proof tools or verification.
 test runs contracts as property-based tests on functions that cannot be proved.
+Async functions also need overlapping calls and calls dropped at an .await.
+The first async test downloads a pinned scheduler.
 It executes your code. tested means that no tried input failed. It is not a proof.
 --prove also proves the functions that Lean can check in the same file.
 compare checks contracts and scope against a reviewed file without running proofs.

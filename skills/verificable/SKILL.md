@@ -1,6 +1,6 @@
 ---
 name: verificable
-description: Check Rust functions and methods for panic freedom or hax_lib contracts with Verificable, test loops and unsafe code with generated inputs, register cargo tests, and diagnose open goals and tool failures.
+description: Check Rust functions and methods for panic freedom or hax_lib contracts with Verificable, test loops, unsafe code and async functions with generated inputs, register cargo tests, and diagnose open goals and tool failures.
 ---
 
 # Check Rust with Verificable 0.1.2
@@ -128,7 +128,7 @@ does not prove anything or check which parent modules and features Cargo
 activates. Never report a syntax candidate as verified. Resolve blockers
 and have the user review any change in scope. A synchronous helper can be
 checked in an async project. Exclude `async fn`, async blocks and `.await`
-from proof claims, even when the helper succeeds.
+from proof claims, even when the helper succeeds. They can be [tested](#test-an-async-function).
 
 On Linux x86-64 GNU, Linux arm64 GNU and macOS arm64, install missing tools
 in an authorized environment with Git, curl, a C toolchain, rustup and elan.
@@ -215,7 +215,8 @@ the invariant and termination. Never execute a stalled loop to test it.
 
 External constants or calls, aliases, arbitrary macros, unsafe code, other
 loops and generics fall outside the subset. Use [`cargo verificable test`](#test-code-that-lean-cannot-check)
-for loops, integration tests for calls and concurrency tests for interleavings. A sequential retry
+for loops, unsafe code and async functions, integration tests for calls and
+concurrency tests for threads. A sequential retry
 test should also check post-state. In the [Quota example](https://github.com/gosuda/verificable/blob/main/demo/quota/quota.rs)
 a stale cancellation returns false and preserves the total even when it
 incorrectly releases a newer reservation.
@@ -276,7 +277,8 @@ pub fn valid_length(length: u32) -> bool {
 ## Test code that Lean cannot check
 
 Use `cargo verificable test FILE.rs` when `scan` excludes a function because of
-a loop, unsafe code, a slice, a vector or another unsupported type or operation.
+a loop, unsafe code, `async`, a slice, a vector or another unsupported type or
+operation.
 It runs `requires` and `ensures` as property-based tests. Version 0.2.0 adds it.
 It needs no hax or Lean. It executes the code, so use it only on trusted files.
 
@@ -293,6 +295,7 @@ correct for all inputs. Say which functions were only tested, with `methods`,
 | --- | --- |
 | `loop` | `pbt` |
 | `unsafe` | `pbt`, `miri` |
+| `async` | `pbt`, `schedules`, `cancellation` |
 | `other` | `pbt` |
 
 A function in several classes needs all of their methods. `miri` repeats inputs in
@@ -301,6 +304,9 @@ nightly and its `miri` and `rust-src` components, unsafe code stays `incomplete`
 with `missing: ["miri"]`. Install them only when authorized. Never report unsafe
 code as tested without Miri. State the safety conditions of an `unsafe fn` in
 `requires`, from its safety comment.
+
+A method that is `not_applicable` has a `reason` and is not required. Report the
+`notes` of a function. They say what its result does not cover.
 
 Follow the exit code.
 
@@ -313,13 +319,15 @@ Follow the exit code.
   ordinary regression test.
 - **8** means that the result is incomplete. Read each target. For
   `proof_required`, add `--prove` or prove it with `--function NAME`. For
-  `incomplete`, read `missing` and the method's `reason`. If `requires` filters
+  `incomplete`, read `missing` and the method's `reason`. A missing `cancellation`
+  usually needs an [invariant](#test-an-async-function). If `requires` filters
   out too many inputs, report it. For `unsupported`, report the reason or
   test the function in another way.
 - **2**, **3** and **124** have the same meaning as for proofs. Earlier failures
   stay in the result.
 
-To run a failure again, copy its replay token.
+To run a failure again, copy its replay token. For an async function it also
+repeats the order of the calls and the dropped calls.
 
 ```sh
 cargo verificable test --function find --replay v1-0104 src/search.rs
@@ -329,14 +337,64 @@ It exits 7 while the input still fails. When the input passes it exits 8, becaus
 input does not test the function. Run the whole test again after the fix.
 Use another `--seed` to try other inputs. The same seed always runs the same ones.
 
-Never narrow `requires`, weaken `ensures`, lower `--cases` or remove a function to
-get a pass. Never rewrite a function to move it out of the proof language.
+Never narrow `requires`, weaken `ensures` or `cancel_invariant`, lower `--cases` or
+remove a function to get a pass. Never rewrite a function to move it out of the
+proof language.
 When a type has an invariant that its private fields must satisfy, state it in
 `requires` and cite where the code or the docs establish it.
 
 `cargo verificable init --test` registers `tests/verificable_tested.rs`. It runs the
 tests and proves the provable functions, so it needs the proof tools if
 the file has any. Review a changed header, then delete that file and register again.
+
+### Test an async function
+
+`pbt` makes one call per input. `schedules` makes two or three calls on the same
+`&T` and `Arc<T>` arguments and switches between them at every `.await`, lock and
+atomic operation. `cancellation` drops calls while they wait, as a timeout or
+`select!` in the caller does. Read `orders` for the number of different orders
+that ran. They are never all possible orders.
+
+A dropped call returns nothing, so `ensures` says nothing about it. Write what must
+hold afterwards in exactly this form above the function. A normal build ignores it.
+
+```rust
+    #[cfg_attr(any(), verificable::cancel_invariant(total(self) == old(total(self))))]
+    pub async fn transfer(&self, amount: u32) -> bool {
+```
+
+A name means the state after every call ended or was dropped. `old(...)` means the
+state before the first call. Only `&T`, `&mut T` and `Arc<T>` arguments can appear.
+Read a tokio `Mutex` with `try_lock().unwrap()`, because no call holds it then.
+
+Derive the invariant from the requirements, not from the code.
+
+1. Find what a caller may still rely on after a timeout, in the docs, issues
+   and callers. Examples are a total that never changes, a slot that is
+   either free or owned, and a counter that never goes down.
+2. Write the condition so that it also holds when a call finished. The number of
+   dropped calls is unknown, so do not claim that nothing changed.
+3. Check that a wrong final state violates it. A condition that is always true
+   tests nothing.
+4. If no source says what must hold, report `cancellation` as missing and ask. Do
+   not guess an invariant that the code happens to meet.
+
+Do not import shuttle or add it to `Cargo.toml`. Keep the ordinary types. The test
+program replaces `Mutex`, `RwLock`, `Condvar` and `atomic` from `std::sync`,
+`tokio::sync::Mutex` and `tokio::task::yield_now`. The first test downloads a
+pinned shuttle. If that fails, `schedules` and `cancellation` are missing.
+
+Other parts of `tokio`, `std::thread`, other `std::sync` types such as `mpsc`,
+`Barrier` and `OnceLock`, statics, `thread_local!`, `extern crate`, files, sockets,
+child processes and macros such as `tokio::select!` make the function `unsupported`.
+Report the reason. Do not replace a type only to make the test run. If such code
+is wrapped around a part that you can move into its own `async fn`, propose
+that and test the part.
+
+For a `deadlock` or a failure in `schedules`, read `order`, which names the call that
+ran at each step. For `cancellation`, read `dropped`. Check whether the requirements
+allow that order or that drop before you change the code. If the program only uses a
+runtime with one thread, a switch between two `.await`s cannot happen there.
 
 ## Register checks in a repository
 

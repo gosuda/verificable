@@ -4,24 +4,34 @@ use super::harness::{
     rt::Arb,
 };
 use proptest::prelude::*;
-use std::collections::HashSet;
+use std::{
+    collections::HashSet,
+    sync::{
+        Arc, Condvar, Mutex, RwLock,
+        atomic::{AtomicBool, AtomicI16},
+    },
+};
 
 const HINTS: Hints = Hints {
     numbers: &[0, 16, 1000, u64::MAX],
     texts: &["ok", "a b"],
 };
 
+fn show<T: Arb>(source: &mut Source) -> String {
+    T::arb(source).show()
+}
+
 /// Any random value must come back from its own choices, or a replay token
 /// would show another input than the one that failed.
 fn round_trip<T: Arb>(seed: u64) -> Result<String, TestCaseError> {
     let mut random = Source::random(seed, HINTS);
-    let value = T::arb(&mut random).show();
+    let value = show::<T>(&mut random);
     let choices = random.choices();
     let mut replay = Source::replay(choices.clone());
-    prop_assert_eq!(&T::arb(&mut replay).show(), &value);
+    prop_assert_eq!(&show::<T>(&mut replay), &value);
     prop_assert_eq!(replay.choices(), choices.clone());
     let mut resumed = Source::resume(choices.clone(), seed ^ 1, HINTS);
-    prop_assert_eq!(&T::arb(&mut resumed).show(), &value);
+    prop_assert_eq!(&show::<T>(&mut resumed), &value);
     prop_assert_eq!(resumed.choices(), choices);
     Ok(value)
 }
@@ -37,6 +47,8 @@ proptest! {
         round_trip::<Vec<Option<(u8, String)>>>(seed)?;
         round_trip::<Result<Box<i64>, [u8; 3]>>(seed)?;
         round_trip::<(std::cell::Cell<u8>, std::cell::RefCell<Vec<i8>>)>(seed)?;
+        round_trip::<(Arc<Mutex<u8>>, RwLock<bool>, AtomicI16, AtomicBool)>(seed)?;
+        round_trip::<(Condvar, Mutex<u8>)>(seed)?;
     }
 
     #[test]
@@ -55,9 +67,9 @@ proptest! {
     #[test]
     fn arbitrary_choices_build_a_value(choices: Vec<u64>) {
         let mut source = Source::replay(choices);
-        let value = Vec::<(char, i16, Option<f64>)>::arb(&mut source).show();
+        let value = show::<Vec<(char, i16, Option<f64>)>>(&mut source);
         let mut again = Source::replay(source.choices());
-        prop_assert_eq!(Vec::<(char, i16, Option<f64>)>::arb(&mut again).show(), value);
+        prop_assert_eq!(show::<Vec<(char, i16, Option<f64>)>>(&mut again), value);
     }
 
     #[test]
@@ -114,10 +126,10 @@ fn shrinking_stops_at_the_attempt_limit() {
 }
 
 fn all<T: Arb>(limit: usize) -> Option<HashSet<String>> {
-    let count = choices::enumerate(limit, |s| drop(T::arb(s)))?.len();
-    let values: HashSet<_> = choices::enumerate(limit, |s| drop(T::arb(s)))?
+    let count = choices::enumerate(&[], limit, |s| drop(T::arb(s)))?.len();
+    let values: HashSet<_> = choices::enumerate(&[], limit, |s| drop(T::arb(s)))?
         .into_iter()
-        .map(|c| T::arb(&mut Source::replay(c)).show())
+        .map(|c| show::<T>(&mut Source::replay(c)))
         .collect();
     assert_eq!(values.len(), count, "an input was counted twice");
     Some(values)

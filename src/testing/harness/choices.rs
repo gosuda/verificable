@@ -115,6 +115,11 @@ impl Source {
         self.used.iter().map(|&(value, _)| value).collect()
     }
 
+    /// How many choices were made so far.
+    pub fn position(&self) -> usize {
+        self.used.len()
+    }
+
     pub fn number(&mut self, max: u64) -> u64 {
         self.draw(max, |source, rng| source.magnitude(rng, max))
     }
@@ -141,7 +146,11 @@ impl Source {
             50..=69 if !self.hints.numbers.is_empty() => {
                 let last = self.hints.numbers.len() as u64 - 1;
                 let value = self.hints.numbers[rng.up_to(last) as usize];
-                near(rng, value)
+                // A literal is often the bound of the valid range below it.
+                match rng.up_to(1) {
+                    0 => rng.up_to(value),
+                    _ => near(rng, value),
+                }
             }
             70..=79 if !self.used.is_empty() => {
                 let value = self.used[rng.up_to(self.used.len() as u64 - 1) as usize].0;
@@ -201,11 +210,16 @@ impl Source {
 pub const MAX_LENGTH: usize = 128;
 
 /// All inputs in order when there are at most `limit`, otherwise None.
-/// `generate` must draw every choice that makes up one input. Long vectors
-/// come early in this order, so also give up after 16 draws per input.
-pub fn enumerate(limit: usize, mut generate: impl FnMut(&mut Source)) -> Option<Vec<Vec<u64>>> {
+/// `generate` must draw every choice that makes up one input, starting with
+/// the `fixed` ones. Long vectors come early in this order, so also give up
+/// after 16 draws per input.
+pub fn enumerate(
+    fixed: &[u64],
+    limit: usize,
+    mut generate: impl FnMut(&mut Source),
+) -> Option<Vec<Vec<u64>>> {
     let mut all = Vec::new();
-    let mut prefix = Vec::new();
+    let mut prefix = fixed.to_vec();
     let mut draws = limit.saturating_mul(16);
     loop {
         let mut source = Source::replay(prefix);
@@ -216,7 +230,9 @@ pub fn enumerate(limit: usize, mut generate: impl FnMut(&mut Source)) -> Option<
         draws -= source.used.len();
         all.push(source.choices());
         let last = source.used.iter().rposition(|&(value, max)| value < max);
-        let Some(last) = last else { return Some(all) };
+        let Some(last) = last.filter(|last| *last >= fixed.len()) else {
+            return Some(all);
+        };
         prefix = source.used[..last]
             .iter()
             .map(|&(value, _)| value)
@@ -225,27 +241,55 @@ pub fn enumerate(limit: usize, mut generate: impl FnMut(&mut Source)) -> Option<
     }
 }
 
+/// Random choices for a schedule, where 0 keeps the current call running.
+/// Some schedules switch at every chance and others once or twice, because
+/// some defects need a call to run far ahead of the others.
+pub fn schedule(rng: &mut Rng) -> Vec<u64> {
+    let gap = [0, 1, 3, 7, 15, 31][rng.up_to(5) as usize];
+    let length = if rng.up_to(3) == 0 { 512 } else { 48 };
+    let mut choices: Vec<u64> = (0..length)
+        .map(|_| match rng.up_to(gap) {
+            0 => 1 + rng.up_to(1),
+            _ => 0,
+        })
+        .collect();
+    trim(&mut choices, 0);
+    choices
+}
+
+/// Draws past the end give 0, so zeros at the end change nothing. Keep the
+/// first `input` choices, which stand for the arguments.
+pub fn trim(choices: &mut Vec<u64>, input: usize) {
+    while choices.len() > input && choices.last() == Some(&0) {
+        choices.pop();
+    }
+}
+
 /// Simpler variants, most aggressive first. Every one is strictly simpler:
 /// shorter, or equally long with one smaller value.
-pub fn simpler(choices: &[u64]) -> Vec<Vec<u64>> {
-    let mut all = Vec::new();
-    for size in [32, 8, 4, 3, 2, 1] {
-        for start in (0..choices.len().saturating_sub(size - 1)).rev() {
-            let mut shorter = choices.to_vec();
-            shorter.drain(start..start + size);
-            all.push(shorter);
-        }
-    }
-    for (i, &value) in choices.iter().enumerate() {
-        let mut step = value;
-        while step > 0 {
-            let mut smaller = choices.to_vec();
-            smaller[i] = value - step;
-            all.push(smaller);
-            step /= 2;
-        }
-    }
-    all
+pub fn simpler(choices: &[u64]) -> impl Iterator<Item = Vec<u64>> + '_ {
+    let shorter = [256, 128, 64, 32, 8, 4, 3, 2, 1]
+        .into_iter()
+        .flat_map(move |size| {
+            (0..choices.len().saturating_sub(size - 1))
+                .rev()
+                .step_by(size.div_ceil(8).max(1))
+                .map(move |start| {
+                    let mut shorter = choices.to_vec();
+                    shorter.drain(start..start + size);
+                    shorter
+                })
+        });
+    let smaller = choices.iter().enumerate().flat_map(move |(i, &value)| {
+        std::iter::successors(Some(value), |step| Some(step / 2))
+            .take_while(|step| *step > 0)
+            .map(move |step| {
+                let mut smaller = choices.to_vec();
+                smaller[i] = value - step;
+                smaller
+            })
+    });
+    shorter.chain(smaller)
 }
 
 /// Repeat the first simpler variant that still fails until none does or
@@ -255,18 +299,18 @@ pub fn shrink(
     mut attempts: usize,
     mut fails: impl FnMut(&[u64]) -> bool,
 ) -> (Vec<u64>, bool) {
-    'again: loop {
-        for candidate in simpler(&current) {
-            if attempts == 0 {
-                return (current, false);
-            }
-            attempts -= 1;
-            if fails(&candidate) {
-                current = candidate;
-                continue 'again;
-            }
+    loop {
+        let mut stopped = false;
+        let next = simpler(&current).find(|candidate| {
+            stopped = attempts == 0;
+            attempts = attempts.saturating_sub(1);
+            stopped || fails(candidate)
+        });
+        match next {
+            Some(candidate) if !stopped => current = candidate,
+            Some(_) => return (current, false),
+            None => return (current, true),
         }
-        return (current, true);
     }
 }
 
@@ -277,7 +321,10 @@ pub fn encode(choices: &[u64]) -> String {
         let mut rest = choice;
         loop {
             let byte = (rest & 0x7f) as u8 | if rest > 0x7f { 0x80 } else { 0 };
-            text.push_str(&format!("{byte:02x}"));
+            // Miri repeats this for every input, where format! is slow.
+            for digit in [byte >> 4, byte & 0xf] {
+                text.extend(char::from_digit(digit.into(), 16));
+            }
             rest >>= 7;
             if rest == 0 {
                 break;
@@ -295,11 +342,8 @@ pub fn decode(text: &str) -> Option<Vec<u64>> {
     let mut choices = Vec::new();
     let (mut value, mut shift) = (0u64, 0u32);
     for pair in digits.chunks(2) {
-        let pair = std::str::from_utf8(pair).ok()?;
-        if !pair.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return None;
-        }
-        let byte = u8::from_str_radix(pair, 16).ok()?;
+        let digit = |at: usize| char::from(pair[at]).to_digit(16);
+        let byte = digit(0)? << 4 | digit(1)?;
         let part = u64::from(byte & 0x7f);
         if shift > 63 || part << shift >> shift != part {
             return None;

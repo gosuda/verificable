@@ -1,0 +1,236 @@
+//! Build the test programs and run every required method of each function.
+use super::{
+    MethodRun, MethodStatus, Status, TestReport, TestTarget, Tester,
+    analyze::{File, Function},
+    program::{self, Flavor, Program},
+    report::Method,
+    run::Executable,
+};
+use crate::{Error, process::Runner};
+use std::{fs, path::PathBuf};
+
+fn overlapping(function: &Function) -> bool {
+    function.plan.as_ref().is_ok_and(|p| p.overlap.is_some())
+}
+
+/// A method that still has to run. The others already have a reason.
+fn pending(run: &MethodRun) -> bool {
+    run.status == MethodStatus::Missing && run.reason.is_none()
+}
+
+impl Tester {
+    pub(super) fn execute(
+        &self,
+        source: &str,
+        file: &File,
+        runner: &Runner<'_>,
+        selected: &[&Function],
+        runnable: &[usize],
+        report: &mut TestReport,
+    ) -> Result<(), Error> {
+        fs::create_dir(runner.dir.join("run"))?;
+        let (tasks, direct): (Vec<usize>, Vec<usize>) =
+            runnable.iter().partition(|&&i| overlapping(selected[i]));
+        let generate = |indices: &[usize], flavor| {
+            let functions: Vec<_> = indices.iter().map(|&i| selected[i]).collect();
+            program::generate(source, file, &functions, flavor)
+        };
+        if !direct.is_empty() {
+            let program = generate(&direct, Flavor::Direct)?;
+            confirm(program.prepare(runner)?)?;
+            let native = self.executable(runner, &program, program.compile(runner)?);
+            for (index, &i) in direct.iter().enumerate() {
+                self.check(&mut report.targets[i], index, &native, &native)?;
+            }
+        }
+        if tasks.is_empty() {
+            return Ok(());
+        }
+
+        let needs = |report: &TestReport, methods: &[Method]| {
+            tasks
+                .iter()
+                .flat_map(|&i| &report.targets[i].methods)
+                .any(|run| methods.contains(&run.method) && pending(run))
+        };
+        let mut native = None;
+        if needs(report, &[Method::Schedules, Method::Cancellation]) {
+            let program = generate(&tasks, Flavor::Shuttle)?;
+            match program.prepare(runner)? {
+                Ok(()) => {
+                    native = Some(self.executable(runner, &program, program.compile(runner)?))
+                }
+                // Single calls still run. Never claim that the order varied.
+                Err(reason) => {
+                    for &i in &tasks {
+                        for run in &mut report.targets[i].methods {
+                            if matches!(run.method, Method::Schedules | Method::Cancellation)
+                                && pending(run)
+                            {
+                                run.reason = Some(format!(
+                                    "the pinned shuttle 0.9.12 could not be downloaded: {reason}"
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut plain = None;
+        if native.is_none() || needs(report, &[Method::Miri]) {
+            let program = generate(&tasks, Flavor::Plain)?;
+            confirm(program.prepare(runner)?)?;
+            // Miri compiles it itself. Only the names and values of a
+            // failing input come from a native program.
+            let compiled = match &native {
+                None => program.compile(runner)?,
+                Some(native) => native.program.clone(),
+            };
+            plain = Some(self.executable(runner, &program, compiled));
+        }
+        let Some(first) = native.as_ref().or(plain.as_ref()) else {
+            return Ok(());
+        };
+        let interpreted = plain.as_ref().unwrap_or(first);
+        for (index, &i) in tasks.iter().enumerate() {
+            let target = &mut report.targets[i];
+            self.check(target, index, first, interpreted)?;
+            let waits = |f: &Function| {
+                let overlap = f.plan.as_ref().ok().and_then(|plan| plan.overlap.as_ref());
+                overlap.is_none_or(|overlap| overlap.waits)
+            };
+            conclude(target, waits(selected[i]));
+        }
+        Ok(())
+    }
+
+    fn executable<'a>(
+        &self,
+        runner: &'a Runner<'a>,
+        program: &Program,
+        compiled: PathBuf,
+    ) -> Executable<'a> {
+        Executable {
+            runner,
+            dir: program.dir(runner),
+            program: compiled,
+            overlapping: program.overlapping(),
+            seed: self.seed,
+            lines: program.lines,
+            miri: Default::default(),
+        }
+    }
+
+    /// Run the methods of one function. `interpreted` is the program that
+    /// Miri can run. It holds the same functions as `native`.
+    fn check(
+        &self,
+        target: &mut TestTarget,
+        index: usize,
+        native: &Executable<'_>,
+        interpreted: &Executable<'_>,
+    ) -> Result<(), Error> {
+        let replay = self
+            .replay
+            .as_deref()
+            .map(|token| (native.method(token), token));
+        let mut accepted = Vec::new();
+        let mut exhaustive = true;
+        let mut error = None;
+        let mut local = false;
+        for run in &mut target.methods {
+            if run.method == Method::Miri || !pending(run) {
+                continue;
+            }
+            if target.failure.is_some() || error.is_some() {
+                run.status = match error {
+                    Some(_) => MethodStatus::Missing,
+                    None => MethodStatus::Skipped,
+                };
+                run.reason = Some("an earlier method did not pass".into());
+                continue;
+            }
+            let finding = match replay {
+                Some((method, token)) if method == run.method => {
+                    native.replay(method, index, token)
+                }
+                Some(_) => {
+                    run.reason = Some("only the recorded input ran".into());
+                    continue;
+                }
+                None => native.explore(run.method, index, self.cases),
+            };
+            exhaustive &= finding.run.exhaustive;
+            local |= finding.local;
+            accepted.extend(finding.accepted);
+            *run = finding.run;
+            target.failure = finding.failure;
+            error = finding.error;
+        }
+        let miri = target.methods.iter_mut().find(|m| m.method == Method::Miri);
+        if let Some(run) = miri
+            && error.is_none()
+        {
+            let token = target.failure.as_ref().map(|f| f.replay.as_str());
+            let mut finding = match token.or(self.replay.as_deref()) {
+                Some(token) => interpreted.replay(Method::Miri, index, token),
+                None => interpreted.interpret(index, &accepted, exhaustive, self.miri_cases),
+            };
+            match (&target.failure, &mut finding.failure) {
+                // Undefined behavior explains what the native run saw.
+                (Some(native), Some(failure)) => failure.shrunk = native.shrunk,
+                (Some(_), None) if finding.error.is_none() => {
+                    finding.run.status = MethodStatus::Skipped;
+                    finding.run.reason = Some("the native test already failed".into());
+                }
+                _ => {}
+            }
+            *run = finding.run;
+            target.failure = finding.failure.or(target.failure.take());
+            error = finding.error;
+        }
+        if local {
+            let note = "its future is not Send, so calls only switched at an .await";
+            target.notes.push(note.into());
+        }
+        settle(target);
+        error.map_or(Ok(()), Err)
+    }
+}
+
+fn confirm(prepared: Result<(), String>) -> Result<(), Error> {
+    prepared.map_err(Error::Evidence)
+}
+
+fn settle(target: &mut TestTarget) {
+    let any = |status| target.methods.iter().any(|m| m.status == status);
+    target.status = if any(MethodStatus::TimedOut) {
+        Status::TimedOut
+    } else if target.failure.is_some() {
+        Status::Failed
+    } else if target.missing().is_empty() {
+        Status::Tested
+    } else {
+        Status::Incomplete
+    };
+}
+
+/// Calls on one thread that never wait cannot overlap, which is only known
+/// after the compiler decided whether the future is Send.
+fn conclude(target: &mut TestTarget, waits: bool) {
+    let local = target.notes.iter().any(|note| note.contains("not Send"));
+    for run in &mut target.methods {
+        if run.method == Method::Schedules
+            && run.status == MethodStatus::Missing
+            && run.orders == Some(0)
+            && local
+            && !waits
+        {
+            run.status = MethodStatus::NotApplicable;
+            run.orders = None;
+            run.reason =
+                Some("its future is not Send and never waits, so calls cannot overlap".into());
+        }
+    }
+    settle(target);
+}
