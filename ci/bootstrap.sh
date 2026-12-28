@@ -39,6 +39,14 @@ if [[ $# == 1 ]]; then
   if ! elan toolchain list | grep -Eq '^leanprover/lean4:v4\.36\.0( |$)'; then
     elan toolchain install "$ELAN_TOOLCHAIN"
   fi
+  # Check the installed build before doctor's short offline probes. The first
+  # launch of a freshly unpacked cargo-hax can take several seconds on macOS.
+  cargo hax --version 2>&1 | tee "$tools/hax-version.txt"
+  if ! grep -Fxq 'version=0.5.1' "$tools/hax-version.txt" ||
+     ! grep -Fxq 'commit=c11a456ec29ac39154cd5e98bc5a9dab26496b39' "$tools/hax-version.txt"; then
+    echo "Expected the pinned cargo-hax 0.5.1 build from ci/install-hax.sh." >&2
+    exit 3
+  fi
 fi
 
 local_cli=(cargo run --locked --bin cargo-verificable --)
