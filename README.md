@@ -188,6 +188,12 @@ duration does not measure execution speed.
 
 ## Install the proof tools
 
+The **minimum supported Rust version (MSRV)** for the CLI and library
+is [Rust 1.89.0](https://github.com/gosuda/verificable/blob/main/Cargo.toml).
+[CI](https://github.com/gosuda/verificable/blob/main/.github/workflows/verify.yml)
+runs the full test suite on 1.89.0 and uses 1.100.1 for installation.
+For proofs, hax also needs `nightly-2026-11-25` to extract Rust code.
+
 **Start with the source.** Install the CLI and run `cargo verificable scan --json FILE.rs`
 to see eligible targets, modes and exclusions. Scanning, registering and
 previewing registration changes need neither hax nor Lean. Run
@@ -212,8 +218,7 @@ your check or `cargo test` there. No source is automatically forwarded.
 For a fresh Linux environment with [rustup](https://rustup.rs/) and
 [elan](https://github.com/leanprover/elan) on `PATH`, Ubuntu needs `git`,
 `build-essential` and `curl`. On macOS use the Xcode Command Line Tools,
-curl, rustup and elan. The crate supports Rust 1.89 and later.
-CI uses Rust 1.100.1 for installation.
+curl, rustup and elan.
 
 ```sh
 rustup toolchain install 1.100.1 --profile minimal
