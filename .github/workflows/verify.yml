@@ -1,0 +1,79 @@
+name: Verify
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      GIT_TERMINAL_PROMPT: "0"
+      MATHLIB_NO_CACHE_ON_UPDATE: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install pinned proof tools
+        run: bash ci/tools.sh
+      - name: Extract Rust and contracts
+        run: |
+          root="$RUNNER_TEMP/subject"
+          mkdir -p "$root/src"
+          cp lean/input.toml "$root/Cargo.toml"
+          cp lean/input.lock "$root/Cargo.lock"
+          cp cases/packet.rs "$root/src/lib.rs"
+          cd "$root"
+          cargo hax --version
+          cargo hax tools show
+          cargo hax into lean
+          cd proofs/lean
+          ls -R
+          cat lakefile.toml Subject/Extraction.lean Subject/Extraction/*.lean
+      - name: Resolve the Lean dependencies
+        working-directory: ${{ runner.temp }}/subject/proofs/lean
+        run: |
+          cp -R "$GITHUB_WORKSPACE/lean/Vermilion" .
+          printf '\n[[lean_lib]]\nname = "Vermilion"\n' >> lakefile.toml
+          lean --version
+          lake update
+          cat lake-manifest.json
+          df -h .
+          grep -rhE '^(public |meta |private )*import Mathlib(\.|$)' .lake/packages/aeneas/backends/lean/Aeneas* .lake/packages/hax/{Hax,CoreModels} Vermilion | grep -oE 'Mathlib(\.[a-zA-Z0-9_]+)*' | sort -u > modules
+          head modules
+          lake exe cache get $(cat modules)
+          df -h .
+      - name: Build extraction and upstream tactic
+        working-directory: ${{ runner.temp }}/subject/proofs/lean
+        run: lake build Subject.Extraction Vermilion.Obligations
+      - name: Prove the generated specifications
+        working-directory: ${{ runner.temp }}/subject/proofs/lean
+        run: |
+          cat > Proof.lean <<'LEAN'
+          import Subject.Extraction
+          import Hax
+          import Vermilion.Obligations
+          open CoreModels Aeneas
+          open Aeneas.Std hiding namespace core alloc
+          open RustM ControlFlow Error
+          open Std.Do
+          set_option trace.vrml.ladder true
+          set_option maxHeartbeats 4000000
+          namespace subject
+          theorem increment.spec.proof (x : Std.U8) : increment.spec x := by
+            unfold increment.spec increment
+            hax_mvcgen
+            all_goals trace_state
+            all_goals vrml
+          #print axioms increment.spec.proof
+          theorem valid_length.spec.proof (length : Std.U32) : valid_length.spec length := by
+            unfold valid_length.spec valid_length
+            hax_mvcgen
+            all_goals trace_state
+            all_goals vrml
+          #print axioms valid_length.spec.proof
+          end subject
+          LEAN
+          lake env lean Proof.lean

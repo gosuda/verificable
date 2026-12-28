@@ -1,0 +1,10 @@
+Verificable
+Copyright 2026 Verificable contributors
+
+lean/Vermilion contains the transitive Lean sources of Vermilion.Obligations
+from https://github.com/ilyasergey/vermilion at
+7c83bbca96940538eb282a67ca923893e5aa0e06, by the Vermilion contributors,
+under Apache-2.0 (LICENSE). The modified Obligations.lean removes the
+Smt import, two SMT-only options, tactic construction and the final SMT rung
+to run the Lean-native ladder on hax's Lean 4.36.0 without native cvc5.
+Hax, Charon and Aeneas are separate upstream tools.
