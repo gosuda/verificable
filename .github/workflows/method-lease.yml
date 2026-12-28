@@ -1,0 +1,24 @@
+name: Full receiver method
+on:
+  push:
+    branches: [poc/method-lean]
+    paths:
+      - .github/workflows/method-lease.yml
+      - ci/method-lease/**
+permissions:
+  contents: read
+jobs:
+  lease:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      GIT_TERMINAL_PROMPT: "0"
+      MATHLIB_NO_CACHE_ON_UPDATE: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust, hax and elan
+        run: bash ci/tools.sh
+      - name: Extract LeaseEntry with both enum definitions
+        run: bash ci/method-lease/extract.sh
