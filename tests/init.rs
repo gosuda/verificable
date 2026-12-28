@@ -5,7 +5,7 @@ use std::{
 };
 
 const PACKAGE: &str = "[package]\nname='consumer'\nversion='0.1.0'\nedition='2024'\n";
-const DEV: &str = "[dev-dependencies]\nverificable='0.1'";
+const DEV: &str = "[dev-dependencies]\nverificable='0.1.2'";
 const TEST: &str = "tests/verificable.rs";
 
 fn package(extra: &str) -> tempfile::TempDir {
@@ -28,11 +28,11 @@ fn init(root: &Path, args: &[&str]) -> Output {
 #[test]
 fn only_direct_enabled_dependencies_opt_in() {
     for extra in [
-        "# [dependencies]\n# verificable='0.1'",
-        "[package.metadata.dependencies]\nverificable='0.1'",
-        "[workspace.dependencies]\nverificable='0.1'",
-        "[build-dependencies]\nverificable='0.1'",
-        "[target.'cfg(unix)'.dependencies]\nverificable='0.1'",
+        "# [dependencies]\n# verificable='0.1.2'",
+        "[package.metadata.dependencies]\nverificable='0.1.2'",
+        "[workspace.dependencies]\nverificable='0.1.2'",
+        "[build-dependencies]\nverificable='0.1.2'",
+        "[target.'cfg(unix)'.dependencies]\nverificable='0.1.2'",
         "[dependencies]\nverificable={version='0.1',optional=true}",
         "[dependencies]\nverificable={package='other',version='0.1'}",
         "[dev-dependencies]\nother={package='verificable',version='0.1'}",
@@ -66,7 +66,7 @@ fn init_requires_an_unambiguous_file() {
 
 #[test]
 fn registers_once_without_replacing_user_edits() {
-    for dep in [DEV, "[dependencies.verificable]\nversion='0.1'"] {
+    for dep in [DEV, "[dependencies.verificable]\nversion='0.1.2'"] {
         let dir = package(dep);
         let root = dir.path();
         let path = root.join(TEST);
@@ -217,50 +217,81 @@ fn reuses_an_enabled_explicit_target_but_rejects_collisions_and_disabled_targets
 }
 
 #[test]
-fn accepts_the_original_scoped_verification_api() {
-    let dir = package(&DEV.replace("'0.1'", "'=0.1.1'"));
-    let result = init(dir.path(), &[]);
-    assert!(result.status.success(), "{result:?}");
-    assert!(
-        fs::read_to_string(dir.path().join(TEST))
-            .unwrap()
-            .contains("verificable::verify_pinned_scope(")
-    );
+fn requires_a_compatible_version_before_writing_the_test() {
+    for (req, expected) in [
+        ("=0.1.0", false),
+        ("=0.1.1", false),
+        ("=0.1.2-rc.1", false),
+        ("<0.1.2", false),
+        ("^0.1", false),
+        ("=0.1.2", true),
+        ("0.1.2", true),
+        (">=0.1.2, <0.2", true),
+        (">0.1.1", true),
+        ("=0.1.3", true),
+    ] {
+        let manifest = format!("autotests=false\n[dev-dependencies]\nverificable='{req}'");
+        let dir = package(&manifest);
+        let root = dir.path();
+        let result = init(root, &[]);
+        assert_eq!(result.status.success(), expected, "{req}: {result:?}");
+        assert_eq!(root.join(TEST).exists(), expected);
+        assert!(!root.join("Cargo.lock").exists());
+        if !expected {
+            assert_eq!(result.status.code(), Some(2));
+            assert!(String::from_utf8_lossy(&result.stderr).contains("0.1.2 or newer"));
+            assert_eq!(
+                fs::read_to_string(root.join("Cargo.toml")).unwrap(),
+                format!("{PACKAGE}{manifest}")
+            );
+        }
+    }
 }
 
 #[test]
-fn rejects_incompatible_dependency_without_rewriting_the_lock() {
-    for locked in [false, true] {
-        let dep = if locked {
-            DEV.into()
-        } else {
-            DEV.replace("'0.1'", "'=0.1.0'")
-        };
-        let dir = package(&format!("autotests=false\n{dep}"));
+fn checks_locked_direct_version_without_rewriting_the_lock() {
+    for (edge, pinned, expected) in [
+        ("verificable", "0.1.0", false),
+        ("verificable", "0.1.1", false),
+        ("verificable", "0.1.2", true),
+        (
+            "verificable 0.1.1 (registry+https://example.org)",
+            "0.1.1",
+            false,
+        ),
+        ("verificable 0.1.2", "0.1.2", true),
+    ] {
+        let dir = package("autotests=false\n[dev-dependencies]\nverificable='0.1'");
         let root = dir.path();
         let lock = root.join("Cargo.lock");
-        let contents = "version = 4\n[[package]]\nname='consumer'\nversion='0.1.0'\ndependencies=['verificable']\n[[package]]\nname='verificable'\nversion='0.1.0'\n";
-        if locked {
-            fs::write(&lock, contents).unwrap();
+        let mut contents = format!(
+            "version = 4\n[[package]]\nname='consumer'\nversion='0.1.0'\ndependencies=['{edge}']\n[[package]]\nname='verificable'\nversion='{pinned}'\n"
+        );
+        if edge.contains(' ') {
+            let other = if expected { "0.1.1" } else { "0.1.2" };
+            contents.push_str(&format!(
+                "[[package]]\nname='verificable'\nversion='{other}'\n"
+            ));
         }
+        fs::write(&lock, &contents).unwrap();
         let result = init(root, &[]);
-        assert_eq!(result.status.code(), Some(2));
-        assert!(
-            String::from_utf8_lossy(&result.stderr).contains("0.1.1"),
-            "{result:?}"
-        );
-        assert!(!root.join("tests").exists());
-        assert_eq!(
-            fs::read_to_string(lock).ok().as_deref(),
-            locked.then_some(contents)
-        );
+        assert_eq!(result.status.success(), expected, "{edge}: {result:?}");
+        assert_eq!(root.join(TEST).exists(), expected);
+        if !expected {
+            assert_eq!(result.status.code(), Some(2));
+            assert!(
+                String::from_utf8_lossy(&result.stderr)
+                    .contains("cargo update -p verificable --precise 0.1.2")
+            );
+        }
+        assert_eq!(fs::read_to_string(lock).unwrap(), contents);
     }
 }
 
 #[test]
 fn checks_the_inherited_version_of_a_path_dependency() {
     let dir = package(
-        "[workspace]\nmembers=['dep']\n[workspace.package]\nversion='0.1.0'\n[dev-dependencies]\nverificable={path='dep'}",
+        "[workspace]\nmembers=['dep']\n[workspace.package]\nversion='0.1.1'\n[dev-dependencies]\nverificable={path='dep'}",
     );
     let root = dir.path();
     fs::create_dir_all(root.join("dep/src")).unwrap();
@@ -273,7 +304,7 @@ fn checks_the_inherited_version_of_a_path_dependency() {
     let out = init(root, &[]);
     assert_eq!(out.status.code(), Some(2));
     assert!(
-        String::from_utf8_lossy(&out.stderr).contains("0.1.1"),
+        String::from_utf8_lossy(&out.stderr).contains("0.1.2"),
         "{out:?}"
     );
     assert!(!root.join(TEST).exists());
@@ -295,7 +326,7 @@ fn workspace_inheritance_is_explicit_and_local_to_the_member() {
     .unwrap();
     fs::create_dir_all(member.join("src")).unwrap();
     fs::write(member.join("src/lib.rs"), include_str!("../cases/plain.rs")).unwrap();
-    fs::write(root.path().join("Cargo.toml"), "[workspace]\nmembers=['member','sibling']\nresolver='2'\n[workspace.dependencies]\nverificable='0.1'").unwrap();
+    fs::write(root.path().join("Cargo.toml"), "[workspace]\nmembers=['member','sibling']\nresolver='2'\n[workspace.dependencies]\nverificable='0.1.2'").unwrap();
     fs::write(member.join("Cargo.toml"), PACKAGE).unwrap();
     assert!(!init(&member, &[]).status.success());
     fs::write(

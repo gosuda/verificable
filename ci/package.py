@@ -42,7 +42,7 @@ with tarfile.open(archive, "r:gz") as package:
     manifest = tomllib.loads(read("Cargo.toml").decode())
     metadata = manifest["package"]
     check(metadata["name"] == "verificable" and metadata["version"] == "0.1.2"
-          and metadata["description"] == "Zero-config Rust contract verification for AI agents, powered by Lean 4."
+          and metadata["description"] == "Check panic freedom and Rust contracts on supported functions and methods with Lean 4."
           and metadata["license"] == "Apache-2.0" and metadata["build"] is False,
           "unexpected package metadata")
     check(manifest["lib"]["path"] == "src/lib.rs" and len(manifest["bin"]) == 1

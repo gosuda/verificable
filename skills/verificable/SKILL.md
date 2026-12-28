@@ -41,7 +41,8 @@ copy and check that the unchanged contract or test catches the regression.
 
 ## Start with a scan
 
-Check `cargo verificable --version`. If missing, install only where authorized.
+Check `cargo verificable --version`. Use the project's pinned tools when
+compatible. Install missing tools only within the user's authorization.
 The crate requires Rust 1.89 or later. CI uses 1.100.1. First inspect the
 user's file without Lean. Substitute the real path for `packet.rs`.
 
@@ -163,11 +164,13 @@ If a normal build compiles `#[hax_lib::…]` attributes, add the regular
 dependency with `cargo add 'hax-lib@=0.5.1'`. Skip it for unannotated Rust
 or standalone files read only as text.
 
-When upgrading, check the CLI, direct dependency and `Cargo.lock`. Update
-to 0.1.2 where authorized and keep the dependency's role. Confirm with
-`cargo verificable --version` and `cargo tree --locked -i verificable`.
-New registrations require at least 0.1.1. Existing 0.1.1 tests stay
-compatible. Tests from 0.1.0 need regeneration to adopt scope checks.
+New 0.1.2 registrations require the 0.1.2 library or later. Confirm the CLI
+and resolved library with `cargo verificable --version` and
+`cargo tree --locked -i verificable`. When authorized, update an older
+pin in its existing dependency section and run
+`cargo update -p verificable --precise 0.1.2` if needed. Older generated tests
+still compile. Version 0.1.0 checks the original file and 0.1.1 also pins
+scope. Review and regenerate them to adopt the new registration checks.
 
 Register one supported file once. Use bare `init` for `src/lib.rs`.
 

@@ -1,4 +1,5 @@
 use super::{MANIFEST, TEST};
+use semver::{Op, Version, VersionReq};
 use serde_json::Value;
 use std::{
     env, fs, io,
@@ -11,8 +12,9 @@ const ADD: &str = concat!(
     "expected a direct, non-optional dependency named verificable in this package. Run cargo add --dev verificable@=",
     env!("CARGO_PKG_VERSION")
 );
+const MIN_API: Version = Version::new(0, 1, 2);
 const UPGRADE: &str = concat!(
-    "generated tests require verificable 0.1.1 or newer. Allow ",
+    "new tests require verificable 0.1.2 or newer. Allow ",
     env!("CARGO_PKG_VERSION"),
     " in the existing dependency, then run cargo update -p verificable --precise ",
     env!("CARGO_PKG_VERSION")
@@ -76,10 +78,12 @@ fn metadata(manifest: &Path) -> Result<(Value, PathBuf), String> {
     Ok((package, workspace))
 }
 
-fn old_lock(package: &Value, workspace: &Path) -> Result<bool, String> {
+// Check only the selected package's direct edge. Other workspace members
+// and transitive dependencies can legitimately use an older release.
+fn locked_version(package: &Value, workspace: &Path) -> Result<Option<Version>, String> {
     let lock = match fs::read_to_string(workspace.join("Cargo.lock")) {
         Ok(lock) => lock,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("cannot read Cargo.lock: {e}")),
     };
     let lock = lock
@@ -89,52 +93,87 @@ fn old_lock(package: &Value, workspace: &Path) -> Result<bool, String> {
         .get("package")
         .and_then(toml::Value::as_array)
         .map_or(&[][..], Vec::as_slice);
-    let matches = |p: &toml::Value, name: &str, version: &str| {
-        p.get("name").and_then(toml::Value::as_str) == Some(name)
-            && p.get("version").and_then(toml::Value::as_str) == Some(version)
+    let name = package["name"].as_str().ok_or(ADD)?;
+    let version = package["version"].as_str().ok_or(ADD)?;
+    let mut edges = packages
+        .iter()
+        .filter(|p| {
+            p.get("source").is_none()
+                && p.get("name").and_then(toml::Value::as_str) == Some(name)
+                && p.get("version").and_then(toml::Value::as_str) == Some(version)
+        })
+        .filter_map(|p| p.get("dependencies")?.as_array())
+        .flatten()
+        .filter_map(toml::Value::as_str)
+        .map(str::split_whitespace)
+        .filter(|parts| parts.clone().next() == Some("verificable"));
+    let Some(mut edge) = edges.next() else {
+        return Ok(None);
     };
-    let old = packages.iter().any(|p| matches(p, "verificable", "0.1.0"));
-    let name = package["name"].as_str().ok_or("missing package name")?;
-    let version = package["version"]
-        .as_str()
-        .ok_or("missing package version")?;
-    Ok(old
-        && packages
-            .iter()
-            .filter(|p| matches(p, name, version) && p.get("source").is_none())
-            .filter_map(|p| p.get("dependencies")?.as_array())
-            .flatten()
-            .filter_map(toml::Value::as_str)
-            .any(|d| {
-                d == "verificable" || d.split_whitespace().take(2).eq(["verificable", "0.1.0"])
-            }))
+    if edges.next().is_some() {
+        return Err("ambiguous verificable versions in Cargo.lock".into());
+    }
+    let qualified = edge.nth(1);
+    let mut versions = packages
+        .iter()
+        .filter(|p| p.get("name").and_then(toml::Value::as_str) == Some("verificable"))
+        .filter_map(|p| p.get("version")?.as_str())
+        .filter(|v| qualified.is_none_or(|q| *v == q));
+    let resolved = versions.next().ok_or(UPGRADE)?;
+    if versions.any(|other| other != resolved) {
+        return Err(UPGRADE.into());
+    }
+    Version::parse(resolved)
+        .map(Some)
+        .map_err(|_| UPGRADE.into())
+}
+
+// With no resolved version, require a lower bound that guarantees the new
+// registration API. Never create a lockfile or fetch a dependency during init.
+fn requires_api(req: &VersionReq) -> bool {
+    req.comparators.iter().any(|c| {
+        if matches!(c.op, Op::Less | Op::LessEq) {
+            return false;
+        }
+        let mut lower = Version::new(c.major, c.minor.unwrap_or(0), c.patch.unwrap_or(0));
+        lower.pre = c.pre.clone();
+        lower >= MIN_API || (c.op == Op::Greater && lower == Version::new(0, 1, 1))
+    })
 }
 
 fn check_dependency(package: &Value, workspace: &Path) -> Result<(), String> {
-    let dependency = package["dependencies"]
+    let mut dependencies = package["dependencies"]
         .as_array()
-        .and_then(|deps| {
-            deps.iter().find(|d| {
-                d["name"] == "verificable"
-                    && (d["rename"].is_null() || d["rename"] == "verificable")
-                    && (d["kind"].is_null() || d["kind"] == "dev")
-                    && d["target"].is_null()
-                    && d["optional"] == false
-                    && d["artifact"].is_null()
-            })
+        .ok_or(ADD)?
+        .iter()
+        .filter(|d| {
+            d["name"] == "verificable"
+                && (d["rename"].is_null() || d["rename"] == "verificable")
+                && (d["kind"].is_null() || d["kind"] == "dev")
+                && d["target"].is_null()
+                && d["optional"] == false
+                && d["artifact"].is_null()
         })
-        .ok_or(ADD)?;
-    let old = if let Some(path) = dependency["path"].as_str() {
-        let (dep, _) = metadata(&Path::new(path).join(MANIFEST))?;
-        if dep["name"] != "verificable" {
-            return Err(ADD.into());
+        .peekable();
+    dependencies.peek().ok_or(ADD)?;
+    for dependency in dependencies {
+        let req = VersionReq::parse(dependency["req"].as_str().ok_or(ADD)?).map_err(|_| UPGRADE)?;
+        let resolved = if let Some(path) = dependency["path"].as_str() {
+            let (dep, _) = metadata(&Path::new(path).join(MANIFEST))?;
+            if dep["name"] != "verificable" {
+                return Err(ADD.into());
+            }
+            Some(Version::parse(dep["version"].as_str().ok_or(ADD)?).map_err(|_| UPGRADE)?)
+        } else {
+            locked_version(package, workspace)?
+        };
+        let supported = match resolved {
+            Some(version) => version >= MIN_API && req.matches(&version),
+            None => requires_api(&req),
+        };
+        if !supported {
+            return Err(UPGRADE.into());
         }
-        dep["version"] == "0.1.0"
-    } else {
-        old_lock(package, workspace)?
-    };
-    if old || dependency["req"] == "=0.1.0" {
-        return Err(UPGRADE.into());
     }
     Ok(())
 }
