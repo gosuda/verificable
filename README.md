@@ -473,10 +473,11 @@ discards the template proofs and unfolds the extracted functions and contracts.
 under the precondition. Vermilion's `vrml` handles the remaining goals.
 
 [The audit](https://github.com/gosuda/verificable/blob/main/lean/Audit.lean)
-checks the exact target, arguments in order, concrete definitions and
-contract references. For methods it also checks that the extracted wrapper
-calls the expected Lean declaration. Only `propext`, `Classical.choice` and
-`Quot.sound` may occur in `Lean.collectAxioms`. Any `sorryAx` fails.
+checks the exact target, argument order, concrete definitions and contract
+references. For methods it inspects the extracted wrapper's call, receiver
+and arguments. A mutable call must return the result and every final field
+in declaration order. Only `propext`, `Classical.choice` and `Quot.sound` may
+occur in `Lean.collectAxioms`. Any `sorryAx` fails.
 
 hax 0.5.1 can translate a Boolean equality in a postcondition to a Lean
 proposition where a Boolean is required. For supported free functions,
@@ -496,10 +497,9 @@ malformed diagnostics and proof transcripts over 4 MiB prevent success.
 
 Trust the toolchain, dependencies, imports, translator, connector,
 [hax models](https://pereq.dev/hax/manual/faq/trust/) and Lean kernel.
-This includes the Rust wrapper generator that maps receiver fields to inputs
-and the return value and final fields to outputs. The audit checks that the
-wrapper references the expected method. It does not independently prove that
-the generator mapped every field correctly.
+The method audit relies on the extracted method signature and struct layout.
+You still trust the Rust wrapper generator to translate the original contract
+and connect its field names to the extracted inputs and outputs.
 Verificable does not sandbox external tools. Use a disposable, isolated
 environment with trusted caches and no credentials for untrusted inputs.
 Proofs cover the extracted Rust semantics under stated assumptions.
