@@ -128,7 +128,22 @@ mkdir verificable && cargo verificable --print-skill > verificable/SKILL.md
 
 </details>
 
-## When a stale cancellation releases a new reservation
+## Demos
+
+From a checkout with the [CLI and proof tools](#install-the-proof-tools)
+on your path, run any of these commands. Each script introduces one bug
+in a temporary copy, shows an open goal, then runs Rust on a concrete
+input to confirm the error. It restores the original code and checks
+that Lean replays the proof with the same contract. Append a new directory
+name to keep the sources and logs.
+
+| Demo | What goes wrong | Run from the repository root |
+| --- | --- | --- |
+| [Grid](https://github.com/gosuda/verificable/tree/main/demo/grid) | Growing a 2 × 3 grid to 3 × 4 adds **6** cells. Counting only the old side lengths gives 5 and misses the new corner. | `bash demo/grid/reproduce.sh` |
+| [4096](https://github.com/gosuda/verificable/tree/main/demo/4096) | Five packet tests pass, including 4095 and 4097. The [length check](#verify-a-specific-rule) rejects **4096**, the largest valid packet. | `bash demo/4096/reproduce.sh` |
+| [Quota](https://github.com/gosuda/verificable/tree/main/demo/quota) | A stale cancellation returns `false` and preserves the total, yet releases **another reservation**. | `bash demo/quota/reproduce.sh` |
+
+### When a stale cancellation releases a new reservation
 
 [A quota slot](https://github.com/gosuda/verificable/blob/main/demo/quota/quota.rs)
 tracks remaining units, reserved units and a ticket generation. Reserve
@@ -154,9 +169,6 @@ duration does not measure execution speed.
 · [Comparison cast](https://github.com/gosuda/verificable/blob/2f41826cf48676cb6b28eedaf51b62e52efe866c/demo/asciinema/reservations/comparison.cast)
 · [ON cast](https://github.com/gosuda/verificable/blob/2f41826cf48676cb6b28eedaf51b62e52efe866c/demo/asciinema/reservations/verificable-on.cast)
 · [OFF cast](https://github.com/gosuda/verificable/blob/2f41826cf48676cb6b28eedaf51b62e52efe866c/demo/asciinema/reservations/verificable-off.cast)
-
-Run `bash demo/quota/reproduce.sh` in a checkout after installing the proof
-tools to reproduce both outcomes. Pass a new directory to keep the evidence.
 
 ## Install the proof tools
 
@@ -874,7 +886,7 @@ kernel replay. An open goal means the proof is incomplete.
 
 | Rust contract | Goals | Pinned Vermilion, fixed order | Verificable |
 | --- | ---: | --- | --- |
-| `added_cells` adds one row and one column to a grid | 8 | Open | Verified with `simp_grind` on the cell count |
+| [`added_cells`](https://github.com/gosuda/verificable/blob/main/demo/grid/grid.rs) adds one row and one column to a grid | 8 | Open | Verified with `simp_grind` on the cell count |
 | `savings` assigns the cheaper rate to the larger order | 15 | Open | Verified with both `simp_nlinarith` and `simp_grind` |
 | `bulk_savings` also checks eligibility thresholds | 41 | Verified | Verified |
 
