@@ -172,10 +172,10 @@ impl Tools {
         fs::write(dir.join("record/metadata.json"), format!("{metadata}\n")).unwrap();
         let output = Command::new(env!("CARGO_BIN_EXE_cargo-verificable"))
             .env_clear()
+            .env("TMPDIR", dir.join("tmp"))
             .envs(settings.iter().copied())
             .env("HOME", dir)
             .env("CARGO_HOME", dir.join("home"))
-            .env("TMPDIR", dir.join("tmp"))
             .env("PATH", dir.join("bin"))
             .env("RECORD", dir.join("record"))
             .args(["verificable", "cases/plain.rs"])
@@ -246,6 +246,72 @@ fn caller_settings_never_reach_any_cargo_that_checks_or_extracts() {
         "run nightly-2026-11-25 cargo metadata --locked --format-version 1 \
          --filter-platform host-tuple\n"
     );
+}
+
+// Another user of a shared temporary directory can add settings after a check
+// and take them away before the next one. Each stand-in does exactly that around
+// a real Cargo, so looking for such files more often would not help.
+#[test]
+fn settings_that_come_and_go_during_a_run_reach_no_cargo() {
+    use std::os::unix::fs::PermissionsExt;
+
+    const TOOL: &str = r#"#!/bin/sh
+plant() { /bin/mkdir "$SHARED/.cargo" && echo 'not a setting' > "$SHARED/.cargo/config.toml"; }
+clear() { /bin/rm "$SHARED/.cargo/config.toml" && /bin/rmdir "$SHARED/.cargo"; }
+real() { "$REAL_CARGO" metadata --no-deps --offline --format-version 1 2>&1; }
+name="${0##*/}-$1-$2"
+plant || exit 1
+real > "$RECORD/$name.seen"
+echo $? > "$RECORD/$name.status"
+(cd "$SHARED/control" && real > "$RECORD/$name.control") && exit 1
+clear || exit 1
+exec "$STANDINS/${0##*/}" "$@"
+"#;
+    let tools = Tools::new();
+    let dir = tools.root.dir();
+    let shared = dir.join("shared");
+    fs::create_dir_all(shared.join("control/src")).unwrap();
+    fs::write(shared.join("control/src/lib.rs"), "").unwrap();
+    fs::write(
+        shared.join("control/Cargo.toml"),
+        "[package]\nname = 'control'\nedition = '2024'\n",
+    )
+    .unwrap();
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o1777)).unwrap();
+    let standins = dir.join("standins");
+    fs::rename(dir.join("bin"), &standins).unwrap();
+    fs::create_dir(dir.join("bin")).unwrap();
+    for name in ["cargo", "rustup"] {
+        let path = dir.join("bin").join(name);
+        fs::write(&path, TOOL).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    let crates_io = Some("registry+https://github.com/rust-lang/crates.io-index");
+    let macros = tools.package("home/registry/src/index", "hax-lib-macros", crates_io);
+    let text = |path: &Path| path.to_str().unwrap().to_owned();
+    let message = tools.run(
+        macros,
+        &[
+            ("TMPDIR", &text(&shared)),
+            ("SHARED", &text(&shared)),
+            ("STANDINS", &text(&standins)),
+            ("REAL_CARGO", env!("CARGO")),
+        ],
+    );
+    // The stand-ins extract an empty crate, so the run ends after the last one.
+    assert!(message.contains("overflow-checks"), "{message}");
+    for name in [
+        "cargo-hax---version",
+        "cargo-check---locked",
+        "cargo-hax-into",
+        "rustup-run-nightly-2026-11-25",
+    ] {
+        let read = |kind| fs::read_to_string(dir.join(format!("record/{name}.{kind}"))).unwrap();
+        assert!(read("control").contains("not a setting"), "{name}");
+        assert_eq!(read("status"), "0\n", "{name}: {}", read("seen"));
+    }
+    assert!(!shared.join(".cargo").exists());
 }
 
 // With an empty tool cache, hax decides from its environment which Charon and
