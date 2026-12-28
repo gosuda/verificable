@@ -122,15 +122,24 @@ to see eligible targets, modes and exclusions without Lean. Run
 setup instructions if a local check fails. Install just the missing
 tools before running a proof.
 
-[hax supports](https://pereq.dev/hax/manual/) Linux x86-64, Linux arm64
-and macOS arm64. On Windows x86-64 the native CLI and library support
-scanning and Cargo registration. A proof request stops with exit 3.
-Install the same CLI and proof tools inside WSL and rerun your check
-or `cargo test` there. No source is automatically forwarded.
+One crate supports four hosts. [hax](https://pereq.dev/hax/manual/) sets
+the platform requirements for native proofs.
+
+| Host | Scan and register | Run proofs and registered tests |
+| --- | --- | --- |
+| [Linux x86-64 GNU](https://github.com/gosuda/verificable/actions/workflows/verify.yml) | Native | Native |
+| [Linux arm64 GNU](https://github.com/gosuda/verificable/actions/workflows/platforms.yml) | Native | Native |
+| [macOS arm64](https://github.com/gosuda/verificable/actions/workflows/platforms.yml) | Native | Native |
+| [Windows x86-64 MSVC](https://github.com/gosuda/verificable/actions/workflows/windows.yml) | Native | Linux in WSL |
+
+On native Windows, `doctor` and proof commands exit 3 with WSL setup
+instructions. Install the same CLI and proof tools inside WSL and rerun
+your check or `cargo test` there. No source is automatically forwarded.
 
 For a fresh Linux environment with [rustup](https://rustup.rs/) and
 [elan](https://github.com/leanprover/elan) on `PATH`, Ubuntu needs `git`,
-`build-essential` and `curl`. The crate supports Rust 1.89 and later.
+`build-essential` and `curl`. On macOS use the Xcode Command Line Tools,
+curl, rustup and elan. The crate supports Rust 1.89 and later.
 CI uses Rust 1.100.1 for installation.
 
 ```sh

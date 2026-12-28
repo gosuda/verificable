@@ -1,0 +1,46 @@
+name: Platforms
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      registry:
+        description: Verify the published 0.1.1 instead of installing from the local archive
+        type: boolean
+        default: false
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  arm:
+    name: ${{ matrix.host }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - host: aarch64-unknown-linux-gnu
+            runner: depot-ubuntu-24.04-arm-4
+          - host: aarch64-apple-darwin
+            runner: depot-macos-15
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    env:
+      GIT_TERMINAL_PROMPT: "0"
+      CARGO_TERM_COLOR: never
+      REGISTRY: ${{ inputs.registry || false }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Check the native host and install pinned proof tools
+        run: bash ci/arm/tools.sh "${{ matrix.host }}"
+      - name: Run the full Rust test suite
+        run: cargo test --locked
+      - name: Inspect the archive and install the CLI and library outside the checkout
+        run: bash ci/arm/install.sh
+      - name: Verify contracts, replay proofs and propagate a regression through cargo test
+        run: bash ci/arm/verify.sh
