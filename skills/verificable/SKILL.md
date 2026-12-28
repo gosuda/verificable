@@ -265,8 +265,11 @@ through its own test harness.
 - **0** requires one `subject.<name>.spec.proof` per expected target
   with the matching `replayed` count. In text output, `goals=0 closed_by=hax_mvcgen`
   means normalization closed a real audited proof. `vrml=unused` means
-  no residual goals remained across the selection. Otherwise check each
-  `vrml` discharge. Missing evidence is inconclusive.
+  no residual goals remained across the selection. Otherwise check one
+  successful `vrml` step per residual goal. Vermilion can prioritize
+  `nlinarith` for product comparisons and combine simplification with
+  `grind` or `nlinarith`. Report the tactics recorded in `rungs`.
+  Missing evidence is inconclusive.
   The example has two goals for `increment`, three for `valid_length` and
   `replayed 2 theorem(s)`. Only `propext`, `Classical.choice` and `Quot.sound`
   are allowed. The result covers panic freedom and the extracted contracts
