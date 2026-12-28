@@ -53,9 +53,10 @@ with tarfile.open(archive, "r:gz") as package:
           "expected proptest only as a minimal development dependency")
     readme = read("README.md").decode()
     recordings = ("https://raw.githubusercontent.com/gosuda/verificable/"
-                  "397a3be1ff841619c0a640477b9b76b8402b2819/demo/asciinema/reservations/")
+                  "2f41826cf48676cb6b28eedaf51b62e52efe866c/demo/asciinema/reservations/")
     check(readme.startswith(f'# Verificable\n\n<img src="{recordings}comparison.gif" width="100%"')
           and readme.count("comparison.gif") == 1
+          and "TESTS PASSED / BUG UNDETECTED" in readme.splitlines()[2]
           and "Give your agent a Rust project or file." in readme,
           "missing project/file intro or comparison at the top of README")
     for file in ["verificable-on.gif", "verificable-off.gif", "comparison.cast",

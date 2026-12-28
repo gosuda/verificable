@@ -1,6 +1,6 @@
 # Verificable
 
-<img src="https://raw.githubusercontent.com/gosuda/verificable/397a3be1ff841619c0a640477b9b76b8402b2819/demo/asciinema/reservations/comparison.gif" width="100%" alt="Verificable (ON) at left leaves a stale cancellation proof open. A separate Rust test confirms B lost its reservation. Normal Tests (OFF) at right pass.">
+<img src="https://raw.githubusercontent.com/gosuda/verificable/2f41826cf48676cb6b28eedaf51b62e52efe866c/demo/asciinema/reservations/comparison.gif" width="100%" alt="On the left, Verificable (ON) leaves a proof goal open. A separate Rust test reproduces the bug and a one-line fix passes both checks. On the right, Normal Tests (OFF) stop at TESTS PASSED / BUG UNDETECTED.">
 
 <p align="center">
   <a href="https://github.com/gosuda/verificable/actions/workflows/verify.yml"><img src="https://github.com/gosuda/verificable/actions/workflows/verify.yml/badge.svg" alt="Verify"></a>&nbsp;
@@ -101,25 +101,27 @@ mkdir verificable && cargo verificable --print-skill > verificable/SKILL.md
 [A quota slot](https://github.com/gosuda/verificable/blob/main/demo/quota/quota.rs)
 tracks remaining units, reserved units and a ticket generation. Reserve
 three units for A, cancel A, reserve three for B, then retry A's cancellation.
-The broken method returns `false` and the total stays five. Both checks pass
-even though the retry cancels B.
+The retry returns `false` and the total stays five, even though B loses its
+reservation.
 
-Verificable leaves a goal open for `Quota::cancel`. A separate Rust test
-confirms the defect. The expected state `(2, 3, 2)` becomes `(5, 0, 2)`.
-Changing one guard restores the correct state. With both contracts unchanged
-and no preconditions, [the repaired example](https://github.com/gosuda/verificable/actions/runs/52286280464)
+In the [side-by-side demo](#verificable), **Normal Tests (OFF)** on the right
+check the return value and the total, then stop at **TESTS PASSED / BUG UNDETECTED**.
+Only the left side, **Verificable (ON)**, continues. The proof of `Quota::cancel`
+leaves a goal open. A separate Rust test confirms the defect by observing
+`(5, 0, 2)` instead of `(2, 3, 2)`. We fix one line and rerun both checks.
+
+With the same two contracts and no preconditions,
+[the repaired example](https://github.com/gosuda/verificable/actions/runs/52286280464)
 passes five tests and replays two proofs. Vermilion discharges 10 goals for
 `try_reserve` and 13 for `cancel`. The example models sequential retries.
+We edited both recordings to 32 seconds for synchronized playback. Their
+duration does not measure execution speed.
 
-The [side-by-side demo](#verificable) plays Verificable (ON) on the left
-and Normal Tests (OFF) on the right. Both recordings are edited to 32
-seconds for synchronized playback. They do not measure execution speed.
-
-[Verificable (ON)](https://raw.githubusercontent.com/gosuda/verificable/397a3be1ff841619c0a640477b9b76b8402b2819/demo/asciinema/reservations/verificable-on.gif)
-· [Normal Tests (OFF)](https://raw.githubusercontent.com/gosuda/verificable/397a3be1ff841619c0a640477b9b76b8402b2819/demo/asciinema/reservations/verificable-off.gif)
-· [Comparison cast](https://raw.githubusercontent.com/gosuda/verificable/397a3be1ff841619c0a640477b9b76b8402b2819/demo/asciinema/reservations/comparison.cast)
-· [ON cast](https://raw.githubusercontent.com/gosuda/verificable/397a3be1ff841619c0a640477b9b76b8402b2819/demo/asciinema/reservations/verificable-on.cast)
-· [OFF cast](https://raw.githubusercontent.com/gosuda/verificable/397a3be1ff841619c0a640477b9b76b8402b2819/demo/asciinema/reservations/verificable-off.cast)
+[Verificable (ON)](https://raw.githubusercontent.com/gosuda/verificable/2f41826cf48676cb6b28eedaf51b62e52efe866c/demo/asciinema/reservations/verificable-on.gif)
+· [Normal Tests (OFF)](https://raw.githubusercontent.com/gosuda/verificable/2f41826cf48676cb6b28eedaf51b62e52efe866c/demo/asciinema/reservations/verificable-off.gif)
+· [Comparison cast](https://raw.githubusercontent.com/gosuda/verificable/2f41826cf48676cb6b28eedaf51b62e52efe866c/demo/asciinema/reservations/comparison.cast)
+· [ON cast](https://raw.githubusercontent.com/gosuda/verificable/2f41826cf48676cb6b28eedaf51b62e52efe866c/demo/asciinema/reservations/verificable-on.cast)
+· [OFF cast](https://raw.githubusercontent.com/gosuda/verificable/2f41826cf48676cb6b28eedaf51b62e52efe866c/demo/asciinema/reservations/verificable-off.cast)
 
 Run `bash demo/quota/reproduce.sh` in a checkout after installing the proof
 tools to reproduce both outcomes. Pass a new directory to keep the evidence.
