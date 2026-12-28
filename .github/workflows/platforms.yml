@@ -49,6 +49,11 @@ jobs:
         id: downloads
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.registry))
         uses: ./.github/actions/download-cache
+      # Pull requests can read an entry from main. Only a main push saves one.
+      - name: Restore compiled dependencies
+        id: builds
+        if: ${{ !inputs.registry }}
+        uses: ./.github/actions/build-cache
       - name: Check the native host and install pinned proof tools
         run: bash ci/arm/tools.sh "${{ matrix.host }}"
       - name: Check the source-built CLI, full Rust suite and repository proof
@@ -64,3 +69,8 @@ jobs:
         uses: ./.github/actions/download-cache
         with:
           save-key: ${{ steps.downloads.outputs.missing-key }}
+      - name: Save compiled dependencies
+        if: success() && github.ref == 'refs/heads/main' && github.event_name == 'push' && steps.builds.outputs.missing-key != ''
+        uses: ./.github/actions/build-cache
+        with:
+          save-key: ${{ steps.builds.outputs.missing-key }}

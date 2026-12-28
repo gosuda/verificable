@@ -1,0 +1,52 @@
+name: Cache compiled crates.io dependencies
+description: Restore checked dependency builds of the Cargo fork, or save new ones after a successful main push
+inputs:
+  save-key:
+    description: Exact key from a previous miss. Leave empty for a restore.
+    required: false
+    default: ''
+outputs:
+  missing-key:
+    description: Key eligible for saving after a miss
+    value: ${{ steps.restore.outputs.cache-hit != 'true' && steps.restore.outputs.cache-primary-key || '' }}
+runs:
+  using: composite
+  steps:
+    - name: Identify the platform and pinned tools
+      id: platform
+      if: inputs.save-key == ''
+      shell: bash
+      run: |
+        "${{ runner.os == 'Windows' && 'python' || 'python3' }}" ci/build_cache.py key
+    # A prefix match is safe. Cargo selects units by their whole dependency graph
+    # and builds the missing ones after a lockfile change.
+    - name: Restore dependency builds
+      id: restore
+      if: inputs.save-key == ''
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/verificable-builds
+        key: ${{ steps.platform.outputs.prefix }}${{ hashFiles('Cargo.toml', 'Cargo.lock', 'lean/input.toml', 'lean/input.lock', 'ci/build_cache.py', 'ci/install_cargo.py', '.github/actions/build-cache/action.yml') }}
+        restore-keys: ${{ steps.platform.outputs.prefix }}
+    - name: Check and copy only dependency builds
+      id: transfer
+      shell: bash
+      env:
+        PYTHON: ${{ runner.os == 'Windows' && 'python' || 'python3' }}
+        KEY: ${{ steps.restore.outputs.cache-matched-key || steps.restore.outputs.cache-primary-key || inputs.save-key }}
+        FOUND: ${{ steps.restore.outputs.cache-matched-key && 'true' || 'false' }}
+        SAVE: ${{ inputs.save-key && 'true' || 'false' }}
+      run: |
+        if [[ $SAVE == true ]]; then
+          echo "Dependency builds: save key=$KEY"
+          "$PYTHON" ci/build_cache.py save
+        else
+          echo "Dependency builds: restore key=$KEY found=$FOUND"
+          "$PYTHON" ci/build_cache.py restore "$FOUND"
+        fi
+    - name: Save dependency builds
+      if: inputs.save-key != '' && steps.transfer.outputs.ready == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/verificable-builds
+        key: ${{ inputs.save-key }}
