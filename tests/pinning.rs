@@ -62,7 +62,9 @@ fn compile(root: &Path, registrations: &[(&str, &str, Option<&str>)]) -> HashMap
         fs::write(root.join(&file), source).unwrap();
         let out = init(root, &file, function);
         assert!(out.status.success(), "{out:?}");
-        assert!(String::from_utf8_lossy(&out.stdout).contains("re-register header edits"));
+        let instructions = String::from_utf8_lossy(&out.stdout);
+        assert!(instructions.contains("Preview any header edits"));
+        assert!(instructions.contains("cargo verificable update-reduced"));
         if name != "verificable" {
             fs::rename(root.join(TEST), root.join("tests").join(file)).unwrap();
         }
