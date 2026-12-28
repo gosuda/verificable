@@ -1,4 +1,4 @@
--- Modified by Verificable: omit the final SMT rung and its dependency. See NOTICE.
+-- Modified by Verificable: omit SMT and adjust the native tactic ladder. See NOTICE.
 import Vermilion.Metadata
 import Vermilion.Types
 import Vermilion.Vstd.Rotate
@@ -347,6 +347,27 @@ hypothesis telescopes of goals the ladder closes today (`sub` 66,
 `reduce` 39, `add` 23). -/
 def vrmlHypCap : Nat := 80
 
+open Lean in
+/-- hax names intermediate values by equalities. Follow products and their
+    sums in declaration order to spot a comparison that can need nonlinear
+    arithmetic. An unrelated multiplication should not reorder a cheap goal. -/
+private def preferNlinarith (facts : Array Expr) : Bool := Id.run do
+  let mut products : Array Expr := #[]
+  for fact in facts do
+    let known (e : Expr) := products.contains e.cleanupAnnotations
+    let nonlinear (e : Expr) :=
+      known e || match e.cleanupAnnotations.getAppFnArgs with
+        | (``HMul.hMul, #[_, _, _, _, x, y]) => x.hasFVar && y.hasFVar
+        | (``HAdd.hAdd, #[_, _, _, _, x, y]) => known x || known y
+        | _ => false
+    match fact.cleanupAnnotations.getAppFnArgs with
+    | (``Eq, #[_, x, y]) =>
+      if nonlinear y then products := products.push x.cleanupAnnotations
+    | (``LT.lt, #[_, _, x, y]) =>
+      if x.hasFVar && y.hasFVar && (nonlinear x || nonlinear y) then return true
+    | _ => pure ()
+  return false
+
 open Lean Elab Tactic in
 /-- The discharger ladder. Rungs are tried in order; the first one that
 closes the goal wins and its name is reported via `trace.vrml.ladder`
@@ -354,6 +375,8 @@ closes the goal wins and its name is reported via `trace.vrml.ladder`
 `set_option trace.vrml.ladder true` or `lake env lean -Dtrace.vrml.ladder=true`).
 Generated statements do not depend on the ladder's shape. -/
 elab "vrml_ladder" : tactic => do
+  let goal ← try some <$> getMainGoal catch _ => pure none
+  let some goal := goal | return  -- normalization already closed everything
   -- Fail closed on a context too large to traverse safely: rungs like
   -- `nlinarith` recurse on the native stack (its O(n²) product generation
   -- over the hypotheses) and would SIGABRT the build (#51) — worse than a
@@ -361,14 +384,17 @@ elab "vrml_ladder" : tactic => do
   -- type), not just the goal, since the blowup is driven by the hypothesis
   -- telescope (dalek-lite DL8 `mul`: ~100 hyps over deep limb terms). An
   -- over-cap goal becomes a legible interactive twin obligation.
-  let mut ctxSize := exprSizeCapped (← try getMainTarget catch _ => pure default)
-    vrmlGoalNodeCap
+  let target ← getMainTarget
+  let mut ctxSize := exprSizeCapped target vrmlGoalNodeCap
+  let mut facts : Array Expr := #[]
   let mut hypCount := 0
-  for decl in (← getLCtx) do
+  -- Use the residual goal's hypotheses, including those introduced by mvcgen.
+  for decl in (← goal.withContext getLCtx) do
     unless decl.isImplementationDetail do
       hypCount := hypCount + 1
       if ctxSize < vrmlGoalNodeCap then
         ctxSize := ctxSize + exprSizeCapped decl.type (vrmlGoalNodeCap - ctxSize)
+        if hypCount < vrmlHypCap then facts := facts.push decl.type
   if ctxSize ≥ vrmlGoalNodeCap then
     throwError "vrml: goal context exceeds the automation node cap \
       ({vrmlGoalNodeCap}); left for an interactive twin proof (issue #39/#51)"
@@ -379,14 +405,11 @@ elab "vrml_ladder" : tactic => do
   if hypCount ≥ vrmlHypCap then
     throwError "vrml: goal has {hypCount} hypotheses (cap {vrmlHypCap}); \
       left for an interactive twin proof (issue #39/#51)"
-  -- Cheap, deterministic rungs come first; `smt` (cvc5 + reconstruction) is
-  -- a heavy fallback placed LAST. Every rung except `smt` additionally runs
-  -- under its own bounded heartbeat budget (a fresh baseline plus a cap):
+  -- Every native rung runs under its own heartbeat budget:
   -- a rung that diverges instead of failing — e.g. `grind` e-matching
   -- quantified per-element contract hypotheses into a deep case split —
   -- hits its cap and yields, rather than burning the declaration's whole
   -- budget and starving every later rung of a goal it would have closed.
-  -- `smt` stays uncapped: it is last, so there is nothing left to starve.
   -- Per-rung heartbeat budgets (user units; 0 = uncapped). The
   -- saturation rung legitimately spends more than the generic rungs:
   -- it runs a couple dozen kernel-checked `have`s before its final
@@ -402,6 +425,7 @@ elab "vrml_ladder" : tactic => do
     -- simp exposes linear arithmetic that omega finishes (e.g. the
     -- `ediv`/`emod` rewrites for nonzero literal divisors).
     ("simp_omega", rungBudget, ← `(tactic| (simp_all; omega))),
+    ("simp_grind", rungBudget, ← `(tactic| (simp_all <;> grind))),
     -- Collection rewrites (`Seq.len_subrange`, `index_subrange`,
     -- `index_update_*`, `len_add`/`index_add_*`, …) are `@[simp]` but
     -- arithmetic-conditioned; simp's own discharger cannot prove `4 ≤ len s`
@@ -455,10 +479,11 @@ elab "vrml_ladder" : tactic => do
     ("nlinarith", rungBudget, ← `(tactic| (
       -- Split conjunctive hypotheses (unfolded range facts) and goals,
       -- then close each part by nonlinear arithmetic.
-      intros
-      casesm* _ ∧ _
+      try intros
+      try casesm* _ ∧ _
       repeat' apply And.intro
       all_goals nlinarith))),
+    ("simp_nlinarith", rungBudget, ← `(tactic| (simp_all <;> nlinarith))),
     -- Scalar saturation (issue #35, the Aeneas `scalar_tac` counterpart):
     -- collapse update chains, instantiate bounded contract foralls,
     -- saturate pairwise product bounds, finish linear with omega. Closes
@@ -466,8 +491,12 @@ elab "vrml_ladder" : tactic => do
     -- (curve25519, SymCrypt) that no single generic rung reaches.
     ("scalar_saturate", saturateBudget, ← `(tactic| vrml_scalar_saturate))
   ]
-  let goal ← try some <$> getMainGoal catch _ => pure none
-  let some _ := goal | return  -- normalization already closed everything
+  -- A hint only changes order. Keep the usual grind fallback, budgets,
+  -- state restoration and success accounting in the same loop.
+  let rungs := if preferNlinarith (facts.push target) then
+    let (first, rest) := rungs.partition (fun r => r.1 == "nlinarith")
+    first ++ rest
+  else rungs
   let mut failures : List String := []
   for (name, cap, rung) in rungs do
     -- A rung only counts when it CLOSES the goal: tactics like simp_all
