@@ -31,13 +31,8 @@ timeout 120 lake env leanchecker -v HeuristicTests | grep -Fx 'replaying Heurist
 demo=$(mktemp -d "${TMPDIR:-/tmp}/verificable-tactics.XXXXXXXX")
 trap 'rm -rf "$demo"' EXIT
 cd "$demo"
-cat > arithmetic.rs <<'RS'
-// Expand a grid by one row and one column.
-#[hax_lib::requires(rows < 255 && columns < 255)]
-#[hax_lib::ensures(|extra| extra == rows + columns + 1)]
-pub fn added_cells(rows: u16, columns: u16) -> u16 {
-    (rows + 1) * (columns + 1) - rows * columns
-}
+cp "$here/../demo/grid/grid.rs" arithmetic.rs
+cat >> arithmetic.rs <<'RS'
 
 // Assign the lower price to the larger order. Both totals fit in u16.
 #[hax_lib::requires(small <= large && low <= high && large < 182 && high < 182)]
