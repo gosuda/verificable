@@ -783,8 +783,13 @@ extracted code, proofs, audits or replay results across runs.
   Use lowercase ASCII names starting with a letter, simple arithmetic,
   comparisons, Boolean operators, immutable lets and `if/else` expressions.
 - Input is limited to 2 MiB and 262,144 tokens. Excessive nesting or long
-  expression chains can also block parsing. Selected declarations and fields
-  must avoid reserved Lean extraction names such as `ok` and `fail`.
+  expression chains can also block parsing.
+- Selected declarations must avoid names that the Lean extraction already
+  uses. `ok`, `fail`, `panic`, `cont`, `done` and `lift` are examples that
+  apply everywhere. Functions cannot be called `pre`, `post`, `spec`, `proof`
+  or `subject`. Methods and struct fields cannot be called `mk` or `rec`, nor
+  enum variants `core` or `rec`. Types cannot be called `Bool`, `Unit`, `True`,
+  `Nat`, `Array` or `Slice`. The error names the declaration to rename.
 - Arguments pass by value, with one optional `&T` or `&mut T` in first
   position. This form supports reads and direct writes through the borrow.
   It excludes explicit lifetimes, reborrowing, `requires` and helper calls.

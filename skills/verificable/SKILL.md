@@ -177,7 +177,9 @@ skill. Preserve existing files. Each Cargo package opts into tests separately.
 ## Verify the file
 
 Scan inputs up to 2 MiB and 262,144 tokens. Excessive nesting and reserved
-Lean names such as `ok` and `fail` can also block verification.
+Lean names can also block verification, for example `ok` anywhere, a function
+called `spec` or a type called `Unit`. Report the declaration that the blocker
+names. Rename it only with the user's agreement.
 Use Rust 2024, lowercase ASCII function names and scalar `u8`, `u16`,
 `u32`, `u64` or `bool` values. Free functions need at least one parameter
 and a scalar return. Parameters pass by value except for an optional first

@@ -3,6 +3,17 @@ import Lean
 namespace Verificable
 open Lean
 
+-- A source leaf has no calls to other subject functions. In particular, an
+-- unqualified RustM.ok can resolve to a local Percent.ok. A tuple pattern
+-- compiles to a matcher of its own, which is not a source declaration.
+private def checkLeaf (env : Environment) (ns : Name) (decl : DefinitionVal)
+    (expected : Array Name := #[]) : Elab.Command.CommandElabM Unit := do
+  for dep in decl.value.getUsedConstants do
+    if ns.isPrefixOf dep && !expected.contains dep && !env.isProjectionFn dep &&
+        !Meta.isMatcherCore env dep then
+      if let some (.defnInfo _) := env.checked.get.find? dep then
+        throwError "unexpected reference to {dep} in {decl.name}"
+
 /-- Look up the kernel's actual declaration. Require exactly the original
     specification applied to all bound arguments in order, with no more premises. -/
 def audit (fn : Name) (arity : Nat) (hasPre : Bool) : Elab.Command.CommandElabM Unit := do
@@ -20,12 +31,17 @@ def audit (fn : Name) (arity : Nat) (hasPre : Bool) : Elab.Command.CommandElabM 
   let some (.defnInfo decl) := env.find? spec | throwError "missing definition {spec}"
   let mut definitions := #[fn, Name.str fn "post"]
   if hasPre then definitions := definitions.push (Name.str fn "pre")
+  let mut contract := #[]
   for n in definitions do
-    let some (.defnInfo _) := env.find? n | throwError "missing concrete definition {n}"
+    let some (.defnInfo part) := env.find? n | throwError "missing concrete definition {n}"
+    if n != fn then contract := contract.push part
   let deps := decl.value.getUsedConstants
   unless deps.contains fn && deps.contains (.str fn "post") &&
       deps.contains (.str fn "pre") == hasPre do
     throwError "incomplete extraction for {spec}"
+  -- A captured name in the contract would change what the theorem says.
+  for part in contract do checkLeaf (← getEnv) fn.getPrefix part
+  checkLeaf (← getEnv) fn.getPrefix decl definitions
   let axioms ← collectAxioms proof
   for ax in axioms do
     unless #[`propext, `Classical.choice, `Quot.sound].contains ax do
@@ -83,15 +99,6 @@ private def forwardsCall (env : Environment) (wrapper method : DefinitionVal) : 
   -- Associated functions and whole-receiver getters forward their inputs
   -- unchanged. A flattened shared receiver was reconstructed above.
   return body == call
-
--- A source leaf has no calls to other subject functions. In particular, an
--- unqualified RustM.ok can resolve to a local Percent.ok.
-private def checkLeaf (env : Environment) (ns : Name) (decl : DefinitionVal) :
-    Elab.Command.CommandElabM Unit := do
-  for dep in decl.value.getUsedConstants do
-    if ns.isPrefixOf dep && !env.isProjectionFn dep then
-      if let some (.defnInfo _) := env.checked.get.find? dep then
-        throwError "unexpected reference to {dep} in {decl.name}"
 
 /-- Check the actual Lean call and its wiring to the wrapper's output.
     This relies on the extracted method signature and structure layout. -/

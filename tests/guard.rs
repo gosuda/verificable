@@ -113,6 +113,98 @@ fn free_functions_cannot_shadow_extractor_names_in_strict_or_selected_modes() {
     }
 }
 
+fn refused(source: &str, conflict: &str) {
+    match plan(source, None) {
+        Err(Error::Input(why)) => assert!(why.contains(conflict), "{conflict}: {why}"),
+        other => panic!("{conflict}: {other:?}"),
+    }
+}
+
+#[test]
+fn names_that_the_extraction_gives_to_functions_are_refused_only_there() {
+    for id in ["pre", "post", "spec", "proof", "subject"] {
+        let src = format!("fn {id}(x:u8)->u8 {{x}} fn next(x:u8)->u8 {{x}}");
+        refused(&src, &format!("{id} conflicts with reserved Lean"));
+        assert!(matches!(verification_mode(&src), Err(Error::Input(why)) if why.contains(id)));
+        assert_eq!(plan(&src, Some("next")).unwrap().len(), 1);
+        // Methods and fields get names of their own below the type.
+        let src = format!(
+            "struct Cell {{ {id}: u8 }}
+             impl Cell {{ fn {id}(&self) -> u8 {{ self.{id} }} fn next(x:u8)->u8 {{x}} }}"
+        );
+        assert_eq!(plan(&src, None).unwrap().len(), 2, "{id}");
+    }
+}
+
+#[test]
+fn names_that_lean_declares_for_each_type_are_refused_there() {
+    for id in ["mk", "rec"] {
+        refused(
+            &format!(
+                "struct Cell {{ value: u8 }} impl Cell {{ fn {id}(&self) -> u8 {{ self.value }} }}"
+            ),
+            &format!("Cell::{id}"),
+        );
+        refused(
+            &format!(
+                "struct Cell {{ {id}: u8 }} impl Cell {{ fn get(&self) -> u8 {{ self.{id} }} }}"
+            ),
+            &format!("Cell::{id}"),
+        );
+        assert_eq!(
+            plan(&format!("fn {id}(x:u8)->u8 {{x}}"), None)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+    let state = |variants: &str| {
+        format!(
+            "enum State {{ {variants} }} struct Cell {{ state: State, value: u8 }}
+             impl Cell {{ fn get(&self) -> u8 {{ self.value }} }}"
+        )
+    };
+    for id in ["rec", "core", "ok", "r#fail"] {
+        refused(&state(&format!("Idle, {id}")), &format!("State::{id}"));
+    }
+    // A constructor has no projections for its fields.
+    let free = state("Idle, Rec, mk, Core { mk: u8, rec: bool }");
+    assert_eq!(plan(&free, None).unwrap().len(), 1);
+}
+
+#[test]
+fn type_names_that_the_extraction_already_uses_are_refused() {
+    let source = |id: &str| {
+        format!("struct {id} {{ value: u8 }} impl {id} {{ fn get(&self) -> u8 {{ self.value }} }}")
+    };
+    for id in [
+        "Unit",
+        "True",
+        "Array",
+        "Bool",
+        "Char",
+        "ControlFlow",
+        "Nat",
+        "RustM",
+        "Slice",
+    ] {
+        refused(&source(id), &format!("{id} conflicts with reserved Lean"));
+        refused(
+            &format!(
+                "enum {id} {{ Idle }} struct Cell {{ state: {id}, value: u8 }}
+                 impl Cell {{ fn get(&self) -> u8 {{ self.value }} }}"
+            ),
+            &format!("{id} conflicts with reserved Lean"),
+        );
+    }
+    // These also exist in Lean, but the extraction never confuses them.
+    for id in [
+        "Error", "Int", "List", "Ok", "Option", "Prod", "Result", "Std", "U8",
+    ] {
+        assert_eq!(plan(&source(id), None).unwrap().len(), 1, "{id}");
+    }
+}
+
 fn nested(n: usize) -> String {
     format!("{}x{}", "(".repeat(n), ")".repeat(n))
 }

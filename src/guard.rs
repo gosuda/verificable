@@ -3,12 +3,23 @@
 use crate::Error;
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 
+/// The extraction gives each kind of Rust declaration a different Lean name.
+#[derive(Clone, Copy)]
+enum Kind {
+    Function,
+    Method,
+    Field,
+    Type,
+    Variant,
+    VariantField,
+}
+
 // Aeneas cfd79c8, src/extract/ExtractBase.ml, Lean branches of builtin_variants
 // and builtin_pure_functions. A projection like Reply.ok can capture an
 // unqualified RustM.ok. Locals and contract binders don't declare projections.
-fn reserved(id: &str) -> bool {
+fn reserved(id: &str, kind: Kind) -> bool {
     matches!(
-        id.trim_start_matches("r#"),
+        id,
         "ok" | "fail"
             | "panic"
             | "cont"
@@ -20,32 +31,79 @@ fn reserved(id: &str) -> bool {
             | "lift"
             | "get_target"
             | "target_feature_enabled"
-    )
+    ) || match kind {
+        // hax adds pre, post and spec below each function and refers to them
+        // by a relative name. Every theorem is subject.NAME.spec.proof.
+        Kind::Function => matches!(id, "pre" | "post" | "spec" | "proof" | "subject"),
+        // Lean itself declares these for each structure or inductive type.
+        Kind::Method | Kind::Field => matches!(id, "mk" | "rec"),
+        // Derived code in the enum's namespace refers to core.Bool and others.
+        Kind::Variant => matches!(id, "core" | "rec"),
+        Kind::VariantField => false,
+        // The extraction refers to Unit and True without a namespace. Aeneas
+        // refuses the others, from builtin_adts, keywords and scalar_name.
+        Kind::Type => matches!(
+            id,
+            "Unit"
+                | "True"
+                | "Array"
+                | "Bool"
+                | "BuiltinFn"
+                | "BuiltinFnMut"
+                | "BuiltinFnOnce"
+                | "Char"
+                | "ConstRawPtr"
+                | "ControlFlow"
+                | "MutRawPtr"
+                | "Nat"
+                | "Pi"
+                | "RustM"
+                | "Slice"
+                | "Str"
+        ),
+    }
 }
 
-pub(crate) fn name(path: &str) -> Option<String> {
-    let id = path.rsplit("::").next()?;
-    reserved(id).then(|| {
+fn conflict(path: &str, kind: Kind) -> Option<String> {
+    let id = path.rsplit("::").next()?.trim_start_matches("r#");
+    reserved(id, kind).then(|| {
         format!(
             "{path} conflicts with reserved Lean extraction name `{id}`. Rename the declaration"
         )
     })
 }
 
+/// Check a selected function or `Type::method`.
+pub(crate) fn name(path: &str) -> Option<String> {
+    let kind = if path.contains("::") {
+        Kind::Method
+    } else {
+        Kind::Function
+    };
+    conflict(path, kind)
+}
+
+/// Check a type in the extraction with its variants and named fields.
 pub(crate) fn definition(item: &syn::Item) -> Option<String> {
-    fn field(fields: &syn::Fields) -> Option<&syn::Ident> {
-        fields
-            .iter()
-            .filter_map(|f| f.ident.as_ref())
-            .find(|id| reserved(&id.to_string()))
-    }
+    let fields = |owner: &str, fields: &syn::Fields, kind| {
+        let mut names = fields.iter().filter_map(|f| f.ident.as_ref());
+        names.find_map(|id| conflict(&format!("{owner}::{id}"), kind))
+    };
 
     match item {
-        syn::Item::Struct(s) => name(&format!("{}::{}", s.ident, field(&s.fields)?)),
-        syn::Item::Enum(e) => e
-            .variants
-            .iter()
-            .find_map(|v| name(&format!("{}::{}::{}", e.ident, v.ident, field(&v.fields)?))),
+        syn::Item::Struct(s) => {
+            let owner = s.ident.to_string();
+            conflict(&owner, Kind::Type).or_else(|| fields(&owner, &s.fields, Kind::Field))
+        }
+        syn::Item::Enum(e) => {
+            let owner = e.ident.to_string();
+            let variant = |v: &syn::Variant| {
+                let path = format!("{owner}::{}", v.ident);
+                conflict(&path, Kind::Variant)
+                    .or_else(|| fields(&path, &v.fields, Kind::VariantField))
+            };
+            conflict(&owner, Kind::Type).or_else(|| e.variants.iter().find_map(variant))
+        }
         _ => None,
     }
 }
