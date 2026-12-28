@@ -1,7 +1,7 @@
 name: Windows amd64
 on:
   push:
-    branches: [main, poc/windows-platform]
+    branches: [main]
   pull_request:
     branches: [main]
   workflow_dispatch:
