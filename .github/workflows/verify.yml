@@ -64,6 +64,27 @@ jobs:
         run: bash ci/controls.sh "$RUNNER_TEMP/good"
       - name: Re-extract a boundary regression and reproduce it in Rust
         run: bash ci/negative.sh "$RUNNER_TEMP/good" "$RUNNER_TEMP/bad"
+      - name: Install the project-local Agent Skill and verify its Rust example
+        working-directory: ${{ runner.temp }}/consumer
+        run: |
+          mkdir -p .agents/skills &&
+            mkdir .agents/skills/verificable &&
+            cargo verificable --print-skill > .agents/skills/verificable/SKILL.md
+          cmp .agents/skills/verificable/SKILL.md "$GITHUB_WORKSPACE/skills/verificable/SKILL.md"
+          # Also exercise the skill's crates.io installation path for hax.
+          tools=$(mktemp -d)
+          cargo +1.100.1 install --locked --root "$tools" --version '=0.5.1' cargo-hax
+          export PATH="$tools/bin:$PATH"
+          test "$(command -v cargo-hax)" = "$tools/bin/cargo-hax"
+          cargo verificable --version | grep -Fx 'verificable 0.1.0'
+          cargo hax --version 2>&1 | tee hax-version.txt
+          grep -Fx 'version=0.5.1' hax-version.txt
+          rustup run nightly-2026-11-25 rustc --version
+          elan run leanprover/lean4:v4.36.0 lean --version
+          cargo verificable packet.rs | tee skill.out
+          grep -q '^verified subject.increment.spec.proof goals=2 ' skill.out
+          grep -q '^verified subject.valid_length.spec.proof goals=3 ' skill.out
+          grep -Fx 'replayed 2 theorem(s) vrml=grind,grind,grind,grind,grind' skill.out
       - name: Run the README library example from an independent Cargo project
         working-directory: ${{ runner.temp }}/consumer
         run: |

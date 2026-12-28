@@ -13,6 +13,7 @@ include = [
     "/src/**/*.rs", "/tests/**/*.rs", "/cases/*.rs",
     "/lean/**/*.lean", "/lean/input.toml", "/lean/input.lock",
     "/lean/lake-manifest.json", "/lean/mathlib-modules",
+    "/skills/verificable/SKILL.md",
     "/README.md", "/LICENSE", "/NOTICE",
 ]
 

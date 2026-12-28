@@ -72,6 +72,31 @@ The proof for `valid_length` should fail. The concrete counterexample is
 requires true. In general, a failed proof search means the goal is open.
 An independent witness is needed to call the contract false.
 
+## Agent Skill
+
+The crate includes a self-contained [Agent Skill](https://github.com/gosuda/verificable/blob/main/skills/verificable/SKILL.md).
+After installing Verificable, run the following from the project root for
+a [project-local Codex installation](https://developers.openai.com/codex/skills/).
+The second `mkdir` protects an existing skill from being overwritten.
+
+```sh
+mkdir -p .agents/skills &&
+  mkdir .agents/skills/verificable &&
+  cargo verificable --print-skill > .agents/skills/verificable/SKILL.md
+```
+
+Start a session in that project, then invoke the skill with a prompt like
+the following.
+
+```text
+$verificable Check packet.rs and report each theorem, its goals, axioms and replay result. Preserve the contracts.
+```
+
+For another Agent Skills client, copy the `skills/verificable` folder to
+its skills directory. The skill guides the agent through prerequisites,
+`cargo verificable packet.rs` and failure diagnosis. Exporting the skill
+does not run a proof or install the external tools.
+
 ## Library and agent use
 
 Add `verificable = "=0.1.0"` to an application's dependencies or run
@@ -93,7 +118,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 the CLI. Supply `-` for standard input. Use `--verbose` to see stages and
 `--timeout SECONDS` to change the shared 2700-second budget for commands
 and the dependency lock. Use `-- -case.rs` for paths beginning with a dash.
-Use `--version` and `--help` only by themselves. For CI, run
+Use `--version`, `--help` and `--print-skill` only by themselves. For CI, run
 `cargo verificable FILE.rs` and require exit 0 with the expected
 `verified subject.<name>.spec.proof` records and final `replayed` count.
 There is no interactive proof repair.

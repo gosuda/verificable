@@ -10,11 +10,13 @@ use verificable::{Error, Verifier};
 
 const HELP: &str = "\
 cargo verificable [--keep NEW_DIR] [--timeout SECONDS] [--verbose] [--] FILE.rs
+cargo verificable {--help|--version|--print-skill}
 
 Verify all hax_lib contracts in a standalone scalar Rust file. Use - for stdin.
 Requires cargo-hax 0.5.1, rustup, elan/Lake, Git and a C toolchain.
 First use downloads tools and dependencies. The default timeout is 2700 seconds.
 --keep retains the workspace and logs after input validation.
+--print-skill prints the bundled Agent Skill without running verification.
 
 Exit codes: 0 verified, 1 open proof, 2 usage or input, 3 tool or evidence error,
 124 timeout.";
@@ -42,6 +44,10 @@ fn run() -> Result<(), (u8, String)> {
             }
             Some("-V" | "--version") => {
                 println!("verificable {}", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
+            Some("--print-skill") => {
+                print!("{}", include_str!("../../skills/verificable/SKILL.md"));
                 return Ok(());
             }
             _ => {}

@@ -21,7 +21,7 @@ def check(condition, reason):
 archive = Path(sys.argv[1])
 prefix = "verificable-0.1.0/"
 tracked = git("ls-tree", "-r", "--name-only", "HEAD", "--", "src", "tests", "lean",
-              "cases", "README.md", "Cargo.lock", "LICENSE", "NOTICE").decode().splitlines()
+              "cases", "skills/verificable", "README.md", "Cargo.lock", "LICENSE", "NOTICE").decode().splitlines()
 with tarfile.open(archive, "r:gz") as package:
     members = package.getmembers()
     check(all(m.isfile() and m.name.startswith(prefix) for m in members), "invalid entry")
@@ -48,6 +48,9 @@ with tarfile.open(archive, "r:gz") as package:
     readme = read("README.md").decode()
     sample, consumer = re.findall(r"^```rust\n(.*?)^```$", readme, flags=re.S | re.M)
     check(sample.encode() == read("cases/packet.rs"), "README example drifted from tested source")
+    skill = read("skills/verificable/SKILL.md").decode()
+    check(re.findall(r"^```rust\n(.*?)^```$", skill, flags=re.S | re.M) == [sample],
+          "Agent Skill example drifted from tested source")
     if len(sys.argv) > 2:
         dest = Path(sys.argv[2])
         (dest / "src").mkdir(parents=True)
