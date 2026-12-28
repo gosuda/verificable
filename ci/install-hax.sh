@@ -32,11 +32,26 @@ scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 (
   cd "$scratch"
-  curl -fsSL --retry 3 "https://github.com/pereq-dev/hax/releases/download/cargo-hax-v0.5.1/cargo-hax-$host.tar.zst" -o hax.tar.zst
-  if command -v sha256sum >/dev/null; then
-    echo "$digest  hax.tar.zst" | sha256sum -c -
+  verify_archive() {
+    if command -v sha256sum >/dev/null; then
+      echo "$digest  hax.tar.zst" | sha256sum -c -
+    else
+      echo "$digest  hax.tar.zst" | shasum -a 256 -c -
+    fi
+  }
+  # CI may supply a job-local copy. Check it against the same host pin.
+  archive=${VERIFICABLE_HAX_ARCHIVE:-}
+  if [[ -f "$archive" && ! -L "$archive" ]] && cp "$archive" hax.tar.zst && verify_archive; then
+    echo "Reused checksum-verified cargo-hax archive for $host"
   else
-    echo "$digest  hax.tar.zst" | shasum -a 256 -c -
+    if [[ -e "$archive" ]]; then
+      echo "Ignoring unusable cargo-hax archive. Downloading a fresh copy." >&2
+    fi
+    curl -fsSL --retry 3 "https://github.com/pereq-dev/hax/releases/download/cargo-hax-v0.5.1/cargo-hax-$host.tar.zst" -o hax.tar.zst
+    verify_archive
+    if [[ -n "$archive" && ! -e "$archive" && ! -L "$archive" ]]; then
+      cp hax.tar.zst "$archive"
+    fi
   fi
   zstd -dc hax.tar.zst | tar -xf - cargo-hax
 )

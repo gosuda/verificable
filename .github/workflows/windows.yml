@@ -42,6 +42,10 @@ jobs:
           if ((git config --get core.autocrlf) -ne 'false') { throw 'Unexpected checkout configuration' }
           "RUSTUP_HOME=$env:RUNNER_TEMP\rustup" >> $env:GITHUB_ENV
           "CARGO_HOME=$env:RUNNER_TEMP\cargo" >> $env:GITHUB_ENV
+      - name: Restore dependency downloads
+        id: downloads
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.registry))
+        uses: ./.github/actions/download-cache
       - name: Install the pinned Rust toolchain in runner-local storage
         run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
       - name: Check the host and run all default Rust tests
@@ -62,3 +66,8 @@ jobs:
         run: python ci/package.py target/package/verificable-0.1.2.crate "$env:RUNNER_TEMP\consumer"
       - name: Test installed CLI, library, registration and failure propagation
         run: python ci/windows/consumer.py
+      - name: Save dependency downloads
+        if: success() && github.ref == 'refs/heads/main' && github.event_name == 'push' && steps.downloads.outputs.missing-key != ''
+        uses: ./.github/actions/download-cache
+        with:
+          save-key: ${{ steps.downloads.outputs.missing-key }}

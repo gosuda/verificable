@@ -1,0 +1,41 @@
+name: Cache public dependency downloads
+description: Restore verified downloads, or save a new entry at the end of a successful main push
+inputs:
+  save-key:
+    description: Exact key from a previous miss. Leave empty for a restore.
+    required: false
+    default: ''
+outputs:
+  missing-key:
+    description: Key eligible for saving after a miss
+    value: ${{ steps.restore.outputs.cache-hit != 'true' && steps.restore.outputs.cache-primary-key || '' }}
+runs:
+  using: composite
+  steps:
+    - name: Restore public downloads
+      id: restore
+      if: inputs.save-key == ''
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/verificable-downloads
+        key: verificable-downloads-v1-${{ runner.os }}-${{ runner.arch }}-rust1.100.1-hax0.5.1-lean4.36.0-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'lean/input.toml', 'lean/input.lock', 'lean/lake-manifest.json', 'lean/mathlib-modules', 'ci/tools.sh', 'ci/arm/tools.sh', 'ci/install-hax.sh', 'ci/download_cache.py', '.github/actions/download-cache/action.yml') }}
+    - name: Check and copy only allowed archives
+      id: transfer
+      shell: bash
+      env:
+        PYTHON: ${{ runner.os == 'Windows' && 'python' || 'python3' }}
+        KEY: ${{ steps.restore.outputs.cache-primary-key || inputs.save-key }}
+        HIT: ${{ steps.restore.outputs.cache-hit == 'true' && 'true' || 'false' }}
+        OPERATION: ${{ inputs.save-key && 'save' || 'restore' }}
+      run: |
+        echo "Dependency downloads: $OPERATION key=$KEY cache-hit=$HIT"
+        "$PYTHON" ci/download_cache.py "$OPERATION" "$HIT"
+        if [[ "$RUNNER_OS" != Windows && "$OPERATION" == restore ]]; then
+          echo "VERIFICABLE_HAX_ARCHIVE=$RUNNER_TEMP/cargo-hax.tar.zst" >> "$GITHUB_ENV"
+        fi
+    - name: Save public downloads
+      if: inputs.save-key != '' && steps.transfer.outputs.ready == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/verificable-downloads
+        key: ${{ inputs.save-key }}

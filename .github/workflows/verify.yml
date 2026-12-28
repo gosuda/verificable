@@ -26,19 +26,26 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Start with a fresh dependency cache for this job
-        run: echo "XDG_CACHE_HOME=$RUNNER_TEMP/cache" >> "$GITHUB_ENV"
+      - name: Start with job-local Cargo and Verificable caches
+        run: |
+          echo "XDG_CACHE_HOME=$RUNNER_TEMP/cache" >> "$GITHUB_ENV"
+          echo "CARGO_HOME=$RUNNER_TEMP/cargo" >> "$GITHUB_ENV"
       - name: Isolate pull request toolchains
         if: github.event_name == 'pull_request'
         run: |
           {
             echo "RUSTUP_HOME=$RUNNER_TEMP/rustup"
             echo "RUSTUP_TOOLCHAIN=1.100.1"
-            echo "CARGO_HOME=$RUNNER_TEMP/cargo"
             echo "ELAN_HOME=$RUNNER_TEMP/elan"
             echo "LAKE_ARTIFACT_CACHE=false"
             echo "LAKE_CACHE_DIR=$RUNNER_TEMP/lake"
           } >> "$GITHUB_ENV"
+      - name: Test the dependency download filters
+        run: python3 -B ci/test_download_cache.py
+      - name: Restore dependency downloads
+        id: downloads
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.registry))
+        uses: ./.github/actions/download-cache
       - name: Compare vendored tactic sources to the pinned upstream
         run: bash ci/upstream.sh
       - name: Install pinned proof tools
@@ -181,6 +188,11 @@ jobs:
           bash "$GITHUB_WORKSPACE/ci/maximum.sh" "$RUNNER_TEMP/names"
       - name: Register plain and contracted files in external cargo test suites
         run: bash ci/cargo-test.sh "$RUNNER_TEMP/registered"
+      - name: Save dependency downloads
+        if: success() && github.ref == 'refs/heads/main' && github.event_name == 'push' && steps.downloads.outputs.missing-key != ''
+        uses: ./.github/actions/download-cache
+        with:
+          save-key: ${{ steps.downloads.outputs.missing-key }}
       - name: Show proof diagnostics on failure
         if: failure()
         run: |
