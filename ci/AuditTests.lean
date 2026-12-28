@@ -1,4 +1,5 @@
 import Audit
+import Aeneas
 
 -- Independent regression cases for the kernel declaration audit. No test
 -- definitions are imported by the verifier or included in the published crate.
@@ -96,5 +97,79 @@ run_cmd Verificable.auditCall `Fixture.wrapper `Fixture.Other.get
 /-- error: missing method Fixture.deleted -/
 #guard_msgs in
 run_cmd Verificable.auditCall `Fixture.wrapper `Fixture.deleted
+
+-- Use the same RustM do-notation as the extracted methods, including the
+-- different continuations for a scalar result and a unit write.
+open Aeneas.Std RustM
+
+structure Cell where
+  value : Nat
+  tag : Nat
+
+def Cell.set (self : Cell) (x : Nat) : RustM (Nat × Cell) :=
+  ok (self.value, { self with value := x })
+
+def store (n t x : Nat) : RustM (Nat × Nat × Nat) := do
+  let (r, s) ← Cell.set ⟨n, t⟩ x
+  ok (r, s.value, s.tag)
+run_cmd Verificable.auditCall `Fixture.store `Fixture.Cell.set
+
+def dead (n t x : Nat) : RustM (Nat × Nat × Nat) := do
+  if n < n then
+    let (r, s) ← Cell.set ⟨n, t⟩ x
+    ok (r, s.value, s.tag)
+  else ok (n, n, t)
+/-- error: wrong arguments or return state for Fixture.dead calling Fixture.Cell.set -/
+#guard_msgs in
+run_cmd Verificable.auditCall `Fixture.dead `Fixture.Cell.set
+
+def wrongInput (n t x : Nat) : RustM (Nat × Nat × Nat) := do
+  let (r, s) ← Cell.set ⟨x, t⟩ n
+  ok (r, s.value, s.tag)
+/-- error: wrong arguments or return state for Fixture.wrongInput calling Fixture.Cell.set -/
+#guard_msgs in
+run_cmd Verificable.auditCall `Fixture.wrongInput `Fixture.Cell.set
+
+def oldState (n t x : Nat) : RustM (Nat × Nat × Nat) := do
+  let (r, s) ← Cell.set ⟨n, t⟩ x
+  ok (r, n, s.tag)
+/-- error: wrong arguments or return state for Fixture.oldState calling Fixture.Cell.set -/
+#guard_msgs in
+run_cmd Verificable.auditCall `Fixture.oldState `Fixture.Cell.set
+
+def wrongOrder (n t x : Nat) : RustM (Nat × Nat × Nat) := do
+  let (r, s) ← Cell.set ⟨n, t⟩ x
+  ok (r, s.tag, s.value)
+/-- error: wrong arguments or return state for Fixture.wrongOrder calling Fixture.Cell.set -/
+#guard_msgs in
+run_cmd Verificable.auditCall `Fixture.wrongOrder `Fixture.Cell.set
+
+def wrongResult (n t x : Nat) : RustM (Nat × Nat × Nat) := do
+  let (r, s) ← Cell.set ⟨n, t⟩ x
+  ok (s.value, r, s.tag)
+/-- error: wrong arguments or return state for Fixture.wrongResult calling Fixture.Cell.set -/
+#guard_msgs in
+run_cmd Verificable.auditCall `Fixture.wrongResult `Fixture.Cell.set
+
+def Cell.clear (self : Cell) : RustM Cell := ok { self with value := 0 }
+def clear (n t : Nat) : RustM (Unit × Nat × Nat) := do
+  let s ← Cell.clear ⟨n, t⟩
+  ok ((), s.value, s.tag)
+run_cmd Verificable.auditCall `Fixture.clear `Fixture.Cell.clear
+
+def oldUnit (n t : Nat) : RustM (Unit × Nat × Nat) := do
+  let s ← Cell.clear ⟨n, t⟩
+  ok ((), n, s.tag)
+/-- error: wrong arguments or return state for Fixture.oldUnit calling Fixture.Cell.clear -/
+#guard_msgs in
+run_cmd Verificable.auditCall `Fixture.oldUnit `Fixture.Cell.clear
+
+-- An unqualified "ok x" emitted for raw can resolve to Percent.ok.
+def Percent.ok (x : Nat) : RustM Nat := RustM.ok (x / 2)
+def Percent.raw (x : Nat) : RustM Nat := ok x
+def raw (x : Nat) := Percent.raw x
+/-- error: unexpected reference to Fixture.Percent.ok in Fixture.Percent.raw -/
+#guard_msgs in
+run_cmd Verificable.auditCall `Fixture.raw `Fixture.Percent.raw
 
 end Fixture
