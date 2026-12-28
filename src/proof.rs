@@ -1,4 +1,4 @@
-use crate::{Error, Mode, Report, Theorem, input::Target};
+use crate::{Error, Mode, Report, Selected, Theorem, input::Target};
 use std::fmt::Write;
 
 const PRELUDE: &str = r#"import Subject.Extraction
@@ -16,7 +16,21 @@ namespace subject
 
 /// Use hax's theorem statements verbatim except for layout. Never infer a
 /// replacement proposition from the Rust names or the example contracts.
-pub(crate) fn scripts(targets: &[Target], template: &str) -> Result<(String, String), Error> {
+pub(crate) fn scripts_for(
+    targets: &[Target],
+    template: &str,
+    selected: &[Selected],
+) -> Result<(String, String), Error> {
+    if !selected.is_empty()
+        && !selected
+            .iter()
+            .map(|s| &s.extracted)
+            .eq(targets.iter().map(|t| &t.name))
+    {
+        return Err(Error::Evidence(
+            "selection does not match the extracted targets".into(),
+        ));
+    }
     let mut lines = template
         .lines()
         .map(str::trim)
@@ -59,8 +73,10 @@ pub(crate) fn scripts(targets: &[Target], template: &str) -> Result<(String, Str
     }
     let mut script = String::from(PRELUDE);
     let mut audit = String::from("import VerificableProof\nimport Audit\n");
-    for target in targets {
+    for (index, target) in targets.iter().enumerate() {
         let name = &target.name;
+        let callee = selected.get(index).and_then(|s| s.method.as_deref());
+        let call = callee.map_or(String::new(), |path| format!(" _root_.subject.{path}"));
         let prefix = format!("theorem {name}.spec.proof ");
         let escaped = format!("theorem «{name}».spec.proof ");
         let statement = statements
@@ -76,10 +92,10 @@ pub(crate) fn scripts(targets: &[Target], template: &str) -> Result<(String, Str
             script,
             r#"
 {statement} := by
-  unfold _root_.subject.{name}.spec _root_.subject.{name}
+  unfold _root_.subject.{name}.spec _root_.subject.{name}{call}
   unfold _root_.subject.{name}.post{pre}
   verificable_goals "{name}" => hax_mvcgen
-    using vrml"#
+    using "vrml""#
         )
         .unwrap();
         writeln!(
@@ -90,9 +106,45 @@ run_cmd Verificable.audit `subject.{name} {} {}"#,
             target.arity, target.requires
         )
         .unwrap();
+        if let Some(path) = callee {
+            writeln!(
+                audit,
+                "run_cmd Verificable.auditCall `subject.{name} `subject.{path}"
+            )
+            .unwrap();
+        }
     }
     script.push_str("\nend subject\n");
     Ok((script, audit))
+}
+
+#[cfg(test)]
+fn scripts(targets: &[Target], template: &str) -> Result<(String, String), Error> {
+    scripts_for(targets, template, &[])
+}
+
+pub(crate) fn check_calls(selected: &[Selected], audit: &str) -> Result<(), Error> {
+    let calls: Vec<_> = audit
+        .lines()
+        .filter_map(|l| l.strip_prefix("VERIFICABLE METHOD "))
+        .collect();
+    let mut count = 0;
+    for item in selected {
+        if let Some(method) = &item.method {
+            count += 1;
+            let expected = format!("subject.{} subject.{method}", item.extracted);
+            if !calls.contains(&expected.as_str()) {
+                return Err(Error::Evidence(format!(
+                    "missing method call for {}",
+                    item.name
+                )));
+            }
+        }
+    }
+    if calls.len() != count {
+        return Err(Error::Evidence("unexpected method call records".into()));
+    }
+    Ok(())
 }
 
 /// Checking the declarations is only an intermediate state. Only a successful
@@ -220,7 +272,7 @@ mod tests {
         assert!(proof.contains("unfold _root_.subject.by.spec _root_.subject.by"));
         assert!(proof.contains("unfold _root_.subject.by.post _root_.subject.by.pre"));
         assert!(proof.contains("=> hax_mvcgen"));
-        assert!(proof.contains("using vrml"));
+        assert!(proof.contains("using \"vrml\""));
         assert!(!proof.contains("sorry"));
         assert!(audit.contains("Verificable.audit `subject.by 1 true"));
     }

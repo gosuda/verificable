@@ -6,7 +6,7 @@ use crate::{
     Error, Mode, Report, Verifier,
     input::{self, Input},
 };
-use context::{Context, closed, contracted};
+use context::{Context, closed};
 use serde_json::{Value, json};
 use std::{borrow::Cow, collections::HashSet, ops::Deref, time::Instant};
 use syn::{Item, ItemFn, spanned::Spanned};
@@ -39,6 +39,8 @@ pub struct Selected {
     pub name: String,
     /// Name of the function (possibly a generated wrapper) sent to hax.
     pub extracted: String,
+    /// Expected Lean method path under `subject`, when a wrapper is needed.
+    pub method: Option<String>,
     /// Explicit contract or automatic panic-freedom check.
     pub mode: Mode,
     /// True when the check assumes an explicit precondition.
@@ -88,7 +90,7 @@ impl Scan {
             .map(|t| {
                 json!({
                     "name":t.name, "extracted":t.extracted, "mode":t.mode.to_string(),
-                    "requires":t.requires, "line":t.line, "start":t.start, "end":t.end
+                    "requires":t.requires, "method":t.method, "line":t.line, "start":t.start, "end":t.end
                 })
             })
             .collect();
@@ -208,61 +210,221 @@ struct Selection<'a> {
     input: Input<'a>,
 }
 
+struct Candidate<'a> {
+    kind: &'static str,
+    name: String,
+    line: usize,
+    span: std::ops::Range<usize>,
+    explicit_contract: bool,
+    method: Option<String>,
+    definitions: Vec<(String, String)>,
+    input: Result<Input<'a>, String>,
+}
+
 fn select<'a>(source: &'a str, function: Option<&str>) -> Result<Selection<'a>, Error> {
     let file = syn::parse_file(source)?;
     let ctx = Context::new(&file);
     let original = input::parse(source).ok();
-    let mut scan = Scan {
-        scope: if function.is_some() {
-            Scope::Function
-        } else {
-            Scope::File
-        },
-        targets: Vec::new(),
-        excluded: Vec::new(),
-        blockers: Vec::new(),
-    };
-    let mut mode = None;
-    let mut projection = String::new();
-    let mut targets = Vec::new();
-    let offset = source.len() - source.trim_start_matches('\u{feff}').len()
+    let mut items = Vec::new();
+    let mut methods = crate::methods::analyze(source, &file).into_iter();
+    let offset = usize::from(source.starts_with('\u{feff}')) * '\u{feff}'.len_utf8()
         + file.shebang.as_ref().map_or(0, String::len);
     for item in &file.items {
-        let (kind, name) = identity(item);
+        let (mut kind, name) = identity(item);
         let span = item.span();
-        let line = span.start().line + usize::from(file.shebang.is_some());
+        let line = span.start().line;
         let range = span.byte_range();
-        let start = range.start + offset;
-        let end = range.end + offset;
-        let explicit_contract = contracted(item);
-        let result = match item {
+        let span = (range.start + offset)..(range.end + offset);
+        if let Item::Impl(block) = item {
+            let mut extra = block.items.is_empty();
+            let mut explicit_contract = ctx.unsupported_impl_contract(block);
+            for associated in &block.items {
+                let syn::ImplItem::Fn(f) = associated else {
+                    extra = true;
+                    explicit_contract |= ctx.associated_contract(associated);
+                    continue;
+                };
+                let method = methods
+                    .next()
+                    .ok_or_else(|| Error::Input("missing method inventory".into()))?;
+                let range = f.span().byte_range();
+                if method.range != (range.start + offset..range.end + offset) {
+                    return Err(Error::Input("inconsistent method source range".into()));
+                }
+                items.push(method_item(
+                    &file,
+                    &ctx,
+                    method,
+                    f,
+                    ctx.associated_contract(associated),
+                ));
+            }
+            if extra || explicit_contract {
+                items.push(Candidate {
+                    kind,
+                    name,
+                    line,
+                    span,
+                    explicit_contract,
+                    method: None,
+                    definitions: Vec::new(),
+                    input: Err("unsupported impl item".into()),
+                });
+            }
+            continue;
+        }
+        let explicit_contract = ctx.contracted(item);
+        let input = match item {
             Item::Fn(f) => {
                 let text = source
-                    .get(start..end)
+                    .get(span.clone())
                     .ok_or_else(|| Error::Input("invalid source span".into()))?;
                 free(text, f, &ctx)
             }
-            Item::Mod(_) if original.is_some() => {
+            _ if input::test_module(item) => {
+                kind = "test-module";
                 Err("test-only module excluded from extraction".into())
             }
             _ => Err("outside the standalone scalar language".into()),
         };
-        let reason = match result {
+        items.push(Candidate {
+            kind,
+            name,
+            line,
+            span,
+            explicit_contract,
+            definitions: Vec::new(),
+            method: None,
+            input,
+        });
+    }
+    if methods.next().is_some() {
+        return Err(Error::Input("unexpected method inventory".into()));
+    }
+    assemble(original, items, ctx.blockers, function)
+}
+
+fn method_item<'a>(
+    file: &syn::File,
+    ctx: &Context,
+    item: crate::methods::Method,
+    f: &syn::ImplItemFn,
+    explicit_contract: bool,
+) -> Candidate<'a> {
+    let mut definitions = Vec::new();
+    let mut method = None;
+    let input = item.projection.and_then(|p| {
+        if ctx.ambiguous.contains(&p.owner) || ctx.names.contains(&p.target.name) {
+            return Err(format!("ambiguous name in {}", item.name));
+        }
+        if !p.owner.is_ascii()
+            || !p.owner.starts_with(|c: char| c.is_ascii_alphabetic())
+            || item.name != format!("{}::{}", p.owner, f.sig.ident)
+        {
+            return Err("expected a simple ASCII owner and method name".into());
+        }
+        // Aeneas reserves the field projection in this namespace and moves
+        // a method with the same name under Type.impl.method.
+        let clash = file.items.iter().any(|item| {
+            let Item::Struct(s) = item else {
+                return false;
+            };
+            s.ident == p.owner
+                && s.fields
+                    .iter()
+                    .any(|field| field.ident.as_ref() == Some(&f.sig.ident))
+        });
+        let prefix = if clash { "impl." } else { "" };
+        method = Some(format!("{}.{prefix}{}", p.owner, f.sig.ident));
+        definitions.push((p.owner, p.definition));
+        Ok(Input {
+            source: Cow::Owned(format!("{}\n{}", p.implementation, p.wrapper)),
+            mode: p.mode,
+            targets: vec![p.target],
+        })
+    });
+    Candidate {
+        kind: "method",
+        name: item.name,
+        line: f.span().start().line,
+        span: item.range,
+        explicit_contract,
+        method,
+        definitions,
+        input,
+    }
+}
+
+fn assemble<'a>(
+    original: Option<Input<'a>>,
+    items: Vec<Candidate<'a>>,
+    blockers: Vec<String>,
+    function: Option<&str>,
+) -> Result<Selection<'a>, Error> {
+    let mut scan = Scan {
+        scope: Scope::File,
+        targets: Vec::new(),
+        excluded: Vec::new(),
+        blockers,
+    };
+    let mut mode = None;
+    let mut projection = String::new();
+    let mut targets = Vec::new();
+    let mut definitions = std::collections::HashMap::new();
+    let mut used = HashSet::new();
+    let mut names = HashSet::new();
+    for item in items {
+        let Candidate {
+            kind,
+            name,
+            line,
+            span,
+            explicit_contract,
+            input,
+            definitions: deps,
+            method,
+        } = item;
+        if matches!(kind, "function" | "method") && !names.insert(name.clone()) {
+            scan.blockers.push(format!("duplicate target {name}"));
+        }
+        let reason = match input {
             Ok(input) => {
-                let target = input.targets.into_iter().next().unwrap();
+                let [target]: [_; 1] = input
+                    .targets
+                    .try_into()
+                    .map_err(|_| Error::Input(format!("{name}: expected one extraction target")))?;
                 if mode.get_or_insert(input.mode) != &input.mode {
                     scan.blockers
                         .push(format!("{name}: mixed annotated and unannotated targets"));
                 }
+                if !used.insert(target.name.clone()) {
+                    scan.blockers
+                        .push(format!("ambiguous extraction name {}", target.name));
+                }
                 if function.is_none_or(|requested| requested == name) {
+                    for (id, definition) in deps {
+                        match definitions.get(&id) {
+                            None => {
+                                projection.push_str(&definition);
+                                projection.push('\n');
+                                definitions.insert(id, definition);
+                            }
+                            Some(previous) if previous != &definition => {
+                                scan.blockers
+                                    .push(format!("conflicting definitions of {id}"));
+                            }
+                            _ => {}
+                        }
+                    }
                     scan.targets.push(Selected {
                         name,
                         extracted: target.name.clone(),
+                        method,
                         requires: target.requires,
                         mode: input.mode,
                         line,
-                        start,
-                        end,
+                        start: span.start,
+                        end: span.end,
                     });
                     targets.push(target);
                     projection.push_str(&input.source);
@@ -280,9 +442,6 @@ fn select<'a>(source: &'a str, function: Option<&str>) -> Result<Selection<'a>, 
                 if function == Some(&name) {
                     scan.blockers.push(format!("{name}: {reason}"));
                 }
-                if function.is_none() && !(original.is_some() && matches!(item, Item::Mod(_))) {
-                    scan.scope = Scope::Partial;
-                }
                 reason
             }
         };
@@ -294,12 +453,21 @@ fn select<'a>(source: &'a str, function: Option<&str>) -> Result<Selection<'a>, 
             explicit_contract,
         });
     }
-    scan.blockers.extend(ctx.blockers);
-    if targets.is_empty() {
-        scan.blockers.push(match function {
-            Some(name) => format!("no supported target named {name}"),
-            None => "no supported production targets".into(),
-        });
+    scan.excluded
+        .retain(|e| !matches!(e.kind, "struct" | "enum") || !definitions.contains_key(&e.name));
+    scan.scope = if let Some(requested) = function {
+        if targets.len() != 1 {
+            scan.blockers
+                .push(format!("no supported target named {requested}"));
+        }
+        Scope::Function
+    } else if scan.excluded.iter().any(|e| e.kind != "test-module") {
+        Scope::Partial
+    } else {
+        Scope::File
+    };
+    if function.is_none() && targets.is_empty() {
+        scan.blockers.push("no supported production targets".into());
     }
     let input = match original {
         Some(full) if function.is_none() && full.targets == targets => full,

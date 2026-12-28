@@ -60,6 +60,8 @@ jobs:
           test "$(grep -c '^\[vrml.ladder\] discharged by grind' prove.log)" -eq 5
       - name: Replay a closed function from an unchanged mixed source file
         run: bash ci/selection.sh "$RUNNER_TEMP/selection"
+      - name: Prove method calls and reject three independent state regressions
+        run: bash ci/methods.sh "$RUNNER_TEMP/methods"
       - name: Reject changed obligations and ambiguous proof errors
         working-directory: ${{ runner.temp }}/good/proofs/lean
         run: |
@@ -135,11 +137,11 @@ jobs:
       - name: Show proof diagnostics on failure
         if: failure()
         run: |
-          for dir in "$RUNNER_TEMP/good" "$RUNNER_TEMP/warm" "$RUNNER_TEMP/bad" "$RUNNER_TEMP/names" "$RUNNER_TEMP/plain/good" "$RUNNER_TEMP/plain/bad"; do
+          for dir in "$RUNNER_TEMP/methods"/{account,owners,stored,preserved,returned} "$RUNNER_TEMP/good" "$RUNNER_TEMP/warm" "$RUNNER_TEMP/bad" "$RUNNER_TEMP/names" "$RUNNER_TEMP/plain/good" "$RUNNER_TEMP/plain/bad"; do
             if test -d "$dir"; then
               tail -n 40 "$dir"/*.log
               if test -f "$dir/proofs/lean/VerificableProof.lean"; then
-                cat "$dir/proofs/lean/Subject/Extraction/Specs.lean" "$dir/proofs/lean/VerificableProof.lean"
+                cat "$dir/proofs/lean/Subject/Extraction"/{Funs,Specs}.lean "$dir/proofs/lean/VerificableProof.lean"
               fi
             fi
           done

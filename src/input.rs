@@ -97,6 +97,23 @@ fn insertion(f: &syn::ItemFn) -> (proc_macro2::Span, &'static str) {
     }
 }
 
+pub(crate) fn test_module(item: &Item) -> bool {
+    if let Item::Mod(m) = item
+        && matches!(m.vis, syn::Visibility::Inherited)
+        && m.ident == "tests"
+        && m.content.is_some()
+        && let [attr] = m.attrs.as_slice()
+        && attr.path().is_ident("cfg")
+        && attr
+            .parse_args::<syn::Ident>()
+            .is_ok_and(|flag| flag == "test")
+    {
+        true
+    } else {
+        false
+    }
+}
+
 pub(crate) fn parse(source: &str) -> Result<Input<'_>, Error> {
     let file = syn::parse_file(source)?;
     if file.shebang.is_some() || !file.attrs.is_empty() || file.items.is_empty() {
@@ -109,16 +126,7 @@ pub(crate) fn parse(source: &str) -> Result<Input<'_>, Error> {
     for item in file.items {
         // Keep this module in the copied source. Rust excludes it from the
         // library build used for extraction and includes it under cargo test.
-        if let Item::Mod(m) = &item
-            && matches!(m.vis, syn::Visibility::Inherited)
-            && m.ident == "tests"
-            && m.content.is_some()
-            && let [attr] = m.attrs.as_slice()
-            && attr.path().is_ident("cfg")
-            && attr
-                .parse_args::<syn::Ident>()
-                .is_ok_and(|flag| flag == "test")
-        {
+        if test_module(&item) {
             continue;
         }
         let Item::Fn(f) = item else {

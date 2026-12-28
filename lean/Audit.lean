@@ -32,13 +32,23 @@ def audit (fn : Name) (arity : Nat) (hasPre : Bool) : Elab.Command.CommandElabM 
       throwError "unapproved axiom {ax} in {proof}"
   IO.println s!"VERIFICABLE CHECKED {proof} {String.intercalate "," (axioms.toList.map toString)}"
 
+/-- A wrapper specification must depend on an actual call to the requested
+    method, with both definitions supplied by this extraction. -/
+def auditCall (wrapper callee : Name) : Elab.Command.CommandElabM Unit := do
+  let env := (← getEnv).checked.get
+  let some (.defnInfo body) := env.find? wrapper | throwError "missing wrapper {wrapper}"
+  let some (.defnInfo _) := env.find? callee | throwError "missing method {callee}"
+  unless body.value.getUsedConstants.contains callee do
+    throwError "{wrapper} does not call {callee}"
+  IO.println s!"VERIFICABLE METHOD {wrapper} {callee}"
+
 end Verificable
 
 -- A single tactic owns normalization and optional discharge so that a goal
 -- already closed by hax_mvcgen never calls (or claims to have called) vrml.
 open Lean Elab Tactic in
 elab "verificable_goals " fn:str " => " generate:tactic
-    " using " step:tactic : tactic => do
+    " using " tacticName:str : tactic => do
   let [initial] ← getUnsolvedGoals | throwError "expected one input goal"
   let stage := (generate.raw.reprint.getD "").trimAscii.toString
   evalTactic generate
@@ -48,7 +58,13 @@ elab "verificable_goals " fn:str " => " generate:tactic
     logInfo (← Meta.ppGoal goal)
   let mut closer := stage
   unless goals.isEmpty do
-    closer := (step.raw.reprint.getD "").trimAscii.toString
+    -- Parse the named tactic only when it will actually run. This keeps
+    -- the unused-tactic linter enabled on fully normalized proofs.
+    closer := tacticName.getString
+    unless ["vrml", "grind", "skip"].contains closer do throwError "unexpected discharger"
+    let .ok syntaxTree := Parser.runParserCategory (← getEnv) `tactic closer
+      | throwError "unavailable discharger {closer}"
+    let step : TSyntax `tactic := ⟨syntaxTree⟩
     -- all_goals on a singleton triggers the unused-tactic linter.
     if goals.length == 1 then evalTactic step
     else evalTactic (← `(tactic| all_goals $step:tactic))

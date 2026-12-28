@@ -204,3 +204,70 @@ fn original_report_and_controls_remain_source_compatible() {
     } in theorems
     {}
 }
+
+#[test]
+fn unsupported_contract_aliases_cannot_disappear_from_a_scan() {
+    for hidden in [
+        "use hax_lib::ensures as post; #[post(|r| r == y)] fn g(y:u8)->u8{y}",
+        "use hax_lib::{requires as need, ensures as post}; #[need(y > 1)] fn g(y:u8)->u8{y}",
+        "use crate::{nested::{ensures as post}}; #[cfg_attr(test, post(|r| true))] fn g(){}",
+        "use post as final_post; use hax_lib::ensures as post; #[final_post(|_| true)] fn g(){}",
+        "mod m { use hax_lib::ensures as post; #[post(|_| true)] fn g(){} }",
+        "use hax_lib::ensures as post; struct A{n:u8} impl A{ #[post(|r| true)] fn g(&self)->u8{self.n} }",
+        "use hax_lib::{attributes as spec}; #[spec] impl Missing { fn g(&self){} }",
+    ] {
+        let source = format!("{hidden} {PURE}");
+        for name in [None, Some("pick")] {
+            let s = scan(&source, name).unwrap();
+            assert!(!s.blockers.is_empty(), "{source} {s:?}");
+            assert!(s.excluded.iter().any(|e| e.explicit_contract), "{source}");
+            assert!(plan(&source, name).is_err());
+        }
+    }
+    let text = format!("#!/usr/bin/env rust-script\n{PURE}");
+    let s = scan(&text, None).unwrap();
+    assert_eq!(s.targets[0].line, 2);
+    assert_eq!(&text[s.targets[0].start..s.targets[0].end], PURE);
+}
+
+#[test]
+fn inherent_methods_keep_qualified_names_and_explicit_state() {
+    let source = include_str!("../cases/account.rs");
+    let inventory = scan(source, None).unwrap();
+    assert!(inventory.blockers.is_empty());
+    assert_eq!(inventory.scope, Scope::File);
+    assert!(inventory.excluded.is_empty());
+    let names: Vec<_> = inventory.targets.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["Account::balance", "Account::set", "Account::increment"]
+    );
+    assert!(inventory.targets.iter().all(|t| t.mode == Mode::Contracts));
+    assert_eq!(
+        inventory.targets[0].method.as_deref(),
+        Some("Account.impl.balance")
+    );
+    assert!(inventory.targets[2].requires);
+    assert!(plan(source, Some("set")).is_err());
+    assert!(verificable::verification_mode(source).is_err());
+    let mut two = include_str!("../cases/reading.rs").to_owned();
+    two.push_str("struct Meter {current:u32} impl Meter { fn get(&self)->u32 { self.current } }");
+    let names = plan(&two, None).unwrap();
+    assert_eq!(
+        names,
+        [
+            ("Reading::get".into(), Mode::PanicFreedom),
+            ("Meter::get".into(), Mode::PanicFreedom)
+        ]
+    );
+    assert!(plan(&two, Some("Other::get")).is_err());
+    assert!(plan(&two, Some("get")).is_err());
+    assert_eq!(plan(&two, Some("Meter::get")).unwrap(), [names[1].clone()]);
+    let renamed = two.replace("Reading", "Sensor");
+    let dropped = verificable::verify_pinned(
+        &renamed,
+        Some("Reading::get"),
+        &[("Reading::get", Mode::PanicFreedom)],
+    );
+    assert!(matches!(dropped, Err(Error::Input(_))));
+}

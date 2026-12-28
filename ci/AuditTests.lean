@@ -6,7 +6,7 @@ namespace Fixture
 
 example : True := by
   verificable_goals "solved" => trivial
-    using fail "discharger called on a closed goal"
+    using "vrml"
 
 def inc (n : Nat) := n + 1
 def inc.pre (n : Nat) := n < 255
@@ -14,7 +14,7 @@ def inc.post (n r : Nat) := n < r
 def inc.spec (n : Nat) := inc.pre n → inc.post n (inc n)
 theorem inc.spec.proof (n : Nat) : inc.spec n := by
   verificable_goals "inc" => unfold inc.spec inc.post inc
-    using omega
+    using "grind"
 run_cmd Verificable.audit `Fixture.inc 1 true
 
 /-- error: incomplete extraction for Fixture.inc.spec -/
@@ -83,5 +83,18 @@ theorem admitted.spec.proof (n : Nat) : admitted.spec n := by sorry
 /-- error: unapproved axiom sorryAx in Fixture.admitted.spec.proof -/
 #guard_msgs in
 run_cmd Verificable.audit `Fixture.admitted 1 false
+
+def Reading.get (value : Nat) := value
+def Other.get (value : Nat) := value
+def wrapper (n : Nat) := Reading.get n
+run_cmd Verificable.auditCall `Fixture.wrapper `Fixture.Reading.get
+
+/-- error: Fixture.wrapper does not call Fixture.Other.get -/
+#guard_msgs in
+run_cmd Verificable.auditCall `Fixture.wrapper `Fixture.Other.get
+
+/-- error: missing method Fixture.deleted -/
+#guard_msgs in
+run_cmd Verificable.auditCall `Fixture.wrapper `Fixture.deleted
 
 end Fixture

@@ -14,6 +14,7 @@
 //! # Ok::<_, verificable::Error>(())
 //! ```
 mod input;
+mod methods;
 mod process;
 mod project;
 mod proof;
@@ -218,6 +219,11 @@ impl Verifier {
         if let Some(scan) = scope {
             fs::write(dir.join("selection.json"), scan.json().to_string())?;
         }
-        project::verify(&runner, input, self.reuse_dependencies)
+        project::verify(
+            &runner,
+            input,
+            self.reuse_dependencies,
+            scope.map_or(&[], |s| s.targets.as_slice()),
+        )
     }
 }

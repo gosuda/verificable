@@ -203,8 +203,12 @@ fn describe(scan: &Scan) {
         scan.excluded.len()
     );
     for t in &scan.targets {
+        let call = t
+            .method
+            .as_deref()
+            .map_or(String::new(), |m| format!(" calls=subject.{m}"));
         println!(
-            "target {} line={} bytes={}..{} mode={} requires={} extracted=subject.{}",
+            "target {} line={} bytes={}..{} mode={} requires={} extracted=subject.{}{call}",
             t.name, t.line, t.start, t.end, t.mode, t.requires, t.extracted
         );
     }

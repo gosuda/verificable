@@ -45,17 +45,23 @@ fn imports(
 #[derive(Default)]
 pub(super) struct Context {
     pub names: HashSet<String>,
+    pub ambiguous: HashSet<String>,
     pub blockers: Vec<String>,
+    contracts: HashSet<String>,
 }
 
 impl Context {
     pub fn new(file: &syn::File) -> Self {
-        let mut ctx = Self::default();
+        let mut ctx = Self {
+            contracts: Aliases::names(file),
+            ..Self::default()
+        };
         if file.shebang.is_some() || file.attrs.iter().any(|a| !a.path().is_ident("doc")) {
             ctx.blockers
                 .push("unsupported crate or module attributes".into());
         }
         let mut functions = HashSet::new();
+        let mut declarations = Vec::new();
         for item in &file.items {
             let id = match item {
                 Item::Fn(f) => {
@@ -92,7 +98,12 @@ impl Context {
                 }
                 _ => continue,
             };
-            ctx.names.insert(canonical(id));
+            declarations.push(canonical(id));
+        }
+        for id in declarations {
+            if !ctx.names.insert(id.clone()) {
+                ctx.ambiguous.insert(id);
+            }
         }
         for name in ["u8", "u16", "u32", "u64", "bool", "hax_lib"] {
             if ctx.names.contains(name) {
@@ -169,35 +180,114 @@ pub(super) fn closed(f: &ItemFn) -> Result<(), String> {
     }
 }
 
-fn contract_tokens(ts: TokenStream) -> bool {
-    ts.into_iter().any(|t| match t {
-        TokenTree::Ident(id) => {
-            matches!(canonical(&id).as_str(), "hax_lib" | "requires" | "ensures")
+// A use declaration can hide a contract from the supported attribute grammar.
+// Collect aliases conservatively across scopes and through renames. We are
+// detecting possible contracts, not expanding them or deciding whether cfg
+// would activate them in some other crate.
+#[derive(Default)]
+struct Aliases(Vec<(String, String)>);
+
+impl Aliases {
+    fn collect(&mut self, tree: &UseTree, path: &mut Vec<String>) {
+        match tree {
+            UseTree::Path(p) => {
+                path.push(canonical(&p.ident));
+                self.collect(&p.tree, path);
+                path.pop();
+            }
+            UseTree::Group(group) => {
+                for item in &group.items {
+                    self.collect(item, path);
+                }
+            }
+            UseTree::Rename(r) => {
+                let local = canonical(&r.rename);
+                self.0.push((canonical(&r.ident), local.clone()));
+                for segment in path.iter() {
+                    self.0.push((segment.clone(), local.clone()));
+                }
+            }
+            _ => {}
         }
-        TokenTree::Group(g) => contract_tokens(g.stream()),
+    }
+
+    fn names(file: &syn::File) -> HashSet<String> {
+        let mut aliases = Self::default();
+        aliases.visit_file(file);
+        let mut names: HashSet<_> = ["hax_lib", "requires", "ensures"].map(String::from).into();
+        loop {
+            let n = names.len();
+            for (source, alias) in &aliases.0 {
+                if names.contains(source) && alias != "_" {
+                    names.insert(alias.clone());
+                }
+            }
+            if names.len() == n {
+                return names;
+            }
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for Aliases {
+    fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
+        self.collect(&item.tree, &mut Vec::new());
+    }
+    fn visit_item_extern_crate(&mut self, item: &'ast syn::ItemExternCrate) {
+        if let Some((_, name)) = &item.rename {
+            self.0.push((canonical(&item.ident), canonical(name)));
+        }
+    }
+}
+
+fn contract_tokens(ts: TokenStream, names: &HashSet<String>) -> bool {
+    ts.into_iter().any(|t| match t {
+        TokenTree::Ident(id) => names.contains(&canonical(&id)),
+        TokenTree::Group(g) => contract_tokens(g.stream(), names),
         _ => false,
     })
 }
 
-#[derive(Default)]
-struct Contracts(bool);
-impl<'ast> Visit<'ast> for Contracts {
+struct Contracts<'a>(&'a HashSet<String>, bool);
+impl<'ast> Visit<'ast> for Contracts<'_> {
     fn visit_attribute(&mut self, attr: &'ast Attribute) {
         let p = attr.path();
-        self.0 |= p.segments.iter().any(|s| {
-            matches!(
-                canonical(&s.ident).as_str(),
-                "hax_lib" | "requires" | "ensures"
-            )
-        }) || (p.is_ident("cfg_attr")
-            && matches!(&attr.meta, syn::Meta::List(l) if contract_tokens(l.tokens.clone())));
+        self.1 |= p
+            .segments
+            .iter()
+            .any(|s| self.0.contains(&canonical(&s.ident)))
+            || (p.is_ident("cfg_attr")
+                && matches!(&attr.meta, syn::Meta::List(l) if contract_tokens(l.tokens.clone(),self.0)));
     }
 }
 
-/// Search attribute ASTs even inside an unsupported impl or inline module.
-/// Strings, comments and the bodies of macros are not Rust attributes here.
-pub(super) fn contracted(item: &Item) -> bool {
-    let mut visitor = Contracts::default();
-    visitor.visit_item(item);
-    visitor.0
+impl Context {
+    pub fn contracted(&self, item: &Item) -> bool {
+        let mut visitor = Contracts(&self.contracts, false);
+        visitor.visit_item(item);
+        visitor.1
+    }
+
+    pub fn associated_contract(&self, item: &syn::ImplItem) -> bool {
+        let mut visitor = Contracts(&self.contracts, false);
+        visitor.visit_impl_item(item);
+        visitor.1
+    }
+
+    pub fn unsupported_impl_contract(&self, block: &syn::ItemImpl) -> bool {
+        let mut visitor = Contracts(&self.contracts, false);
+        for attr in &block.attrs {
+            let p = attr.path();
+            if p.leading_colon.is_none()
+                && p.segments.len() == 2
+                && p.segments[0].ident == "hax_lib"
+                && p.segments[1].ident == "attributes"
+                && matches!(attr.meta, syn::Meta::Path(_))
+            {
+                continue;
+            }
+            visitor.visit_attribute(attr);
+        }
+        visitor.1
+    }
 }
