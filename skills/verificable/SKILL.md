@@ -327,6 +327,24 @@ For a repository review, strengthen contracts on supported functions only
 where the evidence warrants it. Preserve existing assertions. Never change
 the expected behavior just to clear a failure.
 
+## Compare a proposed change
+
+Get `OLD.rs` from a protected, independently reviewed revision. Record its
+commit SHA. Keep the baseline and independent examples outside the proposal,
+especially when code, contract and registration change together. Run
+`cargo verificable compare --baseline OLD.rs --json NEW.rs` first. It needs
+no proof tools. Exit 0 can still miss a bug in the function body.
+
+Report changes to signatures, caller obligations, results, preserved or
+updated state, targets and scope. Treat unknown implications as unresolved.
+Use `--recheck` to try the earlier contracts on the new bodies. Add
+`--function NAME` for one target and report that limit. Check
+`recheck.status`, `recheck.theorems` and `recheck.replayed`. Treat
+`unavailable` as unproved. Verify the proposed contracts separately.
+Preserve `review_required` even on a proof failure. Exit 5 requires
+independent review even after a successful recheck. Local approval and
+`update-reduced --apply` cannot approve a CI change.
+
 ## Interpret and report
 
 Report separately how the contract matches the requirements, what tests
@@ -354,7 +372,8 @@ through its own test harness.
   copy rejects 4096, which the unchanged contract accepts.
 - **2** means usage or input rejection. **3** means a tool, workspace or
   evidence failure. **4** means the proof covers only a subset. Report
-  exclusions and avoid claiming whole-file success. **124** means timeout.
+  exclusions and avoid claiming whole-file success. **5** is specific to
+  comparisons that need independent review. **124** means timeout.
   Every other failure is inconclusive.
 
 For diagnostics, use `cargo verificable --verbose --keep NEW_DIR packet.rs`

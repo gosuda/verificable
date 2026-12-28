@@ -446,8 +446,8 @@ git diff -- tests/verificable.rs
 cargo test
 ```
 
-If code, contract and registration change together, compare them with a
-[previously reviewed revision](https://github.com/gosuda/verificable/issues/1).
+If code, contract and registration [change together](https://github.com/gosuda/verificable/issues/1),
+[compare the proposed change](#compare-a-proposed-change) with a reviewed revision.
 The generated test only knows its current pins.
 Never refresh a registration just to clear a failure. With changes to apply,
 `--apply` saves the previous test as `tests/verificable.rs.*.bak` and updates
@@ -502,6 +502,36 @@ On native Windows, `cargo test --locked` runs `registration_requires_wsl`
 to check the registration and WSL diagnostic. Run the script in Linux
 under WSL for proofs. External registered tests still fail without a proof.
 
+### Compare a proposed change
+
+Take `OLD.rs` from a protected, independently reviewed revision and record
+its commit SHA. Keep that file and your independent examples outside the
+proposed change. Use `NEW.rs` for the proposed source.
+
+`cargo verificable compare --baseline OLD.rs [--json] [--recheck] [--function NAME] NEW.rs`
+checks the two files. For the reservation example, compare all targets first,
+then check whether the new implementation still honors the old rule for one method.
+
+```sh
+cargo verificable compare --baseline OLD.rs --json NEW.rs
+cargo verificable compare --baseline OLD.rs --json --recheck --function Quota::try_reserve NEW.rs
+```
+
+The first command needs no hax or Lean. It can return 0 for a body-only
+edit that introduces a bug. Changes to signatures, `requires`, `ensures`
+(including state guarantees), targets or coverage require independent
+review (5). Inspect `changes`, `baseline_scope` and `current_scope`.
+`implication: "unknown"` means the comparison cannot tell whether one
+contract implies the other.
+
+`--recheck` asks Lean to prove the earlier contracts on the current bodies.
+Changes to targets, signatures, types or coverage can prevent a recheck.
+Check `recheck.status` and `recheck.replayed` separately from `review_required`.
+Even a successful replay can leave a change pending review. An open goal
+(1), tool failure (3) or timeout (124) leaves the proof incomplete. Verify
+the proposed contracts separately. Neither local approval nor
+`update-reduced --apply` grants CI approval.
+
 ## Use the library
 
 Run `cargo add verificable@=0.1.2`, put `packet.rs` in the application root
@@ -537,7 +567,7 @@ For CI, require exit 0 from a proof command, a
 `verified subject.<name>.spec.proof` per expected target and the matching
 `replayed` count. Require `mode=contracts` for functional guarantees.
 `scan`, `doctor`, `init`, `update-reduced`, help, version and skill export
-never verify code.
+never verify code. Only `compare --recheck` attempts proofs during comparison.
 
 Use `cargo verificable --json packet.rs` for a single JSON result on stdout.
 Check the process status against `exit_code`, then inspect `scope`, `targets`,
@@ -547,13 +577,14 @@ On `partial` (4), both flags are false and the result lists the proofs that
 did replay. On `open_goals` (1), `replayed` is zero. Keep the exit status
 when capturing output. A scan uses its own format and never proves a target.
 
-| Exit | Meaning for a verification run |
+| Exit | Meaning for verification or comparison |
 | --- | --- |
-| 0 | All requested targets passed proof, audit and kernel replay |
+| 0 | Verification passed proof, audit and replay. A comparison alone found no change requiring review |
 | 1 | Vermilion left a goal open |
 | 2 | Invalid invocation, unreadable file, unsupported input or blocked selection |
 | 3 | Tool, compilation, workspace or evidence failure |
 | 4 | Automatic selection proved only part of the file. Review exclusions |
+| 5 | Comparison requires independent review, even if the earlier contract replayed |
 | 124 | Timeout |
 
 Use `-` for stdin, `-- -case.rs` for a path starting with a dash and
