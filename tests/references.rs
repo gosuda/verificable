@@ -99,3 +99,30 @@ fn future_is_only_the_post_state_of_the_mutable_argument() {
         assert!(plan(&src, Some("replace")).is_err(), "{src}");
     }
 }
+
+#[test]
+fn keep_the_macro_generated_final_value_out_of_user_contracts() {
+    for source in [
+        CASE.replace("next", "x_future"),
+        CASE.replace("|old| old", "|x_future| x_future"),
+        CASE.replace("old == *x", "x_future == x_future"),
+        CASE.replace(
+            "*future(x) == next",
+            "{ let x_future = next; *future(x) == x_future }",
+        ),
+        "fn store(slot: &mut u8, slot_future: u8) -> u8 { *slot = slot_future; *slot }".into(),
+    ] {
+        assert!(plan(&source, None).is_err(), "{source}");
+        assert!(verificable::verification_mode(&source).is_err(), "{source}");
+    }
+    // Body locals have their own scope. Shared borrows have no final-value parameter.
+    for source in [
+        CASE.replace("let old = *x;", "let x_future = *x; let old = x_future;"),
+        CASE.replace("next", "y_future"),
+        "#[hax_lib::ensures(|x_future| x_future == *x)] fn read(x: &u8) -> u8 { *x }".into(),
+        "fn add(x: &u8, x_future: u8) -> u8 { *x + x_future }".into(),
+    ] {
+        assert!(plan(&source, None).is_ok(), "{source}");
+        assert!(verificable::verification_mode(&source).is_ok(), "{source}");
+    }
+}

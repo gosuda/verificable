@@ -15,7 +15,8 @@ impl<'a> Access<'a> {
         let mut access = Self::default();
         for (i, arg) in sig.inputs.iter().enumerate() {
             let FnArg::Typed(arg) = arg else { return None };
-            if !arg.attrs.is_empty() || !access.binding(&arg.pat) {
+            // Input names share the generated postcondition's parameter list.
+            if !arg.attrs.is_empty() || !access.post().binding(&arg.pat) {
                 return None;
             }
             if i == 0
@@ -45,7 +46,18 @@ impl<'a> Access<'a> {
     }
 
     pub(super) fn name(self, id: &Ident) -> bool {
-        self.by_value() || (Some(id) != self.reference && id != "future")
+        let Some(input) = self.reference else {
+            return true;
+        };
+        // hax-lib 0.5.1 binds `future(x)` as `x_future` for an exclusive
+        // borrow. That binding exists in the contract, but not the Rust body.
+        let generated = self.post
+            && self.mutable
+            && id
+                .to_string()
+                .strip_suffix("_future")
+                .is_some_and(|s| input == s);
+        id != input && id != "future" && !generated
     }
 
     pub(super) fn binding(self, pat: &Pat) -> bool {
@@ -59,7 +71,7 @@ impl<'a> Access<'a> {
         let Pat::Ident(result) = pat else {
             return false;
         };
-        self.binding(pat)
+        self.post().binding(pat)
             && !sig.inputs.iter().any(|arg| {
                 matches!(arg, FnArg::Typed(p) if matches!(&*p.pat, Pat::Ident(id)
                 if id.ident == result.ident))
