@@ -39,6 +39,56 @@ inputs, boundaries, rejections and retries as applicable so a mismatch fails
 `cargo test`. Where useful, change only the implementation in a temporary
 copy and check that the unchanged contract or test catches the regression.
 
+## Test the conditions independently
+
+A witness shows that one input satisfies `requires`. It cannot tell you
+whether every promised input is still admitted. To check a proposed
+condition, derive the domain and expected behavior separately from the
+docs and callers. Run these standalone probes with the proof tools ready.
+Each deliberately bad condition should leave a goal open.
+
+1. **Does the domain imply the proposed precondition?** Suppose callers
+   may increment every byte below 255. Check the proposed `x < 254` on
+   that entire domain. Using it as the probe's own assumption would
+   hide the boundary you need to check.
+
+```sh
+cargo verificable --json - <<'RS'
+#[hax_lib::requires(x < 255)]
+#[hax_lib::ensures(|ok| ok)]
+pub fn admits_required_inputs(x: u8) -> bool {
+    x < 254
+}
+RS
+```
+
+2. **Does every allowed result meet the requirement?** Make the result
+   an independent input. A postcondition allowing any increase admits
+   outputs the implementation might never produce.
+
+```sh
+cargo verificable --json - <<'RS'
+#[hax_lib::requires(x < 255)]
+#[hax_lib::ensures(|ok| ok)]
+pub fn guarantees_one_step(x: u8, candidate: u8) -> bool {
+    !(candidate > x) || candidate == x + 1
+}
+RS
+```
+
+For each `open_goals` result, check a concrete case independently.
+Here `254` is a valid input the first condition rejects. At `x = 0`,
+`candidate = 2` satisfies the second condition but the required answer
+is 1. Also check the reverse direction on required outcomes so an
+overly strict condition cannot reject a valid result such as `254 → 255`.
+For mutable state, try a correct return with an incorrect final field.
+
+As positive controls, replace the first body with `x < 255` and the
+second with `!(candidate > x && candidate == x + 1) || candidate == x + 1`
+in the probes only. Each should replay one theorem. These probes check
+the stated implications. Keep independent Rust regression cases and
+verify the original function against the reviewed requirements too.
+
 ## Bootstrap Verificable itself
 
 For the `gosuda/verificable` source checkout, use the local binary and
@@ -76,7 +126,9 @@ prerequisites or platform instructions. It never installs tools or runs proofs.
 Review `targets`, `excluded`, `blockers` and source byte ranges. Scanning
 does not prove anything or check which parent modules and features Cargo
 activates. Never report a syntax candidate as verified. Resolve blockers
-and have the user review any change in scope.
+and have the user review any change in scope. A synchronous helper can be
+checked in an async project. Exclude `async fn`, async blocks and `.await`
+from proof claims, even when the helper succeeds.
 
 On Linux x86-64 GNU, Linux arm64 GNU and macOS arm64, install missing tools
 in an authorized environment with Git, curl, a C toolchain, rustup and elan.

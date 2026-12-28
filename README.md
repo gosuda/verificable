@@ -217,6 +217,27 @@ cargo verificable doctor
 
 ## Check a function in place
 
+### Which Rust features can I verify?
+
+| Feature | Coverage in 0.1.2 | Example or limit |
+| --- | --- | --- |
+| Integer and Boolean expressions | Supported subset | Unsigned `u8`, `u16`, `u32`, `u64` and `bool`. [Packet boundaries](https://github.com/gosuda/verificable/blob/main/cases/packet.rs) |
+| Branches | Supported subset | Comparisons, short-circuit conditions and `if/else`. [Maximum](https://github.com/gosuda/verificable/blob/main/cases/names.rs) |
+| Preconditions and postconditions | Supported subset | [`requires` and `ensures`](#verify-a-specific-rule) on the original Rust source. Check the restrictions for borrowed inputs below. |
+| Function calls | Limited | A single direct tail call to a same-file scalar helper. [Both functions and argument order](https://github.com/gosuda/verificable/blob/main/ci/calls.sh) are checked together. |
+| Loops | Limited | [One unsigned counter](https://github.com/gosuda/verificable/blob/main/ci/loops.sh) in a bounded `while`. The proof includes termination. |
+| Mutable state and structs | Limited | [`&mut self` methods](https://github.com/gosuda/verificable/blob/main/cases/account.rs) can check the result, changed fields and preserved fields. |
+| References | Limited | One leading scalar [`&T` or `&mut T`](https://github.com/gosuda/verificable/blob/main/cases/references.rs), with `future(x)` for the final state. |
+| Generics | Unsupported | Concrete scalar signatures only for free functions. |
+| Async Rust | Unsupported | `async fn`, async blocks and `.await` are excluded. A synchronous helper in an async project can be checked separately. |
+| Unsafe Rust | Unsupported | Unsafe functions and blocks are outside the input language. |
+| Whole modules and crates | Unsupported | Selection is per source file. Parent modules, features and the Cargo build graph stay outside the proof. |
+
+A file containing both an unannotated async function and an eligible
+synchronous function can produce a **partial** result. Only the synchronous
+function is replayed. A successful scan alone proves nothing.
+See [the exact restrictions](#scope-and-trust) before combining features.
+
 Keep the file in its original location. For example, from the root of
 [this checkout of bitcoin-rs](https://github.com/gosuda/bitcoin-rs/tree/9098554f5ec62c6db72dcb8cafdafacf28c2aa07)
 you can run these commands without building the enclosing package.
@@ -388,6 +409,20 @@ A partial registration tracks the kinds, names and
 counts of excluded production items. It can grow to full coverage if the
 target set stays the same. Adding or removing a target requires review and
 registration. `--function` stays focused on the named target.
+
+### What guards a contract change?
+
+| Change | With a 0.1.2 registration | Independent [CI check](#protect-contracts-in-github-actions) |
+| --- | --- | --- |
+| Only the body changes | `cargo test` runs the proof again. | Replay the reviewed contract on the proposed body. |
+| `requires` or `ensures` changes or disappears | The registered test warns and fails before invoking Lean. | Report the changed clause and require review. |
+| The implementation, contract and registration change together | The updated test can pass. | Compare against the base commit and rerun its independent examples. |
+| The registration is deleted | Cargo may stop running the proof. | Fail the check for a missing required file. |
+
+A warm cache cannot restore a removed contract. The registration lives in
+`tests/verificable.rs`. The cache stores dependencies, while each proof
+uses fresh source. `update-reduced --apply` changes the local registration
+and never grants CI approval.
 
 ### Review a registration warning
 
