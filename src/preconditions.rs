@@ -10,12 +10,14 @@ use syn::{BinOp, Block, Expr, FnArg, ItemFn, Lit, Meta, Pat, Stmt, Type, UnOp};
 pub enum Status {
     /// No explicit requires clause.
     Absent,
-    /// No possible input in the supported comparison domain.
+    /// No possible input in the completely checked domain.
     Impossible(String),
-    /// One checked scalar assignment in declaration order. Whole-receiver
-    /// getters list the scalar fields, leaving independent enum fields free.
+    /// One checked scalar assignment in declaration order, with precondition
+    /// arithmetic checked for all inputs. Whole-receiver getters list the
+    /// scalar fields, leaving independent enum fields free.
     Witness(Vec<(String, String)>),
-    /// Satisfiability could not be established. Any proof remains conditional.
+    /// Could not establish both a satisfying input and a well-defined
+    /// precondition. Blocks verification without asserting impossibility.
     Unknown(String),
 }
 
@@ -62,8 +64,10 @@ const CONSTANT_FALSE: &str = "requires contains a constant false condition";
 const LIMIT: &str = "precondition analysis limit reached";
 const TYPES: &str = "unsupported or inconsistent precondition types";
 const SYNTAX: &str = "unsupported precondition syntax";
-const ARITHMETIC: &str = "arithmetic is outside the complete comparison check";
-const UNDEFINED: &str = "overflow or division by zero while checking a precondition";
+const ARITHMETIC: &str = "no witness found for arithmetic outside the complete comparison check";
+const UNDEFINED: &str = "precondition can overflow or divide by zero on a reachable input";
+const DOMAIN_LIMIT: &str =
+    "could not rule out overflow or division by zero within the precondition analysis limit";
 type Check<T> = Result<T, &'static str>;
 
 /// The caller still validates the input language, including its policy on
@@ -161,37 +165,57 @@ fn inspect(
         term.resolve(Ty::Bool, &mut cuts)?;
         predicates.push(term);
     }
-    let domains = representatives(&params, &cuts);
     let mut trial = Trial {
-        values: vec![None; params.len()],
+        values: Vec::new(),
         remaining: MAX_STEPS,
-        incomplete: None,
+        arithmetic: false,
+        split: None,
     };
-    if search(&predicates, &params, &domains, &mut trial)? {
+    // A satisfying assignment alone cannot justify a partial predicate.
+    // For example, x + 1 > 0 holds at 0u8 but overflows at 255u8.
+    check_defined(&predicates, &params, &mut trial)?;
+    let mut domains = representatives(&params, &cuts);
+    let mut found = search(&predicates, &params, &domains, &mut trial)?;
+    if !found && trial.arithmetic {
+        // Order representatives can miss arithmetic solutions. For byte and
+        // Boolean inputs, try the entire domain under the same step limit.
+        // Nothing can be inferred from an unfinished enumeration.
+        if domains
+            .keys()
+            .any(|ty| !matches!(ty, Ty::Bool | Ty::Unsigned(8)))
+        {
+            return Err(ARITHMETIC);
+        }
+        if let Some(bytes) = domains.get_mut(&Ty::Unsigned(8)) {
+            *bytes = (0..=i128::from(u8::MAX)).collect();
+            found = search(&predicates, &params, &domains, &mut trial)?;
+        }
+    }
+    if found {
         // The search assigns arguments on demand. Zero is valid for every
         // argument skipped by a short-circuiting expression.
-        let inputs = params
-            .iter()
-            .zip(trial.values)
-            .map(|(p, value)| {
-                let n = value.unwrap_or(0);
-                let text = if p.ty == Ty::Bool {
-                    (n != 0).to_string()
-                } else {
-                    n.to_string()
-                };
-                (p.name.clone(), text)
-            })
-            .collect();
+        let mut inputs = Vec::with_capacity(params.len());
+        for (p, value) in params.iter().zip(trial.values) {
+            let Interval(lo, hi) = value.unwrap_or(Interval::point(0));
+            if lo != hi {
+                return Err("precondition search did not resolve a concrete input");
+            }
+            let text = if p.ty == Ty::Bool {
+                (lo != 0).to_string()
+            } else {
+                lo.to_string()
+            };
+            inputs.push((p.name.clone(), text));
+        }
         Ok(Status::Witness(inputs))
-    } else if let Some(reason) = trial.incomplete {
-        Err(reason)
     } else {
         let reason = if predicates
             .iter()
             .any(|p| matches!(p.node, Node::Literal(0)))
         {
             CONSTANT_FALSE
+        } else if trial.arithmetic {
+            "no input satisfies all requires after exhaustive Boolean and u8 evaluation"
         } else {
             "no input satisfies all requires under the declared scalar bounds and comparisons"
         };
@@ -422,6 +446,7 @@ impl Term {
                 inner.literal().map(|x| invert(self.ty, x))
             }
             Node::Binary(op, a, b) => {
+                use BinOp::*;
                 let inputs = if self.ty == Ty::Bool {
                     a.ty.common(b.ty)?
                 } else {
@@ -429,9 +454,18 @@ impl Term {
                 };
                 a.resolve(inputs, cuts)?;
                 b.resolve(inputs, cuts)?;
-                a.literal()
-                    .zip(b.literal())
-                    .and_then(|(x, y)| binary(*op, x, y, self.ty))
+                if let (Node::Parameter(i), Node::Parameter(j)) = (&a.node, &b.node)
+                    && i == j
+                    && matches!(op, Sub(_) | Eq(_) | Ne(_) | Lt(_) | Le(_) | Gt(_) | Ge(_))
+                {
+                    // Keep the correlation of two reads of the same scalar.
+                    // These operations have the same result for every x op x.
+                    binary(*op, 0, 0, self.ty)
+                } else {
+                    a.literal()
+                        .zip(b.literal())
+                        .and_then(|(x, y)| binary(*op, x, y, self.ty))
+                }
             }
             Node::If(cond, yes, no) => {
                 cond.resolve(Ty::Bool, cuts)?;
@@ -455,36 +489,45 @@ impl Term {
         }
     }
 
-    fn eval(&self, trial: &mut Trial) -> Result<i128, Stop> {
+    fn eval(&self, trial: &mut Trial) -> Result<Interval, Stop> {
         trial.remaining = trial.remaining.checked_sub(1).ok_or(Stop::Limit)?;
         match &self.node {
-            Node::Literal(n) => Ok(*n),
-            Node::Parameter(i) => trial.values[*i].ok_or(Stop::Need(*i)),
-            Node::If(cond, yes, no) => {
-                if cond.eval(trial)? == 1 {
-                    yes.eval(trial)
-                } else {
-                    no.eval(trial)
+            Node::Literal(n) => Ok(Interval::point(*n)),
+            Node::Parameter(i) => {
+                let value = trial.values[*i].ok_or(Stop::Need(*i))?;
+                if value.0 != value.1 {
+                    trial.split = Some(*i);
                 }
+                Ok(value)
             }
+            Node::If(cond, yes, no) => match cond.eval(trial)? {
+                Interval(1, 1) => yes.eval(trial),
+                Interval(0, 0) => no.eval(trial),
+                _ => trial.guarded(|t| Ok(yes.eval(t)?.join(no.eval(t)?))),
+            },
             Node::Not(inner) => {
-                let x = inner.eval(trial)?;
+                let Interval(lo, hi) = inner.eval(trial)?;
                 if self.ty != Ty::Bool {
-                    trial.incomplete.get_or_insert(ARITHMETIC);
+                    trial.arithmetic = true;
                 }
-                Ok(invert(self.ty, x))
+                Ok(Interval(invert(self.ty, hi), invert(self.ty, lo)))
             }
             Node::Binary(op, a, b) => {
                 let x = a.eval(trial)?;
-                if (matches!(op, BinOp::And(_)) && x == 0) || (matches!(op, BinOp::Or(_)) && x == 1)
+                if (matches!(op, BinOp::And(_)) && x == Interval(0, 0))
+                    || (matches!(op, BinOp::Or(_)) && x == Interval(1, 1))
                 {
                     return Ok(x);
                 }
-                let y = b.eval(trial)?;
+                let y = if x == Interval(0, 1) && matches!(op, BinOp::And(_) | BinOp::Or(_)) {
+                    trial.guarded(|t| b.eval(t))?
+                } else {
+                    b.eval(trial)?
+                };
                 if self.ty != Ty::Bool {
-                    trial.incomplete.get_or_insert(ARITHMETIC);
+                    trial.arithmetic = true;
                 }
-                binary(*op, x, y, self.ty).ok_or(Stop::Undefined)
+                x.apply(*op, y, self.ty).ok_or(Stop::Undefined)
             }
         }
     }
@@ -524,12 +567,53 @@ fn binary(op: BinOp, x: i128, y: i128, ty: Ty) -> Option<i128> {
     (min..=max).contains(&result).then_some(result)
 }
 
+// Closed bounds. Singleton inputs use the same checked interpreter for the
+// concrete witness search. Only the definedness check uses wider intervals.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Interval(i128, i128);
+
+impl Interval {
+    fn point(n: i128) -> Self {
+        Self(n, n)
+    }
+
+    fn join(self, other: Self) -> Self {
+        Self(self.0.min(other.0), self.1.max(other.1))
+    }
+
+    fn apply(self, op: BinOp, rhs: Self, ty: Ty) -> Option<Self> {
+        let (Self(a, b), Self(c, d)) = (self, rhs);
+        let at = |x, y| binary(op, x, y, ty).map(Self::point);
+        if a == b && c == d {
+            return at(a, c);
+        }
+        // An intersection may contain equal values even when no endpoints
+        // match. Division must also account for an interior zero.
+        if matches!(op, BinOp::Eq(_) | BinOp::Ne(_)) && a <= d && c <= b {
+            return Some(Self(0, 1));
+        }
+        if matches!(op, BinOp::Div(_) | BinOp::Rem(_)) && c <= 0 && d >= 0 {
+            return None;
+        }
+        // With a fixed divisor sign, extrema occur at corners except for
+        // remainder. Checking the corners also catches MIN % -1.
+        let corners = at(a, c)?.join(at(a, d)?).join(at(b, c)?).join(at(b, d)?);
+        if matches!(op, BinOp::Rem(_)) {
+            // Rust gives the remainder the sign of the dividend. Its
+            // magnitude is below the divisor's and at most the dividend's.
+            let limit = c.abs().max(d.abs()) - 1;
+            return Some(Self(a.min(0).max(-limit), b.max(0).min(limit)));
+        }
+        Some(corners)
+    }
+}
+
 // Completeness for order comparisons: in each open gap between consecutive
 // constants, an assignment to k variables can use at most k distinct values.
 // Replace them in order by the first k values of the gap. Every comparison,
 // including comparisons between variables, and therefore control flow, is
-// unchanged. Arithmetic on a variable invalidates that argument. Once such
-// an operation is reached we can still find a witness, never prove absence.
+// unchanged. Arithmetic on a variable invalidates that argument. It requires
+// a concrete witness or an exhaustive search.
 fn representatives(params: &[Param], cuts: &[(Ty, i128)]) -> HashMap<Ty, Vec<i128>> {
     let mut domains = HashMap::new();
     for p in params {
@@ -554,15 +638,69 @@ fn representatives(params: &[Param], cuts: &[(Ty, i128)]) -> HashMap<Ty, Vec<i12
 }
 
 struct Trial {
-    values: Vec<Option<i128>>,
+    values: Vec<Option<Interval>>,
     remaining: usize,
-    incomplete: Option<&'static str>,
+    arithmetic: bool,
+    split: Option<usize>,
+}
+
+impl Trial {
+    // If a branch might fault, first separate the inputs that take it.
+    // In x == 0 && x + y > 0, splitting y cannot recover the guard on x.
+    fn guarded(
+        &mut self,
+        branch: impl FnOnce(&mut Self) -> Result<Interval, Stop>,
+    ) -> Result<Interval, Stop> {
+        let guard = self.split;
+        branch(self).inspect_err(|_| self.split = guard)
+    }
 }
 
 enum Stop {
     Need(usize),
     Undefined,
     Limit,
+}
+
+// Every box covers all combinations of its argument intervals. A possible
+// fault can be an artifact of losing a guard such as x < 255 before x + 1.
+// Bisect a non-singleton input read on that path and check *both* halves.
+// With only singleton reads the fault is real. Use an explicit worklist
+// and share the evaluation budget with the concrete search.
+fn check_defined(predicates: &[Term], params: &[Param], trial: &mut Trial) -> Check<()> {
+    let full = params
+        .iter()
+        .map(|p| {
+            let (lo, hi) = p.ty.bounds();
+            Some(Interval(lo, hi))
+        })
+        .collect();
+    let mut pending = vec![full];
+    while let Some(inputs) = pending.pop() {
+        trial.values = inputs;
+        for predicate in predicates {
+            trial.split = None;
+            match predicate.eval(trial) {
+                Ok(_) => {}
+                Err(Stop::Limit) => return Err(DOMAIN_LIMIT),
+                Err(Stop::Need(_)) => return Err(TYPES),
+                Err(Stop::Undefined) => {
+                    let i = trial.split.ok_or(UNDEFINED)?;
+                    let Interval(lo, hi) = trial.values[i].ok_or(TYPES)?;
+                    let mid = (lo + hi) / 2;
+                    trial.values[i] = Some(Interval(lo, mid));
+                    pending.push(trial.values.clone());
+                    trial.values[i] = Some(Interval(mid + 1, hi));
+                    pending.push(std::mem::take(&mut trial.values));
+                    break;
+                }
+            }
+        }
+    }
+    trial.values.fill(None);
+    trial.arithmetic = false;
+    trial.split = None;
+    Ok(())
 }
 
 // Assign only a parameter actually read on this path. A failed comparison
@@ -575,16 +713,14 @@ fn search(
 ) -> Check<bool> {
     for p in predicates {
         match p.eval(trial) {
-            Ok(1) => {}
-            Ok(_) => return Ok(false),
+            Ok(Interval(1, 1)) => {}
+            Ok(Interval(0, 0)) => return Ok(false),
+            Ok(_) => return Err(TYPES),
             Err(Stop::Limit) => return Err(LIMIT),
-            Err(Stop::Undefined) => {
-                trial.incomplete = Some(UNDEFINED);
-                return Ok(false);
-            }
+            Err(Stop::Undefined) => return Err(UNDEFINED),
             Err(Stop::Need(i)) => {
                 for &value in &domains[&params[i].ty] {
-                    trial.values[i] = Some(value);
+                    trial.values[i] = Some(Interval::point(value));
                     if search(predicates, params, domains, trial)? {
                         return Ok(true);
                     }
@@ -839,14 +975,137 @@ mod tests {
         }
         assert_eq!(witness(check(sig, &["x == 250 + 5"]))[0].1, "255");
         assert_eq!(witness(check(sig, &["x == !0"]))[0].1, "255");
-        assert_eq!(witness(check(sig, &["x + 1 == 4"]))[0].1, "3");
+        assert_eq!(witness(check(sig, &["x < 255 && x + 1 == 4"]))[0].1, "3");
         assert_eq!(witness(check(sig, &["x != 0 && 1 / x == 1"]))[0].1, "1");
-        // The first candidate faults. The second is still a valid witness.
-        assert_eq!(witness(check(sig, &["1 / x == 1"]))[0].1, "1");
         assert!(matches!(
             check(sig, &["1 / 0 == 0 && false"]),
             Status::Unknown(_)
         ));
+    }
+
+    #[test]
+    fn a_true_input_does_not_excuse_a_fault_on_another_input() {
+        for ty in ["u8", "u16", "u32", "u64"] {
+            let sig = format!("x: {ty}, flag: bool");
+            for expr in [
+                "x + 1 > 0",
+                "x - 1 == 0",
+                "x * x == 1",
+                "1 / x == 1",
+                "flag || x % x == 0",
+                "if flag { true } else { x + 1 == 1 }",
+                "x != 17 || 1 / (x - 17) == 0",
+                "x != 17 || 1 / (if x == 17 { 0 } else { 1 }) == 1",
+                "x == 0 || (x == 123 && 1 / 0 == 1)",
+                "x % 5 != 1 || 1 / 0 == 1",
+            ] {
+                assert_eq!(
+                    check(&sig, &[expr]),
+                    Status::Unknown(UNDEFINED.into()),
+                    "{sig} {expr}"
+                );
+            }
+            for expr in [
+                format!("x < {ty}::MAX && x + 1 > 0"),
+                format!("x == {ty}::MAX || x + 1 > 0"),
+                format!("if x != {ty}::MAX {{ x + 1 > x }} else {{ true }}"),
+                "if x == 0 { true } else { x - 1 < x }".into(),
+                "x == 0 || 1 % x <= 1".into(),
+                "x != 0 && 1 / x == 1".into(),
+                "x % 2 + 1 > 0".into(),
+                "!x != 0 && 1 / !x == 1".into(),
+            ] {
+                assert!(
+                    matches!(check(&sig, &[&expr]), Status::Witness(_)),
+                    "{sig} {expr}"
+                );
+            }
+        }
+        // The divisor spans zero in the i32 fallback domain, even though its
+        // endpoints are nonzero. The other expression reaches MIN % -1.
+        for expr in [
+            "1 / (if b { 0 - 1 } else if c { 0 } else { 1 }) == 1",
+            "b || (0 - 2147483647 - 1) % (if c { 0 - 1 } else { 1 }) == 0",
+        ] {
+            assert_eq!(
+                check("b: bool, c: bool", &[expr]),
+                Status::Unknown(UNDEFINED.into())
+            );
+        }
+    }
+
+    #[test]
+    fn only_exhaustive_arithmetic_can_rule_out_a_solution() {
+        // 50 need not be one of the order representatives near 2, 100 or 127.
+        let expr = "x <= 127 && x * 2 == 100";
+        assert_eq!(witness(check("x: u8", &[expr]))[0].1, "50");
+        let impossible = "x <= 127 && x * 2 == 7";
+        assert!(matches!(
+            check("x: u8", &[impossible]),
+            Status::Impossible(_)
+        ));
+        // A capped search on the wider input cannot exclude another value.
+        assert_eq!(
+            check("x: u32", &[impossible]),
+            Status::Unknown(ARITHMETIC.into())
+        );
+        assert_eq!(check("x: u32", &[expr]), Status::Unknown(ARITHMETIC.into()));
+    }
+
+    #[test]
+    fn guard_refinement_handles_wide_arguments_without_enumerating_them() {
+        let sig = "x: u64, y: u64";
+        for expr in [
+            "x == 0 && x + y > 0",
+            "x > 0 || x + y > 0",
+            "if x == 0 { x + y > 0 } else { false }",
+        ] {
+            let inputs = witness(check(sig, &[expr]));
+            assert_eq!(inputs, [("x".into(), "0".into()), ("y".into(), "1".into())]);
+        }
+        assert!(matches!(
+            check(sig, &["x != x && 1 / 0 == 0"]),
+            Status::Impossible(_)
+        ));
+        assert!(matches!(check(sig, &["x - x == 0"]), Status::Witness(_)));
+    }
+
+    #[test]
+    fn safe_intervals_cover_interior_values_and_exclude_faults() {
+        // Compare the bound calculation with every concrete pair, including
+        // interior zeros, overlapping ranges and both signs of remainder.
+        for (ty, start) in [
+            (Ty::Inferred, -3),
+            (Ty::Unsigned(8), 0),
+            (Ty::Unsigned(8), 249),
+        ] {
+            let intervals: Vec<_> = (start..=start + 6)
+                .flat_map(|lo| (lo..=start + 6).map(move |hi| Interval(lo, hi)))
+                .collect();
+            for symbol in ["+", "-", "*", "/", "%", "==", "!=", "<", "<=", ">", ">="] {
+                let op = syn::parse_str::<BinOp>(symbol).unwrap();
+                let out = if matches!(symbol, "+" | "-" | "*" | "/" | "%") {
+                    ty
+                } else {
+                    Ty::Bool
+                };
+                for &lhs in &intervals {
+                    for &rhs in &intervals {
+                        if let Some(Interval(lo, hi)) = lhs.apply(op, rhs, out) {
+                            for x in lhs.0..=lhs.1 {
+                                for y in rhs.0..=rhs.1 {
+                                    let actual = binary(op, x, y, out);
+                                    assert!(
+                                        actual.is_some_and(|n| (lo..=hi).contains(&n)),
+                                        "{x} {symbol} {y} produced {actual:?} outside {lo}..={hi}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -919,14 +1178,38 @@ mod tests {
         }
 
         #[test]
-        fn arithmetic_witnesses_are_real_checked_inputs(n in any::<u8>(), target in any::<u8>()) {
-            let expr = format!("x + {n} == {target}");
+        fn byte_arithmetic_agrees_with_checked_rust_on_every_input(
+            n in any::<u8>(), target in any::<u8>(), limit in any::<u8>(), op in 0..5usize,
+        ) {
+            let symbol = ["+", "-", "*", "/", "%"][op];
+            let expr = format!("x <= {limit} && x {symbol} {n} == {target}");
+            let holds = |x: u8| {
+                if x > limit {
+                    return Some(false);
+                }
+                let value = match symbol {
+                    "+" => x.checked_add(n),
+                    "-" => x.checked_sub(n),
+                    "*" => x.checked_mul(n),
+                    "/" => x.checked_div(n),
+                    _ => x.checked_rem(n),
+                };
+                value.map(|v| v == target)
+            };
+            let exists = (0..=u8::MAX).try_fold(false, |found, x| {
+                holds(x).map(|hit| found || hit)
+            });
             match check("x: u8", &[&expr]) {
                 Status::Witness(inputs) => {
+                    prop_assert_eq!(exists, Some(true), "{}", expr);
                     let x: u8 = inputs[0].1.parse().unwrap();
-                    prop_assert_eq!(x.checked_add(n), Some(target));
+                    prop_assert_eq!(holds(x), Some(true), "{}", expr);
                 }
-                Status::Unknown(_) => {}
+                Status::Impossible(_) => prop_assert_eq!(exists, Some(false), "{}", expr),
+                Status::Unknown(reason) => {
+                    prop_assert_eq!(exists, None, "{}: {}", expr, reason);
+                    prop_assert_eq!(reason, UNDEFINED);
+                }
                 other => prop_assert!(false, "{expr}: {other:?}"),
             }
         }

@@ -423,9 +423,10 @@ selection and temporary input. Read `hax.log`, `extract.log`, `prove.log`, `audi
 
 ### Check the assumptions
 
-`scan --json` includes a `precondition` per target. The Rust-side check
-looks for concrete inputs, including arguments of generated method wrappers.
-It runs before the proof tools.
+`scan --json` includes a `precondition` per target. Before running Lean,
+Verificable checks that each `requires` has a satisfying input and its
+arithmetic is defined whenever evaluated. Version 0.1.2 blocks both
+impossible and unresolved conditions in the CLI, registration and proof APIs.
 
 - `absent` means the check has no explicit input assumption.
 - `witness` lists satisfying scalar values in declaration order. For a
@@ -433,11 +434,13 @@ It runs before the proof tools.
   getter lists scalar fields such as `verificable_self.value`. Its enum
   fields can take any value because the condition cannot reference them.
 - `impossible` blocks the run with exit 2. For instance, no `u8` exceeds 255.
-- `unknown` means satisfiability is unresolved. Arithmetic and search limits
-  can cause this result. Review the assumption and provide a concrete case.
-  A conditional proof can still pass even if the precondition is never true.
+- `unknown` also exits 2. The bounded analysis could not certify both checks.
+  For example, `x + 1 > 0` has a witness at zero but overflows for `u8::MAX`.
+  A search limit can also block a valid condition. Inspect the reason and
+  review the rule with its callers before changing the contract.
 
-These diagnostics do not establish a Lean existence theorem.
+A witness shows one input. It cannot justify excluding a boundary case the
+caller expects to work. These diagnostics do not prove existence in Lean.
 
 ## Reuse dependencies
 

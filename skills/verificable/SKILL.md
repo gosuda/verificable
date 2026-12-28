@@ -128,12 +128,12 @@ incorrectly releases a newer reservation.
   and optionally a `#[hax_lib::requires]`. Mixed modes, unsupported explicit
   contracts and lone preconditions fail. Require this mode for functional guarantees.
 
-Inspect each `precondition`. Report `witness` as one satisfying scalar
-assignment (enum fields of a whole receiver are free) and `absent` as
-unconditional. `impossible` blocks verification. For `unknown`,
-say that satisfiability remains unconfirmed even if the proof replays.
-Review assumptions against callers and try a concrete input. This bounded
-Rust check does not prove existence in Lean.
+Inspect each `precondition`. Report `absent` as unconditional and `witness`
+as one satisfying assignment. A witness cannot justify a caller restriction.
+Both `impossible` and `unknown` block verification with exit 2. For `unknown`,
+report the reason. The bounded check may hit a limit or find arithmetic
+that can panic, such as `x + 1 > 0` at `u8::MAX`. Review assumptions against
+callers. Never narrow inputs to bypass this check or claim a Lean existence proof.
 
 Report `normalized_postcondition=true` when present. It marks an equivalent
 conditional for a typed Boolean equality in the temporary Rust input to hax.
@@ -223,7 +223,7 @@ through its own test harness.
   The example has two goals for `increment`, three for `valid_length` and
   `replayed 2 theorem(s)`. Only `propext`, `Classical.choice` and `Quot.sound`
   are allowed. The result covers panic freedom and the extracted contracts
-  under their preconditions. Check separately for impossible preconditions.
+  under their preconditions. Report which inputs the contract excludes.
 - **1** means Vermilion left a goal open. A failed search alone proves no
   counterexample. Reproduce any claimed witness independently in Rust.
   For example, changing only `length < 4097` to `length < 4096` in a scratch

@@ -525,8 +525,8 @@ fn bounded_precondition_diagnostics_do_not_claim_an_existence_proof() {
     for (condition, code, status) in [
         ("x > 255", 2, "impossible"),
         ("x > 254", 0, "witness"),
-        ("x * x == 3", 0, "unknown"),
-        ("x < 256", 0, "unknown"),
+        ("x * x == 3", 2, "unknown"),
+        ("x < 256", 2, "unknown"),
     ] {
         let src = format!("#[hax_lib::requires({condition})] {POST} {PURE}");
         fs::write(&file, &src).unwrap();
@@ -623,7 +623,15 @@ fn whole_receiver_getters_check_scalar_constraints_even_with_enum_fields() {
             hard.targets[0].precondition,
             Precondition::Unknown(_)
         ));
-        assert!(hard.blockers.is_empty());
+        assert!(
+            hard.blockers
+                .iter()
+                .any(|reason| reason.contains("precondition=unknown"))
+        );
+        assert!(matches!(
+            verifier.verify_selected(&source("self.floor * self.floor == 3"), filter),
+            Err(Error::Input(_))
+        ));
     }
 }
 
@@ -670,20 +678,25 @@ fn literal_false_is_impossible_beyond_the_scalar_search_limit() {
         "#,
             condition.replace("x0", "self.x0")
         );
-        let blocked = status == "impossible";
-        assert_eq!(verificable::verification_mode(&free).is_err(), blocked);
+        assert!(matches!(
+            verificable::verification_mode(&free),
+            Err(Error::Input(_))
+        ));
         for (src, name) in [(&free, "pick"), (&getter, "Entry::get")] {
             for filter in [None, Some(name)] {
                 let s = scan(src, filter).unwrap();
                 assert_eq!(s.targets.len(), 1, "{s:?}");
                 assert_eq!(s.json()["targets"][0]["precondition"]["status"], status);
-                assert_eq!(plan(src, filter).is_err(), blocked);
-                if blocked {
-                    assert!(matches!(
-                        verificable::verify_selected(src, filter),
-                        Err(Error::Input(_))
-                    ));
-                }
+                assert!(
+                    s.blockers
+                        .iter()
+                        .any(|reason| reason.contains(&format!("precondition={status}")))
+                );
+                assert!(matches!(plan(src, filter), Err(Error::Input(_))));
+                assert!(matches!(
+                    verificable::verify_selected(src, filter),
+                    Err(Error::Input(_))
+                ));
             }
         }
     }

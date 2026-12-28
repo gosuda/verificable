@@ -103,12 +103,15 @@ pub(crate) struct Input<'a> {
 
 impl Target {
     pub(crate) fn blocker(&self, name: &str) -> Option<String> {
-        if self.requires == matches!(self.precondition, Precondition::Absent) {
-            Some(format!("{name}: inconsistent precondition inventory"))
-        } else if matches!(self.precondition, Precondition::Impossible(_)) {
-            Some(format!("{name}: {}", self.precondition))
-        } else {
-            None
+        match (self.requires, &self.precondition) {
+            (false, Precondition::Absent) => None,
+            // A whole-receiver getter lists scalar fields, so the number of
+            // witness entries can differ from the wrapper's arity.
+            (true, Precondition::Witness(inputs)) if !inputs.is_empty() => None,
+            (true, Precondition::Impossible(_) | Precondition::Unknown(_)) => {
+                Some(format!("{name}: {}", self.precondition))
+            }
+            _ => Some(format!("{name}: inconsistent precondition inventory")),
         }
     }
 }
