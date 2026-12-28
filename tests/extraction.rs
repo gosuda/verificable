@@ -109,7 +109,7 @@ fn a_directory_that_others_can_change_never_holds_a_workspace() {
 // check what Verificable passes on without hax. ci/overflow.sh runs the same
 // four routes and the replaced macro with the real tools and Lean.
 const CARGO: &str = r#"#!/bin/sh
-/usr/bin/env > "$RECORD/$1-$2.env"
+/usr/bin/env > "$HOME/record/$1-$2.env"
 case "$1 $2" in
   'hax --version') echo version=0.5.1; echo commit=unknown ;;
   'hax into')
@@ -119,10 +119,10 @@ case "$1 $2" in
 esac
 "#;
 const RUSTUP: &str = r#"#!/bin/sh
-/usr/bin/env > "$RECORD/rustup.env"
-echo "$@" > "$RECORD/rustup.args"
+/usr/bin/env > "$HOME/record/rustup.env"
+echo "$@" > "$HOME/record/rustup.args"
 echo 'warning: a message from Cargo'
-exec /usr/bin/sed "s|WORKSPACE|$PWD|" "$RECORD/metadata.json"
+exec /usr/bin/sed "s|WORKSPACE|$PWD|" "$HOME/record/metadata.json"
 "#;
 
 struct Tools {
@@ -177,7 +177,6 @@ impl Tools {
             .env("HOME", dir)
             .env("CARGO_HOME", dir.join("home"))
             .env("PATH", dir.join("bin"))
-            .env("RECORD", dir.join("record"))
             .args(["verificable", "cases/plain.rs"])
             .output()
             .unwrap();
@@ -256,16 +255,16 @@ fn settings_that_come_and_go_during_a_run_reach_no_cargo() {
     use std::os::unix::fs::PermissionsExt;
 
     const TOOL: &str = r#"#!/bin/sh
-plant() { /bin/mkdir "$SHARED/.cargo" && echo 'not a setting' > "$SHARED/.cargo/config.toml"; }
-clear() { /bin/rm "$SHARED/.cargo/config.toml" && /bin/rmdir "$SHARED/.cargo"; }
-real() { "$REAL_CARGO" metadata --no-deps --offline --format-version 1 2>&1; }
+plant() { /bin/mkdir "$HOME/shared/.cargo" && echo 'not a setting' > "$HOME/shared/.cargo/config.toml"; }
+clear() { /bin/rm "$HOME/shared/.cargo/config.toml" && /bin/rmdir "$HOME/shared/.cargo"; }
+real() { "REAL_CARGO" metadata --no-deps --offline --format-version 1 2>&1; }
 name="${0##*/}-$1-$2"
 plant || exit 1
-real > "$RECORD/$name.seen"
-echo $? > "$RECORD/$name.status"
-(cd "$SHARED/control" && real > "$RECORD/$name.control") && exit 1
+real > "$HOME/record/$name.seen"
+echo $? > "$HOME/record/$name.status"
+(cd "$HOME/shared/control" && real > "$HOME/record/$name.control") && exit 1
 clear || exit 1
-exec "$STANDINS/${0##*/}" "$@"
+exec "$HOME/standins/${0##*/}" "$@"
 "#;
     let tools = Tools::new();
     let dir = tools.root.dir();
@@ -283,22 +282,13 @@ exec "$STANDINS/${0##*/}" "$@"
     fs::create_dir(dir.join("bin")).unwrap();
     for name in ["cargo", "rustup"] {
         let path = dir.join("bin").join(name);
-        fs::write(&path, TOOL).unwrap();
+        fs::write(&path, TOOL.replace("REAL_CARGO", env!("CARGO"))).unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
     }
 
     let crates_io = Some("registry+https://github.com/rust-lang/crates.io-index");
     let macros = tools.package("home/registry/src/index", "hax-lib-macros", crates_io);
-    let text = |path: &Path| path.to_str().unwrap().to_owned();
-    let message = tools.run(
-        macros,
-        &[
-            ("TMPDIR", &text(&shared)),
-            ("SHARED", &text(&shared)),
-            ("STANDINS", &text(&standins)),
-            ("REAL_CARGO", env!("CARGO")),
-        ],
-    );
+    let message = tools.run(macros, &[("TMPDIR", shared.to_str().unwrap())]);
     // The stand-ins extract an empty crate, so the run ends after the last one.
     assert!(message.contains("overflow-checks"), "{message}");
     for name in [
@@ -357,6 +347,67 @@ fn caller_settings_never_choose_the_extraction_tools() {
             assert!(!seen.contains(name), "{file}: {name}");
         }
     }
+}
+
+// src/environment.rs has the list. A name that is not on it must not reach a
+// tool, whether or not Verificable knows what the tool does with it.
+#[test]
+fn a_command_gets_only_listed_variables_and_a_failure_names_the_others() {
+    let settings = [
+        ("LANG", "C"),
+        ("NIX_LDFLAGS", "-L/nix"),
+        ("RUSTUP_DIST_SERVER", "https://mirror.invalid"),
+        ("A_LATER_SETTING", "private-value"),
+        ("CARGO_BUILD_TARGET", "private-value"),
+        ("LD_PRELOAD_LATER", "private-value"),
+        ("RUSTC", "private-value"),
+    ];
+    let left_out = "A_LATER_SETTING, CARGO_BUILD_TARGET, LD_PRELOAD_LATER, RUSTC";
+    let tools = Tools::new();
+    let crates_io = Some("registry+https://github.com/rust-lang/crates.io-index");
+    let macros = || tools.package("home/registry/src/index", "hax-lib-macros", crates_io);
+    let message = tools.run(macros(), &settings);
+    assert!(!message.contains("A_LATER_SETTING"), "{message}");
+    let record = tools.root.dir().join("record");
+    let seen = fs::read_to_string(record.join("hax---version.env")).unwrap();
+    // The shell adds the last three itself.
+    let mut names: Vec<_> = seen
+        .lines()
+        .map(|line| line.split('=').next().unwrap())
+        .filter(|name| !["PWD", "SHLVL", "_"].contains(name))
+        .collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "CARGO_BUILD_BUILD_DIR",
+            "CARGO_HOME",
+            "CARGO_PROFILE_DEV_OVERFLOW_CHECKS",
+            "CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS",
+            "CARGO_TARGET_DIR",
+            "CARGO_TERM_COLOR",
+            "GIT_TERMINAL_PROMPT",
+            "HOME",
+            "LAKE_ARTIFACT_CACHE",
+            "LAKE_CACHE_DIR",
+            "LAKE_RESTORE_ARTIFACTS",
+            "LANG",
+            "LEAN_ABORT_ON_PANIC",
+            "MATHLIB_NO_CACHE_ON_UPDATE",
+            "NIX_LDFLAGS",
+            "PATH",
+            "RUSTFLAGS",
+            "RUSTUP_DIST_SERVER",
+            "TMPDIR",
+        ]
+    );
+
+    let cargo = tools.root.dir().join("bin/cargo");
+    fs::write(cargo, "#!/bin/sh\necho 'a tool failed' >&2\nexit 7\n").unwrap();
+    let message = tools.run(macros(), &settings);
+    assert!(message.contains("a tool failed"), "{message}");
+    assert!(message.contains(left_out), "{message}");
+    assert!(!message.contains("private-value"), "{message}");
 }
 
 #[test]

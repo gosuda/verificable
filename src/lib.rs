@@ -18,6 +18,7 @@
 //! # Ok::<_, verificable::Error>(())
 //! ```
 mod boolean_contracts;
+mod environment;
 mod guard;
 mod input;
 mod loops;

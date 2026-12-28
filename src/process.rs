@@ -1,5 +1,5 @@
 //! All child commands share one wall-clock budget, including first-use setup.
-use crate::Error;
+use crate::{Error, environment};
 use std::{
     env,
     fs::{self, File},
@@ -51,34 +51,6 @@ fn configure_extraction(command: &mut Command, root: &Path) -> Result<(), Error>
         }
     }
 
-    // hax's own variables are internal, for its tests and other backends. They
-    // can choose the tools it installs or change the model. It also needs HOME
-    // and XDG_CACHE_HOME to find its tools, and proxies and certificates to
-    // download them. Those only say where a pinned version is.
-    let unwanted: [&[u8]; 7] = [
-        b"CARGO_PROFILE_",
-        b"CARGO_TARGET_",
-        b"CARGO_BUILD_RUST",
-        b"HAX_",
-        b"DRIVER_HAX_",
-        b"CHARON_",
-        b"AENEAS_",
-    ];
-    for (key, _) in env::vars_os() {
-        let name = key.as_encoded_bytes();
-        if unwanted.iter().any(|prefix| name.starts_with(prefix)) {
-            command.env_remove(key);
-        }
-    }
-    for name in [
-        "CARGO_BUILD_TARGET",
-        "CARGO_BUILD_TARGET_DIR",
-        "CARGO_ALIAS_HAX",
-        "CARGO_INCREMENTAL",
-        "RUSTC",
-    ] {
-        command.env_remove(name);
-    }
     // Encoded rustflags would mask hax's own compilation flags. Use the
     // ordinary variable and verify the resulting Charon operations as well.
     command
@@ -314,6 +286,7 @@ impl Runner<'_> {
     ) -> Result<String, Error> {
         self.remaining(log)?;
         let mut command = Command::new(program);
+        environment::isolate(&mut command);
         command
             .args(args)
             .current_dir(cwd)
@@ -321,27 +294,12 @@ impl Runner<'_> {
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("CARGO_TERM_COLOR", "never")
             // Keep Lake's optional machine-wide artifact store out of the
-            // subject project, even if the invoking shell enabled it.
+            // subject project.
             .env("LAKE_ARTIFACT_CACHE", "false")
             .env("LAKE_RESTORE_ARTIFACTS", "false")
             .env("LAKE_CACHE_DIR", "")
             .env("MATHLIB_NO_CACHE_ON_UPDATE", "1")
             .env("LEAN_ABORT_ON_PANIC", "1");
-        for key in [
-            "CARGO_TARGET_DIR",
-            "CARGO_BUILD_BUILD_DIR",
-            "CARGO_ENCODED_RUSTFLAGS",
-            "RUSTFLAGS",
-            "RUSTC_WRAPPER",
-            "RUSTC_WORKSPACE_WRAPPER",
-            "ELAN_TOOLCHAIN",
-            "LEAN_PATH",
-            "LEAN_SRC_PATH",
-            "LEAN_SYSROOT",
-            "LAKE_PACKAGES_DIR",
-        ] {
-            command.env_remove(key);
-        }
         // rustup only launches the Cargo which hax itself uses to extract.
         if matches!(program, "cargo" | "rustup") {
             configure_extraction(&mut command, cwd)?;
@@ -381,7 +339,7 @@ impl Runner<'_> {
             return Err(Error::Tool {
                 stage: log,
                 status,
-                diagnostic: tail(&file)?,
+                diagnostic: tail(&file)? + &environment::left_out(),
             });
         }
         // Only protocol logs are parsed. A missing or oversized transcript is a failure.

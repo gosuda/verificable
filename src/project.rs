@@ -1,5 +1,5 @@
 use crate::{
-    Error, Report, Scan, Selected,
+    Error, Report, Scan, Selected, environment,
     input::Input,
     process::{Clock, Runner, cargo_home},
     proof,
@@ -525,7 +525,7 @@ fn verify_lean(
             return Err(Error::Tool {
                 stage: "prove",
                 status,
-                diagnostic: log,
+                diagnostic: log + &environment::left_out(),
             });
         }
         (None, Some("DIAGNOSTICS CLEAN")) => {}
