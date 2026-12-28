@@ -377,6 +377,10 @@ the opening brace, including comments and whitespace. A contract edit fails
 `cargo test` with a warning naming the file, function and changed `requires`
 or `ensures` clause. The comparison cannot decide semantic equivalence.
 
+Use a consistent Git line-ending policy for Rust source files across
+platforms. Line endings in pinned source headers count as edits.
+Verificable preserves uniform LF or CRLF in the generated test.
+
 Run `cargo verificable update-reduced` from the package root to preview
 the change without writing. Check the old and new rules against callers
 and independent tests. Restore unintended edits. Only after explicit

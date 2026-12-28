@@ -2,6 +2,7 @@ mod cargo;
 mod update;
 
 use std::{
+    borrow::Cow,
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -186,6 +187,17 @@ fn verify_source() -> Result<(), Box<dyn std::error::Error>> {{
     format!("{MARKER}\n// Content checksum: {checksum:016x}\n{body}")
 }
 
+// A checkout may use CRLF for the generated Rust file. Render the whole
+// template in one style before comparing it. Pinned headers are escaped
+// string literals, so their original source bytes remain significant.
+fn checkout_text<'a>(generated: &'a str, previous: &[u8]) -> Cow<'a, str> {
+    if previous.contains(&b'\r') {
+        Cow::Owned(generated.replace('\n', "\r\n"))
+    } else {
+        Cow::Borrowed(generated)
+    }
+}
+
 fn unchanged(path: impl AsRef<Path>, expected: &str) -> io::Result<()> {
     let path = path.as_ref();
     if !fs::symlink_metadata(path)?.is_file() || fs::read(path)? != expected.as_bytes() {
@@ -204,13 +216,16 @@ fn create_test(contents: &str) -> io::Result<bool> {
         ));
     }
     match fs::symlink_metadata(TEST) {
-        Ok(_) => {
-            unchanged(TEST, contents).map_err(|e| {
-                io::Error::other(format!(
-                    "{e}. Review generated tests with cargo verificable update-reduced. Preserve older or custom tests"
-                ))
-            })?;
-            return Ok(false);
+        Ok(meta) => {
+            if meta.is_file() {
+                let previous = fs::read(TEST)?;
+                if checkout_text(contents, &previous).as_bytes() == previous {
+                    return Ok(false);
+                }
+            }
+            return Err(io::Error::other(format!(
+                "refusing to replace an existing file or link at {TEST}. Review generated tests with cargo verificable update-reduced. Preserve older or custom tests"
+            )));
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),

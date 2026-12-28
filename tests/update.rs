@@ -420,3 +420,39 @@ exec "$REAL_CARGO" "$@"
         "{out:?}"
     );
 }
+
+#[test]
+fn uniform_crlf_checkout_preserves_the_registered_file_and_exact_backup() {
+    let dir = registered(SOURCE, &[]);
+    let root = dir.path();
+    let path = root.join(TEST);
+    let original = fs::read_to_string(&path).unwrap().replace('\n', "\r\n");
+    fs::write(&path, &original).unwrap();
+    success(cli(root).args(["init", FILE]).output().unwrap());
+    assert!(success(apply(root)).contains("No registration changes"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    assert!(backups(root).is_empty());
+
+    fs::write(root.join(FILE), SOURCE.replace("r > x", "x < r")).unwrap();
+    let diff = success(cli(root).arg("update-reduced").output().unwrap());
+    assert!(diff.contains("bump ensures:"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    success(apply(root));
+    let files = backups(root);
+    assert_eq!(files.len(), 1);
+    assert_eq!(fs::read_to_string(&files[0]).unwrap(), original);
+    let updated = fs::read_to_string(&path).unwrap();
+    assert!(updated.contains("x < r"));
+    assert!(updated.ends_with("\r\n") && !updated.replace("\r\n", "").contains('\n'));
+    assert!(success(apply(root)).contains("No registration changes"));
+
+    for edited in [
+        updated.replacen("\r\n", "\n", 1),
+        updated.replace("x < r", "x <= r"),
+    ] {
+        fs::write(&path, &edited).unwrap();
+        assert_eq!(apply(root).status.code(), Some(2));
+        assert_eq!(fs::read_to_string(&path).unwrap(), edited);
+        assert_eq!(backups(root), files);
+    }
+}

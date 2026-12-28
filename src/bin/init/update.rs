@@ -1,7 +1,7 @@
 //! Preview or explicitly replace a registration made by this generator.
 use super::{
-    MANIFEST, MARKER, Pin, Registration, TEST, cargo, manifest, package_file, test_source,
-    unchanged,
+    MANIFEST, MARKER, Pin, Registration, TEST, cargo, checkout_text, manifest, package_file,
+    test_source, unchanged,
 };
 use std::{
     collections::HashMap,
@@ -139,7 +139,8 @@ fn decode(text: &str) -> Option<Registration> {
         excluded,
     };
     // Never patch a template, trust a marker alone or discard other tests.
-    (!saved.targets.is_empty() && test_source(&saved) == text).then_some(saved)
+    (!saved.targets.is_empty() && checkout_text(&test_source(&saved), text.as_bytes()) == text)
+        .then_some(saved)
 }
 
 fn preview(
@@ -335,6 +336,7 @@ pub(super) fn run(apply: bool) -> Result<(), String> {
     let scan = verificable::scan(&source, function).map_err(|e| e.to_string())?;
     let new = Registration::from_scan(&file, function, &source, &scan)?;
     let updated = test_source(&new);
+    let updated = checkout_text(&updated, original.as_bytes());
     println!("Registration comparison only. No proof was run.");
     preview(&old, &new, &scan, &source)?;
     check_coverage(&old, &new, &scan)?;
