@@ -26,7 +26,9 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Keep pull request toolchains and caches local to this job
+      - name: Start with a fresh dependency cache for this job
+        run: echo "XDG_CACHE_HOME=$RUNNER_TEMP/cache" >> "$GITHUB_ENV"
+      - name: Isolate pull request toolchains
         if: github.event_name == 'pull_request'
         run: |
           {
@@ -34,7 +36,6 @@ jobs:
             echo "RUSTUP_TOOLCHAIN=1.100.1"
             echo "CARGO_HOME=$RUNNER_TEMP/cargo"
             echo "ELAN_HOME=$RUNNER_TEMP/elan"
-            echo "XDG_CACHE_HOME=$RUNNER_TEMP/cache"
             echo "LAKE_ARTIFACT_CACHE=false"
             echo "LAKE_CACHE_DIR=$RUNNER_TEMP/lake"
           } >> "$GITHUB_ENV"
@@ -42,16 +43,11 @@ jobs:
         run: bash ci/upstream.sh
       - name: Install pinned proof tools
         run: bash ci/tools.sh
-      - name: Test the minimum Rust version
-        run: |
-          rustup toolchain install 1.89.0 --no-self-update --profile minimal
-          cargo +1.89.0 test --locked --target-dir "$RUNNER_TEMP/msrv"
       - name: Inspect the Cargo archive and install the candidate
         run: |
           rustup toolchain install 1.100.1 --no-self-update --profile minimal --component clippy,rustfmt
           cargo +1.100.1 fmt --all --check
           cargo +1.100.1 clippy --locked --all-targets -- -D warnings
-          cargo +1.100.1 test --locked
           cargo +1.100.1 package --locked --list
           cargo +1.100.1 package --locked
           python3 ci/package.py target/package/verificable-0.1.2.crate "$RUNNER_TEMP/consumer"
@@ -60,11 +56,11 @@ jobs:
           else
             cargo +1.100.1 install --locked --path target/package/verificable-0.1.2 --root "$RUNNER_TEMP/install"
           fi
-          echo "$RUNNER_TEMP/install/bin" >> "$GITHUB_PATH"
       - name: Test independent quota expectations against shared mistakes
-        run: python3 ci/intent.py
+        run: PATH="$RUNNER_TEMP/install/bin:$PATH" python3 ci/intent.py
       - name: Verify twice and compare cold and warm Lake artifacts
         run: |
+          export PATH="$RUNNER_TEMP/install/bin:$PATH"
           cargo verificable --version
           python3 ci/cache.py "$RUNNER_TEMP"
           cd "$RUNNER_TEMP/good"
@@ -74,6 +70,17 @@ jobs:
           grep -q '^VERIFICABLE GOALS increment 2$' prove.log
           grep -q '^VERIFICABLE GOALS valid_length 3$' prove.log
           test "$(grep -c '^\[vrml.ladder\] discharged by grind' prove.log)" -eq 5
+      # These suites run a real proof, so keep them after the cold-cache check.
+      - name: Run the full suite and replay the repository contract on Rust 1.89
+        run: |
+          rustup toolchain install 1.89.0 --no-self-update --profile minimal
+          cargo +1.89.0 test --locked --target-dir "$RUNNER_TEMP/msrv" -- --show-output | tee "$RUNNER_TEMP/msrv.log"
+          python3 ci/repository.py "$RUNNER_TEMP/msrv.log"
+      - name: Build and test from source before adding the installed CLI to PATH
+        run: |
+          RUSTUP_TOOLCHAIN=1.100.1 bash ci/bootstrap.sh | tee "$RUNNER_TEMP/stable.log"
+          python3 ci/repository.py "$RUNNER_TEMP/stable.log"
+          echo "$RUNNER_TEMP/install/bin" >> "$GITHUB_PATH"
       - name: Check local proof prerequisites with the installed CLI
         run: |
           RUSTUP_TOOLCHAIN=1.100.1 cargo verificable doctor | tee "$RUNNER_TEMP/doctor.txt"

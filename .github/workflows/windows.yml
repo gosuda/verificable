@@ -49,7 +49,13 @@ jobs:
           $version = rustc -vV
           $version
           if ($version -cnotcontains 'host: x86_64-pc-windows-msvc') { throw 'Expected native MSVC' }
-          cargo test --locked --no-fail-fast
+          cargo run --locked --bin cargo-verificable -- init src/proof/evidence.rs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo run --locked --bin cargo-verificable -- update-reduced
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --no-fail-fast -- --show-output | Tee-Object -FilePath "$env:RUNNER_TEMP\stable.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python ci/repository.py "$env:RUNNER_TEMP\stable.log"
       - name: Package the candidate
         run: cargo package --locked
       - name: Compare archive contents with the Git tree
