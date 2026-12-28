@@ -1,0 +1,47 @@
+name: Upstream vrml
+on:
+  push:
+    branches: [poc/upstream-vrml]
+permissions:
+  contents: read
+jobs:
+  prove:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      GIT_TERMINAL_PROMPT: "0"
+      MATHLIB_NO_CACHE_ON_UPDATE: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install pinned cargo-hax, Rust and elan
+        run: bash ci/tools.sh
+      - name: Extract packet.rs and build unmodified Vermilion with Smt
+        run: bash ci/upstream-vrml.sh
+      - name: Check hax goals, vrml traces, theorem axioms and cvc5
+        working-directory: ${{ runner.temp }}/subject/proofs/lean
+        shell: bash
+        run: |
+          plugin=.lake/packages/cvc5/.lake/build/lib/libcvc5_cvc5.so
+          cp "$GITHUB_WORKSPACE/ci/Upstream.lean" .
+          lake env lean --plugin="$plugin" Upstream.lean | tee proof.log
+          # Check the two proof blocks separately. Empty goals and normalization
+          # alone must not count as calls to the upstream ladder.
+          awk '
+            /^⊢ / { goals++ }
+            /^\[vrml\.ladder\] discharged by / { closed++ }
+            /^⊢ decide .* > x\) = true$/ { post++ }
+            /^⊢ .*Error\.panic/ { panic++ }
+            /^⊢ .*4097#u32.*4096#u32/ { bound++ }
+            /subject\.increment\.spec\.proof.*depends on axioms/ {
+              if (goals != 2 || closed != 2 || post != 1 || panic != 1) exit 1
+              inc++; goals = closed = 0
+            }
+            /subject\.valid_length\.spec\.proof.*depends on axioms/ {
+              if (goals != 3 || closed != 3 || bound != 1) exit 1
+              len++; goals = closed = 0
+            }
+            END { if (inc != 1 || len != 1) exit 1 }
+          ' proof.log
+          git -C upstream diff --exit-code HEAD -- lean
