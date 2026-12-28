@@ -19,6 +19,7 @@ include = [
 ]
 
 [dependencies]
+hax-lib = "=0.5.1"
 proc-macro2 = { version = "1.0.95", features = ["span-locations"] }
 semver = "1"
 serde_json = "1"

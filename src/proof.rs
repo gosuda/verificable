@@ -1,3 +1,23 @@
+mod evidence;
+
+// Only count tactics available in the exact Lean code bundled with the CLI.
+const NATIVE_TACTICS: &[&str] = &[
+    "grind",
+    "omega",
+    "simp_all",
+    "simp_omega",
+    "simp_grind",
+    "simp_disch_omega",
+    "split_ifs",
+    "split_ifs_hyps",
+    "split_clip_ifs",
+    "guard_split",
+    "clip_nlinarith",
+    "nlinarith",
+    "simp_nlinarith",
+    "scalar_saturate",
+];
+
 use crate::{
     Error, Mode, Report, Selected, Theorem,
     input::{DirectCalls, Target},
@@ -262,11 +282,12 @@ pub(crate) fn checked(
     {
         return Err(Error::Evidence("missing or unexpected loop records".into()));
     }
-    if targets.is_empty()
-        || closed.len() != targets.len()
-        || goals.len() != targets.len()
-        || checks.len() != targets.len()
-    {
+    if !evidence::complete_records(
+        targets.len() as u64,
+        goals.len() as u64,
+        closed.len() as u64,
+        checks.len() as u64,
+    ) {
         return Err(Error::Evidence(
             "missing or unexpected Lean audit records".into(),
         ));
@@ -319,7 +340,8 @@ pub(crate) fn checked(
         .filter_map(|l| l.trim().strip_prefix("[vrml.ladder] discharged by "))
         .map(str::to_owned)
         .collect();
-    if rungs.len() != discharged || rungs.iter().any(|r| r.is_empty()) {
+    let invalid = rungs.iter().any(|r| !NATIVE_TACTICS.contains(&r.as_str()));
+    if !evidence::complete_trace(discharged as u64, rungs.len() as u64, invalid) {
         return Err(Error::Evidence(
             "inconsistent Vermilion ladder trace".into(),
         ));
@@ -486,6 +508,18 @@ mod tests {
     }
 
     #[test]
+    fn accepted_tactic_names_match_the_pinned_lean_ladder() {
+        let ladder = include_str!("../lean/Vermilion/Obligations.lean");
+        let actual: Vec<_> = ladder
+            .lines()
+            .filter(|line| line.contains(", rungBudget,") || line.contains(", saturateBudget,"))
+            .filter_map(|line| line.trim_start().strip_prefix("(\"")?.split_once('"'))
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(actual, NATIVE_TACTICS);
+    }
+
+    #[test]
     fn no_verdict_without_goal_ladder_and_unique_approved_axiom_evidence() {
         let goals = "VERIFICABLE GOALS by 1\nVERIFICABLE CLOSED by hax_mvcgen 1 1 vrml\n[vrml.ladder] discharged by omega\n";
         let audit = "VERIFICABLE CHECKED subject.by.spec.proof propext,Quot.sound\n";
@@ -500,6 +534,8 @@ mod tests {
             String::new(),
             goals.replace(" 1", " 0"),
             goals.replace("vrml.ladder", "noop"),
+            goals.replace("by omega", "by smt"),
+            goals.replace("by omega", "by grind or omega"),
             goals.repeat(2),
         ] {
             assert!(checked(Mode::Contracts, &[target()], &bad, audit).is_err());
