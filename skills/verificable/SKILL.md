@@ -28,7 +28,9 @@ Ask only when an ambiguity affects the outcome and blocks the work.
   independently of the code and contract. In the [Quota example](https://github.com/gosuda/verificable/blob/main/demo/quota/quota.rs),
   `try_reserve(1)` from `(5, 0, 0)` must return `true` and leave `(4, 1, 1)`.
   This case catches `amount > 1` even when both code and contract use it,
-  the five existing tests pass and Lean replays the proof.
+  the five existing tests pass and Lean replays the proof. Run
+  [`python3 ci/intent.py`](https://github.com/gosuda/verificable/blob/main/ci/intent.py)
+  from the Verificable repository root to reproduce the Rust checks.
 
 For a check-only request, report gaps without editing the project or
 installing tools. For setup or repository fixes, write and run regression

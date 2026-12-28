@@ -47,6 +47,8 @@ jobs:
             cargo +1.100.1 install --locked --path target/package/verificable-0.1.2 --root "$RUNNER_TEMP/install"
           fi
           echo "$RUNNER_TEMP/install/bin" >> "$GITHUB_PATH"
+      - name: Test independent quota expectations against shared mistakes
+        run: python3 ci/intent.py
       - name: Verify twice and compare cold and warm Lake artifacts
         run: |
           cargo verificable --version

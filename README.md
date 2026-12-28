@@ -70,7 +70,9 @@ Lean checks the contract you give it. An independent example can catch a
 mistake shared by the contract and the code. In the [quota demo](#when-a-stale-cancellation-releases-a-new-reservation),
 reserving one unit from `(5, 0, 0)` should return `true` and leave `(4, 1, 1)`.
 With `amount > 1` in both the guard and `ensures`, the five existing tests
-pass and Lean replays the proof. The one-unit test still fails.
+pass and Lean replays the proof. The [one-unit test](https://github.com/gosuda/verificable/blob/main/ci/intent.rs)
+still fails. Run `python3 ci/intent.py` in a checkout with the CLI installed
+to reproduce the Rust checks.
 
 ### Check [one file](#verify-a-specific-rule)
 
