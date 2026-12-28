@@ -18,6 +18,7 @@
 //! # Ok::<_, verificable::Error>(())
 //! ```
 mod boolean_contracts;
+mod dependencies;
 mod environment;
 mod guard;
 mod input;
@@ -29,6 +30,7 @@ mod project;
 mod proof;
 mod registration;
 mod selection;
+mod settings;
 mod workspace;
 
 // The CLI runs its own checks of the installed tools in the same kind of place.

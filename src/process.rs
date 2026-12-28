@@ -1,5 +1,5 @@
 //! All child commands share one wall-clock budget, including first-use setup.
-use crate::{Error, environment};
+use crate::{Error, dependencies, environment, settings};
 use std::{
     env,
     fs::{self, File},
@@ -17,49 +17,44 @@ pub(crate) fn cargo_home() -> Option<PathBuf> {
         .or_else(|| env::var_os("HOME").map(|p| PathBuf::from(p).join(".cargo")))
 }
 
-// Cargo discovers configuration from the working directory up to the root.
-// A retained workspace and the system temporary directory can both live
-// inside an unrelated project. Do this before launching even cargo hax --version.
-fn configure_extraction(command: &mut Command, root: &Path) -> Result<(), Error> {
-    let cargo_home = cargo_home().filter(|p| p.is_absolute());
-    for dir in root.ancestors() {
-        for name in [
-            ".cargo/config",
-            ".cargo/config.toml",
-            "rust-toolchain",
-            "rust-toolchain.toml",
-        ] {
-            let path = dir.join(name);
-            match fs::symlink_metadata(&path) {
-                Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
-                Err(err) => return Err(err.into()),
-                Ok(_) => {}
-            }
-            // Keep the user's normal Cargo home (including offline settings).
-            if name.starts_with(".cargo/")
-                && cargo_home.as_ref().is_some_and(|home| {
-                    path.parent() == Some(home.as_path())
-                        || home.canonicalize().ok().as_deref() == path.parent()
-                })
-            {
-                continue;
-            }
-            return Err(Error::Evidence(format!(
-                "unexpected Rust workspace configuration at {}. Choose a clean TMPDIR or --keep path outside this tree",
-                path.display()
-            )));
-        }
+// Find cargo-hax as Cargo does, but without an alias from the settings: first
+// in the Cargo home, unless PATH lists that directory in a place of its own.
+fn cargo_hax() -> io::Result<PathBuf> {
+    let name = format!("cargo-hax{}", env::consts::EXE_SUFFIX);
+    let path = env::var_os("PATH").unwrap_or_default();
+    let mut dirs: Vec<_> = env::split_paths(&path).collect();
+    if let Some(home) = cargo_home().map(|home| home.join("bin"))
+        && !dirs.contains(&home)
+    {
+        dirs.insert(0, home);
     }
+    let mut files = dirs.iter().map(|dir| dir.join(&name));
+    files.find(|file| file.is_file()).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "cargo-hax is not installed. cargo verificable doctor explains how to install it",
+        )
+    })
+}
 
+// Use the private Cargo home and none of the caller's settings. The caller
+// first makes sure that nothing else applies from the directories above.
+fn configure_extraction(command: &mut Command, root: &Path) {
     // Encoded rustflags would mask hax's own compilation flags. Use the
     // ordinary variable and verify the resulting Charon operations as well.
     command
+        .env("CARGO_HOME", root.join(dependencies::HOME))
+        .env("CARGO_NET_OFFLINE", "true")
         .env("CARGO_TARGET_DIR", root.join("target"))
         .env("CARGO_BUILD_BUILD_DIR", root.join("target"))
         .env("CARGO_PROFILE_DEV_OVERFLOW_CHECKS", "true")
         .env("CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS", "true")
-        .env("RUSTFLAGS", "-Coverflow-checks=yes");
-    Ok(())
+        .env("RUSTFLAGS", "-Coverflow-checks=yes")
+        .env("RUSTC_WRAPPER", "")
+        .env("RUSTC_WORKSPACE_WRAPPER", "");
+    if let Some(name) = settings::linker() {
+        command.env(name, "cc");
+    }
 }
 
 /// Time since verification began, shared by all command and lock waits.
@@ -285,7 +280,17 @@ impl Runner<'_> {
         lock: Option<&File>,
     ) -> Result<String, Error> {
         self.remaining(log)?;
-        let mut command = Command::new(program);
+        // rustup only launches the Cargo which hax itself uses to extract.
+        let extraction = matches!(program, "cargo" | "cargo-hax" | "rustup");
+        if extraction {
+            settings::check_parents(cwd, cargo_home().as_deref())?;
+        }
+        let mut command = match program {
+            "cargo-hax" => {
+                Command::new(cargo_hax().map_err(|source| Error::Launch { stage: log, source })?)
+            }
+            _ => Command::new(program),
+        };
         environment::isolate(&mut command);
         command
             .args(args)
@@ -300,21 +305,76 @@ impl Runner<'_> {
             .env("LAKE_CACHE_DIR", "")
             .env("MATHLIB_NO_CACHE_ON_UPDATE", "1")
             .env("LEAN_ABORT_ON_PANIC", "1");
-        // rustup only launches the Cargo which hax itself uses to extract.
-        if matches!(program, "cargo" | "rustup") {
-            configure_extraction(&mut command, cwd)?;
+        if extraction {
+            configure_extraction(&mut command, cwd);
         }
         if program == "rustup" {
             // hax compiles with this cfg, which enables more dependencies.
             command.env("RUSTFLAGS", "-Coverflow-checks=yes --cfg hax");
         }
-        let file = self.dir.join(format!("{log}.log"));
-        let output = File::create(&file)?;
-        command.stdout(output.try_clone()?).stderr(output);
         if self.verbose {
             eprintln!("[{log}] {program} {}", args.join(" "));
         }
+        self.finish(command, log, lock)
+            .map_err(environment::explain)
+    }
+
+    /// Download the locked crates with the caller's own environment, Cargo
+    /// home and credentials. Nothing from this step reaches a proof until its
+    /// checksum matches.
+    pub fn fetch(&self, root: &Path) -> Result<(), Error> {
+        const STAGE: &str = "fetch";
+        self.remaining(STAGE)?;
+        settings::check_parents(root, cargo_home().as_deref())?;
+        let args = ["fetch", "--locked"];
+        let mut command = Command::new("cargo");
+        command
+            .args(args)
+            .current_dir(root)
+            .stdin(Stdio::null())
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("CARGO_TERM_COLOR", "never");
+        // Cargo can log requests with their credentials.
+        for name in ["CARGO_LOG", "CARGO_HTTP_DEBUG", "RUST_LOG"] {
+            command.env_remove(name);
+        }
+        if self.verbose {
+            eprintln!("[{STAGE}] cargo {}", args.join(" "));
+        }
+        let result = self.finish(command, STAGE, None);
+        let redact = |text: &str| environment::redact(text, cargo_home().as_deref());
+        let file = self.dir.join(format!("{STAGE}.log"));
+        if file.is_file() {
+            let text = String::from_utf8_lossy(&fs::read(&file)?).into_owned();
+            fs::write(&file, redact(&text))?;
+        }
+        match result {
+            Err(Error::Tool {
+                stage,
+                status,
+                diagnostic,
+            }) => Err(Error::Tool {
+                stage,
+                status,
+                diagnostic: redact(&diagnostic),
+            }),
+            result => result.map(drop),
+        }
+    }
+
+    fn finish(
+        &self,
+        mut command: Command,
+        log: &'static str,
+        lock: Option<&File>,
+    ) -> Result<String, Error> {
+        let file = self.dir.join(format!("{log}.log"));
+        let output = File::create(&file)?;
+        command.stdout(output.try_clone()?).stderr(output);
         self.remaining(log)?;
+        // Only the guard of a process group holds a second copy.
+        #[cfg(not(unix))]
+        let _ = lock;
         #[cfg(unix)]
         let guard =
             GroupGuard::start(&mut command, lock, self.scratch.as_ref()).map_err(|source| {
@@ -339,7 +399,7 @@ impl Runner<'_> {
             return Err(Error::Tool {
                 stage: log,
                 status,
-                diagnostic: tail(&file)? + &environment::left_out(),
+                diagnostic: tail(&file)?,
             });
         }
         // Only protocol logs are parsed. A missing or oversized transcript is a failure.
@@ -400,15 +460,17 @@ mod tests {
         }
     }
 
-    // Run a real Cargo without hax. The control shows that each setting does
-    // turn off overflow checks when nothing overrides it.
+    // Run a real Cargo without hax, with the caller's Cargo home above the
+    // workspace. Each control shows that a setting there has an effect when
+    // nothing overrides it.
     #[cfg(unix)]
     #[test]
-    fn settings_in_cargo_home_cannot_disable_overflow_checks() {
+    fn settings_above_the_workspace_have_no_effect() {
         // An inherited TMPDIR can sit below the developer's own settings.
         let temp = tempfile::tempdir_in("/tmp").unwrap();
-        let root = temp.path().join("subject");
-        let home = root.with_file_name("home");
+        let temp = temp.path().canonicalize().unwrap();
+        let root = temp.join("subject");
+        let home = temp.join(".cargo");
         fs::create_dir_all(root.join("src")).unwrap();
         fs::create_dir(&home).unwrap();
         fs::write(
@@ -421,38 +483,55 @@ mod tests {
             "fn main() { let x = std::env::args().count() as u8 + 254; println!(\"{}\", x + 1); }",
         )
         .unwrap();
+        let run = |config: &str, isolated: bool| {
+            fs::write(home.join("config.toml"), config).unwrap();
+            let _ = fs::remove_dir_all(root.join("target"));
+            let mut command = Command::new("cargo");
+            command.args(["run", "--quiet", "--offline"]);
+            command.current_dir(&root).env("CARGO_HOME", &home);
+            command.env("CARGO_TARGET_DIR", root.join("target"));
+            for (key, _) in env::vars_os() {
+                let name = key.as_encoded_bytes();
+                if name.starts_with(b"CARGO_PROFILE_")
+                    || name.starts_with(b"RUSTC")
+                    || name.ends_with(b"RUSTFLAGS")
+                {
+                    command.env_remove(key);
+                }
+            }
+            if isolated {
+                configure_extraction(&mut command, &root);
+            }
+            command.output().unwrap()
+        };
+        let refuses = |output: std::process::Output, message: &str, config: &str| {
+            assert_eq!(output.status.code(), Some(101), "{config}");
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert!(stderr.contains(message), "{config}: {stderr}");
+        };
+        let overflow = "attempt to add with overflow";
         for config in [
             "[profile.dev]\noverflow-checks = false",
             "[profile.dev.package.subject]\noverflow-checks = false",
             "[build]\nrustflags = ['-Coverflow-checks=off']",
             "[target.'cfg(all())']\nrustflags = ['-Coverflow-checks=off']",
         ] {
-            fs::write(home.join("config.toml"), config).unwrap();
-            let run = |isolated: bool| {
-                let mut command = Command::new("cargo");
-                command.args(["run", "--quiet", "--offline"]);
-                command.current_dir(&root).env("CARGO_HOME", &home);
-                for (key, _) in env::vars_os() {
-                    let name = key.as_encoded_bytes();
-                    if name.starts_with(b"CARGO_PROFILE_") || name.ends_with(b"RUSTFLAGS") {
-                        command.env_remove(key);
-                    }
-                }
-                if isolated {
-                    configure_extraction(&mut command, &root).unwrap();
-                }
-                command.output().unwrap()
-            };
-            let control = run(false);
+            let control = run(config, false);
             assert!(control.status.success(), "{config}: {control:?}");
             assert_eq!(control.stdout.trim_ascii(), b"0", "{config}");
-            let isolated = run(true);
-            assert_eq!(isolated.status.code(), Some(101), "{config}");
-            let message = String::from_utf8(isolated.stderr).unwrap();
-            assert!(
-                message.contains("attempt to add with overflow"),
-                "{message}"
-            );
+            refuses(run(config, true), overflow, config);
+        }
+        let mut programs = vec![
+            "[build]\nrustc-wrapper = '/nonexistent/tool'",
+            "[build]\nrustc-workspace-wrapper = '/nonexistent/tool'",
+        ];
+        if settings::linker().is_some() {
+            programs.push("[target.'cfg(all())']\nlinker = '/nonexistent/tool'");
+        }
+        for config in programs {
+            refuses(run(config, false), "/nonexistent/tool", config);
+            settings::check_parents(&root, Some(&home)).unwrap();
+            refuses(run(config, true), overflow, config);
         }
     }
 

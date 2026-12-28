@@ -10,7 +10,7 @@ registry=$(cd "${CARGO_HOME:-$HOME/.cargo}/registry" && pwd -P)
 printf 'pub fn bump(x: u8) -> u8 { x + 1 }\n' > "$work/overflow.rs"
 { echo '#[hax_lib::ensures(|r| r == x + 1)]'; cat "$work/overflow.rs"; } > "$work/contract.rs"
 
-# A separate Cargo home shares only the downloaded packages.
+# A separate Cargo home shares only the downloaded archives.
 for home in settings override; do
   mkdir "$work/$home"
   ln -s "$registry" "$work/$home/registry"
@@ -58,10 +58,12 @@ CARGO_HOME="$work/settings" CARGO_PROFILE_DEV_OVERFLOW_CHECKS=false \
 grep -Eq '^verified subject.bump.spec.proof .* mode=panic-freedom$' "$work/guarded.txt"
 grep -q '^replayed 1 theorem(s) ' "$work/guarded.txt"
 
-# Replace the contract macro through Cargo's paths setting. This copy guards
-# the addition, so the changed body has a genuine proof. Cargo.lock still matches.
+# Replace the contract macro through Cargo's paths setting, then through a
+# changed archive that Cargo already downloaded. This copy guards the addition,
+# so the changed body has a genuine proof. Cargo.lock still matches.
 copy="$work/hax-lib-macros-0.5.1"
-cp -R "$registry"/src/*/hax-lib-macros-0.5.1 "$copy"
+cp -R "$work/tools/cargo-home/vendor/hax-lib-macros-0.5.1" "$copy"
+rm "$copy/.cargo-checksum.json"
 macro="$copy/src/implementation.rs"
 anchor='    let mut item_with_debug = item.clone();'
 test "$(grep -Fxc "$anchor" "$macro")" -eq 1
@@ -70,13 +72,27 @@ sed "s/^$anchor\$/    $edit\\
 $anchor/" "$macro" > "$work/implementation.rs"
 mv "$work/implementation.rs" "$macro"
 printf "paths = ['%s']\n" "$copy" > "$work/override/config.toml"
+archives=$(cd "$registry"/cache/index.crates.io-* && pwd -P)
+changed="$work/changed/registry/cache/$(basename "$archives")"
+mkdir -p "$changed"
+ln -s "$registry/index" "$work/changed/registry/index"
+cp "$archives"/*.crate "$changed/"
+COPYFILE_DISABLE=1 tar -czf "$changed/hax-lib-macros-0.5.1.crate" -C "$work" hax-lib-macros-0.5.1
+
+# Without Verificable, each replacement does reach the extraction.
+for home in override changed; do
+  mkdir "$work/$home-control"
+  cp -R "$work/tools/src" "$work/tools/Cargo.toml" "$work/tools/Cargo.lock" "$work/$home-control/"
+  (cd "$work/$home-control" && CARGO_HOME="$work/$home" RUSTFLAGS=-Coverflow-checks=yes cargo hax into lean)
+  grep -Fq 'if x < 255#u8' "$work/$home-control/proofs/lean/Subject/Extraction/Funs.lean"
+done
+
+CARGO_HOME="$work/override" expect_open replaced "$work/overflow.rs"
 status=0
-CARGO_HOME="$work/override" cargo verificable --verbose --keep "$work/replaced" \
-  "$work/overflow.rs" > "$work/replaced.txt" 2> "$work/replaced.err" || status=$?
-cat "$work/replaced.txt" "$work/replaced.err"
-# Confirm that the override reached the extraction before Verificable refused it.
-grep -Fq 'if x < 255#u8' "$work/replaced/proofs/lean/Subject/Extraction/Funs.lean"
+CARGO_HOME="$work/changed" cargo verificable --verbose --keep "$work/refused" \
+  "$work/overflow.rs" > "$work/refused.txt" 2> "$work/refused.err" || status=$?
+cat "$work/refused.txt" "$work/refused.err"
 test "$status" -eq 3
-test ! -s "$work/replaced.txt"
-grep -Fq 'cannot confirm the source of hax-lib-macros 0.5.1' "$work/replaced.err"
-test ! -e "$work/replaced/lean.log"
+test ! -s "$work/refused.txt"
+grep -Fq 'hax-lib-macros-0.5.1.crate does not match the pinned checksum' "$work/refused.err"
+test ! -e "$work/refused/check.log"
