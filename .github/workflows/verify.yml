@@ -88,6 +88,8 @@ jobs:
         run: bash ci/calls.sh "$RUNNER_TEMP/calls"
       - name: Check a borrowed scalar and reject independent result and final value edits
         run: bash ci/references.sh "$RUNNER_TEMP/references"
+      - name: Prove unsigned counter loops and reject wrong results, overshoot and stalled steps
+        run: bash ci/loops.sh "$RUNNER_TEMP/loops"
       - name: Prove method calls and reject three independent state regressions
         run: bash ci/methods.sh "$RUNNER_TEMP/methods"
       - name: Reproduce a stale cancellation and replay both fixed method contracts
@@ -98,7 +100,7 @@ jobs:
           cp "$GITHUB_WORKSPACE/ci/AuditTests.lean" .
           lake env lean AuditTests.lean
           python3 "$GITHUB_WORKSPACE/ci/diagnostics.py"
-      - name: Run normalization and grind controls
+      - name: Compare independent Lean tactics on matching goals and replay each success
         run: bash ci/controls.sh "$RUNNER_TEMP/good"
       - name: Re-extract a boundary regression and reproduce it in Rust
         run: bash ci/negative.sh "$RUNNER_TEMP/good" "$RUNNER_TEMP/bad"

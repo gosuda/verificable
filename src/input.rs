@@ -12,6 +12,7 @@ pub(crate) struct Target {
     pub arity: usize,
     pub requires: bool,
     pub precondition: Precondition,
+    pub scalar_loop: Option<crate::loops::Plan>,
 }
 
 fn plain_name(ident: &syn::Ident) -> bool {
@@ -254,6 +255,11 @@ pub(crate) fn parse_with_calls(
                 "a function named future conflicts with borrow contracts".into(),
             ));
         }
+        let scalar_loop = if !access.by_value() || direct_calls.contains_key(&name) {
+            None
+        } else {
+            crate::loops::analyze(&f)
+        };
         if !plain_name(&sig.ident)
             || sig.constness.is_some()
             || sig.asyncness.is_some()
@@ -264,7 +270,7 @@ pub(crate) fn parse_with_calls(
             || sig.generics.where_clause.is_some()
             || sig.inputs.is_empty()
             || !matches!(&sig.output, ReturnType::Type(_, ty) if scalar(ty).is_some())
-            || !matches_body(&f, access, direct_calls.get(&name))
+            || (scalar_loop.is_none() && !matches_body(&f, access, direct_calls.get(&name)))
         {
             return Err(Error::Input(format!(
                 "{name} uses an unsupported signature or expression"
@@ -334,6 +340,7 @@ pub(crate) fn parse_with_calls(
             arity: sig.inputs.len(),
             requires,
             precondition: crate::preconditions::analyze(&f),
+            scalar_loop,
         });
     }
     if targets.is_empty() {

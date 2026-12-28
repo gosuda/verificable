@@ -119,8 +119,15 @@ entire body must be one direct call using scalar parameters. The helper
 must have no calls or `requires`. Keep this input to free functions and
 an optional test module. Check both theorem names and the argument order.
 
-External constants or calls, aliases, arbitrary macros, unsafe code, loops
-and generics fall outside the subset. Use property tests for loops, integration
+For a [counter loop](https://github.com/gosuda/verificable/blob/main/ci/loops.sh),
+keep the original body and preconditions. One unsigned argument supplies
+the bound. Start the single mutable counter at a literal or a second
+argument of the same type. Use `while i < bound { i += 1; }` or a descending
+`>` and `-=` with a literal step, then return the counter. The proof checks
+the invariant and termination. Never execute a stalled loop to test it.
+
+External constants or calls, aliases, arbitrary macros, unsafe code, other
+loops and generics fall outside the subset. Use property tests for loops, integration
 tests for calls and concurrency tests for interleavings. A sequential retry
 test should also check post-state. In the [Quota example](https://github.com/gosuda/verificable/blob/main/demo/quota/quota.rs)
 a stale cancellation returns false and preserves the total even when it

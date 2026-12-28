@@ -78,7 +78,7 @@ pub(super) fn resolve<'a>(
             let [target] = input.targets.as_slice() else {
                 return None;
             };
-            (!target.requires).then_some((&f.sig.ident, &f.sig))
+            (!target.requires && target.scalar_loop.is_none()).then_some((&f.sig.ident, &f.sig))
         })
         .collect();
     for (item, candidate) in file.items.iter().zip(items) {

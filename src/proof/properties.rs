@@ -124,6 +124,7 @@ proptest! {
         let j = (i + 1) % rows.len();
         let targets: Vec<_> = rows.iter().map(|row| Target {
             name: row.name.clone(), arity: row.arity, requires: row.pre,
+            scalar_loop: None,
             precondition: if row.pre {
                 crate::Precondition::Unknown("synthetic obligation".into())
             } else {

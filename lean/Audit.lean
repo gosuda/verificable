@@ -113,6 +113,77 @@ def auditLeaf (fn : Name) : Elab.Command.CommandElabM Unit := do
   let some (.defnInfo decl) := env.checked.get.find? fn | throwError "missing function {fn}"
   checkLeaf env fn.getPrefix decl
 
+-- Match the pinned extractor's unsigned literal before reduction. The final
+-- argument is its range proof, checked by Lean when elaborating the term.
+private def scalarLiteral (e : Expr) (ty : Name) (n : Nat) : Bool :=
+  e.isAppOfArity (ty ++ `ofNat) 2 &&
+  (e.getArg! 0).isAppOfArity ``OfNat.ofNat 3 &&
+  (e.getArg! 0).getArg! 1 == .lit (.natVal n)
+
+private def loopReturn (e : Expr) (ctor : Name) : Bool :=
+  e.isAppOfArity `Aeneas.Std.RustM.ok 2 && e.appArg!.isAppOfArity ctor 3 &&
+    e.appArg!.appArg! == mkBVar 0
+
+/-- Check the original bound and seed and the wiring of one extracted loop.
+    The proof must use total correctness with failure and divergence forbidden. -/
+def auditLoop (fn : Name) (width : String) (bound : Nat) (argument : Bool)
+    (start : Nat) (ascending : Bool) (step : Nat) : Elab.Command.CommandElabM Unit := do
+  let env ← getEnv
+  let kernel := env.checked.get
+  let .str ns label := fn | throwError "invalid loop function {fn}"
+  let iter := Name.str ns (label ++ "_loop")
+  let some (.defnInfo decl) := kernel.find? fn | throwError "missing function {fn}"
+  let some (.defnInfo spec) := kernel.find? (fn ++ `spec) | throwError "missing spec {fn}"
+  let some (.defnInfo loopDef) := kernel.find? iter | throwError "missing loop {iter}"
+  let some (.defnInfo body) := kernel.find? (iter ++ `body) | throwError "missing body {iter}"
+  let arity := if argument then 2 else 1
+  let args := (Array.range arity).reverse.map mkBVar
+  let statement := spec.value.getLambdaBody
+  -- A precondition introduces one extra binder in the implication's body.
+  let mut triple := statement
+  let mut program := mkAppN (mkConst fn) args
+  if statement.isForall then
+    unless statement.bindingDomain!.getUsedConstants.contains (fn ++ `pre) do
+      throwError "unexpected loop premise for {fn}"
+    triple := statement.bindingBody!
+    program := program.liftLooseBVars 0 1
+  unless triple.isAppOfArity `Std.Do.Triple 7 && triple.getArg! 4 == program &&
+      triple.appArg!.isAppOfArity `Std.Do.PostCond.noThrow 3 do
+    throwError "expected total loop specification for {fn}"
+  let ty := Name.str `Aeneas.Std width
+  let call := decl.value.getLambdaBody
+  unless decl.type.getForallArity == arity && bound < arity && call.isAppOfArity iter 2 &&
+      call.getArg! 0 == args[bound]! do
+    throwError "wrong loop bound for {fn}"
+  if argument then
+    unless start < arity && start != bound && call.appArg! == args[start]! do
+      throwError "wrong loop start argument for {fn}"
+  else
+    unless scalarLiteral call.appArg! ty start do throwError "wrong loop start literal for {fn}"
+  let run := loopDef.value.getLambdaBody
+  unless loopDef.type.getForallArity == 2 && run.isAppOfArity `Aeneas.Std.loop 4 &&
+      (run.getArg! 0).isConstOf ty && (run.getArg! 1).isConstOf ty &&
+      run.appArg! == mkBVar 0 && (run.getArg! 2).isLambda &&
+      (run.getArg! 2).bindingBody! == mkApp2 (mkConst body.name) (mkBVar 2) (mkBVar 0) do
+    throwError "wrong loop wiring for {fn}"
+  checkLeaf env ns body
+  let branch := body.value.getLambdaBody
+  unless body.type.getForallArity == 2 && branch.isAppOfArity ``ite 5 do
+    throwError "unexpected loop body for {fn}"
+  let test := branch.getArg! 1
+  let more := branch.getArg! 3
+  unless test.isAppOfArity (if ascending then ``LT.lt else ``GT.gt) 4 &&
+      test.getArg! 2 == mkBVar 0 && test.appArg! == mkBVar 1 &&
+      more.isAppOfArity `Aeneas.Std.bind 4 && more.appArg!.isLambda &&
+      loopReturn more.appArg!.bindingBody! `Aeneas.Std.ControlFlow.cont &&
+      loopReturn branch.appArg! `Aeneas.Std.ControlFlow.done do
+    throwError "wrong loop guard or return for {fn}"
+  let update := more.getArg! 2
+  unless update.isAppOfArity (if ascending then ``HAdd.hAdd else ``HSub.hSub) 6 &&
+      update.getArg! 4 == mkBVar 0 && scalarLiteral update.appArg! ty step do
+    throwError "wrong loop update for {fn}"
+  IO.println s!"VERIFICABLE LOOP {fn}"
+
 /-- A direct call must be the entire body. Compare zero-based Rust argument
     positions to the Lean binders without unfolding or simplifying the call. -/
 def auditDirect (caller callee : Name) (arity : Nat) (positions : Array Nat) :

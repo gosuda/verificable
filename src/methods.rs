@@ -376,6 +376,7 @@ fn project(
             },
             requires: pre.is_some(),
             precondition,
+            scalar_loop: None,
         },
         mode,
     })

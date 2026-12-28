@@ -20,6 +20,7 @@
 mod boolean_contracts;
 mod guard;
 mod input;
+mod loops;
 mod methods;
 mod preconditions;
 mod process;

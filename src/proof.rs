@@ -57,7 +57,7 @@ pub(crate) fn scripts_for(
             || positions.iter().any(|i| *i >= target.arity)
             || !targets
                 .iter()
-                .any(|t| &t.name == helper && t.arity == positions.len())
+                .any(|t| &t.name == helper && t.arity == positions.len() && t.scalar_loop.is_none())
             || selected.iter().any(|s| {
                 (&s.extracted == caller || &s.extracted == helper)
                     && (s.method.is_some() || s.extracted != s.name)
@@ -127,12 +127,23 @@ pub(crate) fn scripts_for(
         } else {
             String::new()
         };
+        let loop_proof = if let Some(plan) = &target.scalar_loop {
+            let extracted_loop = format!("{name}_loop");
+            if callee.is_some() || targets.iter().any(|t| t.name == extracted_loop) {
+                return Err(Error::Evidence(format!(
+                    "ambiguous loop extraction for {name}"
+                )));
+            }
+            plan.proof(name, target.requires)
+        } else {
+            String::new()
+        };
         writeln!(
             script,
             r#"
 {statement} := by
   unfold _root_.subject.{name}.spec _root_.subject.{name}{call}
-  unfold _root_.subject.{name}.post{pre}
+  unfold _root_.subject.{name}.post{pre}{loop_proof}
   verificable_goals "{name}" => hax_mvcgen
     using "vrml""#
         )
@@ -159,6 +170,8 @@ run_cmd Verificable.audit `subject.{name} {} {}"#,
                 indices(positions)
             )
             .unwrap();
+        } else if let Some(plan) = &target.scalar_loop {
+            writeln!(audit, "{}", plan.audit(name)).unwrap();
         } else {
             writeln!(audit, "run_cmd Verificable.auditLeaf `subject.{name}").unwrap();
         }
@@ -238,6 +251,17 @@ pub(crate) fn checked(
         .lines()
         .filter_map(|l| l.strip_prefix("VERIFICABLE CHECKED "))
         .collect();
+    let loops = targets
+        .iter()
+        .filter(|t| t.scalar_loop.is_some())
+        .map(|t| t.name.as_str());
+    if !audit
+        .lines()
+        .filter_map(|line| line.strip_prefix("VERIFICABLE LOOP "))
+        .eq(loops.map(|name| format!("subject.{name}")))
+    {
+        return Err(Error::Evidence("missing or unexpected loop records".into()));
+    }
     if targets.is_empty()
         || closed.len() != targets.len()
         || goals.len() != targets.len()
@@ -317,6 +341,7 @@ mod tests {
             arity: 1,
             requires: true,
             precondition: crate::Precondition::Witness(vec![("n".into(), "0".into())]),
+            scalar_loop: None,
         }
     }
 
@@ -419,6 +444,7 @@ mod tests {
             arity: 2,
             requires: false,
             precondition: crate::Precondition::Absent,
+            scalar_loop: None,
         });
         let template = |name: &str| {
             format!(

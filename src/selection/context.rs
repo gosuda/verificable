@@ -199,7 +199,10 @@ impl<'ast> Visit<'ast> for Locals {
 
     fn visit_local(&mut self, local: &'ast syn::Local) {
         visit::visit_local(self, local);
-        self.bind(&local.pat);
+        self.bind(match &local.pat {
+            Pat::Type(p) => &p.pat,
+            pat => pat,
+        });
     }
 
     fn visit_expr_closure(&mut self, closure: &'ast syn::ExprClosure) {

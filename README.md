@@ -244,6 +244,17 @@ run `cargo verificable cases/references.rs`. In the contract for
 is the value after the borrow ends. The proof checks both the returned
 old value and the final value stored at `x`.
 
+For an [unsigned counter loop](https://github.com/gosuda/verificable/blob/main/ci/loops.sh),
+use a free function such as
+`fn count(n: u8) -> u8 { let mut i = 0u8; while i < n { i += 1; } i }`.
+The bound is a parameter. The initial value is a literal or the only other
+parameter. Use one unsigned type throughout, one mutable counter and one
+literal step, either `<` with `+=` or `>` with `-=`. Return the counter.
+The generated proof checks an interval invariant, a strictly decreasing
+distance to the bound, arithmetic safety and the exit condition. It keeps
+the original loop and any precondition. A recognized loop can still have
+open goals, for example when the step is zero.
+
 ## Try it in an empty directory
 
 Save this as `plain.rs` and run `cargo verificable plain.rs`.
@@ -553,7 +564,8 @@ in the extracted LLBC before running Lean.
   Cover [nested fields and multiple borrows](https://github.com/gosuda/verificable/issues/5)
   with state assertions and [loops with multiple changing values](https://github.com/gosuda/verificable/issues/6)
   with property tests. External constants, macro expansion, conditional
-  definitions, unsafe code, generics, escaping borrows, aliasing and loops
+  definitions, unsafe code, generics, escaping borrows, aliasing, iterators
+  and loops outside the single-counter form
   fall outside the subset. Keep ordinary build and concurrency tests in CI.
 
 **cargo hax → Charon → Aeneas → Lean** translates the Rust functions and contracts.
