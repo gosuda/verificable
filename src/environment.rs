@@ -3,7 +3,7 @@
 //! Cargo, rustc, hax, Lake and Lean read many variables, and a later version
 //! can add more. Start from an empty environment and pass only what a normal
 //! installation needs to find and download the pinned tools.
-use crate::Error;
+use crate::{Error, workspace::shared_cache};
 use std::{env, ffi::OsStr, fs, path::Path, process::Command};
 use toml::{Table, Value};
 
@@ -106,6 +106,12 @@ fn passes(name: &OsStr, windows: bool) -> bool {
 pub(crate) fn isolate(command: &mut Command) {
     command.env_clear();
     command.envs(env::vars_os().filter(|(name, _)| passes(name, cfg!(windows))));
+    // hax and Mathlib then use the same cache as Verificable. If there is no
+    // private one, the check of the extraction tools ends the run.
+    match shared_cache() {
+        Ok(cache) => command.env("XDG_CACHE_HOME", cache),
+        Err(_) => command.env_remove("XDG_CACHE_HOME"),
+    };
 }
 
 /// Name the variables that `isolate` left out, for a command that failed.

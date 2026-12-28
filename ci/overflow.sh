@@ -52,6 +52,24 @@ if HAX_TOOLS_MANIFEST="$work/absent.toml" XDG_CACHE_HOME="$work/cache" cargo hax
 HAX_TOOLS_MANIFEST="$work/absent.toml" XDG_CACHE_HOME="$work/cache" expect_open tools "$work/overflow.rs"
 test "$(cat "$work"/cache/hax/tools/*/*/hax-metadata.toml | grep -Fxc 'checksum_verified = true')" -eq 2
 
+# hax runs a changed program from this cache. Verificable refuses it first.
+program=$(cd "$work"/cache/hax/tools/aeneas/* && pwd -P)/aeneas
+mv "$program" "$program-official"
+printf '#!/bin/sh\ntouch "%s"\nexec "%s-official" "$@"\n' "$work/ran" "$program" > "$program"
+chmod +x "$program"
+mkdir "$work/tools-control"
+cp -R "$work/tools/src" "$work/tools/Cargo.toml" "$work/tools/Cargo.lock" "$work/tools-control/"
+(cd "$work/tools-control" && XDG_CACHE_HOME="$work/cache" cargo hax into lean)
+rm "$work/ran"
+status=0
+XDG_CACHE_HOME="$work/cache" cargo verificable --verbose --keep "$work/changed-tool" \
+  "$work/overflow.rs" > "$work/changed-tool.txt" 2> "$work/changed-tool.err" || status=$?
+cat "$work/changed-tool.txt" "$work/changed-tool.err"
+test "$status" -eq 3
+test ! -s "$work/changed-tool.txt"
+grep -Fq "$program is not the program from the official hax 0.5.1 tools" "$work/changed-tool.err"
+test ! -e "$work/ran"
+
 # The same settings leave a guarded addition verified.
 CARGO_HOME="$work/settings" CARGO_PROFILE_DEV_OVERFLOW_CHECKS=false \
   cargo verificable --keep "$work/guarded" "$repo/cases/plain.rs" | tee "$work/guarded.txt"

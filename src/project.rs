@@ -2,8 +2,8 @@ use crate::{
     Error, Report, Scan, Selected, dependencies, environment,
     input::Input,
     process::{Clock, Runner, cargo_home},
-    proof,
-    workspace::cache_home,
+    proof, tools,
+    workspace::{private_directory, shared_cache},
 };
 use serde_json::Value;
 use std::{
@@ -210,11 +210,17 @@ fn check_llbc(bytes: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
+/// What an extraction must use. Only tests use anything but the constants.
+struct Pins<'a> {
+    lock: &'a str,
+    tools: &'a tools::Tools<'a>,
+}
+
 fn extract(
     runner: &Runner<'_>,
     source: &str,
     excludes_debug: bool,
-    lock: &str,
+    Pins { lock, tools }: &Pins<'_>,
 ) -> Result<PathBuf, Error> {
     let root = runner.dir;
     fs::create_dir(root.join("src"))?;
@@ -249,6 +255,7 @@ fn extract(
         // declarations, and exclude only these unused generated Debug impls.
         args.push("--charon-args=--exclude 'crate::{impl core::fmt::Debug for _}'");
     }
+    tools::check(runner, root, tools)?;
     runner.run(root, "extract", "cargo-hax", &args)?;
     // Ask the same Cargo, from the same directory with the same settings,
     // where it found each package. An unconfirmed answer is a failure.
@@ -270,7 +277,7 @@ fn extract(
     )?;
     check_dependencies(&metadata, root)?;
     let lean = root.join("proofs/lean");
-    if fs::read_to_string(root.join("Cargo.lock"))? != lock
+    if fs::read_to_string(root.join("Cargo.lock"))? != *lock
         || fs::read_to_string(root.join("src/lib.rs"))? != source
         || fs::read_to_string(lean.join("lean-toolchain"))?.trim() != "leanprover/lean4:v4.36.0"
         || !lean.join("llbc/subject.llbc").is_file()
@@ -328,11 +335,10 @@ fn partition(inputs: impl Hash) -> String {
     format!("{:016x}", hasher.finish())
 }
 
-fn cache_dir(reuse: bool, xdg: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
+fn cache_dir(reuse: bool, base: Result<PathBuf, Error>) -> Result<Option<PathBuf>, Error> {
     if !reuse || !cfg!(unix) {
-        return None;
+        return Ok(None);
     }
-    let base = cache_home(xdg, home)?;
     let key = partition((
         env::consts::OS,
         env::consts::ARCH,
@@ -342,7 +348,8 @@ fn cache_dir(reuse: bool, xdg: Option<PathBuf>, home: Option<PathBuf>) -> Option
         HAX_REV,
         MANIFEST,
     ));
-    Some(base.join("verificable").join(format!("lake-v1-{key}")))
+    let name = format!("lake-v1-{key}");
+    Ok(Some(base?.join("verificable").join(name)))
 }
 
 // Hold the lock on the shared packages through proof replay.
@@ -464,18 +471,25 @@ pub(crate) fn verify(
         runner,
         &input.source,
         scope.is_some_and(|s| s.excludes_debug),
-        LOCK,
+        &Pins {
+            lock: LOCK,
+            tools: tools::official(env::consts::OS, env::consts::ARCH),
+        },
     )?;
     prepare(&lean, input, selected)?;
     let version = runner.run(&lean, "lean", "lean", &["--githash"])?;
     if !version.lines().any(|line| line == LEAN_REV) {
         return Err(Error::Evidence("expected Lean 4.36.0".into()));
     }
-    let cache = cache_dir(
-        reuse,
-        env::var_os("XDG_CACHE_HOME").map(PathBuf::from),
-        env::var_os("HOME").map(PathBuf::from),
-    );
+    let cache = cache_dir(reuse, shared_cache())?;
+    if let Some(path) = &cache {
+        private_directory(path).map_err(|reason| {
+            Error::Evidence(format!(
+                "{reason}, so another user could change the Lean dependencies. Remove that \
+                 permission, or use --no-cache"
+            ))
+        })?;
+    }
     if runner.verbose {
         match &cache {
             Some(path) => eprintln!("[cache] shared Lake dependencies in {}", path.display()),
@@ -828,13 +842,16 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn reuse_requires_an_absolute_base_and_can_be_disabled() {
-        let home = Some(PathBuf::from("/home/test"));
-        let xdg = Some(PathBuf::from("/cache"));
-        assert!(cache_dir(false, xdg.clone(), home.clone()).is_none());
-        assert!(cache_dir(true, None, None).is_none());
-        let shared = cache_dir(true, xdg, home.clone()).unwrap();
+        use crate::workspace::cache_home;
+
+        let missing = || Err(Error::Evidence("no cache".into()));
+        assert!(cache_dir(false, Ok("/cache".into())).unwrap().is_none());
+        assert!(cache_dir(false, missing()).unwrap().is_none());
+        assert!(cache_dir(true, missing()).is_err());
+        let base = |xdg: &str| cache_home(Some(xdg), Some("/home/test")).unwrap();
+        let dir = |xdg| cache_dir(true, Ok(base(xdg))).unwrap().unwrap();
+        let (shared, fallback) = (dir("/cache"), dir("relative"));
         assert!(shared.starts_with("/cache/verificable"));
-        let fallback = cache_dir(true, Some("relative".into()), home).unwrap();
         assert!(fallback.starts_with("/home/test/.cache/verificable"));
         assert_eq!(shared.file_name(), fallback.file_name());
         assert_ne!(partition(TACTICS), partition(&TACTICS[1..]));

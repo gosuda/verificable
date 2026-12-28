@@ -5,7 +5,7 @@
 //! safely while other tests run, so each test starts this program again with
 //! `child` as its only test and a complete environment of its own.
 //! ci/overflow.sh covers the same routes with the real tools.
-use super::{CRATES_IO, dependencies::sha256, extract};
+use super::{CRATES_IO, Pins, dependencies::sha256, extract};
 use crate::{Workspace, process::Runner};
 use flate2::{Compression, write::GzEncoder};
 use serde_json::{Value, json};
@@ -29,6 +29,9 @@ const CARGO_HAX: &str = r#"#!/bin/sh
 /usr/bin/env > "$HOME/record/$1-$2.env"
 case "$2" in
   --version) echo version=0.5.1; echo commit=unknown ;;
+  tools)
+    /bin/mkdir -p "$XDG_CACHE_HOME"
+    /bin/cp -R "$HOME/official/hax" "$XDG_CACHE_HOME/" ;;
   into)
     /bin/mkdir -p proofs/lean/llbc
     echo 'leanprover/lean4:v4.36.0' > proofs/lean/lean-toolchain
@@ -49,13 +52,25 @@ const RECORDS: [&str; 4] = [
     "rustup.env",
 ];
 const ARCHIVES: &str = "home/registry/cache/index";
+const CACHE: &str = ".cache/hax/tools";
+const PROGRAMS: [&str; 3] = [
+    "charon/v1/charon",
+    "charon/v1/charon-driver",
+    "aeneas/v2/aeneas",
+];
 
-/// Extract a file with the environment and the lock from the test below.
+/// Extract a file with the environment, lock and checksums from a test below.
 #[test]
 #[ignore = "the other tests in this file run it"]
 fn child() {
     let home = PathBuf::from(env::var_os("HOME").unwrap());
-    let lock = fs::read_to_string(home.join("lock")).expect("run the other tests in this file");
+    let read = |name| fs::read_to_string(home.join(name)).expect("run the other tests instead");
+    let (lock, tools) = (read("lock"), read("tools"));
+    let tools: Vec<_> = tools.lines().filter_map(|l| l.split_once(' ')).collect();
+    let pins = Pins {
+        lock: &lock,
+        tools: &tools,
+    };
     let workspace = Workspace::create(None).unwrap();
     let runner = Runner {
         dir: workspace.dir(),
@@ -64,7 +79,7 @@ fn child() {
         verbose: true,
         scratch: None,
     };
-    let error = extract(&runner, include_str!("../../cases/plain.rs"), false, &lock).unwrap_err();
+    let error = extract(&runner, include_str!("../../cases/plain.rs"), false, &pins).unwrap_err();
     fs::write(home.join("error"), error.to_string()).unwrap();
     for (from, to) in [("fetch.log", "fetch.log"), (".cargo/config.toml", "source")] {
         let _ = fs::copy(workspace.dir().join(from), home.join("record").join(to));
@@ -106,6 +121,16 @@ impl Tools {
             fs::write(dir.join(ARCHIVES).join(format!("{id}.crate")), archive).unwrap();
         }
         fs::write(dir.join("lock"), lock).unwrap();
+        let mut checksums = String::new();
+        for name in PROGRAMS {
+            for base in [CACHE, "official/hax/tools"] {
+                let path = dir.join(base).join(name);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, name).unwrap();
+            }
+            checksums += &format!("{name} {}\n", sha256(name.as_bytes()));
+        }
+        fs::write(dir.join("tools"), checksums).unwrap();
         Self { root }
     }
 
@@ -300,8 +325,10 @@ fn caller_settings_never_choose_the_extraction_tools() {
         ("HAX_TOOLS_READ_TIMEOUT_SECS", "1"),
         ("HAX_A_LATER_SETTING", "1"),
     ];
-    tools.run(&[&kept[..], &dropped[..]].concat());
-    for file in RECORDS {
+    let message = tools.run(&[&kept[..], &dropped[..]].concat());
+    assert!(message.contains("[tools] cargo-hax hax tools install"));
+    assert!(message.contains("overflow-checks"), "{message}");
+    for file in [&RECORDS[..], &["hax-tools.env"]].concat() {
         let seen = tools.variables(file);
         for (name, value) in kept {
             assert!(seen.contains(&format!("{name}={value}")), "{file}: {name}");
@@ -363,6 +390,7 @@ fn a_command_gets_only_listed_variables_and_a_failure_names_the_others() {
             "RUSTFLAGS",
             "RUSTUP_DIST_SERVER",
             "TMPDIR",
+            "XDG_CACHE_HOME",
         ]
     );
 
@@ -476,4 +504,79 @@ fn an_archive_that_differs_from_the_lock_never_reaches_a_compiler() {
     for file in &RECORDS[1..] {
         assert!(!dir.join("record").join(file).exists(), "{file}");
     }
+}
+
+// cargo-hax itself runs whatever its cache has. ci/overflow.sh shows that with
+// the real tools.
+#[test]
+fn only_the_official_extraction_tools_run() {
+    let tools = Tools::new();
+    let dir = tools.root.dir();
+    let cache = dir.join(CACHE);
+    let message = tools.run(&[]);
+    assert!(message.contains("overflow-checks"), "{message}");
+    assert!(!message.contains("[tools]"), "{message}");
+    fs::remove_dir_all(&cache).unwrap();
+    let message = tools.run(&[]);
+    assert!(message.contains("overflow-checks"), "{message}");
+    assert!(message.contains("[tools] cargo-hax hax tools install"));
+
+    let refused = |reason: &str, version: &Path| {
+        fs::remove_file(dir.join("record/hax-into.env")).unwrap();
+        let message = tools.run(&[]);
+        assert!(message.contains(reason), "{message}");
+        let advice = format!(
+            "Delete {}, so that hax installs it again",
+            version.display()
+        );
+        assert!(message.contains(&advice), "{message}");
+        assert!(!dir.join("record/hax-into.env").exists(), "{message}");
+        // The advice is enough to go on.
+        fs::remove_dir_all(version).unwrap();
+        let message = tools.run(&[]);
+        assert!(message.contains("overflow-checks"), "{message}");
+    };
+    for name in PROGRAMS {
+        let path = cache.join(name);
+        let version = path.parent().unwrap();
+        fs::write(&path, "changed").unwrap();
+        let reason = format!("{} is not the program from the official", path.display());
+        refused(&reason, version);
+    }
+    let version = cache.join("charon/v1");
+    fs::set_permissions(&version, fs::Permissions::from_mode(0o777)).unwrap();
+    let reason = format!("{} is writable by every user", version.display());
+    refused(&reason, &version);
+    // cargo-hax takes any existing directory for a complete installation.
+    executable(
+        &dir.join("bin/cargo-hax"),
+        &CARGO_HAX.replace(
+            "/bin/cp -R",
+            "[ -d \"$XDG_CACHE_HOME/hax/tools/aeneas/v2\" ] || /bin/cp -R",
+        ),
+    );
+    let path = cache.join(PROGRAMS[2]);
+    fs::remove_file(&path).unwrap();
+    refused(
+        &format!("{} is missing", path.display()),
+        path.parent().unwrap(),
+    );
+}
+
+// A container can run as root with the HOME of another user.
+#[test]
+fn a_cache_that_others_can_change_is_never_used() {
+    let tools = Tools::new();
+    let open = tools.root.dir().join("open");
+    fs::create_dir(&open).unwrap();
+    fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).unwrap();
+    let cache = open.join("cache");
+    // The run ends at the version, before it can use the home in the user file.
+    let old = CARGO_HAX.replace("version=0.5.1", "version=0.5.0");
+    executable(&tools.root.dir().join("bin/cargo-hax"), &old);
+    tools.run(&[("XDG_CACHE_HOME", cache.to_str().unwrap())]);
+    let seen = tools.variables("hax---version.env");
+    let used = seen.iter().find(|v| v.starts_with("XDG_CACHE_HOME="));
+    assert!(used.is_none_or(|v| !v.contains("open")), "{used:?}");
+    assert!(!cache.exists());
 }

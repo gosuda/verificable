@@ -31,6 +31,7 @@ mod proof;
 mod registration;
 mod selection;
 mod settings;
+mod tools;
 mod workspace;
 
 // The CLI runs its own checks of the installed tools in the same kind of place.

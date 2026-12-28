@@ -24,11 +24,7 @@ impl Workspace {
         if let Some(path) = keep {
             return Self::keep(path);
         }
-        let caches = [
-            cache_home(env::var_os("XDG_CACHE_HOME"), env::var_os("HOME")),
-            own_home().map(|home| home.join(".cache")),
-        ];
-        Self::scratch(&env::temp_dir(), &caches)
+        Self::scratch(&env::temp_dir(), &caches())
     }
 
     /// The canonical path.
@@ -90,12 +86,51 @@ impl Workspace {
     }
 }
 
+/// The base of the cache for the extraction tools and Lean dependencies. It
+/// follows the same rule, because a proof relies on both.
+pub(crate) fn shared_cache() -> Result<PathBuf, Error> {
+    private_cache(&caches())
+}
+
+fn private_cache(caches: &[Option<PathBuf>]) -> Result<PathBuf, Error> {
+    let mut reasons = Vec::new();
+    for cache in caches.iter().flatten() {
+        match existing(cache).and_then(|dir| exposed(&dir)) {
+            Ok(None) => return Ok(cache.clone()),
+            Ok(Some(reason)) => reasons.push(reason),
+            Err(e) => reasons.push(e.to_string()),
+        }
+    }
+    reasons.dedup();
+    if reasons.is_empty() {
+        reasons.push("HOME names no directory".into());
+    }
+    Err(Error::Evidence(format!(
+        "no private directory for the extraction tools and Lean dependencies: {}. Set \
+         XDG_CACHE_HOME to an absolute path that only you can write to",
+        reasons.join(", and ")
+    )))
+}
+
+// The usual cache directory, then the one in the home that the user file names.
+fn caches() -> [Option<PathBuf>; 2] {
+    [
+        cache_home(env::var_os("XDG_CACHE_HOME"), env::var_os("HOME")),
+        own_home().map(|home| home.join(".cache")),
+    ]
+}
+
+// The canonical path of the part that is already there.
+fn existing(path: &Path) -> io::Result<PathBuf> {
+    let found = path.ancestors().find_map(|p| p.canonicalize().ok());
+    found.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, path.display().to_string()))
+}
+
 // Look before creating anything. Nobody else can add the rest of the path once
 // the existing part is private.
-fn private_directory(path: &Path) -> Result<PathBuf, String> {
+pub(crate) fn private_directory(path: &Path) -> Result<PathBuf, String> {
     let create = || {
-        let existing = path.ancestors().find_map(|p| p.canonicalize().ok());
-        if let Some(reason) = exposed(&existing.unwrap_or_default())? {
+        if let Some(reason) = exposed(&existing(path)?)? {
             return Ok(Err(reason));
         }
         private().recursive(true).create(path)?;
@@ -136,7 +171,7 @@ fn private() -> fs::DirBuilder {
 // Proofs don't run natively on Windows, where access depends on inherited
 // control lists and the default temporary directory belongs to one user.
 #[cfg(not(unix))]
-fn exposed(_dir: &Path) -> io::Result<Option<String>> {
+pub(crate) fn exposed(_dir: &Path) -> io::Result<Option<String>> {
     Ok(None)
 }
 
@@ -167,7 +202,7 @@ fn listed_home(users: &str, user: u32) -> Option<PathBuf> {
 /// Explain which directory, from a canonical path up to the root, another user
 /// can change. The sticky bit doesn't help: it still allows new files.
 #[cfg(unix)]
-fn exposed(dir: &Path) -> io::Result<Option<String>> {
+pub(crate) fn exposed(dir: &Path) -> io::Result<Option<String>> {
     exposed_by(dir, rustix::process::geteuid().as_raw())
 }
 
@@ -285,6 +320,30 @@ mod tests {
                 assert!(last.dir().starts_with(&cache));
                 assert!(!shared.join("cache").exists());
             }
+        }
+    }
+
+    #[test]
+    fn the_shared_cache_needs_private_parents() {
+        let base = Workspace::create(None).unwrap();
+        let base = base.dir();
+        let shared = folder(base.join("shared"), 0o777);
+        let (own, bad) = (base.join("home/.cache"), shared.join("cache"));
+        // The usual directory wins, whether or not it exists.
+        let usual = private_cache(&[Some(own.clone()), Some(base.join("other"))]);
+        assert_eq!(usual.unwrap(), own);
+        assert!(!own.exists());
+        let fallback = private_cache(&[Some(bad.clone()), Some(own.clone())]);
+        assert_eq!(fallback.unwrap(), own);
+        for (caches, expected) in [
+            ([Some(bad.clone()), Some(bad)], "is writable by every user"),
+            ([None, None], "HOME names no directory"),
+        ] {
+            let Err(Error::Evidence(reason)) = private_cache(&caches) else {
+                panic!("accepted {caches:?}");
+            };
+            assert_eq!(reason.matches(expected).count(), 1, "{reason}");
+            assert!(reason.contains("Set XDG_CACHE_HOME"), "{reason}");
         }
     }
 
