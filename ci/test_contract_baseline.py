@@ -7,6 +7,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "ci/contract_baseline.py"
@@ -14,6 +16,26 @@ POLICY = runpy.run_path(str(SCRIPT))
 REG = POLICY["REGISTRATION"]
 EVIDENCE = POLICY["EVIDENCE"]
 QUOTA = "demo/quota/quota.rs"
+
+
+class Replay(unittest.TestCase):
+    def test_examples_run_after_failed_proofs_and_cannot_override_them(self):
+        evaluate = POLICY["evaluate"]
+        args = SimpleNamespace(action="replay", base="a", head="b", pr="1")
+        for opened, tests in ((True, 0), (True, 1), (False, 1), (False, 2), (False, 0)):
+            with self.subTest(opened=opened, tests=tests), patch.dict(
+                evaluate.__globals__, revisions=Mock(), export=Mock(),
+                check_files=Mock(side_effect=ValueError("open goals") if opened else None),
+            ), patch("subprocess.run") as run:
+                run.return_value.returncode = tests
+                if opened or tests:
+                    with self.assertRaisesRegex(ValueError, "open goals" if opened else "examples failed"):
+                        evaluate(args, ROOT)
+                else:
+                    evaluate(args, ROOT)
+                run.assert_called_once_with([
+                    sys.executable, "-I", "ci/contract_examples.py", ROOT / "reviewed", ROOT / "proposed",
+                ])
 
 
 class Commits(unittest.TestCase):

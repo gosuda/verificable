@@ -142,12 +142,8 @@ def compare(old, new, replay):
     return bool(changes) or before != after
 
 
-def evaluate(args, root):
+def check_files(args, root, old, new):
     base, head = args.base, args.head
-    revisions(base, head, args.pr)
-    old, new = root / "reviewed", root / "proposed"
-    export(base, old)
-    export(head, new)
     review = False
     if git("diff", "--name-only", "-z", base, head, "--", *POLICY):
         print("Review changes to tests, verification policy or build inputs")
@@ -163,10 +159,7 @@ def evaluate(args, root):
             review = True
         proofs |= changed
     check_registration(root / "package", new)
-    if args.action == "replay":
-        # Always run the base assertions, including when only the tests changed.
-        subprocess.run([sys.executable, "-I", "ci/contract_examples.py", old, new], check=True)
-    else:
+    if args.action == "inspect":
         print(f"Review required: {review}. Logical implication: unknown.")
         if review:
             print(f"Verificable-Approve: {base} {head}")
@@ -174,6 +167,23 @@ def evaluate(args, root):
             with open(os.environ["GITHUB_OUTPUT"], "a") as out:
                 print(f"review={str(review).lower()}", file=out)
                 print(f"proofs={str(proofs).lower()}", file=out)
+
+
+def evaluate(args, root):
+    revisions(args.base, args.head, args.pr)
+    old, new = root / "reviewed", root / "proposed"
+    export(args.base, old)
+    export(args.head, new)
+    if args.action == "inspect":
+        check_files(args, root, old, new)
+        return
+    try:
+        check_files(args, root, old, new)
+    finally:
+        # Report independent counterexamples even when a proof fails. Running
+        # candidate Rust last also keeps it away from the job's proof inputs.
+        examples = subprocess.run([sys.executable, "-I", "ci/contract_examples.py", old, new])
+    require(examples.returncode == 0, f"reviewed examples failed (exit {examples.returncode})")
 
 
 def main():

@@ -1,6 +1,7 @@
 """Run from the trusted base checkout with the job's read-only GH_TOKEN.
 
-python3 -I ci/contract_review.py OWNER/REPO PR_NUMBER BASE_SHA HEAD_SHA
+python3 -I ci/contract_review.py [--pair-only] OWNER/REPO PR_NUMBER BASE_SHA HEAD_SHA
+Use --pair-only only if the independent comparison found no policy changes.
 """
 
 from contextlib import closing
@@ -91,13 +92,16 @@ def decisions(repo, number, author_id, base, head):
         page += 1
 
 
-def check(repo, number, base, head):
+def check(repo, number, base, head, *, pair_only):
     require(re.fullmatch(r"[A-Za-z0-9_-]+/[\w.-]+", repo, re.ASCII))
     require(repo.split("/")[1] not in (".", ".."))
     require(re.fullmatch(r"[1-9][0-9]*", number))
     require(all(SHA.fullmatch(sha) for sha in (base, head)))
     require(re.fullmatch(r"[!-~]+", os.environ["GH_TOKEN"]))
     author_id = author(repo, number, base, head)
+    if pair_only:
+        print(f"Current pull request revisions {base} {head}")
+        return 0
     latest = decisions(repo, number, author_id, base, head)
     for rid, _, state in latest.values():
         if state == "CHANGES_REQUESTED":
@@ -127,8 +131,11 @@ def check(repo, number, base, head):
 
 def main(args):
     try:
+        pair_only = args[:1] == ["--pair-only"]
+        if pair_only:
+            args = args[1:]
         require(len(args) == 4)
-        return check(*args)
+        return check(*args, pair_only=pair_only)
     except (OSError, http.client.HTTPException, KeyError, TypeError, ValueError,
             AttributeError, RecursionError):
         # API responses, exceptions, and command-line input can contain secrets.

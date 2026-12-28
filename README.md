@@ -818,8 +818,9 @@ adds independent examples, proofs and an approval step.
    against the proposed implementations, even if the PR edits its tests.
    Changing both occurrences of `amount > 0` to `amount > 1` in Quota
    fails the earlier proof and violates the one-unit example.
-3. **Decide.** Changes to rules, independent examples, registration or
-   policy need an [independent review](https://github.com/gosuda/verificable/blob/main/ci/contract_review.py).
+3. **Decide.** Confirm that the PR is still open against `main` and
+   both SHAs still match, even for a body-only edit. Changes to rules,
+   independent examples, registration or policy need an [independent review](https://github.com/gosuda/verificable/blob/main/ci/contract_review.py).
    A human reviewer with write access other than the PR author must
    approve the current head. Use the exact line printed by the comparison
    as the entire approval body, replacing both placeholders with full SHAs.
@@ -846,9 +847,13 @@ for `main` under **Settings → Branches**.
   policy, the independent tests and the ownership rules themselves.
 - Require the unique **Verificable contracts** check from GitHub Actions
   and your normal test job. Require an up-to-date branch before merging.
-- Disable bypass if the rule should apply to administrators too. Protect
-  the workflow definition itself since a PR can propose edits to it.
+- Disable bypass if the rule should apply to administrators too.
   Run proposed Rust on isolated runners without secrets or write access.
+
+Protect the workflow definition itself. GitHub reads the
+[workflow YAML for PR and review events](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target)
+from the proposed merge commit. Selecting a base SHA for the CLI and
+tests still allows the PR to propose changes to the steps that run them.
 
 Enabling the workflow alone leaves repository settings unchanged.
 

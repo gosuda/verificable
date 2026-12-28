@@ -57,9 +57,19 @@ class ReviewCLI(unittest.TestCase):
         for private in (TOKEN, MARKER, USER["login"], "sensitive", "Traceback"):
             self.assertNotIn(private, log.getvalue())
         if code == 0:
-            for value in (BASE, HEAD, "42"):
+            for value in (BASE, HEAD) if args[0] == "--pair-only" else (BASE, HEAD, "42"):
                 self.assertIn(value, log.getvalue())
         return [call.args[1] for call in api.request.call_args_list]
+
+    def test_body_only_changes_still_require_current_revisions(self):
+        args = ["--pair-only", *ARGS]
+        paths = self.cli(0, PR, args=args)
+        self.assertEqual(paths, ["/repos/owner/repo/pulls/7"])
+        self.cli(2, {**PR, "base": {**PR["base"], "sha": HEAD}}, args=args)
+        self.cli(2, {**PR, "head": {"sha": BASE}}, args=args)
+        self.cli(2, {**PR, "state": "closed"}, args=args)
+        self.cli(2, args=["--other", *ARGS])
+        self.cli(5, PR, [])  # The default path requires approval.
 
     def test_paginated_latest_decision_and_current_permission(self):
         first = response([{**VOTE, "id": 8, "state": "CHANGES_REQUESTED"}],
