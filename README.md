@@ -530,8 +530,9 @@ functions that were only tested, so read its output to see which ones are proved
 **The test runs your code.** Only test files that you trust. The program gets a
 private temporary directory and no environment variables, and it shares the
 time limit and the process cleanup of the proof commands. It can still use your
-files and the network. Overflow checks stay on. If a Cargo setting turns
-them off, the run ends with exit 3.
+files and the network. Cargo settings cannot turn overflow checks off. As for
+proofs, settings [above the temporary directory](#reuse-dependencies) and
+replaced packages end the run with exit 3.
 
 ## Run with cargo test
 

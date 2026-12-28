@@ -25,12 +25,11 @@ fn run(command: &mut Command, source: &str) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(source.as_bytes())
-        .unwrap();
+    let written = child.stdin.take().unwrap().write_all(source.as_bytes());
+    // An invalid request ends the command before it reads the source.
+    if let Err(error) = written {
+        assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe, "{error}");
+    }
     child.wait_with_output().unwrap()
 }
 
@@ -395,7 +394,7 @@ fn a_missing_cargo_is_a_tool_error_and_not_a_pass() {
     );
     assert_eq!(
         (&value["error"]["kind"], &value["error"]["stage"]),
-        (&"launch".into(), &"test-build".into())
+        (&"launch".into(), &"dependencies".into())
     );
     for target in value["targets"].as_array().unwrap() {
         assert_eq!(
@@ -405,12 +404,10 @@ fn a_missing_cargo_is_a_tool_error_and_not_a_pass() {
     }
 }
 
-/// Wrapping arithmetic would turn a panic into a wrong pass.
-#[test]
-fn cargo_settings_cannot_turn_overflow_checks_off() {
-    let source = "pub fn add(data: &[u8]) -> u8 { let mut n = 0u8; for b in data { n += *b } n }";
-    let home = tempfile::tempdir().unwrap();
-    // Keep the linker that this computer needs, and nothing else.
+const ADD: &str = "pub fn add(data: &[u8]) -> u8 { let mut n = 0u8; for b in data { n += *b } n }";
+
+/// A Cargo home with the linker that this computer needs and one more setting.
+fn cargo_home(extra: &str) -> Option<tempfile::TempDir> {
     let user = std::env::var_os("CARGO_HOME")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| {
@@ -418,31 +415,111 @@ fn cargo_settings_cannot_turn_overflow_checks_off() {
             std::env::home_dir().unwrap().join(".cargo")
         });
     let base = fs::read_to_string(user.join("config.toml")).unwrap_or_default();
-    let write = |extra: &str| {
-        fs::write(
-            home.path().join("config.toml"),
-            format!("{base}\n{extra}\n"),
-        )
-        .unwrap()
-    };
-    let check = |command: &mut Command| {
-        let value = json(command, source);
-        let failed = target(&value, "add")["failure"]["kind"] == "function_panicked";
-        assert!(failed || value["exit_code"] == 3, "{value}");
-    };
-    if !base.contains("[profile") {
-        write("[profile.dev]\noverflow-checks = false\ndebug-assertions = false");
-        check(command(&[]).env("CARGO_HOME", home.path()));
+    // A second table with the same name would be invalid TOML.
+    let table = extra.lines().find(|line| line.starts_with('['));
+    if table.is_some_and(|table| base.contains(table)) {
+        return None;
     }
+    let home = tempfile::tempdir().unwrap();
+    // A top-level key has to come before every table.
+    let text = match table {
+        Some(_) => format!("{base}\n{extra}\n"),
+        None => format!("{extra}\n{base}\n"),
+    };
+    fs::write(home.path().join("config.toml"), text).unwrap();
+    Some(home)
+}
+
+/// Wrapping arithmetic would turn a panic into a wrong pass.
+#[test]
+fn cargo_settings_cannot_turn_overflow_checks_off() {
+    let finds_overflow = |command: &mut Command, setting: &str| {
+        let value = json(command, ADD);
+        assert_eq!(value["exit_code"], 7, "{setting}: {value}");
+        let failure = &target(&value, "add")["failure"];
+        assert_eq!(failure["kind"], "function_panicked", "{setting}: {value}");
+    };
+    for setting in [
+        "[profile.dev]\noverflow-checks = false",
+        "[profile.dev.package.verificable-subject]\noverflow-checks = false",
+        "[build]\nrustflags = ['-Coverflow-checks=off']",
+        "[target.'cfg(all())']\nrustflags = ['-Coverflow-checks=off']",
+    ] {
+        if let Some(home) = cargo_home(setting) {
+            finds_overflow(command(&[]).env("CARGO_HOME", home.path()), setting);
+        }
+    }
+    let off = "-Coverflow-checks=off";
     for (name, value) in [
-        ("RUSTFLAGS", "-Coverflow-checks=no"),
-        ("CARGO_ENCODED_RUSTFLAGS", "-Coverflow-checks=no"),
-        ("CARGO_BUILD_RUSTFLAGS", "-Coverflow-checks=no"),
+        ("RUSTFLAGS", off),
+        ("CARGO_ENCODED_RUSTFLAGS", off),
+        ("CARGO_BUILD_RUSTFLAGS", off),
         ("CARGO_PROFILE_DEV_OVERFLOW_CHECKS", "false"),
         ("CARGO_PROFILE_DEV_DEBUG_ASSERTIONS", "false"),
+        ("CARGO_PROFILE_DEV_INHERITS", "release"),
     ] {
-        check(command(&[]).env(name, value));
+        finds_overflow(command(&[]).env(name, value), name);
     }
+    // This one removes checks inside std, so no result counts.
+    if let Some(home) = cargo_home("[profile.dev]\ndebug-assertions = false") {
+        let output = run(command(&[]).env("CARGO_HOME", home.path()), ADD);
+        assert_eq!(output.status.code(), Some(3), "{output:?}");
+        let message = String::from_utf8(output.stderr).unwrap();
+        assert!(message.contains("debug assertions"), "{message}");
+    }
+}
+
+#[test]
+fn settings_above_the_temporary_directory_are_refused() {
+    // The inherited directory can sit below the developer's own settings.
+    let clean = match cfg!(unix) {
+        true => "/tmp".into(),
+        false => std::env::current_dir().unwrap(),
+    };
+    let root = tempfile::tempdir_in(clean).unwrap();
+    let temporary = root.path().join("project/tmp");
+    fs::create_dir_all(&temporary).unwrap();
+    fs::create_dir(root.path().join("project/.cargo")).unwrap();
+    for (file, text) in [
+        (
+            ".cargo/config.toml",
+            "[profile.dev]\noverflow-checks = false",
+        ),
+        ("rust-toolchain.toml", "[toolchain]\nchannel = 'nightly'"),
+    ] {
+        let path = root.path().join("project").join(file);
+        fs::write(&path, text).unwrap();
+        let mut command = command(&["--cases", "10"]);
+        for name in ["TMPDIR", "TMP", "TEMP"] {
+            command.env(name, &temporary);
+        }
+        let output = run(&mut command, ADD);
+        assert_eq!(output.status.code(), Some(3), "{file}: {output:?}");
+        let message = String::from_utf8(output.stderr).unwrap();
+        assert!(message.contains("Choose a clean TMPDIR"), "{message}");
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(text.starts_with("incomplete add "), "{text}");
+        // Nothing was built, and the private directory is gone.
+        assert_eq!(temporary.read_dir().unwrap().count(), 0);
+        fs::remove_file(path).unwrap();
+    }
+}
+
+/// The program for loops has no dependencies, so an override has no target.
+#[test]
+fn a_paths_override_cannot_replace_the_tested_code() {
+    let copy = tempfile::tempdir().unwrap();
+    fs::create_dir(copy.path().join("src")).unwrap();
+    fs::write(copy.path().join("src/main.rs"), "fn main() {}").unwrap();
+    fs::write(
+        copy.path().join("Cargo.toml"),
+        "[package]\nname = 'verificable-subject'\nversion = '0.0.0'\nedition = '2024'\n[workspace]\n",
+    )
+    .unwrap();
+    let home = cargo_home(&format!("paths = ['{}']", copy.path().display())).unwrap();
+    let value = json(command(&[]).env("CARGO_HOME", home.path()), ADD);
+    let failed = target(&value, "add")["failure"]["kind"] == "function_panicked";
+    assert!(failed || value["exit_code"] == 3, "{value}");
 }
 
 #[test]

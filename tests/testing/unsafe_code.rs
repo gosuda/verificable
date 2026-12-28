@@ -291,7 +291,7 @@ fn miri_output_without_a_result_is_never_a_pass() {
     );
 
     let short = run(&event(
-        r#"{\"event\":\"done\",\"inputs\":1,\"filtered\":0,\"exhaustive\":false}"#,
+        r#"{"event":"done","inputs":1,"filtered":0,"exhaustive":false}"#,
     ));
     assert_eq!(short["exit_code"], 8, "{short}");
     let reason = &method(target(&short, "correct"), "miri")["reason"];

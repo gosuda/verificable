@@ -5,7 +5,11 @@ use super::{
     contract,
     types::{Param, Pass},
 };
-use crate::{Error, process::Runner};
+use crate::{
+    Error,
+    process::Runner,
+    project::check_dependencies,
+};
 use proc_macro2::{TokenStream, TokenTree};
 use std::{
     collections::BTreeSet,
@@ -265,6 +269,11 @@ impl Program {
     pub fn build(&self, runner: &Runner<'_>) -> Result<PathBuf, Error> {
         self.write(runner.dir)?;
         fs::create_dir(runner.dir.join("run"))?;
+        // The same check as for proofs. A Cargo setting could add or replace
+        // a package without changing Cargo.lock.
+        let arguments = ["metadata", "--locked", "--offline", "--format-version", "1"];
+        let metadata = runner.run(runner.dir, "dependencies", "cargo", &arguments)?;
+        check_dependencies(&metadata, runner.dir, &[NAME], &[])?;
         let arguments = ["build", "--locked", "--offline"];
         runner.run(runner.dir, "test-build", "cargo", &arguments)?;
         let binary = format!("target/debug/{NAME}{}", std::env::consts::EXE_SUFFIX);

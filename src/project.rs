@@ -26,6 +26,7 @@ const LEAN_REV: &str = "611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9";
 // The toolchain and Cargo that hax 0.5.1 always uses to compile the subject.
 const HAX_TOOLCHAIN: &str = "nightly-2026-11-25";
 const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
+const MACROS: [&str; 3] = ["hax-lib", "hax-lib-macros", "hax-lib-macros-types"];
 
 macro_rules! sources {
     ($($path:literal),+ $(,)?) => {
@@ -118,7 +119,14 @@ fn extracted_name(item: &Value) -> String {
 // A Cargo setting can replace a pinned dependency without changing
 // Cargo.lock, for example with a paths override. Such settings don't reach
 // this Cargo. Make sure that it used only the copies from checked archives.
-fn check_dependencies(log: &str, root: &Path) -> Result<(), Error> {
+// `local` lists the packages in the workspace itself: first the one at its
+// root, then those in a directory of the same name.
+pub(crate) fn check_dependencies(
+    log: &str,
+    root: &Path,
+    local: &[&str],
+    pinned: &[&str],
+) -> Result<(), Error> {
     let unconfirmed = |what: String| {
         Error::Evidence(format!(
             "{what}. Cargo must use the copies that Verificable unpacked from archives matching \
@@ -133,7 +141,16 @@ fn check_dependencies(log: &str, root: &Path) -> Result<(), Error> {
         serde_json::from_str(document).map_err(|_| unconfirmed("invalid cargo metadata".into()))?;
     let vendor = root.join(dependencies::HOME).join("vendor");
     let unpacked = vendor.canonicalize().ok();
-    let subject = root.join("Cargo.toml");
+    let own = |name: &str, manifest: &Path| {
+        let own = match local.iter().position(|own| *own == name) {
+            Some(0) => root.join("Cargo.toml"),
+            Some(_) => root.join(name).join("Cargo.toml"),
+            None => return false,
+        };
+        // On Windows, Cargo prints paths without the \\?\ of a resolved root.
+        let resolved = own.canonicalize().ok();
+        own == manifest || resolved.is_some() && resolved == manifest.canonicalize().ok()
+    };
     let mut names = Vec::new();
     for package in metadata["packages"].as_array().into_iter().flatten() {
         let (Some(name), Some(version), Some(manifest)) = (
@@ -144,7 +161,7 @@ fn check_dependencies(log: &str, root: &Path) -> Result<(), Error> {
             return Err(unconfirmed("incomplete cargo metadata".into()));
         };
         names.push(name);
-        if name == "subject" && package["source"].is_null() && manifest == subject {
+        if package["source"].is_null() && own(name, manifest) {
             continue;
         }
         // cargo-home/vendor/<name>-<version>/Cargo.toml
@@ -162,13 +179,8 @@ fn check_dependencies(log: &str, root: &Path) -> Result<(), Error> {
             )));
         }
     }
-    for name in [
-        "subject",
-        "hax-lib",
-        "hax-lib-macros",
-        "hax-lib-macros-types",
-    ] {
-        if names.iter().filter(|&&seen| seen == name).count() != 1 {
+    for name in local.iter().chain(pinned) {
+        if names.iter().filter(|seen| *seen == name).count() != 1 {
             return Err(unconfirmed(format!("cargo metadata does not list {name}")));
         }
     }
@@ -275,7 +287,7 @@ fn extract(
             "host-tuple",
         ],
     )?;
-    check_dependencies(&metadata, root)?;
+    check_dependencies(&metadata, root, &["subject"], &MACROS)?;
     let lean = root.join("proofs/lean");
     if fs::read_to_string(root.join("Cargo.lock"))? != *lock
         || fs::read_to_string(root.join("src/lib.rs"))? != source
@@ -723,7 +735,7 @@ mod tests {
         ];
         let check = |packages: &[Value]| {
             let log = format!("warning: from Cargo\n{}\n", json!({ "packages": packages }));
-            check_dependencies(&log, &root)
+            check_dependencies(&log, &root, &["subject"], &MACROS)
         };
         check(&good).unwrap();
 
@@ -777,10 +789,11 @@ mod tests {
             "{}".into(),
             format!("{document}\n{document}"),
         ] {
-            let result = check_dependencies(&log, &root);
+            let result = check_dependencies(&log, &root, &["subject"], &MACROS);
             assert!(matches!(result, Err(Error::Evidence(_))), "{log}");
         }
-        let elsewhere = check_dependencies(&document, &temp.path().join("elsewhere"));
+        let elsewhere = temp.path().join("elsewhere");
+        let elsewhere = check_dependencies(&document, &elsewhere, &["subject"], &MACROS);
         assert!(matches!(elsewhere, Err(Error::Evidence(_))));
     }
 
