@@ -127,10 +127,8 @@ jobs:
           fi
           rustup run nightly-2026-11-25 rustc --version
           elan run leanprover/lean4:v4.36.0 lean --version
-          cargo verificable packet.rs | tee skill.out
-          grep -q '^verified subject.increment.spec.proof goals=2 ' skill.out
-          grep -q '^verified subject.valid_length.spec.proof goals=3 ' skill.out
-          grep -Fx 'replayed 2 theorem(s) vrml=grind,grind,grind,grind,grind' skill.out
+          cargo verificable --json packet.rs | tee skill.json
+          python3 "$GITHUB_WORKSPACE/ci/results.py" packet skill.json
       - name: Run the README library example from an independent Cargo project
         working-directory: ${{ runner.temp }}/consumer
         run: |

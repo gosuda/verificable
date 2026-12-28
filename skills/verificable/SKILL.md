@@ -144,8 +144,14 @@ its exit status is preserved. For a path starting with a dash, use
 `cargo verificable -- -case.rs`.
 
 ```sh
-cargo verificable packet.rs
+cargo verificable --json packet.rs
 ```
+
+Check `exit_code` against the process status. Require `verified: true` and
+the expected `theorems` and `replayed` count. Only `file_verified: true`
+covers the file. A `--function` proof covers one target. A `partial` result
+keeps any replayed theorems but sets both flags false. A scan never proves a
+target. Missing or malformed output is inconclusive.
 
 For a standalone example, save this as `packet.rs` in a fresh directory.
 
@@ -215,8 +221,8 @@ and replay result. The following codes apply to direct file checks. Scan, doctor
 registration, version, help and skill export never verify code. Cargo reports failures
 through its own test harness.
 
-- **0** requires one `verified subject.<name>.spec.proof` record per
-  target with the matching `replayed` count. `goals=0 closed_by=hax_mvcgen`
+- **0** requires one `subject.<name>.spec.proof` per expected target
+  with the matching `replayed` count. In text output, `goals=0 closed_by=hax_mvcgen`
   means normalization closed a real audited proof. `vrml=unused` means
   no residual goals remained across the selection. Otherwise check each
   `vrml` discharge. Missing evidence is inconclusive.

@@ -5,8 +5,9 @@ good="$1"
 bad="$2"
 sed 's/length < 4097/length < 4096/' "$good/src/lib.rs" > "$bad.rs"
 status=0
-cargo verificable --verbose --keep "$bad" "$bad.rs" || status=$?
+cargo verificable --json --verbose --keep "$bad" "$bad.rs" > "$bad.json" || status=$?
 test "$status" -eq 1
+python3 ci/results.py boundary "$bad.json"
 test ! -e "$bad/replay.log"
 grep -q 'vrml: no ladder rung closed the goal' "$bad/prove.log"
 grep -q '⊢ .*length < 4096#u32.*length ≤ 4096#u32' "$bad/prove.log"

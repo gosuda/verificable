@@ -402,6 +402,14 @@ For CI, require exit 0 from a proof command, a
 `replayed` count. Require `mode=contracts` for functional guarantees.
 `scan`, `doctor`, `init`, help, version and skill export never verify code.
 
+Use `cargo verificable --json packet.rs` for a single JSON result on stdout.
+Check the process status against `exit_code`, then inspect `scope`, `targets`,
+`excluded`, `theorems`, `rungs` and `replayed`. Only exit 0 sets `verified`.
+An explicit `--function` checks one target and leaves `file_verified` false.
+On `partial` (4), both flags are false and the result lists the proofs that
+did replay. On `open_goals` (1), `replayed` is zero. Keep the exit status
+when capturing output. A scan uses its own format and never proves a target.
+
 | Exit | Meaning for a verification run |
 | --- | --- |
 | 0 | All requested targets passed proof, audit and kernel replay |

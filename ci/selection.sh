@@ -28,11 +28,9 @@ grep -q '^scope=function targets=1 ' requested.txt
 grep -q '^verified subject.create_tx_sequence.spec.proof goals=0 .*closed_by=hax_mvcgen mode=panic-freedom$' requested.txt
 grep -Fx 'replayed 1 theorem(s) vrml=unused' requested.txt
 code=0
-cargo verificable --keep discovered tx.rs > discovered.txt || code=$?
+cargo verificable --json --keep discovered tx.rs > discovered.json || code=$?
 test "$code" = 4
-grep '^scope=partial targets=1 ' discovered.txt
-grep -q '^excluded ' discovered.txt
-grep -Fx 'replayed 1 theorem(s) vrml=unused' discovered.txt
+python3 "$GITHUB_WORKSPACE/ci/results.py" mixed discovered.json
 for dir in named discovered; do
   grep -Fx 'VERIFICABLE GOALS create_tx_sequence 0' "$dir/prove.log"
   grep -Fx 'VERIFICABLE CLOSED create_tx_sequence hax_mvcgen 1 0 hax_mvcgen' "$dir/prove.log"
