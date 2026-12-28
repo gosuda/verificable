@@ -36,6 +36,11 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - name: Isolate pull request Rust toolchains and Cargo state
+        if: github.event_name == 'pull_request'
+        run: |
+          echo "RUSTUP_HOME=$RUNNER_TEMP/rustup" >> "$GITHUB_ENV"
+          echo "CARGO_HOME=$RUNNER_TEMP/cargo" >> "$GITHUB_ENV"
       - name: Check the native host and install pinned proof tools
         run: bash ci/arm/tools.sh "${{ matrix.host }}"
       - name: Run the full Rust test suite

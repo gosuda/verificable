@@ -2,6 +2,8 @@ name: Verify
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
     inputs:
       registry:
@@ -24,6 +26,18 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - name: Keep pull request toolchains and caches local to this job
+        if: github.event_name == 'pull_request'
+        run: |
+          {
+            echo "RUSTUP_HOME=$RUNNER_TEMP/rustup"
+            echo "RUSTUP_TOOLCHAIN=1.100.1"
+            echo "CARGO_HOME=$RUNNER_TEMP/cargo"
+            echo "ELAN_HOME=$RUNNER_TEMP/elan"
+            echo "XDG_CACHE_HOME=$RUNNER_TEMP/cache"
+            echo "LAKE_ARTIFACT_CACHE=false"
+            echo "LAKE_CACHE_DIR=$RUNNER_TEMP/lake"
+          } >> "$GITHUB_ENV"
       - name: Compare vendored tactic sources to the pinned upstream
         run: bash ci/upstream.sh
       - name: Install pinned proof tools
