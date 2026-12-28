@@ -24,6 +24,7 @@ def run(label):
     output = subprocess.run(command, env=env, text=True, stdout=subprocess.PIPE, check=True).stdout
     print(output, end="")
     print(f"{label} elapsed {time.monotonic() - start:.2f} s", flush=True)
+    check(output.count(" mode=contracts\n") == 2, "expected two explicit contract proofs")
     check(not external.exists(), "verification touched the caller's external Lake artifact store")
     build = (workspace / "build.log").read_text()
     for line in build.splitlines():

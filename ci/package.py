@@ -51,7 +51,9 @@ with tarfile.open(archive, "r:gz") as package:
           and manifest["dev-dependencies"]["proptest"]["features"] == ["std"],
           "expected proptest only as a minimal development dependency")
     readme = read("README.md").decode()
-    sample, consumer = re.findall(r"^```rust\n(.*?)^```$", readme, flags=re.S | re.M)
+    plain, sample, consumer = re.findall(r"^```rust\n(.*?)^```$", readme, flags=re.S | re.M)
+    check(plain.encode() == read("cases/plain.rs").split(b"\n#[cfg(test)]")[0],
+          "README plain function drifted from tested source")
     check(sample.encode() == read("cases/packet.rs"), "README example drifted from tested source")
     skill = read("skills/verificable/SKILL.md").decode()
     check(re.findall(r"^```rust\n(.*?)^```$", skill, flags=re.S | re.M) == [sample],
@@ -60,6 +62,7 @@ with tarfile.open(archive, "r:gz") as package:
         dest = Path(sys.argv[2])
         (dest / "src").mkdir(parents=True)
         (dest / "packet.rs").write_text(sample)
+        (dest / "plain.rs").write_text(plain)
         (dest / "src/main.rs").write_text(consumer)
 print("verified", len(names), "files at", vcs["git"]["sha1"])
 print("archive sha256", hashlib.sha256(archive.read_bytes()).hexdigest())

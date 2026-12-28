@@ -128,6 +128,8 @@ jobs:
           done
           grep -q '^replayed 6 theorem(s)' names.out
           bash "$GITHUB_WORKSPACE/ci/maximum.sh" "$RUNNER_TEMP/names"
+      - name: Register plain and contracted files in external cargo test suites
+        run: bash ci/cargo-test.sh "$RUNNER_TEMP/registered"
       - name: Show proof diagnostics on failure
         if: failure()
         run: |

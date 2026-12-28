@@ -5,9 +5,10 @@
 
 **Write contracts in Rust. Check the proofs with Lean 4.**
 
-Give your agent one Rust file. Verificable reports each function's theorem,
-goal count, axioms and kernel replay result. You write no Lean and configure
-no project.
+Give your agent one Rust file. Verificable checks panic freedom by default
+and verifies explicit contracts when you provide them. Each result names
+the theorem, goals, axioms and kernel replay. No Lean code or project
+configuration is needed for a standalone check.
 
 ## Why Verificable?
 
@@ -21,6 +22,11 @@ runs hax and Vermilion's `vrml`, audits the expected theorems and their
 axioms, and reports success only after Lean's kernel replays the proofs.
 Distinct exit codes let an agent tell open goals from invalid input, tool
 failures and timeouts.
+
+Run [`cargo verificable init`](#run-with-cargo-test) once in a package that
+declares Verificable. Commit the generated test so your team and CI check
+the selected file with every `cargo test`. The remote [Agent Skill](#agent-skill)
+guides AI agents through setup, stronger contracts and fixes for failing checks.
 
 ## Agent Skill
 
@@ -42,11 +48,24 @@ as `.agents/skills/verificable/SKILL.md`. For repeatable installs, replace
 `main` in the URL with a reviewed commit SHA.
 
 Open the project in [Codex](https://developers.openai.com/codex/skills/).
-Check that `/skills` lists `verificable`, then try this prompt with
-[packet.rs](#try-it-in-an-empty-directory).
+Check that `/skills` lists `verificable`, then choose a prompt.
+
+### Check [one file](#verify-a-specific-rule)
 
 ```text
 $verificable Check packet.rs. Preserve the contracts and report each theorem, its goals, axioms and replay result.
+```
+
+### Set up verification and fix failing tests
+
+```text
+$verificable Set up Verificable in this project and run cargo test. Check the prerequisites, add the dev-dependency if missing, and register a supported Rust file without overwriting existing tests. Fix every failing test at its root cause. Keep the assertions and contracts intact. Rerun the full suite and show which proofs were replayed. If anything is blocked, tell me what remains and why.
+```
+
+### Review the repository and strengthen contracts
+
+```text
+$verificable Review the entire repository for invariants that the code relies on but the tests might miss. Use the docs, callers, and tests to identify the intended behavior. Strengthen Rust contracts on supported functions and add regression tests for boundary cases. Run cargo test, fix the underlying failures, and rerun the full suite. Do not narrow valid inputs or weaken checks to make it pass. Report what was proved, what was only tested, and what remains outside coverage.
 ```
 
 <details>
@@ -83,7 +102,25 @@ CI tests both the crates.io build of cargo-hax and its
 
 ## Try it in an empty directory
 
-Save this file as `packet.rs`. You can run it outside a Cargo project.
+Save this as `plain.rs` and run `cargo verificable plain.rs`.
+
+```rust
+pub fn bump(x: u8) -> u8 {
+    if x < 255 { x + 1 } else { x }
+}
+```
+
+`mode=panic-freedom` checks all inputs. The guard prevents byte overflow.
+Replace the body with `x + 1` and the proof fails. With overflow checks
+enabled, the addition panics at **255**. Verificable follows the
+[hax tutorial](https://pereq.dev/hax/manual/lean/tutorial/panic-freedom/)
+and adds `#[hax_lib::ensures(|verificable_result| true)]` only to the
+temporary copy. Your file stays unchanged.
+
+### Verify a specific rule
+
+Panic freedom alone cannot infer a rule such as accepting lengths 1 through
+4096. Save the rule and implementation together as `packet.rs`.
 
 ```rust
 #[hax_lib::requires(x < 255)]
@@ -104,7 +141,7 @@ cargo verificable packet.rs
 
 `increment` returns a larger byte without overflowing whenever `x < 255`.
 `valid_length` accepts exactly **1 through 4096** across all `u32` inputs.
-Expect two goals for `increment`, three for `valid_length` and a final
+Expect `mode=contracts`, two goals for `increment`, three for `valid_length` and a final
 `replayed 2 theorem(s)` line listing the five Vermilion discharges.
 
 Change only the upper bound in the implementation and run again.
@@ -120,6 +157,33 @@ false where the unchanged contract requires true. CI checks this in both
 [native Rust](https://github.com/gosuda/verificable/blob/main/ci/negative.sh)
 and [Lean](https://github.com/gosuda/verificable/blob/main/ci/Witness.lean).
 
+## Run with cargo test
+
+In a library package with the `bump` example in `src/lib.rs`, run these
+commands from the package root after installing the proof tools.
+
+```sh
+cargo add --dev 'verificable@=0.1.0'
+cargo verificable init
+cargo test
+cargo test --test verificable -- --nocapture
+```
+
+For [the packet example](#verify-a-specific-rule), use
+`cargo verificable init packet.rs` in place of the default `init`.
+Keep `packet.rs` at the package root as a standalone verification input.
+The generated test reads the selected file and calls the Rust API.
+It runs alongside your existing tests. The last command shows the proof
+report. CI needs the same proof prerequisites.
+
+Registration requires a direct, non-optional dependency named `verificable`
+and Cargo's automatic test discovery. It creates
+`tests/verificable.rs` without overwriting an existing file. Installing the
+CLI or declaring the dependency alone never registers a test. Commit
+the test with the manifest and input. One registration covers one file.
+If the file already has contracts, the generated test requires them even
+after an edit removes the last annotation. Plain files use automatic mode.
+
 ## Use the library
 
 Run `cargo add verificable@=0.1.0`, put `packet.rs` in the application root
@@ -128,7 +192,7 @@ and use this `src/main.rs`. The library runs the same external tools.
 ```rust
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let source = std::fs::read_to_string("packet.rs")?;
-    let report = verificable::verify(&source)?;
+    let report = verificable::verify_contracts(&source)?;
     for theorem in report.theorems {
         println!("{}: {} goals, {:?}", theorem.name, theorem.conditions, theorem.axioms);
     }
@@ -136,11 +200,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+`verify_contracts` requires explicit contracts, which protects CI against
+accidental removal of every annotation. Use `verify` for automatic selection
+and check `report.mode` for `Mode::Contracts` or `Mode::PanicFreedom`.
+
 ## Read the result
 
 For CI, run `cargo verificable FILE.rs`. Require exit 0, one
 `verified subject.<name>.spec.proof` record per expected function and a
-matching `replayed` count. The standalone options `--help`, `--version`
+matching `replayed` count. Require `mode=contracts` when checking functional
+behavior. Registration and the standalone options `--help`, `--version`
 and `--print-skill` never run proofs.
 
 | Exit | Meaning for a verification run |
@@ -180,18 +249,21 @@ also maintain their own caches.
 
 ## Scope and trust
 
-- Use a standalone Rust 2024 file with at least one free function. Each
-  needs one `#[hax_lib::ensures]` and optionally one `#[hax_lib::requires]`.
+- Use a standalone Rust 2024 file with at least one free function. Either
+  omit all contracts or give **every** function one `#[hax_lib::ensures]`
+  and optionally one `#[hax_lib::requires]`. Mixing modes fails.
   Use lowercase ASCII names starting with a letter. Digits and underscores
   can follow.
 - Give each function at least one by-value parameter and an explicit return
   type. Use `u8`, `u16`, `u32`, `u64` or `bool`. Write simple arithmetic,
   comparisons, Boolean operators, immutable lets and `if/else` expressions.
-- Calls, other macros, modules, loops, mutation, references, generics, unsafe
-  code and `cfg` fall outside this subset. Translation or proof search may
-  also fail. Verificable checks the file in isolation from project settings.
+- Production code excludes calls, other macros, modules, loops, mutation,
+  references, generics, unsafe code and `cfg`. A private inline
+  `#[cfg(test)] mod tests { ... }` can remain in the file. Cargo runs its
+  unit tests separately. Verificable checks the production functions in
+  isolation from project settings. Translation or proof search may fail.
 
-**cargo hax → Charon → Aeneas → Lean** translates the original source.
+**cargo hax → Charon → Aeneas → Lean** translates the Rust functions and contracts.
 Verificable takes theorem statements from `Subject/Extraction/ProofObligations.lean`,
 discards the template proofs and unfolds the extracted functions and contracts.
 `hax_mvcgen` generates conditions for panic freedom and the postcondition

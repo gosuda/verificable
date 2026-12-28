@@ -85,7 +85,7 @@ pub struct Theorem {
 /// Property checked for every function in a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
-    /// Check all explicit preconditions and postconditions, including panic freedom.
+    /// Check postconditions and panic freedom under the stated preconditions.
     Contracts,
     /// Check panic freedom for all inputs. No functional behavior is inferred.
     PanicFreedom,

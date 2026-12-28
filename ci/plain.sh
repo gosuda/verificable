@@ -36,12 +36,17 @@ fn main() {
         assert_eq!(safe::bump(x), overflow::bump(x));
     }
     assert_eq!(safe::bump(255), 255);
-    assert!(std::panic::catch_unwind(|| overflow::bump(255)).is_err());
-    println!("u8 witness: at 255 the guarded function returns 255 and the unguarded addition panics");
+    println!("guarded bump(255) = 255, calling the unguarded version");
+    println!("unexpected return: {}", overflow::bump(255));
 }
 RUST
 rustc +1.100.1 --edition=2024 -C overflow-checks=yes "$work/witness.rs" -o "$work/witness"
-"$work/witness"
+ulimit -c 0
+if "$work/witness" > "$work/witness.log" 2>&1; then exit 1; fi
+cat "$work/witness.log"
+grep -Fxq 'guarded bump(255) = 255, calling the unguarded version' "$work/witness.log"
+grep -Fq 'overflow.rs:' "$work/witness.log"
+grep -Fq 'attempt to add with overflow' "$work/witness.log"
 cd "$work/bad/proofs/lean"
 cat > Overflow.lean <<'LEAN'
 import Subject.Extraction

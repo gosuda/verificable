@@ -1,9 +1,9 @@
 ---
 name: verificable
-description: Verify standalone scalar Rust functions with hax_lib contracts using cargo verificable, or diagnose open goals, rejected inputs and tool failures from those checks.
+description: Use Verificable to check scalar Rust for panic freedom or hax_lib contracts, register those checks with cargo test, and diagnose open goals or tool failures.
 ---
 
-# Check a Rust contract with Verificable 0.1.0
+# Check Rust with Verificable 0.1.0
 
 Verify the user's actual file. Keep the implementation and contracts intact
 for the first run. Never weaken a postcondition, strengthen a precondition,
@@ -45,13 +45,21 @@ Offline, use the output of `cargo verificable --print-skill`.
 ## Verify the file
 
 Use one standalone Rust 2024 file. Each free function needs at least one
-by-value parameter, an explicit return type, one `#[hax_lib::ensures]`
-and optionally one `#[hax_lib::requires]`. Use lowercase ASCII names and
+by-value parameter and an explicit return type. Use lowercase ASCII names and
 `u8`, `u16`, `u32`, `u64` or `bool`. Simple arithmetic, comparisons, Boolean
 operators, immutable lets and `if/else` are supported. Calls, other macros,
 modules, loops, mutation, references and generics are outside the subset.
-Report unsupported code without claiming coverage of a larger crate.
-No project settings or handwritten Lean are required.
+An inline private `#[cfg(test)] mod tests` may remain. Cargo runs those
+tests separately. Report unsupported code without claiming wider coverage.
+Standalone checks require no project settings or handwritten Lean.
+
+- With no annotations, `mode=panic-freedom` checks every input for panics.
+  Verificable adds a true postcondition to a temporary copy. For example,
+  `if x < 255 { x + 1 } else { x }` guards a byte addition. Unconditional
+  addition overflows at 255. This mode cannot infer a packet length policy.
+- For `mode=contracts`, give every function a `#[hax_lib::ensures]`
+  and optionally a `#[hax_lib::requires]`. Mixed files and lone preconditions
+  fail. Require this mode for functional guarantees.
 
 Use the actual path in place of `packet.rs`. Run the command directly so
 its exit status is preserved. For a path starting with a dash, use
@@ -76,10 +84,36 @@ pub fn valid_length(length: u32) -> bool {
 }
 ```
 
+## Register checks in a repository
+
+When asked to set up testing, inspect the package manifest and existing
+tests. From the package root, add a direct dev-dependency only if missing.
+Register one supported file once. Use bare `init` for `src/lib.rs`.
+
+```sh
+cargo add --dev 'verificable@=0.1.0'
+cargo verificable init packet.rs
+cargo test
+cargo test --test verificable -- --nocapture
+```
+
+Keep existing `tests/verificable.rs` and other tests intact. Review the
+registered path and mode. A file registered with contracts uses
+`verify_contracts` so deleting the last contract fails. Plain files use
+`verify`. Installing the CLI alone never registers a test. Confirm that the
+test ran, inspect the report, fix root causes and rerun the full suite.
+
+For a repository review, read the docs, callers and tests. Identify invariants
+and boundaries, strengthen contracts on supported functions and add regression
+tests without excluding valid inputs. Preserve existing assertions. Separate
+proofs, test observations, unsupported code and blockers in the final report.
+
 ## Interpret and report
 
-Report the path, command, status, theorem names, goal counts, axioms and
-replay result. Version, help and skill export never verify code.
+Report the path, command, status, mode, theorem names, goal counts, axioms
+and replay result. The following codes apply to direct file checks. Registration,
+version, help and skill export never verify code. Cargo reports failures
+through its own test harness.
 
 - **0** requires one `verified subject.<name>.spec.proof` record per
   function with positive goal counts, followed by the matching `replayed`
