@@ -1,0 +1,195 @@
+"""Run the base commit's CLI and policy against selected Git blobs.
+
+Only inspect writes job outputs. Run replay in a separate disposable job
+without credentials. Neither job grants approval.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+EVIDENCE = "src/proof/evidence.rs"
+REGISTRATION = "tests/verificable.rs"
+SOURCES = (
+    EVIDENCE, "demo/quota/quota.rs", "cases/account.rs", "cases/calls.rs",
+    "cases/names.rs", "cases/packet.rs", "cases/plain.rs", "cases/reading.rs",
+    "cases/references.rs",
+)
+EXAMPLES = ("ci/intent.rs", "tests/invariants.rs", "tests/packet.rs")
+POLICY = (".github", "ci", "tests", "Cargo.toml", "Cargo.lock", "lean", "src/bin/compare")
+LIMIT = 2 * 1024 * 1024
+
+
+def require(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], timeout=120)
+
+
+def revisions(base, head, number):
+    require(all(re.fullmatch("[0-9a-f]{40}", sha) for sha in (base, head)), "expected full commit IDs")
+    require(git("rev-parse", "HEAD").decode().strip() == base, "wrong base checkout")
+    if number:
+        require(re.fullmatch("[1-9][0-9]*", number), "invalid PR number")
+        git("fetch", "--no-tags", "--depth=1", "--no-recurse-submodules",
+            "origin", f"refs/pull/{number}/head")
+        require(git("rev-parse", "FETCH_HEAD").decode().strip() == head, "PR changed during fetch")
+    require(git("cat-file", "-t", head) == b"commit\n", "expected proposed commit")
+    print(f"Reviewed base {base}\nProposed head {head}", flush=True)
+
+
+def export(commit, root):
+    # Do not check out the proposal, follow its links or run its build scripts.
+    paths = (*SOURCES, REGISTRATION, *EXAMPLES, "lean/input.lock", "lean/input.toml")
+    found = set()
+    for record in git("ls-tree", "-rzl", commit, "--", *paths).split(b"\0"):
+        if not record:
+            continue
+        info, path = record.decode().split("\t", 1)
+        mode, kind, oid, size = info.split()
+        require(path in paths and mode in ("100644", "100755") and kind == "blob",
+                "expected a regular file for every protected path")
+        require(0 < int(size) <= LIMIT, f"empty or oversized {path}")
+        found.add(path)
+        dest = root / path
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(git("cat-file", "blob", oid))
+    require(found == set(paths), f"missing protected files: {sorted(set(paths) - found)}")
+
+
+def check_registration(root, proposed):
+    # Recreate the standard registration with the reviewed CLI and manifest.
+    # No candidate manifest, configuration or generated Rust is executed.
+    (root / "src/bin").mkdir(parents=True)
+    (root / "src/proof").mkdir()
+    for name in ("Cargo.toml", "Cargo.lock"):
+        (root / name).write_bytes(git("cat-file", "blob", f"HEAD:{name}"))
+    (root / "src/lib.rs").touch()
+    (root / "src/bin/cargo-verificable.rs").touch()
+    (root / EVIDENCE).write_bytes((proposed / EVIDENCE).read_bytes())
+    p = subprocess.run(["cargo-verificable", "init", EVIDENCE], cwd=root,
+                       env=dict(os.environ, CARGO_NET_OFFLINE="true"), capture_output=True, timeout=60)
+    require(p.returncode == 0 and (root / REGISTRATION).read_bytes() == (proposed / REGISTRATION).read_bytes(),
+            f"{REGISTRATION} does not match a fresh file registration for {EVIDENCE}")
+
+
+def cli(*args, codes=(0,)):
+    p = subprocess.run(["cargo-verificable", *args], capture_output=True)
+    value = json.loads(p.stdout)
+    require(p.returncode in codes and value.get("exit_code", p.returncode) == p.returncode,
+            f"verification failed (exit {p.returncode})")
+    return value
+
+
+def inventory(path):
+    result = cli("scan", "--json", path)
+    require(result["scope"] == "file" and not result["blockers"] and result["targets"],
+            "expected full coverage and no blockers")
+    # Preserve test modules and other surrounding text independently of body offsets.
+    source = path.read_bytes()
+    outside = []
+    modes = {}
+    offset = 0
+    for t in sorted(result["targets"], key=lambda x: x["start"]):
+        require(offset <= t["start"] < t["end"] <= len(source), "invalid target range")
+        outside.append(source[offset:t["start"]])
+        offset = t["end"]
+        modes[t["name"]] = t["mode"]
+    outside.append(source[offset:])
+    return modes, outside
+
+
+def replayed(result, expected):
+    require(result["status"] == "verified" and result["replayed"] == len(expected)
+            and len(result["theorems"]) == len(expected)
+            and {t["target"]: t["mode"] for t in result["theorems"]} == expected,
+            "missing or mismatched replay evidence")
+
+
+def compare(old, new, replay):
+    previous, before = inventory(old)
+    current, after = inventory(new)
+    result = cli("compare", "--baseline", old, "--json", *(["--recheck"] if replay else []),
+                 new, codes=(0, 5))
+    changes = result["changes"]
+    require(result["exit_code"] == (5 if changes else 0)
+            and result["review_required"] is bool(changes)
+            and result["baseline_scope"] == result["current_scope"] == "file",
+            "inconsistent comparison evidence")
+    for change in changes:
+        print("Declaration change " + json.dumps(change))
+    if before != after:
+        print("Changed surrounding declarations or embedded tests")
+    require(previous.keys() == current.keys(), "different target set requires a migration")
+    require(all(mode != "contracts" or current[name] == mode for name, mode in previous.items()),
+            "cannot drop a contract")
+    if replay:
+        replayed(result["recheck"], previous)
+        print(f"Reviewed contracts replayed for {sorted(previous)}")
+        if changes:
+            proposed = cli("--json", new)
+            require(proposed["file_verified"] is True, "incomplete proposed proof")
+            replayed(proposed, current)
+            print(f"Proposed contracts replayed for {sorted(current)}")
+    return bool(changes) or before != after
+
+
+def evaluate(args, root):
+    base, head = args.base, args.head
+    revisions(base, head, args.pr)
+    old, new = root / "reviewed", root / "proposed"
+    export(base, old)
+    export(head, new)
+    review = False
+    if git("diff", "--name-only", "-z", base, head, "--", *POLICY):
+        print("Review changes to tests, verification policy or build inputs")
+        review = True
+    for path in (REGISTRATION, *EXAMPLES):
+        if (old / path).read_bytes() != (new / path).read_bytes():
+            print(f"Changed {path}")
+    proofs = False
+    for path in SOURCES:
+        changed = (old / path).read_bytes() != (new / path).read_bytes()
+        print(f"Checking {path}" + (" (changed)" if changed else ""), flush=True)
+        if compare(old / path, new / path, changed and args.action == "replay"):
+            review = True
+        proofs |= changed
+    check_registration(root / "package", new)
+    if args.action == "replay":
+        # Always run the base assertions, including when only the tests changed.
+        subprocess.run([sys.executable, "-I", "ci/contract_examples.py", old, new], check=True)
+    else:
+        print(f"Review required: {review}. Logical implication: unknown.")
+        if review:
+            print(f"Verificable-Approve: {base} {head}")
+        if os.environ.get("GITHUB_OUTPUT"):
+            with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+                print(f"review={str(review).lower()}", file=out)
+                print(f"proofs={str(proofs).lower()}", file=out)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("inspect", "replay"))
+    parser.add_argument("base")
+    parser.add_argument("head")
+    parser.add_argument("--pr", default="")
+    args = parser.parse_args()
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            evaluate(args, Path(tmp))
+    except (ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        print(f"Contract check failed: {error}", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

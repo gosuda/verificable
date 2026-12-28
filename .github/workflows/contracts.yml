@@ -1,0 +1,129 @@
+name: Contract review
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review, edited]
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: contracts-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+env:
+  GIT_TERMINAL_PROMPT: "0"
+  RUSTUP_TOOLCHAIN: 1.100.1
+  BASE_SHA: ${{ github.event_name == 'push' && github.sha || github.event.pull_request.base.sha }}
+  HEAD_SHA: ${{ github.event_name == 'push' && github.sha || github.event.pull_request.head.sha }}
+  PR_NUMBER: ${{ github.event.pull_request.number }}
+
+jobs:
+  inspect:
+    name: Compare reviewed declarations
+    if: github.event_name == 'push' || github.event.pull_request.base.ref == 'main'
+    runs-on: depot-ubuntu-24.04-4
+    timeout-minutes: 15
+    outputs:
+      review: ${{ steps.inspect.outputs.review }}
+      proofs: ${{ steps.inspect.outputs.proofs }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ env.BASE_SHA }}
+          persist-credentials: false
+      - name: Build the reviewed CLI
+        run: |
+          if [[ $GITHUB_EVENT_NAME != push ]]; then
+            [[ $PR_NUMBER =~ ^[1-9][0-9]*$ ]]
+          fi
+          rustup toolchain install 1.100.1 --no-self-update --profile minimal
+          cargo build --locked --bin cargo-verificable
+          echo "$PWD/target/debug" >> "$GITHUB_PATH"
+      - name: Exercise review, registration and provenance checks
+        if: github.event_name == 'push'
+        run: |
+          python3 -I ci/test_contract_review.py
+          python3 -I ci/test_contract_baseline.py
+      - name: Check the proposed blobs without running them
+        id: inspect
+        run: python3 -I ci/contract_baseline.py inspect "$BASE_SHA" "$HEAD_SHA" --pr "$PR_NUMBER"
+
+  replay:
+    name: Check earlier contracts and examples
+    needs: inspect
+    runs-on: depot-ubuntu-24.04-4
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ env.BASE_SHA }}
+          persist-credentials: false
+      - name: Isolate dependency and tool directories on this disposable runner
+        run: |
+          {
+            echo "RUSTUP_HOME=$RUNNER_TEMP/rustup"
+            echo "CARGO_HOME=$RUNNER_TEMP/cargo"
+            echo "ELAN_HOME=$RUNNER_TEMP/elan"
+            echo "XDG_CACHE_HOME=$RUNNER_TEMP/cache"
+            echo "LAKE_ARTIFACT_CACHE=false"
+            echo "LAKE_CACHE_DIR=$RUNNER_TEMP/lake"
+          } >> "$GITHUB_ENV"
+      - name: Install proof tools when a protected source changed
+        if: needs.inspect.outputs.proofs == 'true'
+        run: bash ci/tools.sh
+      - name: Build from the base and fetch its locked example dependencies
+        run: |
+          rustup toolchain install 1.100.1 --no-self-update --profile minimal
+          cargo build --locked --bin cargo-verificable
+          echo "$PWD/target/debug" >> "$GITHUB_PATH"
+          sample=$(mktemp -d)
+          cp lean/input.toml "$sample/Cargo.toml"
+          cp lean/input.lock "$sample/Cargo.lock"
+          mkdir "$sample/src"
+          touch "$sample/src/lib.rs"
+          cargo fetch --locked --manifest-path "$sample/Cargo.toml"
+      - name: Exercise the reviewed test harness
+        if: github.event_name == 'push'
+        run: python3 -I ci/test_contract_examples.py
+      - name: Replay changed files and test candidate Rust with the base assertions
+        run: python3 -I ci/contract_baseline.py replay "$BASE_SHA" "$HEAD_SHA" --pr "$PR_NUMBER"
+
+  decision:
+    name: Verificable contracts
+    if: always() && (github.event_name == 'push' || github.event.pull_request.base.ref == 'main')
+    needs: [inspect, replay]
+    runs-on: depot-ubuntu-24.04-4
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Require both jobs and a complete decision
+        env:
+          INSPECTION: ${{ needs.inspect.result }}
+          REPLAY: ${{ needs.replay.result }}
+          REVIEW: ${{ needs.inspect.outputs.review }}
+          PROOFS: ${{ needs.inspect.outputs.proofs }}
+        run: |
+          test "$INSPECTION" = success
+          test "$REPLAY" = success
+          [[ $REVIEW =~ ^(true|false)$ && $PROOFS =~ ^(true|false)$ ]]
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        if: needs.inspect.outputs.review == 'true'
+        with:
+          ref: ${{ env.BASE_SHA }}
+          persist-credentials: false
+      - name: Check independent approval for this exact base and head
+        if: needs.inspect.outputs.review == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I ci/contract_review.py "$GITHUB_REPOSITORY" "$PR_NUMBER" "$BASE_SHA" "$HEAD_SHA"

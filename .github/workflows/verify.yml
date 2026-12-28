@@ -87,6 +87,8 @@ jobs:
           grep -Fx "Local prerequisites only. No proof was run." "$RUNNER_TEMP/doctor.txt"
           grep -F "Host x86_64-unknown-linux-gnu." "$RUNNER_TEMP/doctor.txt"
           grep -F "Local checks passed" "$RUNNER_TEMP/doctor.txt"
+      - name: Replay the reviewed quota contract against changed implementations
+        run: python3 ci/compare_contracts.py
       - name: Replay a closed function from an unchanged mixed source file
         run: bash ci/selection.sh "$RUNNER_TEMP/selection"
       - name: Check Boolean contracts and an independent false condition
