@@ -284,11 +284,17 @@ replace the `init` command with `cargo verificable init packet.rs` or
 it also adds a missing `[[test]]` entry. Repeating the same registration
 keeps a single test. Conflicting targets and user-written tests are preserved.
 
-The test reads the file on every run and calls `verify_pinned`. It pins
-the exact nonempty name set and modes. A deleted target, a lost contract
-or a new precondition restricting a previously unconditional panic check
-fails. You may add an unconditional postcondition. Review changes to
-assumptions and target lists before updating the registration.
+The test reads the file on every run. `verify_pinned_scope` checks the
+registered names, modes, scope and which targets had `requires`. It rejects
+missing targets, lost contracts, new preconditions on unconditional targets
+and a drop from full-file to partial coverage. You can add an unconditional
+postcondition. A partial registration can grow to cover the file, and
+`--function` stays focused on the named target.
+
+Review edits to existing assumptions and postconditions yourself. The
+registration does not compare their meaning. To change the registration,
+review the new `scan`, move the previous generated test aside, rerun
+`init` and inspect the diff before committing. Preserve any custom tests.
 
 Cargo runs existing unit tests only for files compiled into a test target.
 Pointing `init` at a standalone file reads its text without registering its
@@ -315,7 +321,9 @@ accepts a wholly unannotated file too. Both retain the strict whole-file
 rules. For mixed source files use `scan(&source, None)`, `plan` and
 `verify_selected(&source, Some("Reading::get"))`. Inspect
 `SelectionReport.scan.scope` and `.excluded` even when verification returns
-`Ok`. `verify_pinned` also checks the name and mode plan before starting tools.
+`Ok`. `verify_pinned` checks only the name and mode plan. It rejects new
+assumptions on panic-freedom checks, but has no history of file scope or
+contract preconditions. Use `verify_pinned_scope` for the full `init` checks.
 
 ## Read the result
 
@@ -427,6 +435,10 @@ malformed diagnostics and proof transcripts over 4 MiB prevent success.
 
 Trust the toolchain, dependencies, imports, translator, connector,
 [hax models](https://pereq.dev/hax/manual/faq/trust/) and Lean kernel.
+This includes the Rust wrapper generator that maps receiver fields to inputs
+and the return value and final fields to outputs. The audit checks that the
+wrapper references the expected method. It does not independently prove that
+the generator mapped every field correctly.
 Verificable does not sandbox external tools. Use a disposable, isolated
 environment with trusted caches and no credentials for untrusted inputs.
 Proofs cover the extracted Rust semantics under stated assumptions.

@@ -73,7 +73,9 @@ fn registers_once_without_replacing_user_edits() {
         assert!(init(root, &[]).status.success());
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains("\"src/lib.rs\""));
-        assert!(text.contains("verificable::verify_pinned(&source, None, expected)?"));
+        assert!(text.contains("verificable::verify_pinned_scope("));
+        assert!(text.contains("&source, None, expected, Scope::File, conditional"));
+        assert!(text.contains("let conditional: &[&str] = &[];"));
         assert!(text.contains("(\"f\", Mode::PanicFreedom)"));
         assert!(text.contains("replayed"));
         assert!(init(root, &["./src/lib.rs"]).status.success());
@@ -103,6 +105,8 @@ fn registration_preserves_explicit_contracts_after_removal() {
     let test = fs::read_to_string(root.join(TEST)).unwrap();
     assert!(test.contains("(\"increment\", Mode::Contracts)"));
     assert!(test.contains("(\"valid_length\", Mode::Contracts)"));
+    assert!(test.contains("let conditional: &[&str] = &[\"increment\"];"));
+    assert!(test.contains("Scope::File"));
     fs::write(&src, include_str!("../cases/plain.rs")).unwrap();
     assert!(!init(root, &[]).status.success());
     assert_eq!(fs::read_to_string(root.join(TEST)).unwrap(), test);
@@ -121,6 +125,7 @@ fn pins_the_selected_function_and_refuses_to_retarget() {
     let test = fs::read_to_string(root.join(TEST)).unwrap();
     assert!(test.contains("(\"increment\", Mode::Contracts)"));
     assert!(test.contains("Some(\"increment\")"));
+    assert!(test.contains("Scope::Function"));
     assert!(!test.contains("valid_length"));
     assert!(!init(root, &["--function", "valid_length"]).status.success());
     assert_eq!(fs::read_to_string(root.join(TEST)).unwrap(), test);

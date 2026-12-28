@@ -130,6 +130,71 @@ fn registered_coverage_cannot_shrink_or_gain_an_assumption() {
 }
 
 #[test]
+fn scoped_registration_preserves_assumptions_and_whole_file_coverage() {
+    let controls = Verifier {
+        timeout: Duration::ZERO,
+        ..Verifier::default()
+    };
+    let packet = include_str!("../cases/packet.rs");
+    let excludes_boundary = packet.replace("length < 4097", "length < 4096").replace(
+        "#[hax_lib::ensures(|accepted|",
+        "#[hax_lib::requires(length != 4096)]\n#[hax_lib::ensures(|accepted|",
+    );
+    let partial = format!("{packet}\nconst EXTRA:u8=1;");
+    let pins = [
+        ("valid_length", Mode::Contracts),
+        ("increment", Mode::Contracts),
+    ];
+    let check = |src: &str, scope, conditional: &[&str]| {
+        controls.verify_pinned_scope(src, None, &pins, scope, conditional)
+    };
+    let allowed = ["increment"];
+    for scope in [Scope::File, Scope::Partial] {
+        assert!(matches!(
+            check(packet, scope, &allowed),
+            Err(Error::Timeout("hax"))
+        ));
+        assert!(
+            matches!(check(&excludes_boundary, scope, &allowed), Err(Error::Input(e)) if e.contains("valid_length: new precondition"))
+        );
+    }
+    assert!(
+        matches!(check(&partial, Scope::File, &allowed), Err(Error::Input(e)) if e.contains("registered scope file changed to partial"))
+    );
+    assert!(matches!(
+        check(&partial, Scope::Partial, &allowed),
+        Err(Error::Timeout("hax"))
+    ));
+    // A name/mode-only plan contains neither the original scope nor requires.
+    assert!(matches!(
+        controls.verify_pinned(&excludes_boundary, None, &pins),
+        Err(Error::Timeout("hax"))
+    ));
+    let named = |src: &str, conditional: &[&str]| {
+        controls.verify_pinned_scope(
+            src,
+            Some("valid_length"),
+            &pins[..1],
+            Scope::Function,
+            conditional,
+        )
+    };
+    assert!(matches!(named(&partial, &[]), Err(Error::Timeout("hax"))));
+    assert!(matches!(
+        named(&excludes_boundary, &[]),
+        Err(Error::Input(_))
+    ));
+    assert!(matches!(
+        named(&excludes_boundary, &["valid_length"]),
+        Err(Error::Timeout("hax"))
+    ));
+    assert!(matches!(
+        named(packet, &["valid_length"]),
+        Err(Error::Timeout("hax"))
+    ));
+}
+
+#[test]
 fn machine_scan_needs_no_toolchain_and_never_claims_a_proof() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("subject.rs");

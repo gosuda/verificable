@@ -28,7 +28,8 @@ mod selection;
 
 pub use preconditions::Status as Precondition;
 pub use selection::{
-    Excluded, Scan, Scope, Selected, SelectionReport, plan, scan, verify_pinned, verify_selected,
+    Excluded, Scan, Scope, Selected, SelectionReport, plan, scan, verify_pinned,
+    verify_pinned_scope, verify_selected,
 };
 
 use std::{

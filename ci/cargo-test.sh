@@ -63,7 +63,9 @@ listed
 cmp packet.rs "$GITHUB_WORKSPACE/cases/packet.rs"
 cmp tests/existing.rs "$root/existing.rs"
 cat tests/verificable.rs
-grep -Fq 'verify_pinned' tests/verificable.rs
+grep -Fq 'verify_pinned_scope' tests/verificable.rs
+grep -Fq 'Scope::File' tests/verificable.rs
+grep -Fq 'let conditional: &[&str] = &["increment"];' tests/verificable.rs
 cargo test --test verificable -- --nocapture 2>&1 | tee packet.txt
 grep -Fq 'Contracts' packet.txt
 grep -Fq 'subject.increment.spec.proof' packet.txt
@@ -72,6 +74,12 @@ grep -Fq 'replayed 2 theorem(s)' packet.txt
 grep -Fq 'test result: ok. 1 passed' packet.txt
 sed -i 's/length < 4097/length < 4096/' packet.rs
 expect_failed_test 'OpenGoals'
+# A smaller input domain cannot make an existing registration green.
+sed -i '/^#\[hax_lib::ensures(|accepted|/i #[hax_lib::requires(length != 4096)]' packet.rs
+expect_failed_test 'valid_length: new precondition on an unconditional contract'
+cp "$GITHUB_WORKSPACE/cases/packet.rs" packet.rs
+echo 'const EXTRA: u8 = 1;' >> packet.rs
+expect_failed_test 'registered scope file changed to partial'
 sed '/^#\[hax_lib::/d' "$GITHUB_WORKSPACE/cases/packet.rs" > packet.rs
 expect_failed_test 'registered contracts removed'
 df -h .

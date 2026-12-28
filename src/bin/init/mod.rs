@@ -6,12 +6,24 @@ use std::{
     path::Path,
 };
 use tempfile::NamedTempFile;
-use verificable::{Mode, plan};
+use verificable::{Mode, Scan, plan};
 
 const MANIFEST: &str = "Cargo.toml";
 const TEST: &str = "tests/verificable.rs";
 
-fn test_source(file: &str, function: Option<&str>, expected: &[(String, Mode)]) -> String {
+fn test_source(
+    file: &str,
+    function: Option<&str>,
+    expected: &[(String, Mode)],
+    scan: &Scan,
+) -> String {
+    let scope = scan.scope;
+    let conditional: Vec<_> = scan
+        .targets
+        .iter()
+        .filter(|t| t.requires)
+        .map(|t| &t.name)
+        .collect();
     let pins: String = expected
         .iter()
         .map(|(name, mode)| {
@@ -24,7 +36,7 @@ fn test_source(file: &str, function: Option<&str>, expected: &[(String, Mode)]) 
         .collect();
     format!(
         r#"extern crate verificable;
-use verificable::Mode;
+use verificable::{{Mode, Scope}};
 
 #[test]
 fn verify_source() -> Result<(), Box<dyn std::error::Error>> {{
@@ -34,7 +46,11 @@ fn verify_source() -> Result<(), Box<dyn std::error::Error>> {{
     let expected = &[
         // Fail if a selected function disappears or loses its contract.
 {pins}    ];
-    let report = verificable::verify_pinned(&source, {function:?}, expected)?;
+    // Only these targets had a requires clause when this test was registered.
+    let conditional: &[&str] = &{conditional:?};
+    let report = verificable::verify_pinned_scope(
+        &source, {function:?}, expected, Scope::{scope:?}, conditional,
+    )?;
     println!("verified {{expected:?}} in {{file}}\n{{report:#?}}");
     for target in &report.scan.targets {{
         if target.requires {{
@@ -170,7 +186,7 @@ pub(super) fn register(input: &Path, function: Option<&str>) -> Result<(), Strin
         super::describe(&scan);
     }
     install(
-        &test_source(file, function, &expected),
+        &test_source(file, function, &expected, &scan),
         &original,
         update.as_deref(),
     )

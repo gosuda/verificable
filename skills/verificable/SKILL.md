@@ -143,10 +143,12 @@ path, names and modes, `#[test]` in `tests/verificable.rs` and exactly one
 `verify_source: test` in the list. For `autotests = false` init adds a
 missing `[[test]]` entry. Installing the CLI alone never registers a test.
 
-`verify_pinned` rejects renamed, missing or unsupported targets, lost
-contracts and new preconditions on unconditional panic checks. A standalone
-file is read as text. Existing unit tests run only in compiled Cargo targets.
-Fix root causes and rerun the full suite.
+`verify_pinned_scope` rejects lost targets or contracts, new `requires` on
+unconditional targets and full-file coverage shrinking to partial. Review
+edits to existing conditions yourself. To change coverage deliberately,
+review the scan, move the old generated test aside, rerun `init` and review
+the diff. A standalone file is read as text. Existing unit tests run only
+in compiled Cargo targets. Fix root causes and rerun the full suite.
 
 For a repository review, read the docs, callers and tests. Identify invariants
 and boundaries, strengthen contracts on supported functions and add regression

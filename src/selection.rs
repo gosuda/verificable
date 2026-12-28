@@ -542,13 +542,29 @@ pub fn verify_selected(source: &str, function: Option<&str>) -> Result<Selection
 }
 
 /// Check registered targets. Reject deleted, renamed or newly unsupported targets,
-/// dropped contracts and new preconditions on a previously unconditional check.
+/// dropped contracts and new preconditions on a panic-freedom registration.
+/// Name/mode pairs do not record the original scope or `requires` for contracts.
+/// Use [`verify_pinned_scope`] to preserve both, as `cargo verificable init` does.
 pub fn verify_pinned(
     source: &str,
     function: Option<&str>,
     expected: &[(&str, Mode)],
 ) -> Result<SelectionReport, Error> {
     Verifier::default().verify_pinned(source, function, expected)
+}
+
+/// Verify the name/mode plan plus the scope and assumptions saved by `init`.
+/// `conditional` lists the targets that originally had `requires`. An existing
+/// precondition can be removed. Its meaning is not compared across versions.
+/// A partial registration may grow to cover the file, never the reverse.
+pub fn verify_pinned_scope(
+    source: &str,
+    function: Option<&str>,
+    expected: &[(&str, Mode)],
+    scope: Scope,
+    conditional: &[&str],
+) -> Result<SelectionReport, Error> {
+    Verifier::default().verify_pinned_scope(source, function, expected, scope, conditional)
 }
 
 impl Verifier {
@@ -558,7 +574,7 @@ impl Verifier {
         source: &str,
         function: Option<&str>,
     ) -> Result<SelectionReport, Error> {
-        self.selection(source, function, None)
+        self.selection(source, function, Scan::validate)
     }
 
     /// Verify a registered plan with these run controls.
@@ -568,21 +584,47 @@ impl Verifier {
         function: Option<&str>,
         expected: &[(&str, Mode)],
     ) -> Result<SelectionReport, Error> {
-        self.selection(source, function, Some(expected))
+        self.selection(source, function, |scan| scan.validate_pins(expected))
+    }
+
+    /// Check a [scoped registration](verify_pinned_scope) with these run controls.
+    pub fn verify_pinned_scope(
+        &self,
+        source: &str,
+        function: Option<&str>,
+        expected: &[(&str, Mode)],
+        scope: Scope,
+        conditional: &[&str],
+    ) -> Result<SelectionReport, Error> {
+        self.selection(source, function, |scan| {
+            scan.validate_pins(expected)?;
+            if scan.scope != scope && (scope, scan.scope) != (Scope::Partial, Scope::File) {
+                return Err(Error::Input(format!(
+                    "registered scope {scope} changed to {}, review and re-register",
+                    scan.scope
+                )));
+            }
+            for t in &scan.targets {
+                if t.requires && !conditional.contains(&t.name.as_str()) {
+                    return Err(Error::Input(format!(
+                        "{}: new precondition on an unconditional contract, review and re-register",
+                        t.name
+                    )));
+                }
+            }
+            Ok(())
+        })
     }
 
     fn selection(
         &self,
         source: &str,
         function: Option<&str>,
-        pins: Option<&[(&str, Mode)]>,
+        validate: impl FnOnce(&Scan) -> Result<(), Error>,
     ) -> Result<SelectionReport, Error> {
         let start = Instant::now();
         let Selection { scan, input } = select(source, function)?;
-        match pins {
-            Some(expected) => scan.validate_pins(expected)?,
-            None => scan.validate()?,
-        }
+        validate(&scan)?;
         let report = self.run(start, &input, Some(&scan))?;
         Ok(SelectionReport { report, scan })
     }
