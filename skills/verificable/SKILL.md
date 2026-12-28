@@ -228,10 +228,12 @@ incorrectly releases a newer reservation.
 
 Inspect each `precondition`. Report `absent` as unconditional and `witness`
 as one satisfying assignment. A witness cannot justify a caller restriction.
-Both `impossible` and `unknown` block verification with exit 2. For `unknown`,
-report the reason. The bounded check may hit a limit or find arithmetic
-that can panic, such as `x + 1 > 0` at `u8::MAX`. Review assumptions against
-callers. Never narrow inputs to bypass this check or claim a Lean existence proof.
+`impossible`, `panics` and `unknown` block verification with exit 2. Report them
+separately. `panics` means the condition itself overflows or divides by zero, such
+as `x + 1 > 0` at `u8::MAX`. Give the input in `panics_on` and whether another
+input satisfies the condition (`satisfiable`, `null` if not established). For
+`unknown`, report the reason. The bounded check may hit a limit. Review assumptions
+against callers. Never narrow inputs to bypass this check or claim a Lean existence proof.
 
 Report `normalized_postcondition=true` when present. It marks an equivalent
 conditional for a typed Boolean equality in the temporary Rust input to hax.

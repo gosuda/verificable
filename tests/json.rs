@@ -111,7 +111,7 @@ fn unresolved_arithmetic_cannot_start_a_proof() {
     for flags in [&[][..], &["--strict"], &["--function", "ident"]] {
         let args = [flags, &["--json", "--keep", "unused", "-"]].concat();
         let v = rejected(run(temp.path(), &args, &src), 2, "input_error", "input");
-        assert_eq!(v["targets"][0]["precondition"]["status"], "unknown");
+        assert_eq!(v["targets"][0]["precondition"]["status"], "panics");
         assert!(!temp.path().join("unused").exists());
     }
 }

@@ -26,6 +26,11 @@ else:
     assert result["error"] is None
 for proof, name in zip(proofs, targets):
     assert (proof["target"], proof["name"]) == (name, f"subject.{name}.spec.proof")
+    # A result must state what it assumes next to the theorem.
+    assert proof["precondition"] == (
+        {"status": "witness", "inputs": [{"name": "x", "value": "0"}]}
+        if name == "increment" else {"status": "absent"}
+    )
     assert proof["mode"] == ("panic-freedom" if case == "mixed" else "contracts")
     assert proof["goals"] == {"increment": 4, "valid_length": 3, "create_tx_sequence": 0}[name]
     assert proof["closed_by"] == ("hax_mvcgen" if case == "mixed" else "vrml")

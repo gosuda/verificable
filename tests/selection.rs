@@ -525,7 +525,7 @@ fn bounded_precondition_diagnostics_do_not_claim_an_existence_proof() {
     for (condition, code, status) in [
         ("x > 255", 2, "impossible"),
         ("x > 254", 0, "witness"),
-        ("x * x == 3", 2, "unknown"),
+        ("x * x == 3", 2, "panics"),
         ("x < 256", 2, "unknown"),
     ] {
         let src = format!("#[hax_lib::requires({condition})] {POST} {PURE}");
@@ -621,12 +621,15 @@ fn whole_receiver_getters_check_scalar_constraints_even_with_enum_fields() {
         let hard = scan(&source("self.floor * self.floor == 3"), filter).unwrap();
         assert!(matches!(
             hard.targets[0].precondition,
-            Precondition::Unknown(_)
+            Precondition::Panics {
+                satisfiable: Some(false),
+                ..
+            }
         ));
         assert!(
             hard.blockers
                 .iter()
-                .any(|reason| reason.contains("precondition=unknown"))
+                .any(|reason| reason.contains("precondition=panics"))
         );
         assert!(matches!(
             verifier.verify_selected(&source("self.floor * self.floor == 3"), filter),

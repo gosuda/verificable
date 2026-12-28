@@ -129,9 +129,12 @@ impl Target {
             // A whole-receiver getter lists scalar fields, so the number of
             // witness entries can differ from the wrapper's arity.
             (true, Precondition::Witness(inputs)) if !inputs.is_empty() => None,
-            (true, Precondition::Impossible(_) | Precondition::Unknown(_)) => {
-                Some(format!("{name}: {}", self.precondition))
-            }
+            (
+                true,
+                Precondition::Impossible(_)
+                | Precondition::Panics { .. }
+                | Precondition::Unknown(_),
+            ) => Some(format!("{name}: {}", self.precondition)),
             _ => Some(format!("{name}: inconsistent precondition inventory")),
         }
     }

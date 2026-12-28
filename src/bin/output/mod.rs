@@ -107,11 +107,13 @@ pub(super) fn verified(strict: bool, selection: &SelectionReport) -> Result<(), 
     let SelectionReport { report, scan } = selection;
     let mut value = base(strict, Some(scan));
     let mut theorems = Vec::new();
-    for (target, theorem) in scan.targets.iter().zip(&report.theorems) {
+    let assumed = value["targets"].as_array().into_iter().flatten();
+    for ((target, theorem), assumed) in scan.targets.iter().zip(&report.theorems).zip(assumed) {
         theorems.push(json!({
             "target": target.name,
             "name": theorem.name,
             "mode": report.mode.to_string(),
+            "precondition": assumed["precondition"],
             "goals": theorem.conditions,
             "closed_by": closer(theorem),
             "axioms": theorem.axioms,

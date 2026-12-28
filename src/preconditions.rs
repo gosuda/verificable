@@ -16,20 +16,37 @@ pub enum Status {
     /// arithmetic checked for all inputs. Whole-receiver getters list the
     /// scalar fields, leaving independent enum fields free.
     Witness(Vec<(String, String)>),
-    /// Could not establish both a satisfying input and a well-defined
-    /// precondition. Blocks verification without asserting impossibility.
+    /// Evaluating the precondition overflows or divides by zero on `inputs`.
+    /// Blocks verification even if another input satisfies it.
+    Panics {
+        /// One such assignment, in the same form as a witness.
+        inputs: Vec<(String, String)>,
+        /// Whether some input makes the precondition true. None if the
+        /// bounded search could not tell.
+        satisfiable: Option<bool>,
+    },
+    /// The bounded analysis reached no verdict. Blocks verification without
+    /// asserting impossibility.
     Unknown(String),
 }
 
 impl Status {
     pub(crate) fn json(&self) -> serde_json::Value {
         use serde_json::json;
+        let list = |inputs: &[(String, String)]| -> serde_json::Value {
+            let input = |(name, value): &(String, String)| json!({"name": name, "value": value});
+            inputs.iter().map(input).collect()
+        };
         match self {
             Self::Absent => json!({"status": "absent"}),
             Self::Impossible(reason) => json!({"status": "impossible", "reason": reason}),
-            Self::Witness(inputs) => json!({
-                "status": "witness",
-                "inputs": inputs.iter().map(|(name, value)| json!({"name": name, "value": value})).collect::<Vec<_>>()
+            Self::Witness(inputs) => json!({"status": "witness", "inputs": list(inputs)}),
+            Self::Panics {
+                inputs,
+                satisfiable,
+            } => json!({
+                "status": "panics", "panics_on": list(inputs),
+                "satisfiable": satisfiable, "reason": FAULT,
             }),
             Self::Unknown(reason) => json!({"status": "unknown", "reason": reason}),
         }
@@ -45,15 +62,30 @@ impl std::fmt::Display for Status {
                 f,
                 "precondition=unknown (satisfiability not established, {reason})"
             ),
+            Self::Panics {
+                inputs,
+                satisfiable,
+            } => {
+                write!(f, "precondition=panics ({FAULT} at")?;
+                assignments(f, inputs)?;
+                f.write_str(match satisfiable {
+                    Some(true) => ", another input satisfies it)",
+                    Some(false) => ", no input satisfies it)",
+                    None => ", satisfiability not established)",
+                })
+            }
             Self::Witness(inputs) => {
                 f.write_str("precondition=witness")?;
-                for (name, value) in inputs {
-                    write!(f, " {name}={value}")?;
-                }
-                Ok(())
+                assignments(f, inputs)
             }
         }
     }
+}
+
+fn assignments(f: &mut std::fmt::Formatter<'_>, inputs: &[(String, String)]) -> std::fmt::Result {
+    inputs
+        .iter()
+        .try_for_each(|(name, value)| write!(f, " {name}={value}"))
 }
 
 const MAX_PARAMS: usize = 32;
@@ -65,7 +97,7 @@ const LIMIT: &str = "precondition analysis limit reached";
 const TYPES: &str = "unsupported or inconsistent precondition types";
 const SYNTAX: &str = "unsupported precondition syntax";
 const ARITHMETIC: &str = "no witness found for arithmetic outside the complete comparison check";
-const UNDEFINED: &str = "precondition can overflow or divide by zero on a reachable input";
+const FAULT: &str = "evaluating it overflows or divides by zero";
 const DOMAIN_LIMIT: &str =
     "could not rule out overflow or division by zero within the precondition analysis limit";
 type Check<T> = Result<T, &'static str>;
@@ -173,9 +205,41 @@ fn inspect(
     };
     // A satisfying assignment alone cannot justify a partial predicate.
     // For example, x + 1 > 0 holds at 0u8 but overflows at 255u8.
-    check_defined(&predicates, &params, &mut trial)?;
-    let mut domains = representatives(&params, &cuts);
-    let mut found = search(&predicates, &params, &domains, &mut trial)?;
+    let fault = check_defined(&predicates, &params, &mut trial)?;
+    let solution = solve(&predicates, &params, &cuts, &mut trial);
+    if let Some(inputs) = fault {
+        // Without a verdict on the other inputs, the fault is still certain.
+        return Ok(Status::Panics {
+            inputs,
+            satisfiable: solution.ok().map(|found| found.is_some()),
+        });
+    }
+    if let Some(inputs) = solution? {
+        return Ok(Status::Witness(inputs));
+    }
+    let reason = if predicates
+        .iter()
+        .any(|p| matches!(p.node, Node::Literal(0)))
+    {
+        CONSTANT_FALSE
+    } else if trial.arithmetic {
+        "no input satisfies all requires after exhaustive Boolean and u8 evaluation"
+    } else {
+        "no input satisfies all requires under the declared scalar bounds and comparisons"
+    };
+    Ok(Status::Impossible(reason.into()))
+}
+
+// Find an input that makes every predicate true. None is a verdict on the
+// whole domain. An unfinished search is an error.
+fn solve(
+    predicates: &[Term],
+    params: &[Param],
+    cuts: &[(Ty, i128)],
+    trial: &mut Trial,
+) -> Check<Option<Vec<(String, String)>>> {
+    let mut domains = representatives(params, cuts);
+    let mut found = search(predicates, params, &domains, trial)?;
     if !found && trial.arithmetic {
         // Order representatives can miss arithmetic solutions. For byte and
         // Boolean inputs, try the entire domain under the same step limit.
@@ -188,39 +252,31 @@ fn inspect(
         }
         if let Some(bytes) = domains.get_mut(&Ty::Unsigned(8)) {
             *bytes = (0..=i128::from(u8::MAX)).collect();
-            found = search(&predicates, &params, &domains, &mut trial)?;
+            found = search(predicates, params, &domains, trial)?;
         }
     }
-    if found {
-        // The search assigns arguments on demand. Zero is valid for every
-        // argument skipped by a short-circuiting expression.
-        let mut inputs = Vec::with_capacity(params.len());
-        for (p, value) in params.iter().zip(trial.values) {
-            let Interval(lo, hi) = value.unwrap_or(Interval::point(0));
-            if lo != hi {
-                return Err("precondition search did not resolve a concrete input");
-            }
-            let text = if p.ty == Ty::Bool {
-                (lo != 0).to_string()
-            } else {
-                lo.to_string()
-            };
-            inputs.push((p.name.clone(), text));
-        }
-        Ok(Status::Witness(inputs))
-    } else {
-        let reason = if predicates
-            .iter()
-            .any(|p| matches!(p.node, Node::Literal(0)))
-        {
-            CONSTANT_FALSE
-        } else if trial.arithmetic {
-            "no input satisfies all requires after exhaustive Boolean and u8 evaluation"
+    if !found {
+        return Ok(None);
+    }
+    if trial.values.iter().flatten().any(|v| v.0 != v.1) {
+        return Err("precondition search did not resolve a concrete input");
+    }
+    Ok(Some(concrete(params, &trial.values)))
+}
+
+// The evaluation never read an argument without a single value, for example
+// after a short circuit. Any value gives the same result there.
+fn concrete(params: &[Param], values: &[Option<Interval>]) -> Vec<(String, String)> {
+    let text = |(p, value): (&Param, &Option<Interval>)| {
+        let n = value.map_or(0, |v| v.0);
+        let value = if p.ty == Ty::Bool {
+            (n != 0).to_string()
         } else {
-            "no input satisfies all requires under the declared scalar bounds and comparisons"
+            n.to_string()
         };
-        Ok(Status::Impossible(reason.into()))
-    }
+        (p.name.clone(), value)
+    };
+    params.iter().zip(values).map(text).collect()
 }
 
 // Bound the attribute before asking syn to recursively parse its expression.
@@ -665,9 +721,13 @@ enum Stop {
 // Every box covers all combinations of its argument intervals. A possible
 // fault can be an artifact of losing a guard such as x < 255 before x + 1.
 // Bisect a non-singleton input read on that path and check *both* halves.
-// With only singleton reads the fault is real. Use an explicit worklist
-// and share the evaluation budget with the concrete search.
-fn check_defined(predicates: &[Term], params: &[Param], trial: &mut Trial) -> Check<()> {
+// With only singleton reads the fault is real, so return that input. Use an
+// explicit worklist and share the evaluation budget with the concrete search.
+fn check_defined(
+    predicates: &[Term],
+    params: &[Param],
+    trial: &mut Trial,
+) -> Check<Option<Vec<(String, String)>>> {
     let full = params
         .iter()
         .map(|p| {
@@ -676,7 +736,8 @@ fn check_defined(predicates: &[Term], params: &[Param], trial: &mut Trial) -> Ch
         })
         .collect();
     let mut pending = vec![full];
-    while let Some(inputs) = pending.pop() {
+    let mut fault = None;
+    'boxes: while let Some(inputs) = pending.pop() {
         trial.values = inputs;
         for predicate in predicates {
             trial.split = None;
@@ -685,22 +746,26 @@ fn check_defined(predicates: &[Term], params: &[Param], trial: &mut Trial) -> Ch
                 Err(Stop::Limit) => return Err(DOMAIN_LIMIT),
                 Err(Stop::Need(_)) => return Err(TYPES),
                 Err(Stop::Undefined) => {
-                    let i = trial.split.ok_or(UNDEFINED)?;
+                    let Some(i) = trial.split else {
+                        fault = Some(concrete(params, &trial.values));
+                        break 'boxes;
+                    };
+                    // Report a small input by looking at the lower half first.
                     let Interval(lo, hi) = trial.values[i].ok_or(TYPES)?;
                     let mid = (lo + hi) / 2;
-                    trial.values[i] = Some(Interval(lo, mid));
-                    pending.push(trial.values.clone());
                     trial.values[i] = Some(Interval(mid + 1, hi));
+                    pending.push(trial.values.clone());
+                    trial.values[i] = Some(Interval(lo, mid));
                     pending.push(std::mem::take(&mut trial.values));
                     break;
                 }
             }
         }
     }
-    trial.values.fill(None);
+    trial.values = vec![None; params.len()];
     trial.arithmetic = false;
     trial.split = None;
-    Ok(())
+    Ok(fault)
 }
 
 // Assign only a parameter actually read on this path. A failed comparison
@@ -717,7 +782,8 @@ fn search(
             Ok(Interval(0, 0)) => return Ok(false),
             Ok(_) => return Err(TYPES),
             Err(Stop::Limit) => return Err(LIMIT),
-            Err(Stop::Undefined) => return Err(UNDEFINED),
+            // No completion of this input gives the predicate a value.
+            Err(Stop::Undefined) => return Ok(false),
             Err(Stop::Need(i)) => {
                 for &value in &domains[&params[i].ty] {
                     trial.values[i] = Some(Interval::point(value));
@@ -753,6 +819,18 @@ mod tests {
             panic!("expected a witness, got {status:?}")
         };
         inputs
+    }
+
+    // The reported input and whether any input satisfies the condition.
+    fn panics(status: Status) -> (Vec<(String, String)>, Option<bool>) {
+        let Status::Panics {
+            inputs,
+            satisfiable,
+        } = status
+        else {
+            panic!("expected a panicking input, got {status:?}")
+        };
+        (inputs, satisfiable)
     }
 
     #[test]
@@ -912,16 +990,6 @@ mod tests {
             "x < 0u8 || x == true",
             "x > MAX",
             "x > Alias::MAX",
-            "x == 0 && (x - 1) == 255",
-            "x == 255 && x + 1 == 0",
-            "x * x == 3",
-            "x + 255u8 == 1",
-            "255u8 + 1 == 0",
-            "u64::MAX * u64::MAX == 1",
-            "(0 - 2147483647 - 1) % (0 - 1) == 0",
-            "1u8 / 0 == 0",
-            "1 % 0 == 1",
-            "1u8 - 2 == 255",
             "{ let x = 9; x == 1 }",
             "if x == 1 { let x = false; x } else { false }",
             "unknown == x",
@@ -929,6 +997,23 @@ mod tests {
         ] {
             let result = check("x: u8", &[expr]);
             assert!(matches!(result, Status::Unknown(_)), "{expr}: {result:?}");
+        }
+        // Wrapped results would satisfy most of these.
+        for (expr, x) in [
+            ("x == 0 && (x - 1) == 255", "0"),
+            ("x == 255 && x + 1 == 0", "255"),
+            ("x * x == 3", "16"),
+            ("x + 255u8 == 1", "1"),
+            ("255u8 + 1 == 0", "0"),
+            ("u64::MAX * u64::MAX == 1", "0"),
+            ("(0 - 2147483647 - 1) % (0 - 1) == 0", "0"),
+            ("1u8 / 0 == 0", "0"),
+            ("1 % 0 == 1", "0"),
+            ("1u8 - 2 == 255", "0"),
+        ] {
+            let (inputs, satisfiable) = panics(check("x: u8", &[expr]));
+            assert_eq!(inputs, [("x".into(), x.into())], "{expr}");
+            assert_eq!(satisfiable, Some(false), "{expr}");
         }
         for params in [
             "x: &u8",
@@ -977,33 +1062,37 @@ mod tests {
         assert_eq!(witness(check(sig, &["x == !0"]))[0].1, "255");
         assert_eq!(witness(check(sig, &["x < 255 && x + 1 == 4"]))[0].1, "3");
         assert_eq!(witness(check(sig, &["x != 0 && 1 / x == 1"]))[0].1, "1");
-        assert!(matches!(
-            check(sig, &["1 / 0 == 0 && false"]),
-            Status::Unknown(_)
-        ));
+        assert_eq!(panics(check(sig, &["1 / 0 == 0 && false"])).1, Some(false));
     }
 
     #[test]
     fn a_true_input_does_not_excuse_a_fault_on_another_input() {
+        type Faults<'a> = &'a dyn Fn(i128, bool) -> bool;
         for ty in ["u8", "u16", "u32", "u64"] {
             let sig = format!("x: {ty}, flag: bool");
-            for expr in [
-                "x + 1 > 0",
-                "x - 1 == 0",
-                "x * x == 1",
-                "1 / x == 1",
-                "flag || x % x == 0",
-                "if flag { true } else { x + 1 == 1 }",
-                "x != 17 || 1 / (x - 17) == 0",
-                "x != 17 || 1 / (if x == 17 { 0 } else { 1 }) == 1",
-                "x == 0 || (x == 123 && 1 / 0 == 1)",
-                "x % 5 != 1 || 1 / 0 == 1",
-            ] {
-                assert_eq!(
-                    check(&sig, &[expr]),
-                    Status::Unknown(UNDEFINED.into()),
-                    "{sig} {expr}"
-                );
+            let max = Ty::unsigned(ty).unwrap().bounds().1;
+            let faults: [(&str, Faults); 10] = [
+                ("x + 1 > 0", &|x, _| x == max),
+                ("x - 1 == 0", &|x, _| x == 0),
+                ("x * x == 1", &|x, _| x * x > max),
+                ("1 / x == 1", &|x, _| x == 0),
+                ("flag || x % x == 0", &|x, flag| !flag && x == 0),
+                ("if flag { true } else { x + 1 == 1 }", &|x, flag| {
+                    !flag && x == max
+                }),
+                ("x != 17 || 1 / (x - 17) == 0", &|x, _| x == 17),
+                (
+                    "x != 17 || 1 / (if x == 17 { 0 } else { 1 }) == 1",
+                    &|x, _| x == 17,
+                ),
+                ("x == 0 || (x == 123 && 1 / 0 == 1)", &|x, _| x == 123),
+                ("x % 5 != 1 || 1 / 0 == 1", &|x, _| x % 5 == 1),
+            ];
+            for (expr, faults) in faults {
+                let (inputs, satisfiable) = panics(check(&sig, &[expr]));
+                let (x, flag) = (inputs[0].1.parse(), inputs[1].1.parse());
+                assert!(faults(x.unwrap(), flag.unwrap()), "{sig} {expr} {inputs:?}");
+                assert_eq!(satisfiable, Some(true), "{sig} {expr}");
             }
             for expr in [
                 format!("x < {ty}::MAX && x + 1 > 0"),
@@ -1027,9 +1116,11 @@ mod tests {
             "1 / (if b { 0 - 1 } else if c { 0 } else { 1 }) == 1",
             "b || (0 - 2147483647 - 1) % (if c { 0 - 1 } else { 1 }) == 0",
         ] {
+            let (inputs, satisfiable) = panics(check("b: bool, c: bool", &[expr]));
+            let values: Vec<_> = inputs.iter().map(|(_, value)| value.as_str()).collect();
             assert_eq!(
-                check("b: bool, c: bool", &[expr]),
-                Status::Unknown(UNDEFINED.into())
+                (&*values, satisfiable),
+                (&["false", "true"][..], Some(true))
             );
         }
     }
@@ -1050,6 +1141,10 @@ mod tests {
             Status::Unknown(ARITHMETIC.into())
         );
         assert_eq!(check("x: u32", &[expr]), Status::Unknown(ARITHMETIC.into()));
+        // The same holds next to an input that overflows.
+        assert_eq!(panics(check("x: u8", &["x * 2 == 7"])).1, Some(false));
+        assert_eq!(panics(check("x: u32", &["x * 2 == 7"])).1, None);
+        assert_eq!(panics(check("x: u32", &["x * 2 == 100"])).1, None);
     }
 
     #[test]
@@ -1206,9 +1301,12 @@ mod tests {
                     prop_assert_eq!(holds(x), Some(true), "{}", expr);
                 }
                 Status::Impossible(_) => prop_assert_eq!(exists, Some(false), "{}", expr),
-                Status::Unknown(reason) => {
-                    prop_assert_eq!(exists, None, "{}: {}", expr, reason);
-                    prop_assert_eq!(reason, UNDEFINED);
+                Status::Panics { inputs, satisfiable } => {
+                    prop_assert_eq!(exists, None, "{}", expr);
+                    let x: u8 = inputs[0].1.parse().unwrap();
+                    prop_assert_eq!(holds(x), None, "{} x={}", expr, x);
+                    let other = (0..=u8::MAX).any(|x| holds(x) == Some(true));
+                    prop_assert_eq!(satisfiable, Some(other), "{}", expr);
                 }
                 other => prop_assert!(false, "{expr}: {other:?}"),
             }

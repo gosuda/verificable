@@ -648,10 +648,17 @@ impossible and unresolved conditions in the CLI, registration and proof APIs.
   getter lists scalar fields such as `verificable_self.value`. Its enum
   fields can take any value because the condition cannot reference them.
 - `impossible` blocks the run with exit 2. For instance, no `u8` exceeds 255.
-- `unknown` also exits 2. The bounded analysis could not certify both checks.
-  For example, `x + 1 > 0` has a witness at zero but overflows for `u8::MAX`.
-  A search limit can also block a valid condition. Inspect the reason and
-  review the rule with its callers before changing the contract.
+- `panics` also exits 2. Evaluating the condition overflows or divides by zero
+  for the input in `panics_on`. For example, `x + 1 > 0` holds at zero but
+  overflows for `u8::MAX`. `satisfiable` says whether another input satisfies
+  the condition. It is `false` if none does and `null` if the bounded search
+  could not tell.
+- `unknown` exits 2 as well. The bounded analysis reached no verdict. A search
+  limit can also block a valid condition. Inspect the reason and review the
+  rule with its callers before changing the contract.
+
+A successful `--json` result repeats the `precondition` next to each entry in
+`theorems`. Text output prints it on every `verified` line.
 
 A witness shows one input. It cannot justify excluding a boundary case the
 caller expects to work. These diagnostics do not prove existence in Lean.
