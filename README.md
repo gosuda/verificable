@@ -219,6 +219,8 @@ cargo verificable --function LeaseEntry::floor crates/storage/src/pruning/lease.
 `scan` reports syntax candidates, source lines, UTF-8 byte ranges, modes,
 exclusions and blockers. It always says `verified: false`. It cannot
 determine whether a parent module, feature or Cargo target activates the file.
+Track [coverage for a specific build](https://github.com/gosuda/verificable/issues/2)
+separately.
 `--function` checks exactly the named function or inherent method as a
 standalone item. The report maps each source name to its extracted function.
 
@@ -375,6 +377,9 @@ git diff -- tests/verificable.rs
 cargo test
 ```
 
+If code, contract and registration change together, compare them with a
+[previously reviewed revision](https://github.com/gosuda/verificable/issues/1).
+The generated test only knows its current pins.
 Never refresh a registration just to clear a failure. With changes to apply,
 `--apply` saves the previous test as `tests/verificable.rs.*.bak` and updates
 only the generated test. Keep the backup private until review is complete.
@@ -511,6 +516,8 @@ an interruption. **Never delete the lock file.** Check that prior builds
 have stopped, set `XDG_CACHE_HOME` to a new absolute directory or run with
 `--no-cache`. The library equivalent is `Verifier::reuse_dependencies = false`.
 Cargo, hax, elan and Mathlib also maintain their own caches.
+See [setup and repeat verification costs](https://github.com/gosuda/verificable/issues/7)
+for measurements and remaining work.
 
 Choose a clean temporary directory. Extraction rejects ancestor
 `.cargo/config`, `.cargo/config.toml` and `rust-toolchain` files, including
@@ -541,11 +548,13 @@ in the extracted LLBC before running Lean.
   and at most one `#[hax_lib::requires]`. Unsupported explicit contracts
   block selection. A private inline `#[cfg(test)] mod tests` may remain.
 - Apart from the [one-step calls](#check-a-function-in-place) described above,
-  targets must be self-contained. External constants, other calls,
-  macro expansion, conditional definitions, unsafe code, generics, escaping
-  borrows, aliasing and loops fall outside the subset. Use property tests
-  for loops, integration tests for calls and schedule-aware concurrency
-  tests for interleavings. Keep ordinary build and test checks in CI.
+  targets must be self-contained. Use integration tests for
+  [call chains and helper preconditions](https://github.com/gosuda/verificable/issues/4).
+  Cover [nested fields and multiple borrows](https://github.com/gosuda/verificable/issues/5)
+  with state assertions and [loops with multiple changing values](https://github.com/gosuda/verificable/issues/6)
+  with property tests. External constants, macro expansion, conditional
+  definitions, unsafe code, generics, escaping borrows, aliasing and loops
+  fall outside the subset. Keep ordinary build and concurrency tests in CI.
 
 **cargo hax → Charon → Aeneas → Lean** translates the Rust functions and contracts.
 Verificable takes theorem statements from `Subject/Extraction/ProofObligations.lean`,
@@ -578,7 +587,9 @@ malformed diagnostics and proof transcripts over 4 MiB prevent success.
 
 Trust the toolchain, dependencies, imports, translator, connector,
 [hax models](https://pereq.dev/hax/manual/faq/trust/) and Lean kernel.
-The method audit relies on the extracted method signature and struct layout.
+The audit checks specific structural properties. A general proof of
+[Rust-to-Lean correspondence](https://github.com/gosuda/verificable/issues/3)
+remains open. The method audit relies on the extracted signature and struct layout.
 You still trust the Rust wrapper generator to translate the original contract
 and connect its field names to the extracted inputs and outputs.
 Verificable does not sandbox external tools. Use a disposable, isolated
@@ -614,6 +625,11 @@ leaves goals open. The [hax tutorial](https://pereq.dev/hax/manual/lean/tutorial
 baseline with `grind` alone also succeeds, so these examples show no
 advantage over `grind`. The [unmodified upstream control](https://github.com/gosuda/verificable/actions/runs/52264858119)
 reports the same five discharges and tests cvc5 separately.
+
+The [tactic comparison](https://github.com/gosuda/verificable/blob/main/ci/compare_tactics.py)
+runs `vrml`, `grind`, simplification with `omega`, and `nlinarith` on
+identical residual goals. It also tries combinations on a nonlinear
+discount calculation. Each completed proof gets its own audit and replay.
 
 A [Depot Ubuntu 24.04 x86-64 run](https://github.com/gosuda/verificable/actions/runs/52286852708)
 on `depot-ubuntu-24.04-4` measured 187.73 seconds with an empty Verificable cache and

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Remove vrml for maximum alone, preserving every other proof and the extraction.
 set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
 cd "$1/proofs/lean"
 cat Subject/Extraction/{Funs,Specs}.lean VerificableProof.lean ../../prove.log
 awk '
@@ -10,7 +11,7 @@ awk '
 ' VerificableProof.lean > WithoutMaximum.lean
 test "$(grep -c '^    using "vrml"$' WithoutMaximum.lean)" -eq 5
 status=0
-timeout 120 lake env lean WithoutMaximum.lean > without-maximum.log 2>&1 || status=$?
+timeout 120 lake env lean -DwarningAsError=true WithoutMaximum.lean > without-maximum.log 2>&1 || status=$?
 cat without-maximum.log
 test "$status" -eq 1
 test "$(grep -c 'error:' without-maximum.log)" -eq 1
@@ -25,3 +26,5 @@ for log in ../../prove.log without-maximum.log; do
 done
 test "$(grep -Fc '[vrml.ladder] discharged by grind' ../../prove.log)" -eq 14
 test "$(grep -Fc '[vrml.ladder] discharged by grind' without-maximum.log)" -eq 10
+
+python3 "$here/compare_tactics.py" maximum
