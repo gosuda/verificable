@@ -21,3 +21,13 @@ jobs:
         run: bash ci/tools.sh
       - name: Extract original methods, wrappers and obligations
         run: bash ci/method-lean/extract.sh
+      - name: Build pinned Lean dependencies and the extraction
+        run: bash ci/method-lean/build.sh
+      - name: Unfold the original definitions, audit wrapper calls and replay
+        run: bash ci/method-lean/prove.sh
+      - name: Check concrete outputs and reject three independent mutations
+        run: |
+          mkdir "$RUNNER_TEMP/subject/tests"
+          cp ci/method-lean/witness.rs "$RUNNER_TEMP/subject/tests/"
+          VARIANT=good cargo test --locked --manifest-path "$RUNNER_TEMP/subject/Cargo.toml" --test witness -- --nocapture
+          bash ci/method-lean/negative.sh
