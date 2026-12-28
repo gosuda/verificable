@@ -21,6 +21,8 @@ def cargo(*args, expected=0):
     print(result.stdout, end="")
     print(result.stderr, end="")
     check(result.returncode == expected, f"expected exit {expected}, got {result.returncode}")
+    if expected:
+        print(f"Observed expected exit {expected}")
     return result.stdout, result.stderr
 
 
@@ -36,7 +38,8 @@ install = temp / "CLI install"
 package = temp / "archive" / name
 os.chdir(consumer)
 if registry == "true":
-    cargo("install", "--locked", "--root", install, "--version", f"={version}", "verificable")
+    cargo("install", "--locked", "--root", install, "--registry", "crates-io",
+          "--version", f"={version}", "verificable")
     dependency = [f"verificable@={version}"]
 else:
     # ci/package.py already verified the member list, Git revision and source bytes.
@@ -79,9 +82,11 @@ fn scan_contracts_on_windows() {
 """)
 cargo("test", "--locked", "--test", "scan")
 out, err = cargo("verificable", "packet.rs", expected=3)
-check(not out and "hax" in err, "missing proof tools must fail without evidence")
+check(not out and "WSL" in err and "cargo verificable doctor" in err,
+      "native proof must fail with WSL instructions and no evidence")
 out, err = cargo("run", "--locked", expected=1)
-check(not out and "hax" in err, "the README application must propagate the proof failure")
+check(not out and "WSL" in err and "Evidence" in err,
+      "the README application must propagate the proof failure")
 
 # Use a separate project with only a dev-dependency for generated tests.
 project = temp / "registered"
@@ -117,7 +122,7 @@ def expect_failed_test(reason):
           and reason in out + err and "replayed " not in out, "unexpected Cargo test failure")
 
 
-expect_failed_test("hax")
+expect_failed_test("WSL")
 source.write_bytes(original.replace(b"valid_length", b"renamed"))
 out, err = cargo("verificable", "--function", "valid_length", source, expected=2)
 check(not out and "no supported target named valid_length" in err, "missing input accepted")
