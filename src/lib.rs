@@ -31,6 +31,7 @@ mod proof;
 mod registration;
 mod selection;
 mod settings;
+pub mod testing;
 mod tools;
 mod workspace;
 
@@ -226,6 +227,21 @@ impl Verifier {
         input: &input::Input<'_>,
         scope: Option<&Scan>,
     ) -> Result<Report, Error> {
+        self.workspace(start, |runner| {
+            if let Some(scan) = scope {
+                fs::write(runner.dir.join("selection.json"), scan.json().to_string())?;
+            }
+            project::verify(runner, input, self.reuse_dependencies, scope)
+        })
+    }
+
+    /// Proofs and tests share the private directory, its cleanup after an
+    /// interruption, the time budget and --keep.
+    fn workspace<T>(
+        &self,
+        start: Instant,
+        work: impl FnOnce(&process::Runner<'_>) -> Result<T, Error>,
+    ) -> Result<T, Error> {
         let workspace = Workspace::create(self.keep.as_deref())?;
         let dir = workspace.dir();
         if self.verbose {
@@ -243,9 +259,6 @@ impl Verifier {
                 None
             },
         };
-        if let Some(scan) = scope {
-            fs::write(dir.join("selection.json"), scan.json().to_string())?;
-        }
-        project::verify(&runner, input, self.reuse_dependencies, scope)
+        work(&runner)
     }
 }

@@ -1,0 +1,503 @@
+//! What the tests found, as values, JSON and text. Neither format ever
+//! uses the words of a proof result for a function that was only tested.
+use super::analyze::{self, Function};
+use crate::{Error, Precondition, Scope};
+use serde_json::{Value, json};
+use std::fmt;
+
+macro_rules! names {
+    ($(#[$meta:meta])* $name:ident { $($(#[$doc:meta])* $variant:ident = $text:literal,)+ }) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[non_exhaustive]
+        pub enum $name { $($(#[$doc])* $variant,)+ }
+
+        impl $name {
+            /// Every value, in the order of the documentation.
+            pub const ALL: &[Self] = &[$(Self::$variant,)+];
+
+            /// The stable name used in text and JSON output.
+            pub fn as_str(self) -> &'static str {
+                match self { $(Self::$variant => $text,)+ }
+            }
+
+            #[allow(dead_code)]
+            pub(super) fn parse(text: &str) -> Option<Self> {
+                match text { $($text => Some(Self::$variant),)+ _ => None }
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(self.as_str())
+            }
+        }
+    };
+}
+
+names! {
+    /// Why a function is outside the proof language. One can have several.
+    Class {
+        /// Reaches a loop that the proof cannot handle.
+        Loop = "loop",
+        /// Reaches unsafe code.
+        Unsafe = "unsafe",
+        /// Is an `async fn`.
+        Async = "async",
+        /// Uses something else, such as slices or shifts.
+        Other = "other",
+    }
+}
+
+impl Class {
+    /// Every method that a function of this class must pass. A function in
+    /// several classes needs all of them. None means not supported yet.
+    pub fn methods(self) -> Option<&'static [Method]> {
+        match self {
+            Self::Loop | Self::Other => Some(&[Method::Pbt]),
+            Self::Unsafe | Self::Async => None,
+        }
+    }
+}
+
+names! {
+    /// A way of testing. Every class requires a fixed set of them.
+    Method {
+        /// Generated inputs checked against the contract.
+        Pbt = "pbt",
+        /// The same inputs under Miri, which detects undefined behavior.
+        Miri = "miri",
+        /// Overlapping calls in varied orders.
+        Schedules = "schedules",
+        /// Calls dropped at an await point, checked against an invariant.
+        Cancellation = "cancellation",
+    }
+}
+
+names! {
+    /// The result of one method.
+    MethodStatus {
+        /// Ran completely and found no failure.
+        Passed = "passed",
+        /// Found a failure.
+        Failed = "failed",
+        /// Could not run, or did not run enough to count.
+        Missing = "missing",
+        /// Ran out of time.
+        TimedOut = "timeout",
+        /// Not needed after an earlier method failed.
+        Skipped = "skipped",
+    }
+}
+
+names! {
+    /// The result for one function.
+    Status {
+        /// Lean checked and replayed a proof.
+        Verified = "verified",
+        /// Every required method passed. This is not a proof.
+        Tested = "tested",
+        /// A recorded input fails.
+        Failed = "failed",
+        /// A required method is missing or too few inputs ran.
+        Incomplete = "incomplete",
+        /// Lean can check this function, but no proof ran.
+        ProofRequired = "proof_required",
+        /// The proof ran and left a goal open.
+        OpenGoals = "open_goals",
+        /// Ran out of time.
+        TimedOut = "timeout",
+        /// Cannot be proved or tested.
+        Unsupported = "unsupported",
+    }
+}
+
+names! {
+    /// What went wrong for a failing input.
+    Kind {
+        /// The result does not satisfy `ensures`.
+        EnsuresViolated = "ensures_violated",
+        /// The function panicked, which includes arithmetic overflow.
+        FunctionPanicked = "function_panicked",
+        /// Evaluating `requires` panicked. The function did not run.
+        RequiresPanicked = "requires_panicked",
+        /// Evaluating `ensures` panicked after the function returned.
+        EnsuresPanicked = "ensures_panicked",
+        /// The process died, for example from a signal.
+        Crashed = "crashed",
+        /// This input did not finish within ten seconds.
+        TimedOut = "timed_out",
+    }
+}
+
+/// What one method did.
+#[derive(Debug, Clone)]
+pub struct MethodRun {
+    /// Which method.
+    pub method: Method,
+    /// Its result.
+    pub status: MethodStatus,
+    /// Different inputs that satisfied `requires` and ran.
+    pub inputs: u64,
+    /// Different inputs that `requires` rejected.
+    pub filtered: u64,
+    /// True when the inputs are all possible ones.
+    pub exhaustive: bool,
+    /// Why the method did not pass, unless it found a failure.
+    pub reason: Option<String>,
+}
+
+impl MethodRun {
+    pub(super) fn new(method: Method) -> Self {
+        Self {
+            method,
+            status: MethodStatus::Missing,
+            inputs: 0,
+            filtered: 0,
+            exhaustive: false,
+            reason: None,
+        }
+    }
+
+    fn json(&self) -> Value {
+        json!({
+            "name": self.method.as_str(), "status": self.status.as_str(), "inputs": self.inputs,
+            "filtered": self.filtered, "exhaustive": self.exhaustive, "reason": self.reason,
+        })
+    }
+}
+
+/// A failing input. Pass `replay` back to run exactly this case again.
+#[derive(Debug, Clone)]
+pub struct Failure {
+    /// What went wrong.
+    pub kind: Kind,
+    /// The method that found it.
+    pub method: Method,
+    /// Panic message or process status. Empty when `ensures` was false.
+    pub message: String,
+    /// Argument names and values, written as Rust literals where possible.
+    pub input: Vec<(String, String)>,
+    /// The returned value, if the function returned and its type has Debug.
+    pub result: Option<String>,
+    /// The recorded choices behind this input.
+    pub replay: String,
+    /// True when no simpler variant fails.
+    pub shrunk: bool,
+    /// False when the function passed on the last run of the same input.
+    pub reproduced: bool,
+}
+
+impl Failure {
+    fn json(&self) -> Value {
+        let input: serde_json::Map<_, _> = self
+            .input
+            .iter()
+            .map(|(n, v)| (n.clone(), json!(v)))
+            .collect();
+        json!({
+            "kind": self.kind.as_str(), "method": self.method.as_str(), "message": self.message,
+            "input": input, "result": self.result, "replay": self.replay, "shrunk": self.shrunk,
+            "reproduced": self.reproduced,
+        })
+    }
+}
+
+/// The result for one function in the file.
+#[derive(Debug, Clone)]
+pub struct TestTarget {
+    /// Rust name, qualified by the type for a method.
+    pub name: String,
+    /// First source line, starting at one.
+    pub line: usize,
+    /// Inclusive byte offset of the first attribute or keyword.
+    pub start: usize,
+    /// Exclusive byte offset.
+    pub end: usize,
+    /// The result.
+    pub status: Status,
+    /// Empty when the function belongs to the proof language.
+    pub classes: Vec<Class>,
+    /// `contracts` when an `ensures` was checked, otherwise `panic_freedom`.
+    pub property: &'static str,
+    /// True when `requires` limited the inputs.
+    pub requires: bool,
+    /// Static analysis of `requires`, only for the proof language.
+    pub precondition: Option<Precondition>,
+    /// Why the proof commands exclude this function.
+    pub outside_proof: Option<String>,
+    /// Every method the classes require, in order.
+    pub methods: Vec<MethodRun>,
+    /// A failing input, kept even when a later step ran out of time.
+    pub failure: Option<Failure>,
+    /// Why the function was not tested or proved.
+    pub reason: Option<String>,
+}
+
+impl TestTarget {
+    /// Required methods that did not run completely.
+    pub fn missing(&self) -> Vec<Method> {
+        self.methods
+            .iter()
+            .filter(|m| matches!(m.status, MethodStatus::Missing | MethodStatus::TimedOut))
+            .map(|m| m.method)
+            .collect()
+    }
+
+    fn json(&self) -> Value {
+        let missing: Vec<_> = self.missing().into_iter().map(Method::as_str).collect();
+        let classes: Vec<_> = self.classes.iter().map(|c| c.as_str()).collect();
+        let methods: Vec<_> = self.methods.iter().map(MethodRun::json).collect();
+        json!({
+            "name": self.name, "line": self.line, "start": self.start, "end": self.end, "status": self.status.as_str(),
+            "classes": classes, "property": self.property, "requires": self.requires,
+            "precondition": self.precondition.as_ref().map(Precondition::json),
+            "outside_proof": self.outside_proof, "methods": methods, "missing": missing,
+            "failure": self.failure.as_ref().map(Failure::json), "reason": self.reason,
+        })
+    }
+}
+
+impl fmt::Display for TestTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {} line={}", self.status, self.name, self.line)?;
+        if !self.classes.is_empty() {
+            let classes: Vec<_> = self.classes.iter().map(|c| c.as_str()).collect();
+            write!(f, " class={}", classes.join(","))?;
+        }
+        if self.status != Status::Unsupported {
+            write!(f, " property={} requires={}", self.property, self.requires)?;
+        }
+        if let Some(precondition) = &self.precondition {
+            write!(f, " {precondition}")?;
+        }
+        if let Some(reason) = &self.reason {
+            write!(f, ": {reason}")?;
+        }
+        for run in &self.methods {
+            write!(
+                f,
+                "\n  {} {} inputs={} filtered={} exhaustive={}",
+                run.method, run.status, run.inputs, run.filtered, run.exhaustive
+            )?;
+            match &run.reason {
+                Some(reason) => write!(f, ": {reason}")?,
+                None if run.status == MethodStatus::Missing => write!(f, ": did not run")?,
+                None => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "  failure {} method={}", self.kind, self.method)?;
+        for (name, value) in &self.input {
+            write!(f, "\n    {name} = {value}")?;
+        }
+        if let Some(result) = &self.result {
+            write!(f, "\n    result = {result}")?;
+        }
+        if !self.message.is_empty() {
+            write!(f, "\n    message: {}", self.message)?;
+        }
+        if !self.shrunk {
+            write!(f, "\n    a simpler input may fail too")?;
+        }
+        if !self.reproduced {
+            write!(
+                f,
+                "\n    the same input passed when it ran again, so the result also depends on something else"
+            )?;
+        }
+        Ok(())
+    }
+}
+
+/// Results for every selected function, including the ones that did not run.
+#[derive(Debug)]
+pub struct TestReport {
+    /// `File` or `Function`. Tests never cover part of a file silently.
+    pub scope: Scope,
+    /// The seed for inputs. The same source and seed give the same inputs.
+    pub seed: u64,
+    /// In source order.
+    pub targets: Vec<TestTarget>,
+    /// A tool failure or timeout that stopped the run. Earlier results stay.
+    pub error: Option<Error>,
+    /// True only when Lean proved every function and the file has no other
+    /// items, exactly as for the proof commands.
+    pub file_verified: bool,
+}
+
+impl TestReport {
+    /// 0 only when every selected function was proved. See the README for
+    /// the other codes.
+    pub fn exit_code(&self) -> u8 {
+        let any = |status| self.targets.iter().any(|t| t.status == status);
+        let all = |status| self.targets.iter().all(|t| t.status == status);
+        match &self.error {
+            Some(Error::Timeout(_)) => 124,
+            Some(Error::Input(_) | Error::Syntax(_)) => 2,
+            Some(Error::OpenGoals { .. }) | None => match () {
+                () if any(Status::TimedOut) => 124,
+                () if all(Status::Unsupported) => 2,
+                () if any(Status::Failed) => 7,
+                () if any(Status::OpenGoals) => 1,
+                () if any(Status::Incomplete)
+                    || any(Status::Unsupported)
+                    || any(Status::ProofRequired) =>
+                {
+                    8
+                }
+                () if any(Status::Tested) => 6,
+                () => 0,
+            },
+            Some(_) => 3,
+        }
+    }
+
+    /// The overall result, matching [`Self::exit_code`].
+    pub fn status(&self) -> &'static str {
+        match self.exit_code() {
+            0 => "verified",
+            1 => "open_goals",
+            2 => "input_error",
+            6 => "tested",
+            7 => "failed",
+            8 => "incomplete",
+            124 => "timeout",
+            _ => "tool_error",
+        }
+    }
+
+    /// Machine-readable results, as printed by `cargo verificable test --json`.
+    /// `error` stays null here. The command adds its own diagnostic.
+    pub fn json(&self) -> Value {
+        let code = self.exit_code();
+        json!({
+            "status": self.status(), "exit_code": code, "verified": code == 0,
+            "file_verified": code == 0 && self.file_verified,
+            "version": env!("CARGO_PKG_VERSION"), "scope": self.scope.to_string(),
+            "seed": self.seed, "error": null,
+            "targets": self.targets.iter().map(TestTarget::json).collect::<Vec<_>>(),
+        })
+    }
+
+    /// Readable results. `file` only appears in the commands that replay a
+    /// failure.
+    pub fn text(&self, file: &str) -> String {
+        let mut out = String::new();
+        for target in &self.targets {
+            out.push_str(&format!("{target}\n"));
+            if let Some(failure) = &target.failure {
+                out.push_str(&format!(
+                    "{failure}\n    replay: cargo verificable test --function {} --replay {} -- {file}\n",
+                    target.name, failure.replay
+                ));
+            }
+        }
+        out.push_str(&format!(
+            "seed={} scope={}: {}\n",
+            self.seed,
+            self.scope,
+            self.summary()
+        ));
+        out
+    }
+
+    fn summary(&self) -> String {
+        if let Some(error @ (Error::Timeout(_) | Error::Input(_) | Error::Evidence(_))) =
+            &self.error
+        {
+            return error.to_string();
+        }
+        let count = |status| self.targets.iter().filter(|t| t.status == status).count();
+        match self.exit_code() {
+            0 => "every selected function was proved".into(),
+            1 => "Lean left a goal open".into(),
+            2 => "no selected function can be tested or proved".into(),
+            6 => format!(
+                "{} proved, {} tested. Tested means that no tried input failed. It is not a proof",
+                count(Status::Verified),
+                count(Status::Tested)
+            ),
+            7 => format!("{} with a failing input", count(Status::Failed)),
+            8 => format!(
+                "{} without every required test, {} unsupported, {} that need a proof",
+                count(Status::Incomplete),
+                count(Status::Unsupported),
+                count(Status::ProofRequired),
+            ),
+            124 => format!("{} timed out", count(Status::TimedOut)),
+            _ => "a tool failed, so the results are incomplete".into(),
+        }
+    }
+}
+
+/// The part of a target that is known before anything runs.
+pub(super) fn target(function: &Function, file: &analyze::File) -> TestTarget {
+    let mut target = TestTarget {
+        name: function.name.clone(),
+        line: function.line,
+        start: function.range.start,
+        end: function.range.end,
+        status: Status::Unsupported,
+        classes: Vec::new(),
+        property: "panic_freedom",
+        requires: false,
+        precondition: None,
+        outside_proof: function.outside_proof.clone(),
+        methods: Vec::new(),
+        failure: None,
+        reason: None,
+    };
+    let contracts = |explicit| {
+        if explicit {
+            "contracts"
+        } else {
+            "panic_freedom"
+        }
+    };
+    if let Some(proof) = file
+        .scan
+        .targets
+        .iter()
+        .find(|t| t.start == function.range.start)
+    {
+        target.status = Status::ProofRequired;
+        target.property = contracts(proof.mode == crate::Mode::Contracts);
+        target.requires = proof.requires;
+        target.precondition = Some(proof.precondition.clone());
+        target.reason =
+            Some("Lean can check this function, so a test does not count. Add --prove".into());
+        return target;
+    }
+    let plan = match super::program::check(function) {
+        Ok(plan) => plan,
+        Err(reason) => {
+            target.reason = Some(reason);
+            return target;
+        }
+    };
+    target.classes = plan.classes.clone();
+    target.requires = plan.contracts.requires.is_some();
+    target.property = contracts(plan.contracts.ensures.is_some());
+    let mut methods: Vec<Method> = Vec::new();
+    for class in &plan.classes {
+        let Some(required) = class.methods() else {
+            target.reason = Some(format!("{class} code cannot be tested yet"));
+            return target;
+        };
+        methods.extend(
+            required
+                .iter()
+                .filter(|m| !methods.contains(m))
+                .collect::<Vec<_>>(),
+        );
+    }
+    target.status = Status::Incomplete;
+    target.methods = methods.into_iter().map(MethodRun::new).collect();
+    target
+}

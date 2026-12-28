@@ -1,6 +1,6 @@
 ---
 name: verificable
-description: Check Rust functions and methods for panic freedom or hax_lib contracts with Verificable, register cargo tests, and diagnose open goals and tool failures.
+description: Check Rust functions and methods for panic freedom or hax_lib contracts with Verificable, test loops with generated inputs, register cargo tests, and diagnose open goals and tool failures.
 ---
 
 # Check Rust with Verificable 0.1.2
@@ -214,8 +214,8 @@ argument of the same type. Use `while i < bound { i += 1; }` or a descending
 the invariant and termination. Never execute a stalled loop to test it.
 
 External constants or calls, aliases, arbitrary macros, unsafe code, other
-loops and generics fall outside the subset. Use property tests for loops, integration
-tests for calls and concurrency tests for interleavings. A sequential retry
+loops and generics fall outside the subset. Use [`cargo verificable test`](#test-code-that-lean-cannot-check)
+for loops, integration tests for calls and concurrency tests for interleavings. A sequential retry
 test should also check post-state. In the [Quota example](https://github.com/gosuda/verificable/blob/main/demo/quota/quota.rs)
 a stale cancellation returns false and preserves the total even when it
 incorrectly releases a newer reservation.
@@ -272,6 +272,63 @@ pub fn valid_length(length: u32) -> bool {
     length != 0 && length < 4097
 }
 ```
+
+## Test code that Lean cannot check
+
+Use `cargo verificable test FILE.rs` when `scan` excludes a function because of
+a loop, a slice, a vector or another unsupported type or operation. It runs
+`requires` and `ensures` as property-based tests. Version 0.2.0 adds it. It
+needs no hax or Lean. It executes the code, so use it only on trusted files.
+
+```sh
+cargo verificable test --json src/search.rs
+```
+
+`verified` means that Lean proved the function for every allowed input. `tested`
+means that no input that ran failed. Never report `tested` as a proof or as
+correct for all inputs. Say which functions were only tested, with `methods`,
+`inputs`, `filtered`, `exhaustive` and `seed`.
+
+| Class | Required methods |
+| --- | --- |
+| `loop` | `pbt` |
+| `other` | `pbt` |
+
+Follow the exit code.
+
+- **0** means that Lean proved every selected function. It needs `--prove`.
+- **6** means that at least one function was only tested and nothing failed.
+- **7** means that a test found a failing input. Read `failure.kind`, `failure.input`
+  and `failure.message`. Compare the input with the requirements first. Fix
+  the function if the input is allowed and the result is wrong. Change a
+  contract only if the requirements say something else. Add the input as an
+  ordinary regression test.
+- **8** means that the result is incomplete. Read each target. For
+  `proof_required`, add `--prove` or prove it with `--function NAME`. For
+  `incomplete`, read `missing` and the method's `reason`. If `requires` filters
+  out too many inputs, report it. For `unsupported`, report the reason or
+  test the function in another way.
+- **2**, **3** and **124** have the same meaning as for proofs. Earlier failures
+  stay in the result.
+
+To run a failure again, copy its replay token.
+
+```sh
+cargo verificable test --function find --replay v1-0104 src/search.rs
+```
+
+It exits 7 while the input still fails. When the input passes it exits 8, because one
+input does not test the function. Run the whole test again after the fix.
+Use another `--seed` to try other inputs. The same seed always runs the same ones.
+
+Never narrow `requires`, weaken `ensures`, lower `--cases` or remove a function to
+get a pass. Never rewrite a function to move it out of the proof language.
+When a type has an invariant that its private fields must satisfy, state it in
+`requires` and cite where the code or the docs establish it.
+
+`cargo verificable init --test` registers `tests/verificable_tested.rs`. It runs the
+tests and proves the provable functions, so it needs the proof tools if
+the file has any. Review a changed header, then delete that file and register again.
 
 ## Register checks in a repository
 
@@ -377,7 +434,8 @@ through its own test harness.
 - **2** means usage or input rejection. **3** means a tool, workspace or
   evidence failure. **4** means the proof covers only a subset. Report
   exclusions and avoid claiming whole-file success. **5** is specific to
-  comparisons that need independent review. **124** means timeout.
+  comparisons that need independent review. **6**, **7** and **8** come from
+  [tests](#test-code-that-lean-cannot-check). **124** means timeout.
   Every other failure is inconclusive.
 
 For diagnostics, use `cargo verificable --verbose --keep NEW_DIR packet.rs`

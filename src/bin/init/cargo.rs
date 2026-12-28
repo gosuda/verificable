@@ -1,4 +1,4 @@
-use super::{MANIFEST, TEST};
+use super::{MANIFEST, Slot};
 use semver::{Op, Version, VersionReq};
 use serde_json::Value;
 use std::{
@@ -12,14 +12,27 @@ const ADD: &str = concat!(
     "expected a direct, non-optional dependency named verificable in this package. Run cargo add --dev verificable@=",
     env!("CARGO_PKG_VERSION")
 );
-const MIN_API: Version = Version::new(0, 1, 2);
-const UPGRADE: &str = concat!(
-    "new tests require verificable 0.1.2 or newer. Allow ",
-    env!("CARGO_PKG_VERSION"),
-    " in the existing dependency, then run cargo update -p verificable --precise ",
-    env!("CARGO_PKG_VERSION")
-);
-const TARGET: &str = "expected one enabled [[test]] named verificable at tests/verificable.rs with the default harness and no required features";
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+impl Slot {
+    fn target(&self) -> String {
+        format!(
+            "expected one enabled [[test]] named {} at {} with the default harness and no required features",
+            self.name, self.path
+        )
+    }
+
+    fn min_api(&self) -> Version {
+        Version::parse(self.min_api).expect("a constant version")
+    }
+
+    fn upgrade(&self) -> String {
+        format!(
+            "new tests require verificable {} or newer. Allow {VERSION} in the existing dependency, then run cargo update -p verificable --precise {VERSION}",
+            self.min_api
+        )
+    }
+}
 
 fn same_file(target: &Value, path: &Path) -> bool {
     target["src_path"]
@@ -31,7 +44,7 @@ fn same_file(target: &Value, path: &Path) -> bool {
 
 // --no-deps still resolves workspace inheritance and Cargo's own target paths.
 // --frozen forbids both network access and lockfile updates.
-fn metadata(manifest: &Path) -> Result<(Value, PathBuf), String> {
+fn metadata(manifest: &Path, slot: &Slot) -> Result<(Value, PathBuf), String> {
     let output = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
         .args(["metadata", "--no-deps", "--frozen", "--format-version", "1"])
         .arg("--manifest-path")
@@ -66,21 +79,25 @@ fn metadata(manifest: &Path) -> Result<(Value, PathBuf), String> {
         .ok_or("cargo metadata did not find this package")?;
     let package = members.swap_remove(index);
     if manifest == Path::new(MANIFEST)
-        && let Ok(test) = fs::canonicalize(TEST)
+        && let Ok(test) = fs::canonicalize(slot.path)
         && members
             .iter()
             .filter_map(|p| p["targets"].as_array())
             .flatten()
             .any(|t| same_file(t, &test))
     {
-        return Err(format!("another workspace member targets {TEST}"));
+        return Err(format!("another workspace member targets {}", slot.path));
     }
     Ok((package, workspace))
 }
 
 // Check only the selected package's direct edge. Other workspace members
 // and transitive dependencies can legitimately use an older release.
-fn locked_version(package: &Value, workspace: &Path) -> Result<Option<Version>, String> {
+fn locked_version(
+    package: &Value,
+    workspace: &Path,
+    slot: &Slot,
+) -> Result<Option<Version>, String> {
     let lock = match fs::read_to_string(workspace.join("Cargo.lock")) {
         Ok(lock) => lock,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -119,29 +136,31 @@ fn locked_version(package: &Value, workspace: &Path) -> Result<Option<Version>, 
         .filter(|p| p.get("name").and_then(toml::Value::as_str) == Some("verificable"))
         .filter_map(|p| p.get("version")?.as_str())
         .filter(|v| qualified.is_none_or(|q| *v == q));
-    let resolved = versions.next().ok_or(UPGRADE)?;
+    let resolved = versions.next().ok_or_else(|| slot.upgrade())?;
     if versions.any(|other| other != resolved) {
-        return Err(UPGRADE.into());
+        return Err(slot.upgrade());
     }
     Version::parse(resolved)
         .map(Some)
-        .map_err(|_| UPGRADE.into())
+        .map_err(|_| slot.upgrade())
 }
 
 // With no resolved version, require a lower bound that guarantees the new
 // registration API. Never create a lockfile or fetch a dependency during init.
-fn requires_api(req: &VersionReq) -> bool {
+fn requires_api(req: &VersionReq, slot: &Slot) -> bool {
     req.comparators.iter().any(|c| {
         if matches!(c.op, Op::Less | Op::LessEq) {
             return false;
         }
         let mut lower = Version::new(c.major, c.minor.unwrap_or(0), c.patch.unwrap_or(0));
         lower.pre = c.pre.clone();
-        lower >= MIN_API || (c.op == Op::Greater && lower == Version::new(0, 1, 1))
+        let min = slot.min_api();
+        let below = Version::new(min.major, min.minor, min.patch.saturating_sub(1));
+        lower >= min || (c.op == Op::Greater && min.patch > 0 && lower == below)
     })
 }
 
-fn check_dependency(package: &Value, workspace: &Path) -> Result<(), String> {
+fn check_dependency(package: &Value, workspace: &Path, slot: &Slot) -> Result<(), String> {
     let mut dependencies = package["dependencies"]
         .as_array()
         .ok_or(ADD)?
@@ -157,22 +176,23 @@ fn check_dependency(package: &Value, workspace: &Path) -> Result<(), String> {
         .peekable();
     dependencies.peek().ok_or(ADD)?;
     for dependency in dependencies {
-        let req = VersionReq::parse(dependency["req"].as_str().ok_or(ADD)?).map_err(|_| UPGRADE)?;
+        let req = VersionReq::parse(dependency["req"].as_str().ok_or(ADD)?)
+            .map_err(|_| slot.upgrade())?;
         let resolved = if let Some(path) = dependency["path"].as_str() {
-            let (dep, _) = metadata(&Path::new(path).join(MANIFEST))?;
+            let (dep, _) = metadata(&Path::new(path).join(MANIFEST), slot)?;
             if dep["name"] != "verificable" {
                 return Err(ADD.into());
             }
-            Some(Version::parse(dep["version"].as_str().ok_or(ADD)?).map_err(|_| UPGRADE)?)
+            Some(Version::parse(dep["version"].as_str().ok_or(ADD)?).map_err(|_| slot.upgrade())?)
         } else {
-            locked_version(package, workspace)?
+            locked_version(package, workspace, slot)?
         };
         let supported = match resolved {
-            Some(version) => version >= MIN_API && req.matches(&version),
-            None => requires_api(&req),
+            Some(version) => version >= slot.min_api() && req.matches(&version),
+            None => requires_api(&req, slot),
         };
         if !supported {
-            return Err(UPGRADE.into());
+            return Err(slot.upgrade());
         }
     }
     Ok(())
@@ -180,13 +200,13 @@ fn check_dependency(package: &Value, workspace: &Path) -> Result<(), String> {
 
 // An integration test can use its own package's library. A matching crate
 // name alone is insufficient: require this project's normal Cargo layout.
-fn is_verificable(package: &Value) -> bool {
+fn is_verificable(package: &Value, slot: &Slot) -> bool {
     if package["name"] != "verificable"
         || package["repository"] != env!("CARGO_PKG_REPOSITORY")
         || !package["version"]
             .as_str()
             .and_then(|v| Version::parse(v).ok())
-            .is_some_and(|v| v >= MIN_API)
+            .is_some_and(|v| v >= slot.min_api())
     {
         return false;
     }
@@ -216,21 +236,28 @@ fn is_verificable(package: &Value) -> bool {
         && has("bin", "cargo-verificable", "src/bin/cargo-verificable.rs")
 }
 
-fn registered(package: &Value) -> Result<bool, String> {
-    let root = Path::new(package["manifest_path"].as_str().ok_or(TARGET)?)
-        .parent()
-        .ok_or(TARGET)?;
-    let expected = root.join(TEST);
+fn registered(package: &Value, slot: &Slot) -> Result<bool, String> {
+    let root = Path::new(
+        package["manifest_path"]
+            .as_str()
+            .ok_or_else(|| slot.target())?,
+    )
+    .parent()
+    .ok_or_else(|| slot.target())?;
+    let expected = root.join(slot.path);
     // A dangling symlink from a different target may start resolving only
     // after the test file is written. Check again during confirmation.
     let resolved = expected.canonicalize().ok();
     let mut found = false;
-    for target in package["targets"].as_array().ok_or(TARGET)? {
-        let name = target["name"] == "verificable";
-        let src = Path::new(target["src_path"].as_str().ok_or(TARGET)?);
+    for target in package["targets"].as_array().ok_or_else(|| slot.target())? {
+        let name = target["name"] == slot.name;
+        let src = Path::new(target["src_path"].as_str().ok_or_else(|| slot.target())?);
         let path = src == expected;
         let alias = resolved.as_ref().is_some_and(|p| same_file(target, p));
-        if !path && !alias && (!name || (target["kind"][0] == "lib" && is_verificable(package))) {
+        if !path
+            && !alias
+            && (!name || (target["kind"][0] == "lib" && is_verificable(package, slot)))
+        {
             continue;
         }
         if found
@@ -242,7 +269,7 @@ fn registered(package: &Value) -> Result<bool, String> {
                 .as_array()
                 .is_some_and(|f| !f.is_empty())
         {
-            return Err(TARGET.into());
+            return Err(slot.target());
         }
         found = true;
     }
@@ -260,7 +287,7 @@ pub(super) struct ManifestPlan {
     pub own_library: bool,
 }
 
-pub(super) fn manifest_plan(original: &str) -> Result<ManifestPlan, String> {
+pub(super) fn manifest_plan(original: &str, slot: &Slot) -> Result<ManifestPlan, String> {
     let doc = parse_manifest(original)?;
     let package = doc
         .get("package")
@@ -272,22 +299,22 @@ pub(super) fn manifest_plan(original: &str) -> Result<ManifestPlan, String> {
     if !declared && package.get("name").and_then(toml::Value::as_str) != Some("verificable") {
         return Err(ADD.into());
     }
-    let (info, workspace) = metadata(Path::new(MANIFEST))?;
-    let own_library = is_verificable(&info);
+    let (info, workspace) = metadata(Path::new(MANIFEST), slot)?;
+    let own_library = is_verificable(&info, slot);
     if !declared && !own_library {
         return Err(ADD.into());
     }
     if declared {
-        check_dependency(&info, &workspace)?;
+        check_dependency(&info, &workspace, slot)?;
     }
-    let present = registered(&info)?;
+    let present = registered(&info, slot)?;
     let tests = doc.get("test").and_then(toml::Value::as_array);
     // Cargo metadata does not expose harness=false and can omit incomplete targets.
     for test in tests.into_iter().flatten() {
-        if test.get("name").and_then(toml::Value::as_str) == Some("verificable")
+        if test.get("name").and_then(toml::Value::as_str) == Some(slot.name)
             && (!present || test.get("harness").and_then(toml::Value::as_bool) == Some(false))
         {
-            return Err(TARGET.into());
+            return Err(slot.target());
         }
     }
     let auto = package
@@ -311,7 +338,8 @@ pub(super) fn manifest_plan(original: &str) -> Result<ManifestPlan, String> {
         eol.repeat(2)
     };
     let updated = format!(
-        "{original}{separator}[[test]]{eol}name = \"verificable\"{eol}path = \"{TEST}\"{eol}"
+        "{original}{separator}[[test]]{eol}name = \"{}\"{eol}path = \"{}\"{eol}",
+        slot.name, slot.path
     );
     updated
         .parse::<Table>()
@@ -322,9 +350,9 @@ pub(super) fn manifest_plan(original: &str) -> Result<ManifestPlan, String> {
     })
 }
 
-pub(super) fn confirm() -> Result<(), String> {
-    if !registered(&metadata(Path::new(MANIFEST))?.0)? {
-        return Err(TARGET.into());
+pub(super) fn confirm(slot: &Slot) -> Result<(), String> {
+    if !registered(&metadata(Path::new(MANIFEST), slot)?.0, slot)? {
+        return Err(slot.target());
     }
     Ok(())
 }

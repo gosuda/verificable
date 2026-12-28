@@ -70,7 +70,8 @@ with tarfile.open(archive, "r:gz") as package:
     check("## Agent Skill" in readme and "## Why Verificable?" in readme
           and readme.count("```text\n$verificable ") == 3,
           "missing skill prompts or README anchors")
-    plain, reading, sample, consumer = re.findall(r"^```rust\n(.*?)^```$", readme, flags=re.S | re.M)
+    # tests/documentation.rs runs the property test example.
+    plain, reading, sample, _tested, consumer = re.findall(r"^```rust\n(.*?)^```$", readme, flags=re.S | re.M)
     check(plain.encode() == read("cases/plain.rs").split(b"\n#[cfg(test)]")[0],
           "README plain function drifted from tested source")
     check(reading.encode() == read("cases/reading.rs"), "README getter drifted from tested source")

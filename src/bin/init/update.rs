@@ -1,6 +1,6 @@
 //! Preview or explicitly replace a registration made by this generator.
 use super::{
-    MANIFEST, MARKER, Pin, Registration, TEST, cargo, checkout_text, manifest, package_file,
+    MANIFEST, MARKER, PROOF, Pin, Registration, TEST, cargo, checkout_text, manifest, package_file,
     test_source, unchanged,
 };
 use std::{
@@ -308,7 +308,7 @@ fn replace(
             "cannot replace {TEST}: {e}. Backup at {path:?}"
         )));
     }
-    let confirm = cargo::confirm()
+    let confirm = cargo::confirm(&PROOF)
         .map_err(io::Error::other)
         .and_then(|_| check_inputs(updated));
     if let Err(error) = confirm {
@@ -353,14 +353,14 @@ pub(super) fn run(apply: bool) -> Result<(), String> {
     }
     check_source_limits(&updated).map_err(|e| e.to_string())?;
     let manifest = manifest()?;
-    let plan = cargo::manifest_plan(&manifest)?;
+    let plan = cargo::manifest_plan(&manifest, &PROOF)?;
     if plan.own_library != own_library {
         return Err(REFUSE.into());
     }
     if plan.update.is_some() {
         return Err("missing registered Cargo test target".into());
     }
-    cargo::confirm()?;
+    cargo::confirm(&PROOF)?;
     let backup = replace(&original, &updated, &new, &source, &manifest)
         .map_err(|e| format!("cannot update {TEST}: {e}"))?;
     println!("Updated {TEST}. Backup: {backup:?}. Not verified yet. Run cargo test.");

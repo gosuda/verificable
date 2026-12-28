@@ -384,6 +384,32 @@ impl Runner<'_> {
         }
     }
 
+    /// Run a program built from the user's source. It inherits no variables,
+    /// so credentials in the environment stay out of reach. Home and the
+    /// temporary directory point into the workspace.
+    pub fn run_subject(
+        &self,
+        log: &'static str,
+        program: &Path,
+        args: &[&str],
+    ) -> Result<(), Error> {
+        self.remaining(log)?;
+        let private = self.dir.join("run");
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .current_dir(&private)
+            .stdin(Stdio::null())
+            .env_clear();
+        for name in ["HOME", "USERPROFILE", "TMPDIR", "TMP", "TEMP"] {
+            command.env(name, &private);
+        }
+        if let Some(root) = env::var_os("SystemRoot") {
+            command.env("SystemRoot", root);
+        }
+        self.finish(command, log, None).map(drop)
+    }
+
     fn finish(
         &self,
         mut command: Command,

@@ -1,0 +1,212 @@
+//! Turn the hax_lib attributes into Rust that runs in the test program.
+use super::types::{Param, Pass};
+use proc_macro2::{Delimiter, Group, Ident, Span, TokenStream, TokenTree};
+use std::collections::HashSet;
+use syn::{Attribute, Expr, ExprClosure, Meta, ReturnType, spanned::Spanned};
+
+#[derive(Default, Clone)]
+pub(super) struct Contracts {
+    pub requires: Option<TokenStream>,
+    /// The result pattern and the condition.
+    pub ensures: Option<(TokenStream, TokenStream)>,
+    /// Must hold once every call has finished or been dropped.
+    pub invariant: Option<TokenStream>,
+}
+
+impl Contracts {
+    pub fn names(&self) -> HashSet<String> {
+        fn collect(stream: &TokenStream, names: &mut HashSet<String>) {
+            for token in stream.clone() {
+                match token {
+                    TokenTree::Ident(id) => drop(names.insert(id.to_string())),
+                    TokenTree::Group(g) => collect(&g.stream(), names),
+                    _ => {}
+                }
+            }
+        }
+        let mut names = HashSet::new();
+        for stream in [&self.requires, &self.invariant].into_iter().flatten() {
+            collect(stream, &mut names);
+        }
+        if let Some((_, body)) = &self.ensures {
+            collect(body, &mut names);
+        }
+        names
+    }
+}
+
+/// Exactly `any(), verificable::cancel_invariant(...)`. Any other `cfg_attr`
+/// could hide a contract, so it is never accepted.
+pub(super) fn invariant(attr: &Attribute) -> Option<TokenStream> {
+    let Meta::List(list) = &attr.meta else {
+        return None;
+    };
+    if !list.path.is_ident("cfg_attr") {
+        return None;
+    }
+    let tokens: Vec<_> = list.tokens.clone().into_iter().collect();
+    let [
+        any,
+        empty,
+        comma,
+        tool,
+        c1,
+        c2,
+        name,
+        TokenTree::Group(condition),
+    ] = tokens.as_slice()
+    else {
+        return None;
+    };
+    let ident = |token: &TokenTree, text: &str| matches!(token, TokenTree::Ident(id) if id == text);
+    let punct = |token: &TokenTree, ch| matches!(token, TokenTree::Punct(p) if p.as_char() == ch);
+    let empty = matches!(empty, TokenTree::Group(g)
+        if g.delimiter() == Delimiter::Parenthesis && g.stream().is_empty());
+    (ident(any, "any")
+        && empty
+        && punct(comma, ',')
+        && ident(tool, "verificable")
+        && punct(c1, ':')
+        && punct(c2, ':')
+        && ident(name, "cancel_invariant")
+        && condition.delimiter() == Delimiter::Parenthesis)
+        .then(|| condition.stream())
+}
+
+fn hax(attr: &Attribute) -> Option<String> {
+    let path = attr.path();
+    (path.leading_colon.is_none()
+        && path.segments.len() == 2
+        && path.segments[0].ident == "hax_lib")
+        .then(|| path.segments[1].ident.to_string())
+}
+
+/// Attributes to leave out of the test program. They carry the contracts,
+/// which run as separate checks. The hax_lib crate is not a dependency there.
+pub(super) fn removable(attr: &Attribute) -> bool {
+    invariant(attr).is_some()
+        || hax(attr)
+            .is_some_and(|name| matches!(name.as_str(), "requires" | "ensures" | "attributes"))
+}
+
+const PLAIN: [&str; 11] = [
+    "doc",
+    "inline",
+    "must_use",
+    "allow",
+    "warn",
+    "expect",
+    "deny",
+    "forbid",
+    "cold",
+    "track_caller",
+    "deprecated",
+];
+
+pub(super) fn parse(attrs: &[Attribute], text: &str) -> Result<Contracts, String> {
+    let mut contracts = Contracts::default();
+    let unique = |slot: bool, name: &str| match slot {
+        true => Err(format!("has more than one {name}")),
+        false => Ok(()),
+    };
+    for attr in attrs {
+        if attr
+            .path()
+            .get_ident()
+            .is_some_and(|id| PLAIN.iter().any(|p| id == p))
+        {
+            continue;
+        }
+        if let Some(condition) = invariant(attr) {
+            unique(contracts.invariant.is_some(), "cancel_invariant")?;
+            syn::parse2::<Expr>(condition.clone()).map_err(|e| format!("cancel_invariant: {e}"))?;
+            contracts.invariant = Some(condition);
+            continue;
+        }
+        match hax(attr).as_deref() {
+            Some("requires") => {
+                unique(contracts.requires.is_some(), "requires")?;
+                let condition: Expr = attr.parse_args().map_err(|e| format!("requires: {e}"))?;
+                contracts.requires = Some(tokens(text, &condition)?);
+            }
+            Some("ensures") => {
+                unique(contracts.ensures.is_some(), "ensures")?;
+                let post: ExprClosure = attr.parse_args().map_err(|e| format!("ensures: {e}"))?;
+                if post.inputs.len() != 1
+                    || !matches!(post.output, ReturnType::Default)
+                    || post.asyncness.is_some()
+                {
+                    return Err("ensures needs one closure |result| condition".into());
+                }
+                contracts.ensures =
+                    Some((tokens(text, &post.inputs[0])?, tokens(text, &*post.body)?));
+            }
+            _ => {
+                let name = &text[attr.path().span().byte_range()];
+                return Err(format!("has an unsupported attribute `{name}`"));
+            }
+        }
+    }
+    let names = contracts.names();
+    for name in ["hax_lib", "forall", "exists", "implies", "fstar", "lean"] {
+        if names.contains(name) {
+            return Err(format!(
+                "the contract uses `{name}`, which cannot run as Rust"
+            ));
+        }
+    }
+    Ok(contracts)
+}
+
+fn tokens(text: &str, node: &impl Spanned) -> Result<TokenStream, String> {
+    text[node.span().byte_range()]
+        .parse()
+        .map_err(|e| format!("invalid contract: {e}"))
+}
+
+/// Names for the values a contract talks about. In hax, the argument itself
+/// is the initial state and `future(argument)` the final one.
+pub(super) fn rewrite(
+    stream: TokenStream,
+    params: &[Param],
+    owner: Option<&str>,
+    post: bool,
+) -> Result<TokenStream, String> {
+    let mut out = Vec::new();
+    let mut tokens = stream.into_iter().peekable();
+    while let Some(token) = tokens.next() {
+        out.push(match token {
+            TokenTree::Group(g) => {
+                let mut group =
+                    Group::new(g.delimiter(), rewrite(g.stream(), params, owner, post)?);
+                group.set_span(g.span());
+                group.into()
+            }
+            TokenTree::Ident(id) if id == "self" => ident("verificable_self"),
+            TokenTree::Ident(id) if id == "Self" => ident(owner.ok_or("Self needs a method")?),
+            TokenTree::Ident(id)
+                if id == "future" && matches!(tokens.peek(), Some(TokenTree::Group(_))) =>
+            {
+                let Some(TokenTree::Group(g)) = tokens.next() else {
+                    unreachable!("peeked a group")
+                };
+                let name = g.stream().to_string();
+                let known = params
+                    .iter()
+                    .any(|p| p.name == name && p.pass == Pass::Mutable);
+                if !known || !post {
+                    return Err(format!(
+                        "future({name}) needs a mutable argument and only works in ensures"
+                    ));
+                }
+                ident(&format!("verificable_final_{name}"))
+            }
+            other => other,
+        });
+    }
+    Ok(out.into_iter().collect())
+}
+
+fn ident(name: &str) -> TokenTree {
+    Ident::new(name, Span::call_site()).into()
+}

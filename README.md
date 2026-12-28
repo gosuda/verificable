@@ -262,7 +262,7 @@ cargo verificable doctor
 | Branches | Supported subset | Comparisons, short-circuit conditions and `if/else`. [Maximum](https://github.com/gosuda/verificable/blob/main/cases/names.rs) |
 | Preconditions and postconditions | Supported subset | [`requires` and `ensures`](#verify-a-specific-rule) on the original Rust source. Check the restrictions for borrowed inputs below. |
 | Function calls | Limited | A single direct tail call to a same-file scalar helper. [Both functions and argument order](https://github.com/gosuda/verificable/blob/main/ci/calls.sh) are checked together. |
-| Loops | Limited | [One unsigned counter](https://github.com/gosuda/verificable/blob/main/ci/loops.sh) in a bounded `while`. The proof includes termination. |
+| Loops | Limited | [One unsigned counter](https://github.com/gosuda/verificable/blob/main/ci/loops.sh) in a bounded `while`. The proof includes termination. Other loops can be [tested](#test-code-that-lean-cannot-check), not proved. |
 | Mutable state and structs | Limited | [`&mut self` methods](https://github.com/gosuda/verificable/blob/main/cases/account.rs) can check the result, changed fields and preserved fields. |
 | References | Limited | One leading scalar [`&T` or `&mut T`](https://github.com/gosuda/verificable/blob/main/cases/references.rs), with `future(x)` for the final state. |
 | Generics | Unsupported | Concrete scalar signatures only for free functions. |
@@ -411,6 +411,109 @@ Here, **4096** is an independent counterexample. The implementation returns
 false where the unchanged contract requires true. CI checks this in both
 [native Rust](https://github.com/gosuda/verificable/blob/main/ci/negative.sh)
 and [Lean](https://github.com/gosuda/verificable/blob/main/ci/Witness.lean).
+
+## Test code that Lean cannot check
+
+`cargo verificable test` is new in 0.2.0. It turns `requires` and `ensures`
+into property-based tests for functions outside the proof language, such as
+loops over slices and vectors. It needs Cargo and rustc, but not hax or Lean.
+Save this as `insert.rs`.
+
+```rust
+#[hax_lib::requires(items.windows(2).all(|w| w[0] <= w[1]))]
+#[hax_lib::ensures(|_| future(items).len() == items.len() + 1
+    && future(items).windows(2).all(|w| w[0] <= w[1]))]
+pub fn insert(items: &mut Vec<u32>, value: u32) {
+    let mut i = 0;
+    while i < items.len() && items[i] < value {
+        i += 1;
+    }
+    items.insert(i, value);
+}
+```
+
+```sh
+cargo verificable test insert.rs
+```
+
+```text
+tested insert line=1 class=loop property=contracts requires=true
+  pbt passed inputs=1000 filtered=906 exhaustive=false
+seed=0 scope=file: 0 proved, 1 tested. Tested means that no tried input failed. It is not a proof
+```
+
+A `verified` function meets its contract for every input that `requires`
+allows. A `tested` function only passed on the inputs that ran, so an untried
+input can still fail. The command exits 6 for this result and never 0.
+
+| Class | What Lean cannot check | Required methods |
+| --- | --- | --- |
+| `loop` | Any loop other than the supported counter, also in a helper | `pbt` |
+| `other` | Slices, vectors, strings, shifts, signed numbers and other types or calls | `pbt` |
+
+`pbt` runs 1000 different inputs that satisfy `requires`. `--cases N` changes
+the number. If there are at most 65,536 possible inputs, it runs all of them and
+reports `exhaustive=true`. Inputs that `requires` rejects only count as
+`filtered`. If too few inputs are left, the status is `incomplete` and not
+`tested`. A function without `ensures` has `property=panic_freedom`. The test
+then only looks for panics, arithmetic overflow, crashes and inputs that run
+for more than 10 seconds.
+
+The generator builds numbers, `bool`, `char`, `String`, `&str`, slices, `Vec`,
+arrays, `Option`, `Result`, `Box`, `Cell`, `RefCell`, tuples of up to four values
+and structs and enums from the same file. It fills private fields too, so state
+a type's invariant in `requires`. In `ensures`, `x` is the value before the
+call and `future(x)` the value behind a `&mut` argument after it.
+
+The file must be self-contained. Generic functions, trait implementations,
+functions in modules, `cfg`, other crates, `crate::` paths, raw pointers and
+threads are `unsupported`, as are unsafe and async code for now. The result
+lists each of these functions with the reason. It never skips one silently.
+
+### Fix a failing input
+
+A failure prints the simplest input found and a command that runs only that
+input again. The `failure` line names the part that went wrong.
+
+- `ensures_violated`: the result does not satisfy `ensures`.
+- `function_panicked`: the function panicked or an operation overflowed.
+- `requires_panicked`: `requires` panicked, so the function did not run.
+- `ensures_panicked`: `ensures` panicked after the function returned.
+- `crashed`: the process ended, for example because the stack overflowed.
+- `timed_out`: this input ran for more than 10 seconds.
+
+Fix the function or a contract that does not match the requirements. Then run
+the printed command. When the input passes, the command still exits 8 because one
+input is not a test of the function. Run the test again without `--replay`.
+The token records how the input was generated, so it can stand for another input
+after you change the argument types.
+
+`--seed N` selects other inputs. The default is 0, so a test that passed in CI
+runs the same inputs next time and finds nothing new. Add a scheduled run with
+a new number, such as `--seed "$GITHUB_RUN_ID"`. The result records the seed.
+
+### Combine tests and proofs
+
+A function that Lean can check is never tested instead. It is listed as
+`proof_required` and the command exits 8. Add `--prove` to prove these functions
+after the tests pass, or select one function with `--function NAME`. With `--prove`
+a file can mix contracts that Lean checks with contracts that it cannot.
+`cargo verificable FILE.rs` refuses such a file.
+
+`cargo verificable init --test` registers `tests/verificable_tested.rs`. That test
+runs the property-based tests and the proofs together and fails if a contract, a
+signature, a required method or the list of functions changes. It accepts
+functions that were only tested, so read its output to see which ones are proved.
+
+`--json` prints one result. Each target has `status`, `classes`, `methods`,
+`missing` and `failure`. A method has `inputs`, `filtered` and `exhaustive`.
+`verified` is true only if every selected function was proved.
+
+**The test runs your code.** Only test files that you trust. The program gets a
+private temporary directory and no environment variables, and it shares the
+time limit and the process cleanup of the proof commands. It can still use your
+files and the network. Overflow checks stay on. If a Cargo setting turns
+them off, the run ends with exit 3.
 
 ## Run with cargo test
 
@@ -615,7 +718,7 @@ On `partial` (4), both flags are false and the result lists the proofs that
 did replay. On `open_goals` (1), `replayed` is zero. Keep the exit status
 when capturing output. A scan uses its own format and never proves a target.
 
-| Exit | Meaning for verification or comparison |
+| Exit | Meaning |
 | --- | --- |
 | 0 | Verification passed proof, audit and replay. A comparison alone found no change requiring review |
 | 1 | Vermilion left a goal open |
@@ -623,6 +726,9 @@ when capturing output. A scan uses its own format and never proves a target.
 | 3 | Tool, compilation, workspace or evidence failure |
 | 4 | Automatic selection proved only part of the file. Review exclusions |
 | 5 | Comparison requires independent review, even if the earlier contract replayed |
+| 6 | Every selected function was proved or tested, and at least one was only tested |
+| 7 | A test found a failing input |
+| 8 | A required test is missing, too few inputs ran, or a function is unsupported or still needs a proof |
 | 124 | Timeout |
 
 Use `-` for stdin, `-- -case.rs` for a path starting with a dash and

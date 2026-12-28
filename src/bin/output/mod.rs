@@ -66,6 +66,12 @@ impl Failure<'_> {
     }
 }
 
+/// The machine diagnostic for a failed stage, without its private output.
+pub(super) fn diagnostic(error: &Error) -> Value {
+    let (kind, stage, message) = Failure::Verify(error).details();
+    json!({"kind": kind, "stage": stage, "message": message})
+}
+
 // Use the scalar inventory from the library, but never the scan's status.
 fn base(strict: bool, scan: Option<&Scan>) -> Value {
     let mut value = scan.map(Scan::json).unwrap_or_else(|| {
