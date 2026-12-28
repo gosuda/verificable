@@ -47,7 +47,10 @@ fn boundary() {
 RUST
   variant=good
   if [[ $dir == "$bad" ]]; then variant=bad; fi
-  VARIANT="$variant" cargo test --locked --manifest-path "$dir/Cargo.toml" --test boundary -- --no-capture
+  # The two crates and other independent witnesses all have the name subject.
+  # Give each source its own build directory even under a shared Cargo profile.
+  VARIANT="$variant" CARGO_BUILD_BUILD_DIR="$dir/target" cargo test --locked \
+    --target-dir "$dir/target" --manifest-path "$dir/Cargo.toml" --test boundary -- --no-capture
 done
 
 cp ci/Witness.lean "$bad/proofs/lean"

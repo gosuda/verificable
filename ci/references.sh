@@ -7,6 +7,7 @@ cp cases/references.rs "$1/original.rs"
 cp lean/input.toml "$1/Cargo.toml"
 cp lean/input.lock "$1/Cargo.lock"
 cd "$1"
+export CARGO_TARGET_DIR="$PWD/target" CARGO_BUILD_BUILD_DIR="$PWD/target"
 cat > tests/reference.rs <<'RS'
 #[test]
 fn old_result_and_final_value() {
