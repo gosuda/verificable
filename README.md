@@ -140,7 +140,7 @@ name to keep the sources and logs.
 | Demo | What goes wrong | Run from the repository root |
 | --- | --- | --- |
 | [Grid](https://github.com/gosuda/verificable/tree/main/demo/grid) | Growing a 2 × 3 grid to 3 × 4 adds **6** cells. Counting only the old side lengths gives 5 and misses the new corner. | `bash demo/grid/reproduce.sh` |
-| [4096](https://github.com/gosuda/verificable/tree/main/demo/4096) | Five packet tests pass, including 4095 and 4097. The [length check](#verify-a-specific-rule) rejects **4096**, the largest valid packet. | `bash demo/4096/reproduce.sh` |
+| [Packet](https://github.com/gosuda/verificable/tree/main/demo/packet) | Five tests pass, including 4095 and 4097. The [length check](#verify-a-specific-rule) rejects **4096**, the largest valid packet. | `bash demo/packet/reproduce.sh` |
 | [Quota](https://github.com/gosuda/verificable/tree/main/demo/quota) | A stale cancellation returns `false` and preserves the total, yet releases **another reservation**. | `bash demo/quota/reproduce.sh` |
 
 ### When a stale cancellation releases a new reservation
@@ -233,7 +233,7 @@ cargo verificable doctor
 
 | Feature | Coverage in 0.1.2 | Example or limit |
 | --- | --- | --- |
-| Integer and Boolean expressions | Supported subset | Unsigned `u8`, `u16`, `u32`, `u64` and `bool`. [Packet boundaries](https://github.com/gosuda/verificable/blob/main/cases/packet.rs) |
+| Integer and Boolean expressions | Supported subset | Unsigned `u8`, `u16`, `u32`, `u64` and `bool`. [Packet boundaries](https://github.com/gosuda/verificable/blob/main/demo/packet/packet.rs) |
 | Branches | Supported subset | Comparisons, short-circuit conditions and `if/else`. [Maximum](https://github.com/gosuda/verificable/blob/main/cases/names.rs) |
 | Preconditions and postconditions | Supported subset | [`requires` and `ensures`](#verify-a-specific-rule) on the original Rust source. Check the restrictions for borrowed inputs below. |
 | Function calls | Limited | A single direct tail call to a same-file scalar helper. [Both functions and argument order](https://github.com/gosuda/verificable/blob/main/ci/calls.sh) are checked together. |
@@ -342,7 +342,8 @@ preserve an ID. Use `#[hax_lib::attributes]` on an impl with contracts.
 ### Verify a specific rule
 
 Panic freedom alone cannot infer a rule such as accepting lengths 1 through
-4096. Save the rule and implementation together as `packet.rs`.
+4096. Use [`demo/packet/packet.rs`](https://github.com/gosuda/verificable/blob/main/demo/packet/packet.rs)
+or save the rule and implementation below as `packet.rs`.
 
 ```rust
 #[hax_lib::requires(x < 255)]

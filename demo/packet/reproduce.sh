@@ -6,7 +6,7 @@ source "$here/../check.sh"
 start_demo "$@"
 
 # The contract still admits 4096. Only the implementation loses that input.
-packet="$here/../../cases/packet.rs"
+packet="$here/packet.rs"
 sed 's/length < 4097/length < 4096/' "$packet" > src/lib.rs
 cat > tests/examples.rs <<'RS'
 use subject::valid_length;
