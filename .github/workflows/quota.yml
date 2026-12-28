@@ -1,0 +1,61 @@
+name: Stale quota cancellation
+on:
+  push:
+    branches: [poc/quota]
+    paths:
+      - .github/workflows/quota.yml
+      - demo/quota/**
+permissions:
+  contents: read
+jobs:
+  quota:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      GIT_TERMINAL_PROMPT: "0"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install the pinned proof tools and the CLI from this commit
+        run: |
+          bash ci/tools.sh
+          rustup toolchain install 1.100.1 --no-self-update --profile minimal
+          cargo +1.100.1 install --locked --path . --root "$RUNNER_TEMP/cli"
+          echo "$RUNNER_TEMP/cli/bin" >> "$GITHUB_PATH"
+      - name: Run the sequential Rust history, fail the stale cancel proof, then fix and replay
+        run: |
+          cargo verificable --version
+          cargo verificable scan demo/quota/quota.rs
+          bash demo/quota/reproduce.sh "$RUNNER_TEMP/quota"
+      - name: Check the identical cancel contract on both implementations
+        if: success() || failure()
+        working-directory: ${{ runner.temp }}/quota
+        run: |
+          cargo verificable --function Quota::cancel --keep repaired src/lib.rs
+          for module in Types Specs ProofObligations; do
+            cmp "broken/proofs/lean/Subject/Extraction/$module.lean" "repaired/proofs/lean/Subject/Extraction/$module.lean"
+          done
+          cmp broken/proofs/lean/VerificableProof.lean repaired/proofs/lean/VerificableProof.lean
+          diff -u broken/src/lib.rs repaired/src/lib.rs || test "$?" = 1
+          diff -u broken/proofs/lean/Subject/Extraction/Funs.lean repaired/proofs/lean/Subject/Extraction/Funs.lean || test "$?" = 1
+          grep -F ' subject.Quota.cancel' fixed/audit.log
+          grep -F ' subject.Quota.try_reserve' fixed/audit.log
+          grep -Fx 'replaying VerificableProof' repaired/replay.log
+      - name: Show the actual wrapper, extraction, goals, audits and replay
+        if: always()
+        run: |
+          for kind in broken fixed repaired; do
+            root="$RUNNER_TEMP/quota/$kind"
+            test -d "$root" || continue
+            for file in src/lib.rs proofs/lean/Subject/Extraction/{Funs,Specs}.lean proofs/lean/VerificableProof.lean prove.log audit.log replay.log; do
+              if test -f "$root/$file"; then
+                echo "::group::$kind/$file"
+                cat "$root/$file"
+                echo "::endgroup::"
+              fi
+            done
+          done
