@@ -1,0 +1,134 @@
+//! Verification output is separate from the scan protocol. Only a Report,
+//! which the library returns after audit and replay, can supply theorems.
+use serde_json::{Value, json};
+use verificable::{Error, Scan, Scope, SelectionReport, Theorem};
+
+pub(super) fn closer(theorem: &Theorem) -> &'static str {
+    if theorem.used_vrml() {
+        "vrml"
+    } else {
+        "hax_mvcgen"
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Failure<'a> {
+    Usage,
+    Read,
+    Verify(&'a Error),
+    Partial,
+}
+
+impl Failure<'_> {
+    pub(super) fn code(self) -> u8 {
+        match self {
+            Self::Verify(Error::OpenGoals { .. }) => 1,
+            Self::Usage | Self::Read | Self::Verify(Error::Input(_) | Error::Syntax(_)) => 2,
+            Self::Partial => 4,
+            Self::Verify(Error::Timeout(_)) => 124,
+            Self::Verify(_) => 3,
+        }
+    }
+
+    // OS errors and tool diagnostics can contain private paths, source or
+    // arbitrary child output. Keep machine diagnostics independent of them.
+    fn details(self) -> (&'static str, Option<&'static str>, &'static str) {
+        match self {
+            Self::Usage => (
+                "usage",
+                None,
+                "Invalid arguments. See cargo verificable --help.",
+            ),
+            Self::Read => ("read", None, "Could not read the Rust input as UTF-8."),
+            Self::Partial => ("partial", None, "Only the selected targets were verified."),
+            Self::Verify(error) => match error {
+                Error::Syntax(_) => ("syntax", None, "Invalid Rust or contract syntax."),
+                Error::Input(_) => ("input", None, "Unsupported input or assumptions."),
+                Error::Io(_) => ("io", None, "Verification I/O failed."),
+                Error::Launch { stage, .. } => {
+                    ("launch", Some(stage), "Cannot start a verification tool.")
+                }
+                Error::Tool { stage, .. } => ("tool", Some(stage), "A verification tool failed."),
+                Error::Evidence(_) => (
+                    "evidence",
+                    None,
+                    "The required evidence could not be confirmed.",
+                ),
+                Error::OpenGoals { .. } => (
+                    "open_goals",
+                    Some("prove"),
+                    "Proof search left a goal open.",
+                ),
+                Error::Timeout(stage) => ("timeout", Some(stage), "Verification timed out."),
+                _ => ("verification", None, "Verification failed."),
+            },
+        }
+    }
+}
+
+// Use the scalar inventory from the library, but never the scan's status.
+fn base(strict: bool, scan: Option<&Scan>) -> Value {
+    let mut value = scan.map(Scan::json).unwrap_or_else(|| {
+        json!({
+            "scope": null, "targets": [], "excluded": [], "blockers": [], "excludes_debug": false,
+        })
+    });
+    value["version"] = json!(env!("CARGO_PKG_VERSION"));
+    value["strict"] = json!(strict);
+    value["verified"] = json!(false);
+    value["file_verified"] = json!(false);
+    value["theorems"] = json!([]);
+    value["rungs"] = json!([]);
+    value["replayed"] = json!(0);
+    value
+}
+
+pub(super) fn reject(strict: bool, scan: Option<&Scan>, failure: Failure<'_>) -> (u8, String) {
+    write_error(base(strict, scan), failure)
+}
+
+fn write_error(mut value: Value, failure: Failure<'_>) -> (u8, String) {
+    let code = failure.code();
+    let (kind, stage, message) = failure.details();
+    value["status"] = json!(match code {
+        1 => "open_goals",
+        2 => "input_error",
+        4 => "partial",
+        124 => "timeout",
+        _ => "tool_error",
+    });
+    value["exit_code"] = json!(code);
+    value["error"] = json!({"kind": kind, "stage": stage, "message": message});
+    println!("{value}");
+    (code, message.into())
+}
+
+pub(super) fn verified(strict: bool, selection: &SelectionReport) -> Result<(), (u8, String)> {
+    let SelectionReport { report, scan } = selection;
+    let mut value = base(strict, Some(scan));
+    let mut theorems = Vec::new();
+    for (target, theorem) in scan.targets.iter().zip(&report.theorems) {
+        theorems.push(json!({
+            "target": target.name,
+            "name": theorem.name,
+            "mode": report.mode.to_string(),
+            "goals": theorem.conditions,
+            "closed_by": closer(theorem),
+            "axioms": theorem.axioms,
+        }));
+    }
+    value["theorems"] = Value::Array(theorems);
+    value["replayed"] = json!(report.theorems.len());
+    value["rungs"] = json!(report.rungs);
+    // The selected proofs are genuine, but automatic coverage was incomplete.
+    if scan.scope == Scope::Partial {
+        return Err(write_error(value, Failure::Partial));
+    }
+    value["verified"] = json!(true);
+    value["file_verified"] = json!(scan.scope == Scope::File);
+    value["status"] = json!("verified");
+    value["exit_code"] = json!(0);
+    value["error"] = Value::Null;
+    println!("{value}");
+    Ok(())
+}

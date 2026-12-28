@@ -1,6 +1,8 @@
 mod doctor;
 mod init;
+mod output;
 
+use output::Failure;
 use std::{
     env,
     ffi::OsString,
@@ -9,17 +11,18 @@ use std::{
     process::ExitCode,
     time::Duration,
 };
-use verificable::{Error, Scan, Scope, Verifier};
+use verificable::{Error, Scan, Scope, SelectionReport, Verifier};
 
 const HELP: &str = concat!(
     "\
-cargo verificable [--strict|--function NAME] [--keep NEW_DIR] [--timeout SECONDS] [--no-cache] [--verbose] [--] FILE.rs
+cargo verificable [--json] [--strict|--function NAME] [--keep NEW_DIR] [--timeout SECONDS] [--no-cache] [--verbose] [--] FILE.rs
 cargo verificable doctor
 cargo verificable scan [--json] [--function NAME] [--] FILE.rs
 cargo verificable init [--function NAME] [--] [FILE.rs]
 cargo verificable {--help|--version|--print-skill}
 
 Verify explicit hax_lib contracts or panic freedom for closed scalar targets.
+--json returns one verification result. Only file_verified=true covers the whole file.
 scan inventories targets and exclusions without proof tools or verification.
 doctor checks local prerequisites offline. It does not install tools or run proofs.
 Use native Linux GNU x86-64/arm64 or macOS arm64 for proofs. On Windows use WSL.
@@ -99,6 +102,21 @@ fn run() -> Result<(), (u8, String)> {
     if inspect {
         args.next();
     }
+    // A usage error can precede --json. Never interpret a literal path after -- as a flag.
+    let args: Vec<_> = args.collect();
+    let requested_json = !inspect
+        && args
+            .iter()
+            .take_while(|a| *a != "--")
+            .any(|a| a == "--json");
+    let request_usage = || {
+        if requested_json {
+            output::reject(false, None, Failure::Usage)
+        } else {
+            usage()
+        }
+    };
+    let mut args = args.into_iter();
     let mut json = false;
     let mut strict = false;
     let mut function = None;
@@ -110,72 +128,111 @@ fn run() -> Result<(), (u8, String)> {
                 file = args.next();
                 break;
             }
-            Some("--json") if inspect && !json => json = true,
+            Some("--json") if !json => json = true,
             Some("--strict") if !inspect && !strict && function.is_none() => strict = true,
             Some("--function") if !strict && function.is_none() => {
-                function = Some(function_name(args.next()).ok_or_else(usage)?);
+                function = Some(function_name(args.next()).ok_or_else(request_usage)?);
             }
             Some("--verbose") if !inspect => verifier.verbose = true,
             Some("--no-cache") if !inspect => verifier.reuse_dependencies = false,
             Some("--keep") if !inspect => {
-                verifier.keep = Some(args.next().ok_or_else(usage)?.into())
+                verifier.keep = Some(args.next().ok_or_else(request_usage)?.into())
             }
             Some("--timeout") if !inspect => {
                 let seconds = args
                     .next()
                     .and_then(|s| s.to_str()?.parse().ok())
                     .filter(|s| *s > 0)
-                    .ok_or_else(usage)?;
+                    .ok_or_else(request_usage)?;
                 verifier.timeout = Duration::from_secs(seconds);
             }
-            Some(s) if s != "-" && s.starts_with('-') => return Err(usage()),
+            Some(s) if s != "-" && s.starts_with('-') => return Err(request_usage()),
             _ if file.is_none() => file = Some(arg),
-            _ => return Err(usage()),
+            _ => return Err(request_usage()),
         }
     }
-    let path = file.ok_or_else(usage)?;
+    let path = file.ok_or_else(request_usage)?;
     let source = if path == "-" {
         let mut text = String::new();
         io::stdin().read_to_string(&mut text).map(|_| text)
     } else {
         fs::read_to_string(&path)
     }
-    .map_err(|error| (2, format!("cannot read {path:?}: {error}")))?;
-    let function = function.as_deref();
+    .map_err(|error| {
+        if json && !inspect {
+            output::reject(strict, None, Failure::Read)
+        } else {
+            (2, format!("cannot read {path:?}: {error}"))
+        }
+    })?;
     if inspect {
-        return inspect_source(&source, function, json);
+        inspect_source(&source, function.as_deref(), json)
+    } else {
+        verify_source(&verifier, &source, function.as_deref(), strict, json)
     }
-    // Report changes to the temporary Rust input even when an external tool
-    // subsequently fails or the contract leaves a goal open.
-    if let Ok(scan) = verificable::scan(&source, function)
+}
+
+fn verify_source(
+    verifier: &Verifier,
+    source: &str,
+    function: Option<&str>,
+    strict: bool,
+    json: bool,
+) -> Result<(), (u8, String)> {
+    // Preserve the inventory even when a later stage fails. On success use
+    // the exact selection that was sent to the verifier.
+    let inventory = verificable::scan(source, function).ok();
+    if !json
+        && let Some(scan) = &inventory
         && scan.blockers.is_empty()
     {
-        diagnostics(&scan);
+        diagnostics(scan);
     }
-    let (report, scope) = if strict {
-        (verifier.verify(&source).map_err(failure)?, Scope::File)
+    let selected = if strict {
+        // Strict verification does not return an inventory. Match the exact
+        // extracted names before associating any assumptions with theorems.
+        verifier.verify(source).and_then(|report| {
+            let scan = inventory
+                .as_ref()
+                .filter(|s| {
+                    s.scope == Scope::File
+                        && s.targets
+                            .iter()
+                            .map(|t| format!("subject.{}.spec.proof", t.extracted))
+                            .eq(report.theorems.iter().map(|t| t.name.as_str()))
+                })
+                .ok_or_else(|| Error::Evidence("verification inventory mismatch".into()))?;
+            Ok(SelectionReport {
+                scan: scan.clone(),
+                report,
+            })
+        })
     } else {
-        let selected = verifier
-            .verify_selected(&source, function)
-            .map_err(failure)?;
-        if selected.scan.scope != Scope::File
-            || selected.scan.targets.iter().any(|t| t.name != t.extracted)
-        {
-            describe(&selected.scan);
+        verifier.verify_selected(source, function)
+    }
+    .map_err(|error| {
+        if json {
+            output::reject(strict, inventory.as_ref(), Failure::Verify(&error))
+        } else {
+            failure(error)
         }
-        (selected.report, selected.scan.scope)
-    };
-    for theorem in &report.theorems {
+    })?;
+    if json {
+        return output::verified(strict, &selected);
+    }
+    let SelectionReport { scan, report } = selected;
+    let scope = scan.scope;
+    if !strict && (scope != Scope::File || scan.targets.iter().any(|t| t.name != t.extracted)) {
+        describe(&scan);
+    }
+    for (theorem, target) in report.theorems.iter().zip(&scan.targets) {
         println!(
-            "verified {} goals={} axioms={} closed_by={} mode={}",
+            "verified {} goals={} axioms={} {} closed_by={} mode={}",
             theorem.name,
             theorem.conditions,
             theorem.axioms.join(","),
-            if theorem.used_vrml() {
-                "vrml"
-            } else {
-                "hax_mvcgen"
-            },
+            target.precondition,
+            output::closer(theorem),
             report.mode
         );
     }
@@ -190,7 +247,7 @@ fn run() -> Result<(), (u8, String)> {
     );
     if scope == Scope::Partial {
         return Err((
-            4,
+            Failure::Partial.code(),
             "partial verification only. Review exclusions or select a specific --function".into(),
         ));
     }
@@ -207,13 +264,7 @@ fn function_name(arg: Option<OsString>) -> Option<String> {
 }
 
 fn failure(error: Error) -> (u8, String) {
-    let code = match &error {
-        Error::OpenGoals { .. } => 1,
-        Error::Input(_) | Error::Syntax(_) => 2,
-        Error::Timeout(_) => 124,
-        _ => 3,
-    };
-    (code, error.to_string())
+    (Failure::Verify(&error).code(), error.to_string())
 }
 
 fn diagnostics(scan: &Scan) {

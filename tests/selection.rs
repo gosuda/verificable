@@ -228,7 +228,7 @@ fn machine_scan_needs_no_toolchain_and_never_claims_a_proof() {
         vec!["--function", "pick", "--function", "pick"],
         vec!["--function", "missing"],
         vec!["scan", "--verbose"],
-        vec!["--json"],
+        vec!["--json", "--json"],
         vec!["scan", "--keep", "dir"],
     ] {
         let output = cli().args(&args).arg(&file).output().unwrap();
