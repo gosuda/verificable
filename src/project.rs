@@ -150,6 +150,7 @@ fn link_packages(
     let file = File::options()
         .create(true)
         .truncate(false)
+        .read(true)
         .write(true)
         .open(cache.join("lock"))?;
     let lock = loop {
@@ -200,8 +201,9 @@ fn dependencies(runner: &Runner<'_>, lean: &Path, reuse: bool) -> Result<Option<
         .transpose()?;
     let mut args = vec!["exe", "cache", "get"];
     args.extend(include_str!("../lean/mathlib-modules").split_whitespace());
-    runner.run(lean, "mathlib", "lake", &args)?;
-    runner.run(
+    let writer_lock = lock.as_ref().map(|guard| &guard.0);
+    runner.run_with_lock(lean, "mathlib", "lake", &args, writer_lock)?;
+    runner.run_with_lock(
         lean,
         "build",
         "lake",
@@ -211,6 +213,7 @@ fn dependencies(runner: &Runner<'_>, lean: &Path, reuse: bool) -> Result<Option<
             "Vermilion.Obligations",
             "Audit",
         ],
+        writer_lock,
     )?;
     if fs::read_to_string(lean.join("lake-manifest.json"))? != MANIFEST {
         return Err(Error::Evidence(

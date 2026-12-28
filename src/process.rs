@@ -98,17 +98,33 @@ impl Runner<'_> {
         program: &str,
         args: &[&str],
     ) -> Result<String, Error> {
+        self.run_with_lock(cwd, log, program, args, None)
+    }
+
+    pub fn run_with_lock(
+        &self,
+        cwd: &Path,
+        log: &'static str,
+        program: &str,
+        args: &[&str],
+        lock: Option<&File>,
+    ) -> Result<String, Error> {
         let file = self.dir.join(format!("{log}.log"));
         let output = File::create(&file)?;
         let mut command = Command::new(program);
         command
             .args(args)
             .current_dir(cwd)
-            .stdin(Stdio::null())
+            .stdin(noninteractive_input(lock)?)
             .stdout(output.try_clone()?)
             .stderr(output)
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("CARGO_TERM_COLOR", "never")
+            // Keep Lake's optional machine-wide artifact store out of the
+            // subject project, even if the invoking shell enabled it.
+            .env("LAKE_ARTIFACT_CACHE", "false")
+            .env("LAKE_RESTORE_ARTIFACTS", "false")
+            .env("LAKE_CACHE_DIR", "")
             .env("MATHLIB_NO_CACHE_ON_UPDATE", "1")
             .env("LEAN_ABORT_ON_PANIC", "1");
         for key in [
@@ -159,6 +175,22 @@ impl Runner<'_> {
     }
 }
 
+// Only shared Lake writers receive a duplicate of the locked descriptor.
+// The empty file still reads as EOF. If the parent dies without running
+// Drop, the child retains the OS lock while it holds this descriptor.
+fn noninteractive_input(lock: Option<&File>) -> io::Result<Stdio> {
+    let Some(file) = lock else {
+        return Ok(Stdio::null());
+    };
+    if file.metadata()?.len() != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "expected an empty Lake lock file",
+        ));
+    }
+    Ok(Stdio::from(file.try_clone()?))
+}
+
 fn tail(path: &Path) -> io::Result<String> {
     let mut file = File::open(path)?;
     let offset = file.metadata()?.len().saturating_sub(16 * 1024);
@@ -172,6 +204,38 @@ fn tail(path: &Path) -> io::Result<String> {
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[cfg(unix)]
+    #[test]
+    fn build_child_keeps_the_lock_after_abrupt_parent_exit() {
+        let path = tempfile::NamedTempFile::new().unwrap();
+        let held = path.reopen().unwrap();
+        let next = path.reopen().unwrap();
+        held.try_lock().unwrap();
+        let mut child = Command::new("sleep")
+            .arg("30")
+            .stdin(noninteractive_input(Some(&held)).unwrap())
+            .spawn()
+            .unwrap();
+        drop(held); // Simulate process termination without an explicit unlock.
+        let result = next.try_lock();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(matches!(result, Err(fs::TryLockError::WouldBlock)));
+        // A concurrent fork can briefly retain the descriptor until exec.
+        let start = Instant::now();
+        loop {
+            match next.try_lock() {
+                Ok(()) => break,
+                Err(fs::TryLockError::WouldBlock) if start.elapsed() < Duration::from_secs(3) => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("lock not released after child exit: {error}"),
+            }
+        }
+        next.set_len(1).unwrap();
+        assert!(noninteractive_input(Some(&next)).is_err());
+    }
 
     impl Clock for Cell<Duration> {
         fn elapsed(&self) -> Duration {

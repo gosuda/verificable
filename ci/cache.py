@@ -14,11 +14,17 @@ def check(ok, message):
 def run(label):
     workspace = Path(sys.argv[1]) / label
     command = ["cargo", "verificable", "--verbose", "--keep", str(workspace), "cases/packet.rs"]
+    external = workspace.parent / "unrelated-lake-store"
+    env = os.environ.copy()
+    if label == "warm":
+        env.update(LAKE_ARTIFACT_CACHE="true", LAKE_RESTORE_ARTIFACTS="true",
+                   LAKE_CACHE_DIR=str(external))
     print("$", *command, flush=True)
     start = time.monotonic()
-    output = subprocess.run(command, text=True, stdout=subprocess.PIPE, check=True).stdout
+    output = subprocess.run(command, env=env, text=True, stdout=subprocess.PIPE, check=True).stdout
     print(output, end="")
     print(f"{label} elapsed {time.monotonic() - start:.2f} s", flush=True)
+    check(not external.exists(), "verification touched the caller's external Lake artifact store")
     build = (workspace / "build.log").read_text()
     for line in build.splitlines():
         if "Built " in line and any(p in line for p in (

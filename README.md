@@ -156,11 +156,14 @@ and tactic sources. Lake checks build traces on every run. A file lock
 protects shared builds through replay.
 
 Every run creates a fresh Rust crate, extraction, proofs, audit and logs.
-Use trusted local caches. Treat shared links in retained directories as
-read-only. To isolate a build, use `--no-cache` or set
-`Verifier::reuse_dependencies` to `false`. For a fresh cache after an
-interrupted checkout, point `XDG_CACHE_HOME` at a new absolute directory.
-Cargo, hax, elan and Mathlib also maintain their own caches.
+Verificable disables Lake's external artifact store for its child processes.
+Use trusted local caches and treat shared links in retained directories as
+read-only. Lake build processes inherit the lock through an empty stdin.
+Interrupting the verifier can leave a build running. Before reusing the
+cache, confirm that the previous build has exited or point `XDG_CACHE_HOME`
+at a fresh absolute directory. To isolate a build, use `--no-cache` or set
+`Verifier::reuse_dependencies` to `false`. Cargo, hax, elan and Mathlib
+also maintain their own caches.
 
 ## Scope and trust
 
