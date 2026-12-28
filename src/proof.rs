@@ -96,8 +96,23 @@ run_cmd Verificable.audit `subject.{name} {} {}"#,
     Ok((script, audit))
 }
 
+/// Checking the declarations is only an intermediate state. Only a successful
+/// replay of this exact module can turn it into a public verification report.
+pub(crate) struct Audited(Report);
+
+impl Audited {
+    pub(crate) fn replayed(self, output: Result<String, Error>) -> Result<Report, Error> {
+        if output?.trim() != "replaying VerificableProof" {
+            return Err(Error::Evidence(
+                "missing or unexpected Lean kernel replay".into(),
+            ));
+        }
+        Ok(self.0)
+    }
+}
+
 /// Require positive, per-declaration evidence in addition to the exit code.
-pub(crate) fn checked(targets: &[Target], log: &str, audit: &str) -> Result<Report, Error> {
+pub(crate) fn checked(targets: &[Target], log: &str, audit: &str) -> Result<Audited, Error> {
     let goals: Vec<_> = log
         .lines()
         .filter_map(|l| l.strip_prefix("VERIFICABLE GOALS "))
@@ -150,10 +165,10 @@ pub(crate) fn checked(targets: &[Target], log: &str, audit: &str) -> Result<Repo
     if rungs.is_empty() || rungs.iter().any(|r| r.is_empty()) {
         return Err(Error::Evidence("no Vermilion ladder discharge".into()));
     }
-    Ok(Report {
+    Ok(Audited(Report {
         theorems: proofs,
         rungs,
-    })
+    }))
 }
 
 #[cfg(test)]
@@ -205,7 +220,10 @@ mod tests {
     fn no_verdict_without_goal_ladder_and_unique_approved_axiom_evidence() {
         let goals = "VERIFICABLE GOALS by 1\n[vrml.ladder] discharged by omega\n";
         let audit = "VERIFICABLE CHECKED subject.by.spec.proof propext,Quot.sound\n";
-        let report = checked(&[target()], goals, audit).unwrap();
+        let report = checked(&[target()], goals, audit)
+            .unwrap()
+            .replayed(Ok("replaying VerificableProof\n".into()))
+            .unwrap();
         assert_eq!(report.theorems[0].conditions, 1);
         assert_eq!(report.theorems[0].axioms, ["propext", "Quot.sound"]);
         assert_eq!(report.rungs, ["omega"]);

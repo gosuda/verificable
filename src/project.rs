@@ -216,17 +216,14 @@ pub(crate) fn verify(
         "lake",
         &["env", "lean", "-DwarningAsError=true", "Check.lean"],
     )?;
-    let report = proof::checked(targets, &log, &audit)?;
+    let audited = proof::checked(targets, &log, &audit)?;
     let replay = runner.run(
         &lean,
         "replay",
         "lake",
         &["env", "leanchecker", "-v", "VerificableProof"],
-    )?;
-    if !replay.lines().any(|l| l == "replaying VerificableProof") {
-        return Err(Error::Evidence("missing Lean kernel replay".into()));
-    }
-    Ok(report)
+    );
+    audited.replayed(replay)
 }
 
 #[cfg(test)]

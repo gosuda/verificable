@@ -134,7 +134,9 @@ proptest! {
         ).collect();
         let log = format!("trace\n{}{}", goals.join("\n"), trace);
         let audit: String = checks.iter().rev().cloned().collect();
-        let report = checked(&targets, &log, &audit).unwrap();
+        let audited = || checked(&targets, &log, &audit).unwrap();
+        let marker = "replaying VerificableProof\n";
+        let report = audited().replayed(Ok(marker.to_owned())).unwrap();
         prop_assert_eq!(report.theorems.len(), rows.len());
         for (row, proof) in rows.iter().zip(&report.theorems) {
             prop_assert_eq!(&proof.name, &format!("subject.{}.spec.proof",row.name));
@@ -143,6 +145,23 @@ proptest! {
         }
         prop_assert!(checked(&targets, &goals.concat(), &audit).is_err());
         let name = &rows[i].name;
+        for bad in [
+            Ok(String::new()),
+            Ok(marker.repeat(2)),
+            Ok(format!("replaying {name}\n")),
+            Ok(format!("{marker}error: replay failed for {name}\n")),
+            Err(Error::Timeout("replay")),
+        ] {
+            prop_assert!(audited().replayed(bad).is_err());
+        }
+        #[cfg(unix)]
+        {
+            use std::{os::unix::process::ExitStatusExt, process::ExitStatus};
+            let failure = Error::Tool {
+                stage: "replay", status: ExitStatus::from_raw(1 << 8), diagnostic: marker.into(),
+            };
+            prop_assert!(audited().replayed(Err(failure)).is_err());
+        }
         for bad in [
             String::new(),
             goals[j].clone(),
