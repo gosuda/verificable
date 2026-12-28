@@ -67,12 +67,24 @@ Never silently install WSL or forward code elsewhere.
 
 ```sh
 rustup toolchain install 1.100.1 --profile minimal
-tools=$(mktemp -d)
-cargo +1.100.1 install --locked --root "$tools" --version '=0.1.2' verificable
-export PATH="$tools/bin:$PATH"
+cli=$(mktemp -d)
+cargo +1.100.1 install --locked --root "$cli" --version '=0.1.2' verificable
+export PATH="$cli/bin:$PATH"
 rustup toolchain install nightly-2026-11-25 --profile minimal --component rustc-dev,rust-src,llvm-tools,miri
 elan toolchain install leanprover/lean4:v4.36.0
-cargo +1.100.1 install --locked --root "$tools" --version '=0.5.1' cargo-hax
+cargo +1.100.1 install --locked --root "$cli" --version '=0.5.1' cargo-hax
+cargo verificable doctor
+```
+
+To skip the hax build on Linux GNU x86-64 or arm64 and macOS arm64, review
+`ci/install-hax.sh` in a trusted Verificable checkout. It checks the official
+archive's SHA-256 and needs `tar` and `zstd`. From that checkout's root, use
+these commands in place of the last two lines, keeping the CLI on `PATH`.
+
+```sh
+tools=$(mktemp -d) &&
+bash ci/install-hax.sh "$tools/bin" &&
+export PATH="$tools/bin:$PATH" &&
 cargo verificable doctor
 ```
 
@@ -93,6 +105,8 @@ skill. Preserve existing files. Each Cargo package opts into tests separately.
 
 ## Verify the file
 
+Scan inputs up to 2 MiB and 262,144 tokens. Excessive nesting and reserved
+Lean names such as `ok` and `fail` can also block verification.
 Use Rust 2024, lowercase ASCII function names and scalar `u8`, `u16`,
 `u32`, `u64` or `bool` values. Free functions need at least one parameter
 and a scalar return. Parameters pass by value except for an optional first
@@ -116,7 +130,7 @@ Use `--strict` for standalone files of free functions without calls.
 For a [same-file helper](https://github.com/gosuda/verificable/blob/main/cases/calls.rs),
 run the default check on the file to prove both functions. The caller's
 entire body must be one direct call using scalar parameters. The helper
-must have no calls or `requires`. Keep this input to free functions and
+must have no calls, loops or `requires`. Keep this input to free functions and
 an optional test module. Check both theorem names and the argument order.
 
 For a [counter loop](https://github.com/gosuda/verificable/blob/main/ci/loops.sh),
@@ -140,8 +154,6 @@ incorrectly releases a newer reservation.
 - For `mode=contracts`, give every function a `#[hax_lib::ensures]`
   and optionally a `#[hax_lib::requires]`. Mixed modes, unsupported explicit
   contracts and lone preconditions fail. Require this mode for functional guarantees.
-  Deleting every contract can switch an independent run to panic freedom.
-  A registered contract test must reject that change.
 
 Inspect each `precondition`. Report `absent` as unconditional and `witness`
 as one satisfying assignment. A witness cannot justify a caller restriction.

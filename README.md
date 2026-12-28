@@ -199,9 +199,21 @@ cargo verificable doctor
 Allow several minutes, several GB and network access on first use.
 `cargo-hax` manages Charon and Aeneas for Lean. No separate Charon,
 Aeneas, `hax-driver` or `hax-engine` install is needed. Lake downloads
-Lean packages and Mathlib artifacts. CI also tests the
-[prebuilt hax archive](https://github.com/pereq-dev/hax/releases/tag/cargo-hax-v0.5.1)
-using `tar` and `zstd`.
+Lean packages and Mathlib artifacts.
+
+**Skip the hax source build.** On Linux GNU x86-64 or arm64 and macOS
+arm64, you can use the same [official hax archive](https://github.com/pereq-dev/hax/releases/tag/cargo-hax-v0.5.1)
+as CI. Review `ci/install-hax.sh` in a trusted Verificable checkout first.
+It checks the archive's SHA-256 before extracting `cargo-hax` with `tar`
+and `zstd`. From the checkout root, replace the last two lines above with
+this block. Keep the CLI on your existing `PATH`.
+
+```sh
+tools=$(mktemp -d) &&
+bash ci/install-hax.sh "$tools/bin" &&
+export PATH="$tools/bin:$PATH" &&
+cargo verificable doctor
+```
 
 ## Check a function in place
 
@@ -233,7 +245,7 @@ targets, unsupported explicit contracts and mixed contract modes block a run.
 For a [same-file call](https://github.com/gosuda/verificable/blob/main/cases/calls.rs)
 such as `choose(y, x)`, run `cargo verificable cases/calls.rs`
 from the repository root. The caller's entire body must be one direct call
-using scalar parameters. The helper must have no calls or `requires`. Keep
+using scalar parameters. The helper must have no calls, loops or `requires`. Keep
 the file to free functions and an optional test module. The default command
 and `verify_selected(source, None)` check both contracts and the argument
 order. Selecting only the caller fails. The strict APIs still exclude calls.
@@ -574,8 +586,8 @@ in the extracted LLBC before running Lean.
   with state assertions and [loops with multiple changing values](https://github.com/gosuda/verificable/issues/6)
   with property tests. External constants, macro expansion, conditional
   definitions, unsafe code, generics, escaping borrows, aliasing, iterators
-  and loops outside the single-counter form
-  fall outside the subset. Keep ordinary build and concurrency tests in CI.
+  and other loops are unsupported. Keep ordinary build and concurrency
+  tests in CI.
 
 **cargo hax → Charon → Aeneas → Lean** translates the Rust functions and contracts.
 Verificable takes theorem statements from `Subject/Extraction/ProofObligations.lean`,
