@@ -29,6 +29,31 @@ for method in Reading.get Meter.get Meter.smaller; do
 done
 grep -Fx 'replaying VerificableProof' owners/replay.log
 
+# rustc derives PartialEq for an enum with intrinsics of its own. The second is
+# only needed when every variant has fields. The getters must stay verified.
+cat > enums.rs <<'RUST'
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum Kind { Fixed, Timed }
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct Entry { pub n: u32, pub kind: Kind }
+impl Entry { pub fn size(&self) -> u32 { self.n } }
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum Limit { Bounded(u32), Span { from: u64, open: bool } }
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct Lease { pub floor: u64, pub limit: Limit }
+impl Lease { pub fn bottom(&self) -> u64 { self.floor } }
+RUST
+cargo verificable --keep enums enums.rs | tee enums.txt
+grep '^replayed 2 theorem(s)' enums.txt
+for method in Entry.size Lease.bottom; do
+  test "$(grep '^VERIFICABLE METHOD ' enums/audit.log | grep -Fc " subject.$method")" = 1
+done
+grep -Fx 'replaying VerificableProof' enums/replay.log
+# Confirm that the extraction contains both derived comparisons.
+for name in discriminant_value unreachable; do
+  grep -Fq "\"$name\"" enums/proofs/lean/llbc/subject.llbc
+done
+
 sed 's/self.balance < 100/self.balance > 0xffff_ffff/' account.rs > impossible.rs
 code=0
 cargo verificable --function Account::increment --keep impossible impossible.rs 2> reason.txt || code=$?

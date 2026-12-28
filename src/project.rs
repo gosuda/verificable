@@ -77,16 +77,39 @@ fn checked_operations(value: &Value) -> bool {
 
 // The supported Rust subset has no external calls. A core::num function such
 // as wrapping_add, or an unchecked intrinsic, cannot come from the source.
-// rustc itself lowers a checked x + 1 to core::intrinsics::add_with_overflow.
+// rustc itself adds only the intrinsics listed here. It lowers a checked x + 1
+// to add_with_overflow. derive(PartialEq) on an enum compares discriminants and
+// marks mismatched variants unreachable, which the Lean model treats as a panic.
 fn foreign_arithmetic(item: &Value) -> bool {
-    let ident = |i: usize| item["item_meta"]["name"][i]["Ident"][0].as_str();
+    let name = &item["item_meta"]["name"];
+    let ident = |i: usize| name[i]["Ident"][0].as_str();
     match (ident(0), ident(1)) {
         (Some("core"), Some("num")) => true,
         (Some("core"), Some("intrinsics")) => {
-            !ident(2).is_some_and(|name| name.ends_with("_with_overflow"))
+            name.as_array().map(Vec::len) != Some(3)
+                || !matches!(
+                    ident(2),
+                    Some(
+                        "add_with_overflow"
+                            | "sub_with_overflow"
+                            | "mul_with_overflow"
+                            | "discriminant_value"
+                            | "unreachable"
+                    )
+                )
         }
         _ => false,
     }
+}
+
+// Name an extracted function in a message, as in core::num::{impl}::wrapping_add.
+fn extracted_name(item: &Value) -> String {
+    let parts = item["item_meta"]["name"].as_array();
+    let parts = parts.into_iter().flatten();
+    let parts: Vec<_> = parts
+        .map(|part| part["Ident"][0].as_str().unwrap_or("{impl}"))
+        .collect();
+    parts.join("::")
 }
 
 // A Cargo setting can replace a pinned dependency without changing
@@ -160,15 +183,27 @@ fn check_llbc(bytes: &[u8]) -> Result<(), Error> {
         || !krate["fun_decls"].as_array().is_some_and(|functions| {
             functions.iter().any(|item| {
                 item["item_meta"]["is_local"] == true && item["body"]["Structured"].is_object()
-            }) && functions
-                .iter()
-                .all(|item| checked_operations(&item["body"]) && !foreign_arithmetic(item))
+            })
         })
     {
         return Err(Error::Evidence(
             "hax extraction does not establish checked integer arithmetic (overflow-checks=true)"
                 .into(),
         ));
+    }
+    for item in krate["fun_decls"].as_array().into_iter().flatten() {
+        let problem = if foreign_arithmetic(item) {
+            "calls a function which the supported source cannot call"
+        } else if !checked_operations(&item["body"]) {
+            "has integer arithmetic without overflow checks"
+        } else {
+            continue;
+        };
+        return Err(Error::Evidence(format!(
+            "hax extraction {problem}: `{}`. A compiler flag or a changed macro can cause this. \
+             If you use neither, report the name as a Verificable bug",
+            extracted_name(item)
+        )));
     }
     Ok(())
 }
@@ -585,6 +620,10 @@ mod tests {
         for path in [
             ["core", "intrinsics", "add_with_overflow"].as_slice(),
             &["core", "intrinsics", "sub_with_overflow"],
+            &["core", "intrinsics", "mul_with_overflow"],
+            // derive(PartialEq) on an enum, without and with fields.
+            &["core", "intrinsics", "discriminant_value"],
+            &["core", "intrinsics", "unreachable"],
             &[
                 "core",
                 "panicking",
@@ -597,13 +636,28 @@ mod tests {
         }
         let mut method = name(&["core", "num", "", "wrapping_add"]);
         method["item_meta"]["name"][2] = json!({"Impl": {"Ty": {}}});
-        for item in [
-            method,
-            name(&["core", "num", "wrapping", "Wrapping"]),
-            name(&["core", "intrinsics", "wrapping_add"]),
-            name(&["core", "intrinsics", "unchecked_add"]),
+        for (item, expected) in [
+            (method, "core::num::{impl}::wrapping_add"),
+            (
+                name(&["core", "num", "wrapping", "Wrapping"]),
+                "core::num::wrapping::Wrapping",
+            ),
+            (
+                name(&["core", "intrinsics", "wrapping_add"]),
+                "core::intrinsics::wrapping_add",
+            ),
+            (
+                name(&["core", "intrinsics", "unchecked_add"]),
+                "core::intrinsics::unchecked_add",
+            ),
+            (
+                name(&["core", "intrinsics", "discriminant_value", "nested"]),
+                "core::intrinsics::discriminant_value::nested",
+            ),
+            (name(&["core", "intrinsics"]), "core::intrinsics"),
         ] {
-            assert!(matches!(check(item), Err(Error::Evidence(_))));
+            let error = check(item).unwrap_err().to_string();
+            assert!(error.contains(&format!("`{expected}`")), "{error}");
         }
     }
 
