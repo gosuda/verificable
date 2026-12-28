@@ -28,8 +28,8 @@ cargo hax --version 2>&1 | tee version.log
 grep -Fx 'version=0.5.1' version.log
 grep -Fx 'commit=c11a456ec29ac39154cd5e98bc5a9dab26496b39' version.log
 cargo check --locked
-# Follow both wrappers transitively, leaving unrelated Debug impls out.
-cargo hax into lean --charon-args="--start-from crate::verificable_method_4c65617365456e747279_floor --start-from crate::floor_contract"
+# Only exclude formatting impls, keeping the types, method and hax postconditions.
+cargo hax into lean --charon-args="--exclude 'crate::{impl core::fmt::Debug for _}'"
 sha256sum -c source.sha256
 cmp Cargo.lock "$GITHUB_WORKSPACE/lean/input.lock"
 cd proofs/lean
@@ -39,3 +39,6 @@ grep -F 'rev = "build-cfd79c8"' lakefile.toml
 grep -F 'rev = "v0.3.46"' lakefile.toml
 cat Subject/Extraction.lean Subject/Extraction/{Types,Funs,Specs,ProofObligations}.lean
 sha256sum Subject/Extraction/*.lean > extraction.sha256
+grep -F 'def LeaseEntry.impl.floor ' Subject/Extraction/Funs.lean
+test "$(grep -Fc 'LeaseEntry.impl.floor verificable_self' Subject/Extraction/Funs.lean)" = 2
+test "$(grep -c '^theorem ' Subject/Extraction/ProofObligations.lean)" = 2

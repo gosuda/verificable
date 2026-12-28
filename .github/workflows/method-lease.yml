@@ -22,3 +22,7 @@ jobs:
         run: bash ci/tools.sh
       - name: Extract LeaseEntry with both enum definitions
         run: bash ci/method-lease/extract.sh
+      - name: Build the pinned extraction and tactics
+        run: bash ci/method-lean/build.sh
+      - name: Verify all LeaseEntry values and audit the original getter call
+        run: bash ci/method-lease/prove.sh
