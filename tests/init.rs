@@ -72,6 +72,7 @@ fn registers_once_without_replacing_user_edits() {
         let path = root.join(TEST);
         assert!(init(root, &[]).status.success());
         let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("#[rustfmt::skip]\n#[test]\nfn verify_source()"));
         assert!(text.contains("\"src/lib.rs\""));
         assert!(text.contains("verificable::verify_pinned_scope("));
         assert!(text.contains("&source, None, expected, Scope::File, conditional"));

@@ -137,6 +137,7 @@ fn test_source(registration: &Registration) -> String {
         r#"extern crate verificable;
 use verificable::{{Mode, Scope}};
 
+#[rustfmt::skip]
 #[test]
 fn verify_source() -> Result<(), Box<dyn std::error::Error>> {{
     let file = {file:?};

@@ -9,7 +9,7 @@ prepare() {
   cargo new --quiet --vcs none --edition 2024 --lib "$root/$1"
   cd "$root/$1"
   mkdir tests
-  echo '#[test] fn existing() { assert_eq!(2 + 2, 4); }' > tests/existing.rs
+  printf '#[test]\nfn existing() {\n    assert_eq!(2 + 2, 4);\n}\n' > tests/existing.rs
   cp tests/existing.rs "$root/existing.rs"
   if [[ $REGISTRY == true ]]; then
     cargo add --dev 'verificable@=0.1.2'
@@ -59,6 +59,12 @@ grep -Fq 'tests::ordinary_input ... ok' failure.txt
 prepare contracts
 cp "$GITHUB_WORKSPACE/cases/packet.rs" .
 cargo verificable init packet.rs
+# Formatting a consumer must leave the generated registration recognizable.
+cp tests/verificable.rs before-format.rs
+cargo fmt
+cmp before-format.rs tests/verificable.rs
+cargo verificable update-reduced | grep -F 'No registration changes.'
+cmp before-format.rs tests/verificable.rs
 listed
 cmp packet.rs "$GITHUB_WORKSPACE/cases/packet.rs"
 cmp tests/existing.rs "$root/existing.rs"
