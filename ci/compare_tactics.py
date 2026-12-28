@@ -10,11 +10,13 @@ import sys
 import time
 from pathlib import Path
 
+LADDERS = ("fixed_vrml", "vrml")
 SIMP = "simp_all (config := { failIfUnchanged := false })"
 SCALAR_SIMP = f"{SIMP} [scalar_tac_simps]"
 # 'first' rolls back the traces of unsuccessful branches. Keep the independent
 # Mathlib fallback visible, including when it matches Vermilion exactly.
 GRIND_FIRST = 'first | (trace "CONTROL grind"; grind)'
+GRIND_NLINARITH = f'{GRIND_FIRST} | (trace "CONTROL nlinarith"; nlinarith)'
 
 
 def retry_after_simp(simp):
@@ -28,7 +30,9 @@ COMBINATIONS = {
     "nlinarith": "nlinarith",
     "grind_simp": retry_after_simp(SIMP),
     "grind_scalar": retry_after_simp(SCALAR_SIMP),
-    "grind_nlinarith": f'{GRIND_FIRST} | (trace "CONTROL nlinarith"; nlinarith)',
+    "grind_nlinarith": GRIND_NLINARITH,
+    "grind_mixed": (f'{GRIND_NLINARITH} | (trace "CONTROL simp_grind"; {SIMP} <;> grind)'
+                    f' | (trace "CONTROL simp_nlinarith"; {SIMP} <;> nlinarith)'),
 }
 
 
@@ -52,9 +56,9 @@ def exhausted(tactic, text):
         return text.startswith("omega could not prove the goal:\n")
     if tactic in ("grind", "grind_simp", "grind_scalar"):
         return text.startswith("`grind` failed\n") and "[grind] Goal diagnostics" in text
-    if tactic in ("nlinarith", "grind_nlinarith"):
+    if tactic in ("nlinarith", "grind_nlinarith", "grind_mixed"):
         return text.startswith("linarith failed to find a contradiction\n") and "\n⊢ False" in text
-    if tactic == "vrml":
+    if tactic in LADDERS:
         return text.startswith("vrml: no ladder rung closed the goal (tried [") and text.endswith("])")
     return False
 
@@ -94,7 +98,24 @@ def residuals(source, messages, name):
     return goals
 
 
+def build_fixed_ladder():
+    # Undo only the ordering patch on a separate module. Both ladders still
+    # use the same pinned non-SMT dependencies and generated extraction.
+    source = Path("FixedObligations.lean")
+    source.write_bytes(Path("Vermilion/Obligations.lean").read_bytes())
+    patch = Path(__file__).with_name("heuristics.patch")
+    subprocess.run(["patch", "-R", "-f", "-s", "-F", "0", source],
+                   input=patch.read_bytes(), check=True)
+    obj = Path(".lake/build/lib/lean/FixedObligations.olean")
+    obj.unlink(missing_ok=True)
+    run("lean", "-DwarningAsError=true", "-o", obj, source)
+
+
 def variant(header, proof, tactic, count):
+    if tactic == "fixed_vrml":
+        require(header.count("import Vermilion.Obligations\n") == 1, "unexpected ladder import")
+        header = header.replace("import Vermilion.Obligations\n", "import FixedObligations\n")
+        tactic = "vrml"
     if tactic != "vrml":
         header = header.replace("import Vermilion.Obligations\n", "")
         header = header.replace("set_option trace.vrml.ladder true\n", "")
@@ -102,7 +123,7 @@ def variant(header, proof, tactic, count):
     if tactic in COMBINATIONS:
         # Leave the CLI's normalization and goal logger intact. Its skip mode
         # hands those exact goals to a separate, ordinary Lean tactic.
-        if tactic in ("nlinarith", "grind_nlinarith"):
+        if tactic in ("nlinarith", "grind_nlinarith", "grind_mixed"):
             header = header.replace("import Hax\n", "import Hax\nimport Mathlib.Tactic.Linarith\n")
         macro = f'macro "ci_control" : tactic => `(tactic| ({COMBINATIONS[tactic]}))\n'
         header = header.replace("namespace subject", macro + "namespace subject")
@@ -130,10 +151,10 @@ def compare(name, tactic, source, check, original_goals):
         print(f"{stats} result=open solver_errors={len(errors)} audit=skipped replay=skipped", flush=True)
         return False
 
-    prefix = "[vrml.ladder] discharged by " if tactic == "vrml" else "CONTROL "
+    prefix = "[vrml.ladder] discharged by " if tactic in LADDERS else "CONTROL "
     rungs = [s.removeprefix(prefix) for m in messages for s in m["data"].splitlines()
              if s.startswith(prefix)]
-    traced = tactic == "vrml" or tactic.startswith("grind_")
+    traced = tactic in LADDERS or tactic.startswith("grind_")
     require(len(rungs) == (len(original_goals) if traced else 0)
             and all(r.isidentifier() and r != "smt" for r in rungs),
             f"{module}: inconsistent ladder trace")
@@ -161,6 +182,7 @@ def main(names):
     imports, *checks = Path("Check.lean").read_text().split("\n\n")
     require(names and end.strip() == "end subject" and imports.startswith("import VerificableProof\n"),
             "unexpected CLI proof or audit format")
+    build_fixed_ladder()
     print("Wall seconds per lake env command. lean_s includes imports, hax_mvcgen and discharge. "
           "Extraction and dependency builds are shared. Timings are informational.", flush=True)
     for name in names:
@@ -168,13 +190,16 @@ def main(names):
         proof, = [p for p in proofs if f'verificable_goals "{name}"' in p]
         check, = [c for c in checks if f"Verificable.audit `subject.{name} " in c]
         # Run every selected control independently, even after one succeeds.
-        nonlinear = name == "bulk_savings"
+        nonlinear = name in ("added_cells", "savings", "bulk_savings")
         controls = COMBINATIONS if nonlinear else ("simp_omega", "scalar_omega", "nlinarith")
-        for tactic in ("grind", *controls, "vrml"):
+        for tactic in ("grind", *controls, *LADDERS):
             if tactic in COMBINATIONS:
                 print(f"{tactic} runs {COMBINATIONS[tactic]}", flush=True)
             script = variant(header, proof, tactic, len(goals))
             verified = compare(name, tactic, script, imports + "\n\n" + check + "\n", goals)
+            if tactic == "fixed_vrml":
+                require(verified == (name not in ("added_cells", "savings")),
+                        f"{name}: fixed ladder result changed, review the documented comparison")
             if tactic == "vrml" or (tactic == "grind" and not nonlinear):
                 require(verified, f"{name}: expected {tactic} to close the proof")
 
