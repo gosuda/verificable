@@ -96,7 +96,8 @@ pub struct Report {
 pub struct Verifier {
     /// Total time budget including downloads and building dependencies. Default 45 minutes.
     pub timeout: Duration,
-    /// Keep the fresh workspace and logs here. This path must not already exist.
+    /// Create a new directory after input validation and retain it on success or failure.
+    /// Its parent must exist and the directory itself must not already exist.
     pub keep: Option<PathBuf>,
     /// Print the stage and command to standard error.
     pub verbose: bool,

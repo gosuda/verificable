@@ -113,3 +113,22 @@ fn tail(path: &Path) -> io::Result<String> {
     file.read_to_end(&mut buf)?;
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminates_a_running_process_at_deadline() {
+        let temp = tempfile::tempdir().unwrap();
+        let runner = Runner {
+            dir: temp.path(),
+            start: Instant::now(),
+            timeout: Duration::from_millis(200),
+            verbose: false,
+        };
+        let result = runner.run(temp.path(), "sleeper", "sleep", &["30"]);
+        assert!(matches!(result, Err(Error::Timeout("sleeper"))));
+        assert!(runner.start.elapsed() < Duration::from_secs(5));
+    }
+}

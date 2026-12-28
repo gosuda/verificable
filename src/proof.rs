@@ -1,4 +1,4 @@
-use crate::{Error, Theorem, input::Target};
+use crate::{Error, Report, Theorem, input::Target};
 use std::fmt::Write;
 
 const PRELUDE: &str = r#"import Subject.Extraction
@@ -61,7 +61,7 @@ pub(crate) fn scripts(targets: &[Target], template: &str) -> Result<(String, Str
             script,
             r#"
 {statement} := by
-  unfold subject.{name}.spec subject.{name}
+  unfold _root_.subject.{name}.spec _root_.subject.{name}
   verificable_goals "{name}" => hax_mvcgen
   all_goals trace_state
   all_goals vrml"#
@@ -81,12 +81,16 @@ run_cmd Verificable.audit `subject.{name} {} {}"#,
 }
 
 /// Require positive, per-declaration evidence in addition to the exit code.
-pub(crate) fn checked(targets: &[Target], log: &str) -> Result<Vec<Theorem>, Error> {
-    let records: Vec<_> = log
+pub(crate) fn checked(targets: &[Target], log: &str, audit: &str) -> Result<Report, Error> {
+    let goals: Vec<_> = log
         .lines()
-        .filter(|line| line.starts_with("VERIFICABLE "))
+        .filter_map(|l| l.strip_prefix("VERIFICABLE GOALS "))
         .collect();
-    if targets.is_empty() || records.len() != 2 * targets.len() {
+    let checks: Vec<_> = audit
+        .lines()
+        .filter_map(|l| l.strip_prefix("VERIFICABLE CHECKED "))
+        .collect();
+    if targets.is_empty() || goals.len() != targets.len() || checks.len() != targets.len() {
         return Err(Error::Evidence(
             "missing or unexpected Lean audit records".into(),
         ));
@@ -94,22 +98,24 @@ pub(crate) fn checked(targets: &[Target], log: &str) -> Result<Vec<Theorem>, Err
     let mut proofs = Vec::new();
     for target in targets {
         let name = &target.name;
-        let goals = format!("VERIFICABLE GOALS {name} ");
-        let conditions = records
+        let marker = format!("{name} ");
+        let conditions = goals
             .iter()
-            .find_map(|line| line.strip_prefix(&goals))
+            .find_map(|line| line.strip_prefix(&marker))
             .and_then(|n| n.parse::<usize>().ok())
             .filter(|n| *n != 0)
             .ok_or_else(|| Error::Evidence(format!("missing residual goals for {name}")))?;
         let theorem = format!("subject.{name}.spec.proof");
-        let marker = format!("VERIFICABLE CHECKED {theorem} ");
-        let axioms = records
+        let marker = format!("{theorem} ");
+        let axioms = checks
             .iter()
             .find_map(|line| line.strip_prefix(&marker))
             .ok_or_else(|| Error::Evidence(format!("missing axiom audit for {theorem}")))?;
         let mut allowed = Vec::new();
-        for ax in axioms.split_terminator(',') {
-            if !matches!(ax, "propext" | "Classical.choice" | "Quot.sound") {
+        for ax in axioms.split(',').filter(|_| !axioms.is_empty()) {
+            if !matches!(ax, "propext" | "Classical.choice" | "Quot.sound")
+                || allowed.iter().any(|item| item == ax)
+            {
                 return Err(Error::Evidence(format!("unapproved axiom in {theorem}")));
             }
             allowed.push(ax.to_owned());
@@ -120,5 +126,89 @@ pub(crate) fn checked(targets: &[Target], log: &str) -> Result<Vec<Theorem>, Err
             axioms: allowed,
         });
     }
-    Ok(proofs)
+    let rungs: Vec<_> = log
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("[vrml.ladder] discharged by "))
+        .map(str::to_owned)
+        .collect();
+    if rungs.is_empty() || rungs.iter().any(|r| r.is_empty()) {
+        return Err(Error::Evidence("no Vermilion ladder discharge".into()));
+    }
+    Ok(Report {
+        theorems: proofs,
+        rungs,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn target() -> Target {
+        Target {
+            name: "by".into(),
+            arity: 1,
+            requires: true,
+        }
+    }
+
+    const HEADER: &str =
+        "@[spec]\ntheorem «by».spec.proof (n : Std.U8) : «by».spec n\n  := by sorry\n";
+
+    #[test]
+    fn keeps_the_statement_and_qualifies_references_to_lean_keywords() {
+        let (proof, audit) = scripts(&[target()], HEADER).unwrap();
+        assert!(proof.contains("theorem «by».spec.proof (n : Std.U8) : «by».spec n := by"));
+        assert!(proof.contains("unfold _root_.subject.by.spec _root_.subject.by"));
+        assert!(proof.contains("=> hax_mvcgen"));
+        assert!(proof.contains("all_goals vrml"));
+        assert!(!proof.contains("sorry"));
+        assert!(audit.contains("Verificable.audit `subject.by 1 true"));
+    }
+
+    #[test]
+    fn refuses_vacuous_missing_duplicate_or_unknown_obligations() {
+        assert!(scripts(&[], "").is_err());
+        for input in [
+            String::new(),
+            HEADER.repeat(2),
+            HEADER.replace("«by»", "elsewhere"),
+            HEADER.replace(":= by sorry", ""),
+            HEADER.replace("@[spec]", "@[step]"),
+            HEADER.replace("by sorry", "by trivial"),
+        ] {
+            assert!(
+                matches!(scripts(&[target()], &input), Err(Error::Evidence(_))),
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_verdict_without_goal_ladder_and_unique_approved_axiom_evidence() {
+        let goals = "VERIFICABLE GOALS by 1\n[vrml.ladder] discharged by omega\n";
+        let audit = "VERIFICABLE CHECKED subject.by.spec.proof propext,Quot.sound\n";
+        let report = checked(&[target()], goals, audit).unwrap();
+        assert_eq!(report.theorems[0].conditions, 1);
+        assert_eq!(report.theorems[0].axioms, ["propext", "Quot.sound"]);
+        assert_eq!(report.rungs, ["omega"]);
+        for bad in [
+            String::new(),
+            goals.replace(" 1", " 0"),
+            goals.replace("vrml.ladder", "noop"),
+            goals.repeat(2),
+        ] {
+            assert!(checked(&[target()], &bad, audit).is_err());
+        }
+        for bad in [
+            String::new(),
+            audit.repeat(2),
+            audit.replace(".by.", ".elsewhere."),
+            audit.replace("propext", "sorryAx"),
+            audit.replace("propext", "unapproved"),
+            audit.replace("propext", "Quot.sound"),
+        ] {
+            assert!(checked(&[target()], goals, &bad).is_err());
+        }
+    }
 }

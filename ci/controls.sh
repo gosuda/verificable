@@ -4,12 +4,12 @@ set -euo pipefail
 cd "$1/proofs/lean"
 # Remove only the discharger. Require the normalized length goal to remain open.
 sed '/^  all_goals vrml$/d' VerificableProof.lean > Without.lean
-if timeout 120 lake env lean Without.lean >without.log 2>&1; then
-  echo 'normalization alone passed unexpectedly' >&2
-  exit 1
-fi
+status=0
+timeout 120 lake env lean Without.lean >without.log 2>&1 || status=$?
 cat without.log
-grep -q 'unsolved goals' without.log
+test "$status" -eq 1
+test "$(grep -c 'error: unsolved goals' without.log)" -eq 2
+test "$(grep -c 'error:' without.log)" -eq 2
 grep -q '⊢ .*length < 4097#u32.*length ≤ 4096#u32' without.log
 
 # Independent baseline with no Vermilion imports.

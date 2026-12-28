@@ -7,4 +7,6 @@ from https://github.com/ilyasergey/vermilion at
 under Apache-2.0 (LICENSE). The modified Obligations.lean removes the
 Smt import, two SMT-only options, tactic construction and the final SMT rung
 to run the Lean-native ladder on hax's Lean 4.36.0 without native cvc5.
+The reproducible patch and byte comparison are in ci/without-smt.patch
+and ci/upstream.sh in the source repository.
 Hax, Charon and Aeneas are separate upstream tools.

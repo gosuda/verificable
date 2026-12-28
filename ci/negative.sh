@@ -44,3 +44,9 @@ RUST
   if [[ $dir == "$bad" ]]; then variant=bad; fi
   VARIANT="$variant" cargo test --locked --manifest-path "$dir/Cargo.toml" --test boundary -- --no-capture
 done
+
+cp ci/Witness.lean "$bad/proofs/lean"
+(
+  cd "$bad/proofs/lean"
+  timeout 120 lake env lean -DwarningAsError=true Witness.lean
+)

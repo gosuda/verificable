@@ -5,6 +5,7 @@ import re
 import subprocess
 import sys
 import tarfile
+import tomllib
 from pathlib import Path
 
 
@@ -37,6 +38,13 @@ with tarfile.open(archive, "r:gz") as package:
     for path in tracked + ["Cargo.toml.orig"]:
         original = "Cargo.toml" if path == "Cargo.toml.orig" else path
         check(read(path) == git("show", f"HEAD:{original}"), f"unexpected package bytes for {path}")
+    manifest = tomllib.loads(read("Cargo.toml").decode())
+    metadata = manifest["package"]
+    check(metadata["name"] == "verificable" and metadata["version"] == "0.1.0"
+          and metadata["license"] == "Apache-2.0" and metadata["build"] is False,
+          "unexpected package metadata")
+    check(manifest["lib"]["path"] == "src/lib.rs" and len(manifest["bin"]) == 1
+          and manifest["bin"][0]["path"] == "src/bin/cargo-verificable.rs", "unexpected targets")
     readme = read("README.md").decode()
     sample, consumer = re.findall(r"^```rust\n(.*?)^```$", readme, flags=re.S | re.M)
     check(sample.encode() == read("cases/packet.rs"), "README example drifted from tested source")

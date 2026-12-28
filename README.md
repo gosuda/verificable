@@ -106,9 +106,12 @@ There is no interactive proof repair.
 | 3 | Tool, compilation, workspace or evidence failure |
 | 124 | Time budget exhausted |
 
-`--keep NEW_DIR` retains a private work directory even on failure. It must
-not already exist. Inspect `extract.log`, `prove.log`, `audit.log`, `replay.log` and
-`proofs/lean/{Subject/Extraction,VerificableProof.lean}` there. These files
+`--keep NEW_DIR` creates a private directory **after** input validation.
+Unreadable, malformed or unsupported inputs rejected at that stage create
+no directory. Its parent must exist and `NEW_DIR` must be new. Once created,
+it retains work up to the last completed or failing stage. Inspect
+`extract.log`, `prove.log`, `audit.log`, `replay.log` and
+`proofs/lean/{Subject/Extraction,VerificableProof.lean}` as available. These files
 can contain source, paths and compiler diagnostics. Keep them private.
 Normally the per-run directory is removed. Each run creates a fresh Rust
 crate, LLBC, Lean extraction, proof source and proof object. Lake dependencies
@@ -187,12 +190,25 @@ setup. Its Lean-native ladder, `vrml` macro and other eleven source modules
 are preserved. See [NOTICE](https://github.com/gosuda/verificable/blob/main/NOTICE)
 and [Apache-2.0](https://github.com/gosuda/verificable/blob/main/LICENSE).
 
-The [first integration run](https://github.com/gosuda/verificable/actions/runs/52261116952)
-shows the five residual goals and five `[vrml.ladder] discharged by grind`
-traces. The [verification workflow](https://github.com/gosuda/verificable/actions/workflows/verify.yml)
-installs from the Cargo archive, checks the two theorems, removes `vrml` to
-expose open goals, and runs the [hax tutorial](https://pereq.dev/hax/manual/lean/tutorial/panic-freedom/)
-baseline with `grind` alone. It re-extracts the mutated implementation,
-compares generated contracts and reproduces the boundary error in native
-Rust. These examples exercise the first ladder rung. They demonstrate the
+Run `bash ci/upstream.sh` in a source checkout to reproduce all twelve
+vendored modules from the pinned commit and the
+[SMT exclusion patch](https://github.com/gosuda/verificable/blob/main/ci/without-smt.patch).
+The [unmodified upstream control](https://github.com/gosuda/verificable/actions/runs/52264858119)
+also closed all five hax goals using `grind` inside `vrml`. That run tested
+cvc5 separately with `cvc5Smoke`. The crate needs no SMT solver.
+
+## Evidence
+
+The [installed package run](https://github.com/gosuda/verificable/actions/runs/52264563282)
+shows both generated theorems, their axiom lists and five
+`[vrml.ladder] discharged by grind` traces. Removing only `vrml` leaves
+open goals, including the comparison between `length < 4097` and
+`length <= 4096`. The [hax tutorial](https://pereq.dev/hax/manual/lean/tutorial/panic-freedom/)
+baseline with `grind` alone also succeeds. These examples demonstrate the
 integration without establishing an advantage over `grind`.
+
+The [verification workflow](https://github.com/gosuda/verificable/actions/workflows/verify.yml)
+re-extracts the mutated implementation, compares generated contracts and
+reproduces the boundary error in native Rust. It also checks
+[a Lean witness](https://github.com/gosuda/verificable/blob/main/ci/Witness.lean)
+against the mutated extraction to refute the specification at 4096.

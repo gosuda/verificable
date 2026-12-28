@@ -1,0 +1,43 @@
+--- a/lean/Vermilion/Obligations.lean
++++ b/lean/Vermilion/Obligations.lean
+@@ -0,0 +1 @@
++-- Modified by Verificable: omit the final SMT rung and its dependency. See NOTICE.
+@@ -15 +15,0 @@
+-import Smt
+@@ -37,21 +36,0 @@
+-}
+-
+-open Lean in
+-/-- Budget for the final `smt` rung. `0` = uncapped — the interactive
+-default, safe because nothing runs after it; sweeps cap it so one
+-cvc5-resistant goal cannot stall a whole manifest. -/
+-register_option vermilion.smtBudget : Nat := {
+-  defValue := 0
+-  descr := "vrml ladder: heartbeat budget for the smt rung (×1000; 0 = uncapped)"
+-}
+-
+-open Lean in
+-/-- Wall-clock timeout (seconds) handed to cvc5 by the `smt` rung.
+-Heartbeat budgets cannot interrupt the solver — it is native code where
+-heartbeats never tick (measured: DL8 sweep, two number-theory units
+-sitting in cvc5's JustificationStrategy for half an hour) — so bounding
+-the rung at all REQUIRES the solver's own timeout. `0` = none, the
+-interactive default. -/
+-register_option vermilion.smtTimeout : Nat := {
+-  defValue := 0
+-  descr := "vrml ladder: cvc5 wall-clock timeout in seconds (0 = none)"
+@@ -419,8 +397,0 @@
+-  let smtBudget := opts.get vermilion.smtBudget.name vermilion.smtBudget.defValue
+-  let smtTimeout := opts.get vermilion.smtTimeout.name vermilion.smtTimeout.defValue
+-  let smtTactic ←
+-    if smtTimeout == 0 then
+-      `(tactic| smt (trust := false) [*])
+-    else
+-      let seconds := Syntax.mkNumLit (toString smtTimeout)
+-      `(tactic| smt (trust := false) (timeout := .some $seconds) [*])
+@@ -496,4 +467 @@
+-    ("scalar_saturate", saturateBudget, ← `(tactic| vrml_scalar_saturate)),
+-    -- Heavy fallback (cvc5 + kernel-checked reconstruction): last, so it is
+-    -- reached only for goals the deterministic rungs above cannot close.
+-    ("smt", smtBudget, smtTactic)
++    ("scalar_saturate", saturateBudget, ← `(tactic| vrml_scalar_saturate))

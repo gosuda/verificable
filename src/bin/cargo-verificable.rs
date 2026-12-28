@@ -14,7 +14,7 @@ cargo verificable [--keep NEW_DIR] [--timeout SECONDS] [--verbose] [--] FILE.rs
 Verify all hax_lib contracts in a standalone scalar Rust file. Use - for stdin.
 Requires cargo-hax 0.5.1, rustup, elan/Lake, Git and a C toolchain.
 First use downloads tools and dependencies. The default timeout is 2700 seconds.
---keep retains the input, extraction, Lean project and logs for inspection.
+--keep retains the workspace and logs after input validation.
 
 Exit codes: 0 verified, 1 open proof, 2 usage or input, 3 tool or evidence error,
 124 timeout.";

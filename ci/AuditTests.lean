@@ -4,6 +4,11 @@ import Audit
 -- definitions are imported by the verifier or included in the published crate.
 namespace Fixture
 
+/-- error: no residual verification conditions for solved -/
+#guard_msgs in
+example : True := by
+  verificable_goals "solved" => trivial
+
 def inc (n : Nat) := n + 1
 def inc.pre (n : Nat) := n < 255
 def inc.post (n r : Nat) := n < r
@@ -55,6 +60,12 @@ theorem extra.spec.proof (n : Nat) (h : extra.spec n) : extra.spec n := h
 /-- error: wrong theorem type for Fixture.extra.spec.proof -/
 #guard_msgs in
 run_cmd Verificable.audit `Fixture.extra 1 false
+
+def swapped.spec (x y : Nat) := x + y = y + x
+theorem swapped.spec.proof (x y : Nat) : swapped.spec y x := Nat.add_comm y x
+/-- error: wrong theorem type for Fixture.swapped.spec.proof -/
+#guard_msgs in
+run_cmd Verificable.audit `Fixture.swapped 2 false
 
 def assumed (n : Nat) := n
 def assumed.post (n r : Nat) := n ≠ r

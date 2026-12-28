@@ -193,16 +193,7 @@ pub(crate) fn verify(
         "lake",
         &["env", "lean", "-DwarningAsError=true", "Check.lean"],
     )?;
-    let theorems = proof::checked(targets, &format!("{log}\n{audit}"))?;
-    let rungs: Vec<_> = log
-        .lines()
-        .filter_map(|l| l.trim().strip_prefix("[vrml.ladder] discharged by "))
-        .filter(|r| !r.is_empty())
-        .map(str::to_owned)
-        .collect();
-    if rungs.is_empty() {
-        return Err(Error::Evidence("no Vermilion ladder discharge".into()));
-    }
+    let report = proof::checked(targets, &log, &audit)?;
     let replay = runner.run(
         &lean,
         "replay",
@@ -212,5 +203,5 @@ pub(crate) fn verify(
     if !replay.lines().any(|l| l == "replaying VerificableProof") {
         return Err(Error::Evidence("missing Lean kernel replay".into()));
     }
-    Ok(Report { theorems, rungs })
+    Ok(report)
 }

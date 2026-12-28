@@ -3,6 +3,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      registry:
+        description: Verify the published 0.1.0 instead of installing from the local archive
+        type: boolean
+        default: false
 defaults:
   run:
     shell: bash
@@ -14,13 +19,16 @@ jobs:
     timeout-minutes: 75
     env:
       GIT_TERMINAL_PROMPT: "0"
+      REGISTRY: ${{ inputs.registry || false }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - name: Compare vendored tactic sources to the pinned upstream
+        run: bash ci/upstream.sh
       - name: Install pinned proof tools
         run: bash ci/tools.sh
-      - name: Build and install from the Cargo package
+      - name: Inspect the Cargo archive and install the candidate
         run: |
           rustup toolchain install 1.100.1 --no-self-update --profile minimal --component clippy,rustfmt
           cargo +1.100.1 fmt --all --check
@@ -29,7 +37,11 @@ jobs:
           cargo +1.100.1 package --locked --list
           cargo +1.100.1 package --locked
           python3 ci/package.py target/package/verificable-0.1.0.crate "$RUNNER_TEMP/consumer"
-          cargo +1.100.1 install --locked --path target/package/verificable-0.1.0 --root "$RUNNER_TEMP/install"
+          if [[ $REGISTRY == true ]]; then
+            cargo +1.100.1 install --locked --version '=0.1.0' verificable --root "$RUNNER_TEMP/install"
+          else
+            cargo +1.100.1 install --locked --path target/package/verificable-0.1.0 --root "$RUNNER_TEMP/install"
+          fi
           echo "$RUNNER_TEMP/install/bin" >> "$GITHUB_PATH"
       - name: Verify the Rust contracts with the installed crate
         run: |
@@ -61,21 +73,33 @@ jobs:
           version = "0.1.0"
           edition = "2024"
           [dependencies]
-          verificable = { path = "$GITHUB_WORKSPACE/target/package/verificable-0.1.0" }
           EOF
+          if [[ $REGISTRY == true ]]; then
+            cargo +1.100.1 add 'verificable@=0.1.0'
+          else
+            echo "verificable = { path = \"$GITHUB_WORKSPACE/target/package/verificable-0.1.0\" }" >> Cargo.toml
+          fi
           cargo +1.100.1 run | tee consumer.out
+          cargo +1.100.1 tree --depth 1
+          if [[ $REGISTRY == true ]]; then
+            grep -A3 '^name = "verificable"$' Cargo.lock | tee registry.txt
+            grep -q '^source = "registry+' registry.txt
+            archive="$GITHUB_WORKSPACE/target/package/verificable-0.1.0.crate"
+            checksum=$(sha256sum "$archive" | cut -d' ' -f1)
+            grep -Fx "checksum = \"$checksum\"" registry.txt
+          fi
           grep -q '^subject.increment.spec.proof: 2 goals' consumer.out
           grep -q '^subject.valid_length.spec.proof: 3 goals' consumer.out
-      - name: Check Lean keywords in Rust identifiers
+      - name: Check Lean keywords and a parameter shadowing the subject namespace
         run: |
           cp cases/names.rs "$RUNNER_TEMP/-names.rs"
           cd "$RUNNER_TEMP"
           cargo verificable --keep names -- -names.rs | tee names.out
           cat names/proofs/lean/Subject/Extraction/ProofObligations.lean
-          for name in by end fun theorem import; do
+          for name in by end fun theorem import maximum; do
             grep -q "^verified subject.$name.spec.proof " names.out
           done
-          grep -q '^replayed 5 theorem(s)' names.out
+          grep -q '^replayed 6 theorem(s)' names.out
       - name: Show proof diagnostics on failure
         if: failure()
         run: |
