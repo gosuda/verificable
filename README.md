@@ -66,26 +66,52 @@ URL with a reviewed commit SHA.
 Open your project and confirm that your agent lists `verificable`. Adjust
 the `$verificable` invocation below to match your agent's syntax.
 
+Lean checks the contract you give it. An independent example can catch a
+mistake shared by the contract and the code. In the [quota demo](#when-a-stale-cancellation-releases-a-new-reservation),
+reserving one unit from `(5, 0, 0)` should return `true` and leave `(4, 1, 1)`.
+Changing both the guard and `ensures` to `amount > 1` passes the five existing
+tests but fails this case.
+
 ### Check [one file](#verify-a-specific-rule)
 
 ```text
-$verificable Check packet.rs. Preserve the contracts and report each theorem, its goals, axioms and replay result.
+$verificable Check packet.rs without changing the project or installing tools.
+Use requirements, docs, callers and tests to predict boundary results before
+reading the implementation's conditions. Compare the contracts with those
+expectations. Report gaps and uncertainties separately from test results and
+each theorem's goals, axioms and replay status.
 ```
 
 ### Set up verification and fix failing tests
 
 ```text
-$verificable Set up Verificable in this project and run cargo test. Check the prerequisites, add the dev-dependency if missing, and register a supported Rust file without overwriting existing tests. Fix every failing test at its root cause. Keep the assertions and contracts intact. Rerun the full suite and show which proofs were replayed. If anything is blocked, tell me what remains and why.
+$verificable Set up Verificable and run cargo test. Check prerequisites, add
+the dev-dependency if missing and register a supported file without overwriting
+tests. Where requirements and callers establish the rule, write and run
+independent tests for normal inputs, boundaries and safe rejection. Check
+state after retries where relevant. Fix every failure at its source, keeping
+existing assertions and contracts intact. Rerun the full suite and report
+uncertain rules, test results, replayed proofs and blockers.
 ```
 
 ### Review the repository and strengthen contracts
 
 ```text
-$verificable Review the entire repository for invariants that the code relies on but the tests might miss. Use the docs, callers, and tests to identify the intended behavior. Strengthen Rust contracts on supported functions and add regression tests for boundary cases. Run cargo test, fix the underlying failures, and rerun the full suite. Do not narrow valid inputs or weaken checks to make it pass. Report what was proved, what was only tested, and what remains outside coverage.
+$verificable Review the entire repository for missing invariants. Derive cases
+from requirements, docs, callers and tests, independently of the code's guards.
+Flag conflicts. Write regression tests and strengthen contracts on supported
+functions. Reserve requires for caller obligations. Cover success, rejection,
+boundaries and retries in ensures, including returns and fields that change or
+stay unchanged. Run cargo test, fix root causes without weakening checks or
+narrowing inputs, then rerun the suite. Report evidence for each rule, tests,
+proofs and gaps separately.
 ```
 
 <details>
 <summary>Already have the CLI? Export its bundled skill offline</summary>
+
+Each CLI exports the skill bundled at release time. For the latest guidance,
+use the [GitHub skill](https://github.com/gosuda/verificable/tree/main/skills/verificable).
 
 Run this inside a skills directory your agent supports. The `mkdir`
 prevents overwriting an existing installation.

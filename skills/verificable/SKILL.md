@@ -11,6 +11,32 @@ coverage. Keep the implementation and contracts intact for the first run.
 Never weaken a postcondition, strengthen a precondition, drop a target or
 edit generated Lean to get a pass.
 
+## Check what the contract promises
+
+Derive expected behavior from requirements, docs, callers and existing
+tests before comparing it with the implementation. Cite the source of
+each rule. Flag conflicting policies and label assumptions. If evidence
+is missing, report the uncertainty instead of adding a precondition.
+Ask only when an ambiguity affects the outcome and blocks the work.
+
+- Reserve `requires` for obligations callers must meet. Keep boundary values
+  and requests the function must safely reject in scope.
+- Derive `ensures` from expected outcomes. Check success and rejection,
+  including return values, changed and preserved fields, and retries.
+  Copying the implementation's guard can reproduce its bug.
+- Pick concrete inputs, initial states, expected returns and final states
+  independently of the code and contract. In the [Quota example](https://github.com/gosuda/verificable/blob/main/demo/quota/quota.rs),
+  `try_reserve(1)` from `(5, 0, 0)` must return `true` and leave `(4, 1, 1)`.
+  This case catches `amount > 1` even when both code and contract use it
+  and the five existing tests pass.
+
+For a check-only request, report gaps without editing the project or
+installing tools. For setup or repository fixes, write and run regression
+tests as soon as the rules are clear. Assert independent results for normal
+inputs, boundaries, rejections and retries as applicable so a mismatch fails
+`cargo test`. Where useful, change only the implementation in a temporary
+copy and check that the unchanged contract or test catches the regression.
+
 ## Start with a scan
 
 Check `cargo verificable --version`. If missing, install only where authorized.
@@ -57,7 +83,8 @@ In Windows PowerShell, set `$env:DISABLE_TELEMETRY = '1'` and run
 `npx.cmd skills add gosuda/verificable --skill verificable --global`.
 Choose compatible agents. Alternatively, save [the skill from GitHub](https://raw.githubusercontent.com/gosuda/verificable/main/skills/verificable/SKILL.md)
 or the output of `cargo verificable --print-skill` as `verificable/SKILL.md`
-in a supported skills directory. Preserve existing files. Each Cargo
+in a supported skills directory. The CLI exports its release snapshot.
+Use GitHub for the latest guidance. Preserve existing files. Each Cargo
 package opts into tests separately.
 
 ## Verify the file
@@ -163,14 +190,15 @@ To change coverage deliberately, review the scan, move the old generated
 test aside, rerun `init` and review the diff. A standalone file is read as
 text. Existing unit tests run only in compiled Cargo targets. Fix root causes and rerun the full suite.
 
-For a repository review, read the docs, callers and tests. Identify invariants
-and boundaries, strengthen contracts on supported functions and add regression
-tests without excluding valid inputs. Preserve existing assertions. Separate
-proofs, test observations, unsupported code and blockers in the final report.
+For a repository review, strengthen contracts on supported functions only
+where the evidence warrants it. Preserve existing assertions. Never change
+the expected behavior just to clear a failure.
 
 ## Interpret and report
 
-Report the path, command, status, mode, theorem names, goal counts, axioms
+Report separately how the contract matches the requirements, what tests
+observed and what Lean proved. Include uncertainties, exclusions and blockers.
+Give the path, command, status, mode, theorem names, goal counts, axioms
 and replay result. The following codes apply to direct file checks. Scan, doctor,
 registration, version, help and skill export never verify code. Cargo reports failures
 through its own test harness.
