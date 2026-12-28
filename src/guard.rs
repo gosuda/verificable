@@ -81,6 +81,8 @@ fn tokens(source: &str) -> syn::Result<TokenStream> {
 // These are conservative work units, not a measurement of stack bytes.
 const NEST: usize = 12;
 const PREFIX: usize = 8;
+// Each '<' already costs one unit. A nested generic argument costs NEST in total.
+const ANGLE_EXTRA: usize = NEST - 1;
 const LIMIT: usize = 25 * NEST;
 
 #[derive(Default)]
@@ -88,6 +90,7 @@ struct Expression {
     cost: usize,
     comma_base: usize,
     angle_bases: Vec<usize>,
+    angle_peak: usize,
     before_if: Option<(usize, usize, usize)>,
 }
 
@@ -95,12 +98,18 @@ impl Expression {
     fn punct(&mut self, ch: char, previous: Previous) {
         match ch {
             ';' => *self = Self::default(),
-            ',' => self.cost = self.comma_base,
+            ',' => {
+                self.cost = self.comma_base;
+                self.angle_peak = self.angle_bases.len();
+            }
             // A comma inside generic arguments or closure parameters does
             // not end the surrounding expression. Preserve its prefix.
             '<' => {
-                self.cost += NEST;
+                // Charge every token and the deepest simultaneous nesting.
+                // In f::<T>() + g::<U>(), the two type lists are siblings.
+                self.cost += 1;
                 self.angle_bases.push(self.comma_base);
+                self.angle_peak = self.angle_peak.max(self.angle_bases.len());
                 self.comma_base = self.cost;
             }
             // Match arms are independent. A function return arrow, on the
@@ -136,6 +145,7 @@ impl Expression {
                 // node, not the entire preceding condition again.
                 if let Some((cost, comma, angles)) = self.before_if.take() {
                     self.angle_bases.truncate(angles);
+                    self.angle_peak = self.angle_bases.len();
                     self.cost = cost + 2;
                     self.comma_base = comma;
                 }
@@ -182,11 +192,12 @@ pub(crate) fn source(source: &str) -> Result<(), Error> {
             // Charge every sibling once at the end of its expression, so
             // nested groups cannot hide a long chain on either side.
             for (_, child) in &mut pending[first..] {
-                *child = inherited + cost + NEST;
+                *child += inherited + cost + NEST;
             }
             first = pending.len();
         };
-        for token in stream {
+        let mut tokens = stream.into_iter().peekable();
+        while let Some(token) = tokens.next() {
             if remaining == 0 {
                 return Err(Error::Input(format!("source exceeds {MAX_TOKENS} tokens")));
             }
@@ -202,7 +213,9 @@ pub(crate) fn source(source: &str) -> Result<(), Error> {
             let before = expr.cost;
             prev = match token {
                 TokenTree::Group(g) => {
-                    pending.push((g.stream(), 0));
+                    // Only enclosing angles add depth to this group. In
+                    // let x: Vec<T> = f(...), T is outside the call.
+                    pending.push((g.stream(), expr.angle_bases.len() * ANGLE_EXTRA));
                     match g.delimiter() {
                         Delimiter::Brace => Brace,
                         // Rustdoc lines become separate #[doc] attributes.
@@ -215,10 +228,14 @@ pub(crate) fn source(source: &str) -> Result<(), Error> {
                 }
                 TokenTree::Punct(p) => {
                     let ch = p.as_char();
+                    let less_equal = ch == '<'
+                        && p.spacing() == proc_macro2::Spacing::Joint
+                        && matches!(tokens.peek(), Some(TokenTree::Punct(p)) if p.as_char() == '=');
                     if ch == '#' || ch == '!' && prev == Punct('#') {
                         Punct('#')
                     } else if (matches!(prev, Value | Literal) && matches!(ch, '&' | '*'))
                         || (prev == Literal && ch == '<')
+                        || less_equal
                     {
                         expr.cost += 1;
                         if ch != '*' && p.spacing() == proc_macro2::Spacing::Joint {
@@ -248,7 +265,7 @@ pub(crate) fn source(source: &str) -> Result<(), Error> {
             if expr.cost < before {
                 finish(&mut pending, before);
             }
-            if inherited + expr.cost > LIMIT {
+            if inherited + expr.cost + expr.angle_peak * ANGLE_EXTRA > LIMIT {
                 return Err(too_deep());
             }
         }

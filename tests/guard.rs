@@ -159,6 +159,27 @@ fn excessive_syntax_is_rejected_on_the_default_cargo_test_stack() {
 }
 
 #[test]
+fn comparisons_and_sibling_type_arguments_preserve_the_scan_inventory() {
+    let checks = (0..20)
+        .map(|i| format!("scores[{i}] <= 100"))
+        .collect::<Vec<_>>()
+        .join(" && ");
+    let sizes = (1..=17)
+        .map(|n| format!("core::mem::size_of::<[u8; {n}]>()"))
+        .collect::<Vec<_>>()
+        .join(" + ");
+    for source in [
+        format!("fn in_range(scores: &[u8; 20]) -> bool {{ {checks} }}"),
+        format!("const BYTES: usize = {sizes};"),
+    ] {
+        let inventory = scan(&source, None).unwrap();
+        assert_eq!(inventory.scope, verificable::Scope::Partial);
+        assert_eq!(inventory.excluded.len(), 1);
+        assert!(inventory.targets.is_empty());
+    }
+}
+
+#[test]
 fn punctuation_in_comments_and_literals_and_independent_items_is_harmless() {
     let noisy = "( [ { ! ! < /* ".repeat(500);
     let docs = "/// Lots of text, unmatched brackets [[[ and a quote \"\n".repeat(200);
