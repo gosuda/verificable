@@ -2,9 +2,11 @@
 
 <img src="https://raw.githubusercontent.com/gosuda/verificable/397a3be1ff841619c0a640477b9b76b8402b2819/demo/asciinema/reservations/comparison.gif" width="100%" alt="Verificable (ON) at left leaves a stale cancellation proof open. A separate Rust test confirms B lost its reservation. Normal Tests (OFF) at right pass.">
 
-[![Built with Depot](https://depot.dev/badges/built-with-depot.svg)](https://depot.dev?utm_source=gosuda)
-[![Verify](https://github.com/gosuda/verificable/actions/workflows/verify.yml/badge.svg)](https://github.com/gosuda/verificable/actions/workflows/verify.yml)
-[![crates.io](https://img.shields.io/crates/v/verificable.svg)](https://crates.io/crates/verificable)
+<p align="center">
+  <a href="https://github.com/gosuda/verificable/actions/workflows/verify.yml"><img src="https://github.com/gosuda/verificable/actions/workflows/verify.yml/badge.svg" alt="Verify"></a>&nbsp;
+  <a href="https://crates.io/crates/verificable"><img src="https://img.shields.io/crates/v/verificable.svg" alt="crates.io"></a><br>
+  <a href="https://depot.dev?utm_source=gosuda"><img src="https://depot.dev/badges/built-with-depot.svg" alt="Built with Depot"></a>
+</p>
 
 **Write contracts in Rust. Check the proofs with Lean 4.**
 
