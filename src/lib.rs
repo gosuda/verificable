@@ -10,7 +10,7 @@
 //! ```no_run
 //! let source = r#"
 //! #[hax_lib::requires(x < 255)]
-//! #[hax_lib::ensures(|result| result > x)]
+//! #[hax_lib::ensures(|result| result > x && result == x + 1)]
 //! pub fn increment(x: u8) -> u8 { x + 1 }
 //! "#;
 //! let report = verificable::verify(source)?;

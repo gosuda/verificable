@@ -19,7 +19,7 @@ targets = ["create_tx_sequence"] if case == "mixed" else ["increment", "valid_le
 assert [t["name"] for t in result["targets"]] == targets
 proofs = result["theorems"]
 assert result["replayed"] == len(proofs) == (0 if case == "boundary" else len(targets))
-assert result["rungs"] == (["grind"] * 5 if case == "packet" else [])
+assert result["rungs"] == (["grind"] * 7 if case == "packet" else [])
 if code:
     assert result["error"]["kind"] == status
 else:
@@ -27,7 +27,7 @@ else:
 for proof, name in zip(proofs, targets):
     assert (proof["target"], proof["name"]) == (name, f"subject.{name}.spec.proof")
     assert proof["mode"] == ("panic-freedom" if case == "mixed" else "contracts")
-    assert proof["goals"] == {"increment": 2, "valid_length": 3, "create_tx_sequence": 0}[name]
+    assert proof["goals"] == {"increment": 4, "valid_length": 3, "create_tx_sequence": 0}[name]
     assert proof["closed_by"] == ("hax_mvcgen" if case == "mixed" else "vrml")
     assert set(proof["axioms"]) <= {"propext", "Classical.choice", "Quot.sound"}
 print(status, code, scope, "replayed", result["replayed"], "goals", [p["goals"] for p in proofs])

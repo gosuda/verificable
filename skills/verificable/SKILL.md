@@ -181,10 +181,13 @@ keeps any replayed theorems but sets both flags false. A scan never proves a
 target. Missing or malformed output is inconclusive.
 
 For a standalone example, save this as `packet.rs` in a fresh directory.
+Require an increase of exactly one for bytes below 255. A check for a
+larger byte alone would let 0 map to 2. Accept lengths 1 through 4096
+inclusive and reject every other `u32` length.
 
 ```rust
 #[hax_lib::requires(x < 255)]
-#[hax_lib::ensures(|result| result > x)]
+#[hax_lib::ensures(|result| result > x && result == x + 1)]
 pub fn increment(x: u8) -> u8 {
     x + 1
 }
@@ -270,7 +273,7 @@ through its own test harness.
   `nlinarith` for product comparisons and combine simplification with
   `grind` or `nlinarith`. Report the tactics recorded in `rungs`.
   Missing evidence is inconclusive.
-  The example has two goals for `increment`, three for `valid_length` and
+  The example has four goals for `increment`, three for `valid_length` and
   `replayed 2 theorem(s)`. Only `propext`, `Classical.choice` and `Quot.sound`
   are allowed. The result covers panic freedom and the extracted contracts
   under their preconditions. Report which inputs the contract excludes.

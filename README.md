@@ -313,7 +313,7 @@ Panic freedom alone cannot infer a rule such as accepting lengths 1 through
 
 ```rust
 #[hax_lib::requires(x < 255)]
-#[hax_lib::ensures(|result| result > x)]
+#[hax_lib::ensures(|result| result > x && result == x + 1)]
 pub fn increment(x: u8) -> u8 {
     x + 1
 }
@@ -328,10 +328,17 @@ pub fn valid_length(length: u32) -> bool {
 cargo verificable packet.rs
 ```
 
-`increment` returns a larger byte without overflowing whenever `x < 255`.
+`increment` must add exactly one to each byte from 0 through 254.
+Returning 2 for 0 would satisfy `result > x` alone. The precondition
+excludes 255 because its successor cannot fit in a `u8`.
 `valid_length` accepts exactly **1 through 4096** across all `u32` inputs.
-Expect `mode=contracts`, two goals for `increment`, three for `valid_length` and a final
-`replayed 2 theorem(s)` line listing the five Vermilion discharges.
+
+Expect `mode=contracts`, four goals for `increment`, three for `valid_length`
+and a final `replayed 2 theorem(s)` line listing seven Vermilion discharges.
+
+In a checkout, `cargo test --locked --test packet` runs the original Rust
+on all 255 allowed bytes, every accepted length and the rejected lengths
+0, 4097, 4098 and `u32::MAX`.
 
 Change only the upper bound in the implementation and run again.
 
@@ -688,7 +695,8 @@ does not measure full Vermilion with SMT or establish a speedup.
 
 ## Evidence
 
-The [installed package run](https://github.com/gosuda/verificable/actions/runs/52264563282)
+The earlier packet example required only a larger result for `increment`.
+Its [installed package run](https://github.com/gosuda/verificable/actions/runs/52264563282)
 records five `[vrml.ladder] discharged by grind` traces. Removing `vrml`
 leaves goals open. The [hax tutorial](https://pereq.dev/hax/manual/lean/tutorial/panic-freedom/)
 baseline with `grind` alone also succeeds, so these examples show no
@@ -703,7 +711,7 @@ discount calculation. Each completed proof gets its own audit and replay.
 
 A [Depot Ubuntu 24.04 x86-64 run](https://github.com/gosuda/verificable/actions/runs/52286852708)
 on `depot-ubuntu-24.04-4` measured 187.73 seconds with an empty Verificable cache and
-20.12 seconds on the next invocation of the same packet example. These
+20.12 seconds on the next invocation of that earlier packet example. These
 times include fresh extraction and replay and vary by machine and network.
 
 [CI](https://github.com/gosuda/verificable/actions/workflows/verify.yml)

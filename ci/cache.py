@@ -46,7 +46,7 @@ def run(label, cache_home=None):
             print(line)
     check("Built Subject.Extraction " in build and "Built Audit " in build,
           "expected a fresh extraction and audit module")
-    check((workspace / "prove.log").read_text().count("[vrml.ladder] discharged by grind") == 5,
+    check((workspace / "prove.log").read_text().count("[vrml.ladder] discharged by grind") == 7,
           "missing Vermilion discharges")
     check((workspace / "audit.log").read_text().count("VERIFICABLE CHECKED subject.") == 2,
           "missing audit")

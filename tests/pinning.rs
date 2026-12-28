@@ -193,6 +193,11 @@ fn registered_contracts_signatures_and_exclusions_are_checked_before_proving() {
             "{log}"
         );
     }
+    // Keeping strict growth alone would allow increments larger than one.
+    let weaker = PACKET.replace(" && result == x + 1", "");
+    let warning = check("packet", &weaker, HEADER);
+    assert!(warning.contains("increment: ensures changed"), "{warning}");
+
     for (before, after) in [
         ("result > x", "true"),
         ("x < 255", "x < 10"),

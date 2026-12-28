@@ -67,9 +67,9 @@ jobs:
           cat hax.log extract.log
           cat proofs/lean/Subject/Extraction/{Funs,Specs,ProofObligations}.lean
           cat proofs/lean/{VerificableProof,Check}.lean prove.log audit.log replay.log
-          grep -q '^VERIFICABLE GOALS increment 2$' prove.log
+          grep -q '^VERIFICABLE GOALS increment 4$' prove.log
           grep -q '^VERIFICABLE GOALS valid_length 3$' prove.log
-          test "$(grep -c '^\[vrml.ladder\] discharged by grind' prove.log)" -eq 5
+          test "$(grep -c '^\[vrml.ladder\] discharged by grind' prove.log)" -eq 7
       # These suites run a real proof, so keep them after the cold-cache check.
       - name: Run the full suite and replay the repository contract on Rust 1.89
         run: |
@@ -164,7 +164,7 @@ jobs:
             checksum=$(sha256sum "$archive" | cut -d' ' -f1)
             grep -Fx "checksum = \"$checksum\"" registry.txt
           fi
-          grep -q '^subject.increment.spec.proof: 2 goals' consumer.out
+          grep -q '^subject.increment.spec.proof: 4 goals' consumer.out
           grep -q '^subject.valid_length.spec.proof: 3 goals' consumer.out
       - name: Check Lean keywords and a parameter shadowing the subject namespace
         run: |

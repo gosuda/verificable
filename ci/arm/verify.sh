@@ -8,9 +8,9 @@ grep -Fx 'Local prerequisites only. No proof was run.' doctor.txt
 grep -F "Host $(rustc -vV | awk '/^host:/ {print $2}')." doctor.txt
 grep -F 'Local checks passed' doctor.txt
 cargo verificable --verbose --keep good packet.rs | tee verified.txt
-grep -F 'verified subject.increment.spec.proof goals=2 ' verified.txt
+grep -F 'verified subject.increment.spec.proof goals=4 ' verified.txt
 grep -F 'verified subject.valid_length.spec.proof goals=3 ' verified.txt
-grep -Fx 'replayed 2 theorem(s) vrml=grind,grind,grind,grind,grind' verified.txt
+grep -Fx 'replayed 2 theorem(s) vrml=grind,grind,grind,grind,grind,grind,grind' verified.txt
 test "$(grep -c ' mode=contracts$' verified.txt)" -eq 2
 test -s good/proofs/lean/llbc/subject.llbc
 cat good/audit.log
@@ -18,7 +18,7 @@ grep -Fx 'replaying VerificableProof' good/replay.log
 
 # Use the README library example and the CLI-generated test in the same consumer.
 cargo run --locked | tee library.txt
-grep -F 'subject.increment.spec.proof: 2 goals' library.txt
+grep -F 'subject.increment.spec.proof: 4 goals' library.txt
 grep -F 'subject.valid_length.spec.proof: 3 goals' library.txt
 cargo verificable init packet.rs
 cp tests/verificable.rs registered.rs

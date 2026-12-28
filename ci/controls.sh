@@ -13,7 +13,7 @@ test "$(grep -Ec '^Without\.lean:[0-9]+:[0-9]+: error: unsolved goals$' without.
 test "$(grep -c 'error:' without.log)" -eq 2
 grep -q '⊢ .*length < 4097#u32.*length ≤ 4096#u32' without.log
 for log in ../../prove.log without.log; do
-  grep -Fxq 'VERIFICABLE GOALS increment 2' "$log"
+  grep -Fxq 'VERIFICABLE GOALS increment 4' "$log"
   grep -Fxq 'VERIFICABLE GOALS valid_length 3' "$log"
 done
 
