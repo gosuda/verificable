@@ -446,6 +446,27 @@ Run `init` with the same path and function selection, compare the new file
 with the backup, confirm one `verify_source` in the test list and rerun
 `cargo test`. Keep the backup until the changes pass review.
 
+### Test this checkout without installing Verificable
+
+With the [proof tools](#install-the-proof-tools) on `PATH`, run
+`bash ci/bootstrap.sh` at the root of a trusted Verificable checkout.
+It builds the local CLI, runs `doctor`, checks the existing registration for
+[`src/proof/evidence.rs`](https://github.com/gosuda/verificable/blob/main/src/proof/evidence.rs)
+with `init` and `update-reduced`, then runs the full Cargo suite. This
+package uses its own library directly. Other packages need a direct dependency.
+
+To set up missing tools, review `ci/bootstrap.sh` and `ci/install-hax.sh`
+first. With rustup, elan, a C toolchain, Git, curl, tar and zstd available,
+run `bash ci/bootstrap.sh --install-tools`. It installs missing Rust and
+Lean toolchains and nightly components, then uses a temporary `cargo-hax`.
+The toolchains stay installed after the script exits.
+
+On supported Linux GNU and macOS hosts, look for `complete_records` (8 goals),
+`accumulate_goals` (4) and `complete_trace` (5), then `replayed 3 theorem(s)`.
+On native Windows, `cargo test --locked` runs `registration_requires_wsl`
+to check the registration and WSL diagnostic. Run the script in Linux
+under WSL for proofs. External registered tests still fail without a proof.
+
 ## Use the library
 
 Run `cargo add verificable@=0.1.2`, put `packet.rs` in the application root
@@ -625,12 +646,15 @@ two cases. Both require the audit and `leanchecker -v VerificableProof`
 replay. Missing, duplicate or inconsistent evidence, mixed errors,
 malformed diagnostics and proof transcripts over 4 MiB prevent success.
 
-Verificable checks two of its own [evidence predicates](https://github.com/gosuda/verificable/blob/main/src/proof/evidence.rs).
-`complete_records` requires a nonzero target count and matching counts of
-goal reports, completed proofs and audits. `complete_trace` requires as many
-tactic records as residual goals and a clear invalid-tactic flag. The two
-proofs cover these decisions given their inputs. They leave the parsing
-of those inputs and the soundness of the verifier as a whole unproved.
+Verificable checks three functions in its own [evidence checker](https://github.com/gosuda/verificable/blob/main/src/proof/evidence.rs).
+`complete_records` accepts a nonzero target count only when the counts of
+goal reports, completed proofs and audits match it. `complete_trace` accepts
+one tactic record per residual goal and rejects invalid tactics. Both
+contracts cover every input. For `accumulate_goals`, the caller must ensure
+the sum fits in `u64`. Lean checks that the total never decreases and grows
+by exactly the new goal count. Rust tests check that the caller rejects sums
+above `usize::MAX`. Log parsing and the soundness of the verifier as a whole
+remain outside these proofs.
 
 Trust the toolchain, dependencies, imports, translator, connector,
 [hax models](https://pereq.dev/hax/manual/faq/trust/) and Lean kernel.
@@ -704,10 +728,10 @@ advantage over `grind`. In the tactic comparison, `nlinarith` alone
 leaves all five packet goals open. The [unmodified upstream control](https://github.com/gosuda/verificable/actions/runs/52264858119)
 reports the same five discharges and tests cvc5 separately.
 
-The [tactic comparison](https://github.com/gosuda/verificable/blob/main/ci/compare_tactics.py)
-runs `vrml`, `grind`, simplification with `omega`, and `nlinarith` on
-identical residual goals. It also tries combinations on a nonlinear
-discount calculation. Each completed proof gets its own audit and replay.
+The current packet contract also requires the exact increment. It produces
+seven goals, four for `increment` and three for `valid_length`. In the
+[same comparison](https://github.com/gosuda/verificable/blob/main/ci/compare_tactics.py),
+`grind` closes all seven and `nlinarith` alone leaves all seven open.
 
 A [Depot Ubuntu 24.04 x86-64 run](https://github.com/gosuda/verificable/actions/runs/52286852708)
 on `depot-ubuntu-24.04-4` measured 187.73 seconds with an empty Verificable cache and
