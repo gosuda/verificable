@@ -29,6 +29,22 @@ axioms, and reports success only after Lean's kernel replays the proofs.
 Distinct exit codes let an agent tell open goals from invalid input, tool
 failures and timeouts.
 
+**Heuristic-based tactic selection.** Verificable chooses a tactic for
+each proof goal. It usually tries `grind` first, but can prioritize
+`nlinarith` for products and inequalities. If a tactic fails, it restores
+the goal and tries other combinations, such as `simp_all` followed by
+`grind`. Lean checks the resulting proof.
+
+In [three comparisons on identical goals](#where-tactic-selection-helps),
+the extra combinations closed two contracts that the fixed order left
+open. Both columns use the same pinned Vermilion revision without SMT.
+
+| Rust contract | Goals | Vermilion, fixed order | Verificable, heuristic selection |
+| --- | ---: | --- | --- |
+| [Grid expansion](https://github.com/gosuda/verificable/blob/main/demo/grid/grid.rs) (`added_cells`) | 8 | 1 open | Verified with `simp_grind` on the cell count |
+| Lower unit price for the larger order (`savings`) | 15 | 2 open | Verified with `simp_nlinarith` and `simp_grind` |
+| Threshold discount (`bulk_savings`) | 41 | Verified | Verified with `nlinarith` on goal 33 |
+
 Run [`cargo verificable init`](#run-with-cargo-test) once in a package that
 declares Verificable. Commit the generated test so your team and CI check
 the registered targets with every `cargo test`. The remote [Agent Skill](#agent-skill)
@@ -885,16 +901,12 @@ A failed attempt restores the goal for the next tactic. Verificable also
 tries `simp_all` followed by `grind` or `nlinarith`.
 
 The [comparison](https://github.com/gosuda/verificable/blob/main/ci/compare_tactics.py)
-uses the same hax extraction for both versions and checks that each receives
-identical hypotheses and goals. The [Rust examples](https://github.com/gosuda/verificable/blob/main/ci/controls.sh)
-run without SMT. Every verified theorem passes the axiom audit and Lean
-kernel replay. An open goal means the proof is incomplete.
-
-| Rust contract | Goals | Pinned Vermilion, fixed order | Verificable |
-| --- | ---: | --- | --- |
-| [`added_cells`](https://github.com/gosuda/verificable/blob/main/demo/grid/grid.rs) adds one row and one column to a grid | 8 | Open | Verified with `simp_grind` on the cell count |
-| `savings` assigns the cheaper rate to the larger order | 15 | Open | Verified with both `simp_nlinarith` and `simp_grind` |
-| `bulk_savings` also checks eligibility thresholds | 41 | Verified | Verified |
+behind the [results table](#why-verificable) uses the same hax extraction
+for both versions and checks that each receives identical hypotheses
+and goals. The [Rust examples](https://github.com/gosuda/verificable/blob/main/ci/controls.sh)
+run without SMT. The [recorded CI run](https://github.com/gosuda/verificable/actions/runs/52321548382/job/161817320831)
+shows the tactics and remaining goals. Every verified theorem passes the
+axiom audit and Lean kernel replay. An open goal means the proof is incomplete.
 
 For `u16` dimensions `r, c < 255`, the grid contract proves
 `(r + 1) * (c + 1) - r * c == r + c + 1` without overflow or underflow.
