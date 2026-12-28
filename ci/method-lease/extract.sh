@@ -28,7 +28,8 @@ cargo hax --version 2>&1 | tee version.log
 grep -Fx 'version=0.5.1' version.log
 grep -Fx 'commit=c11a456ec29ac39154cd5e98bc5a9dab26496b39' version.log
 cargo check --locked
-cargo hax into lean
+# Follow both wrappers transitively, leaving unrelated Debug impls out.
+cargo hax into lean --charon-args="--start-from crate::verificable_method_4c65617365456e747279_floor --start-from crate::floor_contract"
 sha256sum -c source.sha256
 cmp Cargo.lock "$GITHUB_WORKSPACE/lean/input.lock"
 cd proofs/lean
