@@ -1,0 +1,29 @@
+name: Packet demonstration
+on:
+  push:
+    branches: [demo/asciinema]
+    paths:
+      - .github/workflows/asciinema.yml
+      - demo/asciinema/*.rs
+      - demo/asciinema/capture.py
+permissions:
+  contents: read
+jobs:
+  evidence:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    env:
+      GIT_TERMINAL_PROMPT: "0"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install pinned proof tools
+        run: bash ci/tools.sh
+      - name: Install the checker from this checkout
+        run: |
+          rustup toolchain install 1.100.1 --no-self-update --profile minimal
+          cargo +1.100.1 install --locked --path . --root "$RUNNER_TEMP/install"
+          echo "$RUNNER_TEMP/install/bin" >> "$GITHUB_PATH"
+      - name: Check the same bytes with Rust and Lean
+        run: python3 demo/asciinema/capture.py --ci
