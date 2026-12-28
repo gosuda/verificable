@@ -642,13 +642,42 @@ Check your contract against the intended behavior separately.
 | [Vermilion](https://github.com/ilyasergey/vermilion/tree/7c83bbca96940538eb282a67ca923893e5aa0e06) | 7c83bbca96940538eb282a67ca923893e5aa0e06 |
 
 Verificable uses Ilya Sergey and contributors' [Vermilion tactics](https://github.com/ilyasergey/vermilion/blob/7c83bbca96940538eb282a67ca923893e5aa0e06/DESIGN.md).
-It skips Verus, `vrml_gen` and `vrml_check`. The
-[patch](https://github.com/gosuda/verificable/blob/main/ci/without-smt.patch)
-omits only the final lean-smt rung and setup from `Vermilion.Obligations`
-for Lean 4.36.0. The Lean-native ladder, `vrml` macro and eleven other
-modules match upstream. No SMT solver is necessary. See
+It skips Verus, `vrml_gen` and `vrml_check`. Two patches to `Vermilion.Obligations`
+[remove the SMT dependency](https://github.com/gosuda/verificable/blob/main/ci/without-smt.patch)
+and [adapt tactic selection](https://github.com/gosuda/verificable/blob/main/ci/heuristics.patch).
+The other eleven vendored Lean modules match upstream. See
 [NOTICE](https://github.com/gosuda/verificable/blob/main/NOTICE) and
 [Apache-2.0](https://github.com/gosuda/verificable/blob/main/LICENSE).
+
+### Where tactic selection helps
+
+Verificable usually tries `grind` first. When a strict comparison involves
+a product of variables or a sum containing one, it can try `nlinarith` first.
+A failed attempt restores the goal for the next tactic. Verificable also
+tries `simp_all` followed by `grind` or `nlinarith`.
+
+The [comparison](https://github.com/gosuda/verificable/blob/main/ci/compare_tactics.py)
+uses the same hax extraction for both versions and checks that each receives
+identical hypotheses and goals. The [Rust examples](https://github.com/gosuda/verificable/blob/main/ci/controls.sh)
+run without SMT. Every verified theorem passes the axiom audit and Lean
+kernel replay. An open goal means the proof is incomplete.
+
+| Rust contract | Goals | Pinned Vermilion, fixed order | Verificable |
+| --- | ---: | --- | --- |
+| `added_cells` adds one row and one column to a grid | 8 | Open | Verified with `simp_grind` on the cell count |
+| `savings` assigns the cheaper rate to the larger order | 15 | Open | Verified with both `simp_nlinarith` and `simp_grind` |
+| `bulk_savings` also checks eligibility thresholds | 41 | Verified | Verified |
+
+For `u16` dimensions `r, c < 255`, the grid contract proves
+`(r + 1) * (c + 1) - r * c == r + c + 1` without overflow or underflow.
+Simplifying before `grind` closes the equality that the fixed order leaves
+open. An independent Lean control that tries `grind` and `nlinarith` both
+before and after `simp_all` also proves `added_cells` and `savings`.
+
+On `bulk_savings`, both versions prove the contract. Goal 33 closes
+with `clip_nlinarith` in the fixed order and with `nlinarith` in Verificable.
+The extra combinations prove two more of these contracts. This comparison
+does not measure full Vermilion with SMT or establish a speedup.
 
 ## Evidence
 
@@ -656,7 +685,8 @@ The [installed package run](https://github.com/gosuda/verificable/actions/runs/5
 records five `[vrml.ladder] discharged by grind` traces. Removing `vrml`
 leaves goals open. The [hax tutorial](https://pereq.dev/hax/manual/lean/tutorial/panic-freedom/)
 baseline with `grind` alone also succeeds, so these examples show no
-advantage over `grind`. The [unmodified upstream control](https://github.com/gosuda/verificable/actions/runs/52264858119)
+advantage over `grind`. In the tactic comparison, `nlinarith` alone
+leaves all five packet goals open. The [unmodified upstream control](https://github.com/gosuda/verificable/actions/runs/52264858119)
 reports the same five discharges and tests cvc5 separately.
 
 The [tactic comparison](https://github.com/gosuda/verificable/blob/main/ci/compare_tactics.py)
