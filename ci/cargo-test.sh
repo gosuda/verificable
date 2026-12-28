@@ -93,6 +93,11 @@ pub fn separate() -> u8 { OTHER }
 RUST
 cp src/lib.rs "$root/mixed.rs"
 cargo verificable init --function pick
+cargo verificable init --function pick
+test "$(grep -Fxc 'name = "verificable"' Cargo.toml)" = 1
+test "$(grep -Fxc 'path = "tests/verificable.rs"' Cargo.toml)" = 1
+test "$(grep -Fxc '#[test]' tests/verificable.rs)" = 1
+test "$(grep -Fc 'fn verify_source()' tests/verificable.rs)" = 1
 listed
 cmp "$root/mixed.rs" src/lib.rs
 cargo test -- --nocapture 2>&1 | tee selected.txt
@@ -123,3 +128,22 @@ cargo test --test verificable -- --nocapture 2>&1 | tee legacy.txt
 grep -Fq 'replayed 2 theorem(s)' legacy.txt
 sed -i '/^#\[hax_lib::/d' packet.rs
 expect_failed_test 'explicit hax_lib::ensures contracts required'
+
+# A qualified registration cannot silently switch to another getter.
+prepare getters
+cp "$GITHUB_WORKSPACE/cases/reading.rs" src/lib.rs
+cat >> src/lib.rs <<'RUST'
+pub struct Meter { pub current: u32 }
+impl Meter { pub fn get(&self) -> u32 { self.current } }
+RUST
+cp Cargo.toml before.toml
+cargo verificable init --function Reading::get
+cargo verificable init --function Reading::get
+cmp Cargo.toml before.toml
+listed
+grep -Fq '("Reading::get", Mode::PanicFreedom)' tests/verificable.rs
+cargo test -- --nocapture 2>&1 | tee getter.txt
+grep -Fq 'replayed 1 theorem(s)' getter.txt
+grep -Fq 'goals=0 closed_by=hax_mvcgen' getter.txt
+sed -i 's/Reading/Sensor/g' src/lib.rs
+expect_failed_test 'no supported target named Reading::get'

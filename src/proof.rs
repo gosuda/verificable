@@ -328,6 +328,33 @@ mod tests {
     }
 
     #[test]
+    fn one_audit_record_for_each_exact_method_call() {
+        let scan = crate::scan(include_str!("../cases/account.rs"), None).unwrap();
+        let rows: Vec<String> = scan
+            .targets
+            .iter()
+            .map(|t| {
+                format!(
+                    "VERIFICABLE METHOD subject.{} subject.{}\n",
+                    t.extracted,
+                    t.method.as_deref().unwrap()
+                )
+            })
+            .collect();
+        let audit = rows.concat();
+        check_calls(&scan.targets, &audit).unwrap();
+        for bad in [
+            String::new(),
+            audit.replace("Account.impl.balance", "Account.balance"),
+            audit.replace("Account.set", "Other.set"),
+            audit.replace(&rows[1], &rows[0]),
+            audit.repeat(2),
+        ] {
+            assert!(check_calls(&scan.targets, &bad).is_err());
+        }
+    }
+
+    #[test]
     fn no_verdict_without_goal_ladder_and_unique_approved_axiom_evidence() {
         let goals = "VERIFICABLE GOALS by 1\nVERIFICABLE CLOSED by hax_mvcgen 1 1 vrml\n[vrml.ladder] discharged by omega\n";
         let audit = "VERIFICABLE CHECKED subject.by.spec.proof propext,Quot.sound\n";

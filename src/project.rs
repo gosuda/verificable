@@ -1,5 +1,5 @@
 use crate::{
-    Error, Report, Selected,
+    Error, Report, Scan, Selected,
     input::{Input, Target},
     process::{Clock, Runner},
     proof,
@@ -38,7 +38,7 @@ const TACTICS: &[(&str, &str)] = sources!(
     "Vermilion/Vstd/Wrapping.lean",
 );
 
-fn extract(runner: &Runner<'_>, source: &str) -> Result<PathBuf, Error> {
+fn extract(runner: &Runner<'_>, source: &str, excludes_debug: bool) -> Result<PathBuf, Error> {
     let root = runner.dir;
     fs::create_dir(root.join("src"))?;
     fs::write(root.join("src/lib.rs"), source)?;
@@ -54,7 +54,13 @@ fn extract(runner: &Runner<'_>, source: &str) -> Result<PathBuf, Error> {
         return Err(Error::Evidence("install cargo-hax 0.5.1".into()));
     }
     runner.run(root, "check", "cargo", &["check", "--locked"])?;
-    runner.run(root, "extract", "cargo", &["hax", "into", "lean"])?;
+    let mut args = vec!["hax", "into", "lean"];
+    if excludes_debug {
+        // The pinned Aeneas fails on derived formatters. Keep the exact data
+        // declarations, and exclude only these unused generated Debug impls.
+        args.push("--charon-args=--exclude 'crate::{impl core::fmt::Debug for _}'");
+    }
+    runner.run(root, "extract", "cargo", &args)?;
     let lean = root.join("proofs/lean");
     if fs::read_to_string(root.join("Cargo.lock"))? != LOCK
         || fs::read_to_string(root.join("src/lib.rs"))? != source
@@ -227,9 +233,14 @@ pub(crate) fn verify(
     runner: &Runner<'_>,
     input: &Input<'_>,
     reuse: bool,
-    selected: &[Selected],
+    scope: Option<&Scan>,
 ) -> Result<Report, Error> {
-    let lean = extract(runner, &input.source)?;
+    let selected: &[Selected] = scope.map_or(&[], |scan| &scan.targets);
+    let lean = extract(
+        runner,
+        &input.source,
+        scope.is_some_and(|s| s.excludes_debug),
+    )?;
     prepare(&lean, &input.targets, selected)?;
     let version = runner.run(&lean, "lean", "lean", &["--githash"])?;
     if !version.lines().any(|line| line == LEAN_REV) {

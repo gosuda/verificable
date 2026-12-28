@@ -41,6 +41,8 @@ pub struct Selected {
     pub extracted: String,
     /// Expected Lean method path under `subject`, when a wrapper is needed.
     pub method: Option<String>,
+    /// Original type definitions included with this target, in dependency order.
+    pub types: Vec<String>,
     /// Explicit contract or automatic panic-freedom check.
     pub mode: Mode,
     /// True when the check assumes an explicit precondition.
@@ -77,6 +79,8 @@ pub struct Scan {
     pub targets: Vec<Selected>,
     /// Items outside this selection.
     pub excluded: Vec<Excluded>,
+    /// Whether Charon must skip generated Debug formatting implementations.
+    pub excludes_debug: bool,
     /// Reasons verification cannot proceed.
     pub blockers: Vec<String>,
 }
@@ -90,7 +94,7 @@ impl Scan {
             .map(|t| {
                 json!({
                     "name":t.name, "extracted":t.extracted, "mode":t.mode.to_string(),
-                    "requires":t.requires, "method":t.method, "line":t.line, "start":t.start, "end":t.end
+                    "requires":t.requires, "method":t.method, "types":t.types, "line":t.line, "start":t.start, "end":t.end
                 })
             })
             .collect();
@@ -105,7 +109,8 @@ impl Scan {
             })
             .collect();
         json!({"status":"scan", "verified":false, "scope":self.scope.to_string(),
-            "targets":targets, "excluded":excluded, "blockers":self.blockers})
+            "targets":targets, "excluded":excluded, "blockers":self.blockers,
+            "excludes_debug":self.excludes_debug})
     }
 
     fn validate(&self) -> Result<(), Error> {
@@ -336,6 +341,7 @@ fn method_item<'a>(
         });
         let prefix = if clash { "impl." } else { "" };
         method = Some(format!("{}.{prefix}{}", p.owner, f.sig.ident));
+        definitions.extend(p.dependencies);
         definitions.push((p.owner, p.definition));
         Ok(Input {
             source: Cow::Owned(format!("{}\n{}", p.implementation, p.wrapper)),
@@ -355,6 +361,23 @@ fn method_item<'a>(
     }
 }
 
+fn derives_debug(definition: &str) -> Result<bool, Error> {
+    let attrs = match syn::parse_str::<Item>(definition)? {
+        Item::Struct(s) => s.attrs,
+        Item::Enum(e) => e.attrs,
+        _ => return Err(Error::Input("unexpected receiver dependency".into())),
+    };
+    for attr in attrs.iter().filter(|attr| attr.path().is_ident("derive")) {
+        let names = attr.parse_args_with(
+            syn::punctuated::Punctuated::<syn::Ident, syn::Token![,]>::parse_terminated,
+        )?;
+        if names.iter().any(|name| name == "Debug") {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn assemble<'a>(
     original: Option<Input<'a>>,
     items: Vec<Candidate<'a>>,
@@ -365,6 +388,7 @@ fn assemble<'a>(
         scope: Scope::File,
         targets: Vec::new(),
         excluded: Vec::new(),
+        excludes_debug: false,
         blockers,
     };
     let mut mode = None;
@@ -402,9 +426,11 @@ fn assemble<'a>(
                         .push(format!("ambiguous extraction name {}", target.name));
                 }
                 if function.is_none_or(|requested| requested == name) {
+                    let types = deps.iter().map(|(id, _)| id.clone()).collect();
                     for (id, definition) in deps {
                         match definitions.get(&id) {
                             None => {
+                                scan.excludes_debug |= derives_debug(&definition)?;
                                 projection.push_str(&definition);
                                 projection.push('\n');
                                 definitions.insert(id, definition);
@@ -420,6 +446,7 @@ fn assemble<'a>(
                         name,
                         extracted: target.name.clone(),
                         method,
+                        types,
                         requires: target.requires,
                         mode: input.mode,
                         line,

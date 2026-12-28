@@ -202,14 +202,24 @@ fn describe(scan: &Scan) {
         scan.targets.len(),
         scan.excluded.len()
     );
+    if scan.excludes_debug {
+        println!("excluded generated Debug formatting impls from Charon extraction");
+    }
     for t in &scan.targets {
         let call = t
             .method
             .as_deref()
             .map_or(String::new(), |m| format!(" calls=subject.{m}"));
         println!(
-            "target {} line={} bytes={}..{} mode={} requires={} extracted=subject.{}{call}",
-            t.name, t.line, t.start, t.end, t.mode, t.requires, t.extracted
+            "target {} line={} bytes={}..{} mode={} requires={} extracted=subject.{}{call} types={}",
+            t.name,
+            t.line,
+            t.start,
+            t.end,
+            t.mode,
+            t.requires,
+            t.extracted,
+            t.types.join(",")
         );
     }
     for e in &scan.excluded {

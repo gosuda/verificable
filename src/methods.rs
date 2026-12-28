@@ -3,11 +3,12 @@
 use crate::{Mode, input::Target};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use syn::spanned::Spanned;
 use syn::{
     Attribute, BinOp, Block, Expr, Fields, FnArg, Generics, Ident, ImplItem, ImplItemFn, Item,
-    ItemImpl, ItemStruct, Lit, Member, Meta, Pat, ReceiverKind, ReturnType, Stmt, Type, UnOp,
+    ItemEnum, ItemImpl, ItemStruct, Lit, Member, Meta, Pat, ReceiverKind, ReturnType, Stmt, Type,
+    UnOp, UseTree,
 };
+use syn::{punctuated::Punctuated, spanned::Spanned};
 
 #[derive(Debug)]
 pub(crate) struct Method {
@@ -20,6 +21,8 @@ pub(crate) struct Method {
 pub(crate) struct Projection {
     pub owner: String,
     pub definition: String,
+    /// Same-file enum definitions in dependency order, each included once.
+    pub dependencies: Vec<(String, String)>,
     pub implementation: String,
     pub wrapper: String,
     pub target: Target,
@@ -34,28 +37,29 @@ pub(crate) fn analyze(source: &str, file: &syn::File) -> Vec<Method> {
         .strip_prefix(file.shebang.as_deref().unwrap_or(""))
         .unwrap_or(source);
     let offset = original_len - code.len();
-    let mut definitions = HashMap::new();
-    let mut taken = HashSet::new();
-    for item in &file.items {
-        match item {
-            Item::Struct(s) => {
-                definitions
-                    .entry(key(&s.ident))
-                    .and_modify(|s| *s = None)
-                    .or_insert(Some(s));
-            }
-            Item::Fn(f) => {
-                taken.insert(key(&f.sig.ident));
-            }
-            _ => {}
-        }
-    }
+    let definitions = Definitions::new(file);
+    let mut taken: HashSet<_> = file
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Fn(f) => Some(key(&f.sig.ident)),
+            Item::Const(c) => Some(key(&c.ident)),
+            Item::Static(s) => Some(key(&s.ident)),
+            _ => None,
+        })
+        .collect();
     let mut methods: Vec<Method> = Vec::new();
     let mut seen = HashMap::new();
     for item in &file.items {
         let Item::Impl(block) = item else { continue };
         let owner = match &*block.self_ty {
-            Type::Path(t) => key(&t.path.segments.last().unwrap().ident),
+            Type::Path(t) => t
+                .path
+                .segments
+                .iter()
+                .map(|s| key(&s.ident))
+                .collect::<Vec<_>>()
+                .join("::"),
             _ => "<unsupported>".into(),
         };
         for item in &block.items {
@@ -67,7 +71,7 @@ pub(crate) fn analyze(source: &str, file: &syn::File) -> Vec<Method> {
                 methods[index].projection = Err(reason.clone());
                 Err(reason)
             } else {
-                project(code, block, f, &owner, definitions.get(&owner), &mut taken)
+                project(code, block, f, &owner, &definitions, &mut taken)
             };
             methods.push(Method {
                 name,
@@ -112,12 +116,167 @@ fn hax(attr: &Attribute, name: &str) -> bool {
         && path.segments.iter().all(|s| s.arguments.is_none())
 }
 
+// Resolve state types without importing aliases, running macros, or guessing
+// what a glob brings into scope. A collision invalidates every declaration.
+#[derive(Default)]
+struct Definitions<'a> {
+    names: HashMap<String, Option<&'a Item>>,
+    glob: bool,
+}
+
+impl<'a> Definitions<'a> {
+    fn new(file: &'a syn::File) -> Self {
+        let mut defs = Self::default();
+        for item in &file.items {
+            let id = match item {
+                Item::Struct(s) => &s.ident,
+                Item::Enum(e) => &e.ident,
+                Item::Type(t) => &t.ident,
+                Item::Union(u) => &u.ident,
+                Item::Mod(m) => {
+                    defs.glob |= m.attrs.iter().any(|a| a.path().is_ident("macro_use"));
+                    &m.ident
+                }
+                Item::Trait(t) => &t.ident,
+                Item::TraitAlias(t) => &t.ident,
+                Item::ExternCrate(e) => {
+                    defs.glob |= e.attrs.iter().any(|a| a.path().is_ident("macro_use"));
+                    e.rename.as_ref().map_or(&e.ident, |(_, id)| id)
+                }
+                Item::Use(u) => {
+                    defs.import(&u.tree, None);
+                    continue;
+                }
+                _ => continue,
+            };
+            defs.names
+                .entry(key(id))
+                .and_modify(|v| *v = None)
+                .or_insert(Some(item));
+        }
+        defs
+    }
+
+    fn import(&mut self, tree: &UseTree, parent: Option<&Ident>) {
+        let id = match tree {
+            UseTree::Path(t) => return self.import(&t.tree, Some(&t.ident)),
+            UseTree::Group(t) => {
+                for child in &t.items {
+                    self.import(child, parent);
+                }
+                return;
+            }
+            UseTree::Glob(_) => {
+                self.glob = true;
+                return;
+            }
+            UseTree::Name(t) if t.ident == "self" => parent.unwrap_or(&t.ident),
+            UseTree::Name(t) => &t.ident,
+            UseTree::Rename(t) => &t.rename,
+        };
+        self.names.insert(key(id), None);
+    }
+
+    fn data_attributes(&self, attrs: &[Attribute]) -> Result<(), String> {
+        let mut derives = HashSet::new();
+        for a in attrs.iter().filter(|a| !doc(a)) {
+            if !a.path().is_ident("derive") || !matches!(a.style, syn::AttrStyle::Outer) {
+                return Err("unsupported data type attribute or cfg".into());
+            }
+            let traits = a
+                .parse_args_with(Punctuated::<Ident, syn::Token![,]>::parse_terminated)
+                .map_err(|_| "expected simple built-in derive names")?;
+            for id in traits {
+                let name = id.to_string();
+                if !matches!(
+                    name.as_str(),
+                    "Debug" | "Copy" | "Clone" | "PartialEq" | "Eq"
+                ) || self.names.contains_key(&name)
+                    || !derives.insert(name)
+                {
+                    return Err(format!("unsupported, shadowed or duplicate derive {id}"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn enumeration(&self, ty: &Type) -> Result<&'a ItemEnum, String> {
+        if let Type::Path(p) = ty
+            && p.qself.is_none()
+            && let Some(id) = p.path.get_ident()
+        {
+            match self.names.get(&id.to_string()) {
+                Some(Some(Item::Enum(e))) => return Ok(e),
+                Some(None) => return Err(format!("ambiguous or duplicate enum {id}")),
+                _ => {}
+            }
+        }
+        Err("expected a scalar or unique local enum, without references or aliases".into())
+    }
+
+    fn dependencies(
+        &self,
+        code: &str,
+        roots: Vec<&ItemEnum>,
+    ) -> Result<Vec<(String, String)>, String> {
+        // A stack keeps a long chain of flat declarations off the Rust call
+        // stack. Visiting an active enum would require recursive state.
+        let mut pending: Vec<_> = roots.into_iter().map(|e| (e, false)).collect();
+        let mut active = HashSet::new();
+        let mut seen = HashSet::new();
+        let mut output = Vec::new();
+        while let Some((e, finished)) = pending.pop() {
+            let name = key(&e.ident);
+            if finished {
+                active.remove(&name);
+                seen.insert(name.clone());
+                let text = code
+                    .get(e.span().byte_range())
+                    .ok_or("invalid enum source range")?;
+                output.push((name, text.into()));
+                continue;
+            }
+            if seen.contains(&name) {
+                continue;
+            }
+            if !active.insert(name.clone()) {
+                return Err(format!("cyclic enum dependency on {name}"));
+            }
+            if !simple(&e.generics) || e.variants.is_empty() {
+                return Err(format!("expected a nonempty, non-generic enum {name}"));
+            }
+            self.data_attributes(&e.attrs)?;
+            pending.push((e, true));
+            let mut variants = HashSet::new();
+            for v in &e.variants {
+                if !v.attrs.iter().all(doc)
+                    || v.discriminant.is_some()
+                    || !variants.insert(key(&v.ident))
+                {
+                    return Err(format!(
+                        "unsupported or duplicate variant {name}::{}",
+                        v.ident
+                    ));
+                }
+                validate_fields(&v.fields)?;
+                for f in &v.fields {
+                    if scalar(&f.ty).is_err() {
+                        pending.push((self.enumeration(&f.ty)?, false));
+                    }
+                }
+            }
+        }
+        Ok(output)
+    }
+}
+
 fn project(
     code: &str,
     block: &ItemImpl,
     f: &ImplItemFn,
     owner: &str,
-    definition: Option<&Option<&ItemStruct>>,
+    definitions: &Definitions<'_>,
     taken: &mut HashSet<String>,
 ) -> Result<Projection, String> {
     if block.trait_.is_some() {
@@ -137,16 +296,29 @@ fn project(
         }
         attributes = true;
     }
-    let s = match definition {
-        Some(Some(s)) => *s,
-        Some(None) => return Err(format!("duplicate struct {owner}")),
-        None => {
+    let s = match definitions.names.get(owner) {
+        Some(Some(Item::Struct(s))) => s,
+        Some(None) => return Err(format!("ambiguous or duplicate struct {owner}")),
+        _ => {
             return Err(format!(
                 "expected struct {owner} in the same file, without aliases"
             ));
         }
     };
-    let call = Call::parse(s, f)?;
+    if definitions.glob {
+        return Err("globs and macro imports make name resolution ambiguous".into());
+    }
+    if definitions.names.contains_key("hax_lib") {
+        return Err("shadowed hax_lib path".into());
+    }
+    if SCALARS.iter().any(|ty| definitions.names.contains_key(*ty)) {
+        return Err("shadowed scalar type".into());
+    }
+    let State {
+        scalars,
+        dependencies,
+    } = fields(s, definitions, code)?;
+    let call = Call::parse(scalars, f, !dependencies.is_empty())?;
     Check::new(&call, Context::Body)
         .block(&f.block)?
         .expect(kind(call.output))?;
@@ -157,7 +329,7 @@ fn project(
         Mode::PanicFreedom
     };
     let start = match f.vis {
-        syn::Visibility::Inherited => f.sig.fn_token.span,
+        syn::Visibility::Inherited => f.sig.span(),
         _ => f.vis.span(),
     };
     let function = code
@@ -171,18 +343,23 @@ fn project(
     // case. Free functions in the source may already occupy this name.
     let encoded: String = owner.bytes().map(|b| format!("{b:02x}")).collect();
     let mut name = format!("verificable_method_{encoded}_{}", f.sig.ident);
-    while !taken.insert(name.clone()) {
+    while definitions.names.contains_key(&name) || !taken.insert(name.clone()) {
         name.push('_');
     }
-    let wrapper = call.wrapper(owner, &f.sig.ident, &name, pre.as_deref(), post.as_deref());
+    let wrapper = call.wrapper(s, &f.sig.ident, &name, pre.as_deref(), post.as_deref());
     Ok(Projection {
         owner: owner.into(),
         definition: definition.into(),
+        dependencies,
         implementation: format!("impl {owner} {{\n{function}\n}}"),
         wrapper,
         target: Target {
             name,
-            arity: call.fields.len() + call.args.len(),
+            arity: if call.receiver == Receiver::WholeGetter {
+                1
+            } else {
+                call.fields.len() + call.args.len()
+            },
             requires: pre.is_some(),
         },
         mode,
@@ -194,8 +371,10 @@ struct Binding {
     ty: &'static str,
 }
 
+const SCALARS: [&str; 5] = ["u8", "u16", "u32", "u64", "bool"];
+
 fn scalar(ty: &Type) -> Result<&'static str, String> {
-    ["u8", "u16", "u32", "u64", "bool"]
+    SCALARS
         .into_iter()
         .find(|t| matches!(ty, Type::Path(p) if p.qself.is_none() && p.path.is_ident(t)))
         .ok_or_else(|| {
@@ -217,37 +396,54 @@ fn binding(pat: &Pat) -> Result<String, String> {
     }
 }
 
-fn fields(s: &ItemStruct) -> Result<Vec<Binding>, String> {
-    if !simple(&s.generics) || !s.attrs.iter().all(doc) {
-        return Err("expected a non-generic struct without cfg or other attributes".into());
-    }
-    let Fields::Named(fields) = &s.fields else {
-        return Err("expected named scalar fields".into());
-    };
-    let mut state = Vec::new();
-    for f in &fields.named {
-        let name = f.ident.as_ref().unwrap().to_string();
-        if !plain(&name)
-            || !f.attrs.iter().all(doc)
-            || f.modifiers.require_empty().is_err()
-            || f.default.is_some()
-        {
-            return Err(format!(
-                "unsupported field {name} (check name, attributes, cfg or default)"
-            ));
+fn validate_fields(fields: &Fields) -> Result<(), String> {
+    let mut names = HashSet::new();
+    for f in fields {
+        if !f.attrs.iter().all(doc) || f.modifiers.require_empty().is_err() || f.default.is_some() {
+            return Err("unsupported field attribute, cfg or default".into());
         }
-        if state.iter().any(|b: &Binding| b.name == name) {
-            return Err(format!("duplicate field {name}"));
+        if let Some(id) = &f.ident {
+            let name = id.to_string();
+            if !plain(&name) || !names.insert(name) {
+                return Err(format!("unsupported or duplicate field {id}"));
+            }
         }
-        state.push(Binding {
-            name,
-            ty: scalar(&f.ty)?,
-        });
     }
-    if state.is_empty() {
-        return Err("expected at least one named scalar field".into());
+    Ok(())
+}
+
+struct State {
+    // An enum in the state forces the entire original struct into the wrapper.
+    // Only scalar fields are accessible in the supported expression language.
+    scalars: Vec<Binding>,
+    dependencies: Vec<(String, String)>,
+}
+
+fn fields(s: &ItemStruct, defs: &Definitions<'_>, code: &str) -> Result<State, String> {
+    if !simple(&s.generics) {
+        return Err("expected a non-generic struct".into());
     }
-    Ok(state)
+    defs.data_attributes(&s.attrs)?;
+    if !matches!(&s.fields, Fields::Named(f) if !f.named.is_empty()) {
+        return Err("expected at least one named field".into());
+    }
+    validate_fields(&s.fields)?;
+    let mut scalars = Vec::new();
+    let mut enums = Vec::new();
+    for f in &s.fields {
+        if let Ok(ty) = scalar(&f.ty) {
+            scalars.push(Binding {
+                name: f.ident.as_ref().unwrap().to_string(),
+                ty,
+            });
+        } else {
+            enums.push(defs.enumeration(&f.ty)?);
+        }
+    }
+    Ok(State {
+        scalars,
+        dependencies: defs.dependencies(code, enums)?,
+    })
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -255,6 +451,7 @@ enum Receiver {
     Shared,
     Mutable,
     Associated,
+    WholeGetter,
 }
 
 struct Call {
@@ -266,12 +463,10 @@ struct Call {
 }
 
 impl Call {
-    fn parse(s: &ItemStruct, f: &ImplItemFn) -> Result<Self, String> {
-        let mut fields = fields(s)?;
+    fn parse(mut fields: Vec<Binding>, f: &ImplItemFn, whole: bool) -> Result<Self, String> {
         let sig = &f.sig;
         if !plain(&sig.ident.to_string())
             || f.modifiers.require_empty().is_err()
-            || sig.constness.is_some()
             || sig.asyncness.is_some()
             || !matches!(sig.safety, syn::Safety::Default)
             || sig.abi.is_some()
@@ -302,6 +497,19 @@ impl Call {
                     });
                 }
                 _ => return Err("unsupported method parameter or attribute".into()),
+            }
+        }
+        if whole || sig.constness.is_some() {
+            if receiver != Receiver::Shared
+                || !args.is_empty()
+                || !matches!(f.block.stmts.as_slice(), [Stmt::Expr(Expr::Field(_), None)])
+            {
+                return Err(
+                    "enum state or const fn requires a direct scalar getter on &self".into(),
+                );
+            }
+            if whole {
+                receiver = Receiver::WholeGetter;
             }
         }
         if receiver == Receiver::Associated {
@@ -389,18 +597,23 @@ impl Call {
 
     fn wrapper(
         &self,
-        owner: &str,
+        s: &ItemStruct,
         method: &Ident,
         name: &str,
         pre: Option<&str>,
         post: Option<&str>,
     ) -> String {
+        let owner = &s.ident;
         let p = &self.prefix;
         let mut params = Vec::new();
         let mut fields = Vec::new();
-        for (i, field) in self.fields.iter().enumerate() {
-            params.push(format!("{p}field{i}: {}", field.ty));
-            fields.push(format!("{}: {p}field{i}", field.name));
+        if self.receiver == Receiver::WholeGetter {
+            params.push(format!("{p}self: {owner}"));
+        } else {
+            for (i, field) in self.fields.iter().enumerate() {
+                params.push(format!("{p}field{i}: {}", field.ty));
+                fields.push(format!("{}: {p}field{i}", field.name));
+            }
         }
         for arg in &self.args {
             params.push(format!("{}: {}", arg.name, arg.ty));
@@ -415,6 +628,8 @@ impl Call {
         let mut body = String::new();
         if self.receiver == Receiver::Associated {
             body.push_str(&format!("{owner}::{method}({args})"));
+        } else if self.receiver == Receiver::WholeGetter {
+            body.push_str(&format!("{p}self.{method}()"));
         } else {
             let mutable = self.receiver == Receiver::Mutable;
             let qualifier = if mutable { "mut " } else { "" };
@@ -444,35 +659,43 @@ impl Call {
         let pre = pre.map_or_else(String::new, |s| format!("#[hax_lib::requires({s})]\n"));
         let post = post.unwrap_or("true");
         let params = params.join(", ");
+        let visibility = if self.receiver == Receiver::WholeGetter
+            && !matches!(s.vis, syn::Visibility::Public(_))
+        {
+            "pub(crate)"
+        } else {
+            "pub"
+        };
         format!(
-            "{pre}#[hax_lib::ensures(|{p}out| {post})]\npub fn {name}({params}) -> {output} {{\n    {body}\n}}"
+            "{pre}#[hax_lib::ensures(|{p}out| {post})]\n{visibility} fn {name}({params}) -> {output} {{\n    {body}\n}}"
         )
     }
 }
 
-// Track the shape of supported expressions. Rust still checks the exact
-// integer widths, literal ranges and inferred types in the generated crate.
+// An unsuffixed integer can take the width of its context. Rust still checks
+// literal ranges and inferred types in the generated crate.
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Bool,
-    Number,
+    Number(&'static str),
     Unit,
 }
 
-fn kind(ty: &str) -> Kind {
+fn kind(ty: &'static str) -> Kind {
     match ty {
         "bool" => Kind::Bool,
         "()" => Kind::Unit,
-        _ => Kind::Number,
+        _ => Kind::Number(ty),
     }
 }
 
 impl Kind {
     fn expect(self, expected: Self) -> Result<Self, String> {
-        if self == expected {
-            Ok(self)
-        } else {
-            Err("incompatible scalar or unit expression".into())
+        match (self, expected) {
+            (Self::Number(""), Self::Number(_)) => Ok(expected),
+            (Self::Number(_), Self::Number("")) => Ok(self),
+            _ if self == expected => Ok(self),
+            _ => Err("incompatible scalar or unit expression".into()),
         }
     }
 }
@@ -605,7 +828,9 @@ impl<'a> Check<'a> {
             .find(|(_, f)| name == &f.name)
             .ok_or_else(|| format!("unknown receiver field {name}"))?;
         let p = &self.call.prefix;
-        let value = if path_is(&field.base, "self") {
+        let value = if path_is(&field.base, "self") && self.call.receiver == Receiver::WholeGetter {
+            format!("{p}self.{name}")
+        } else if path_is(&field.base, "self") {
             format!("{p}field{index}")
         } else if let Expr::Call(c) = &*field.base
             && c.attrs.is_empty()
@@ -641,7 +866,7 @@ impl<'a> Check<'a> {
         }
         let ty = self.expr(lhs)?;
         if compound {
-            ty.expect(Kind::Number)?;
+            ty.expect(Kind::Number(""))?;
         }
         self.expr(rhs)?.expect(ty)?;
         Ok(Kind::Unit)
@@ -655,15 +880,21 @@ impl<'a> Check<'a> {
             Expr::Field(e) if e.attrs.is_empty() => self.field(e),
             Expr::Lit(e) if e.attrs.is_empty() => match &e.lit {
                 Lit::Bool(_) => Ok(Kind::Bool),
-                Lit::Int(n) if matches!(n.suffix(), "" | "u8" | "u16" | "u32" | "u64") => {
-                    Ok(Kind::Number)
-                }
+                Lit::Int(n) if n.suffix().is_empty() => Ok(Kind::Number("")),
+                Lit::Int(n) => SCALARS
+                    .into_iter()
+                    .find(|&ty| ty != "bool" && n.suffix() == ty)
+                    .map(Kind::Number)
+                    .ok_or_else(|| "unsupported integer suffix".into()),
                 _ => Err("expected a Boolean or unsigned integer literal".into()),
             },
             Expr::Tuple(e) if e.attrs.is_empty() && e.elems.is_empty() => Ok(Kind::Unit),
             Expr::Paren(e) if e.attrs.is_empty() => self.expr(&e.expr),
             Expr::Unary(e) if e.attrs.is_empty() && matches!(e.op, UnOp::Not(_)) => {
-                self.expr(&e.expr)
+                match self.expr(&e.expr)? {
+                    Kind::Unit => Err("cannot negate unit".into()),
+                    scalar => Ok(scalar),
+                }
             }
             Expr::Assign(e) if e.attrs.is_empty() => self.write(&e.left, &e.right, false),
             Expr::Binary(e) if e.attrs.is_empty() => {
@@ -675,11 +906,11 @@ impl<'a> Check<'a> {
                     return self.write(&e.left, &e.right, true);
                 }
                 let lhs = self.expr(&e.left)?;
-                self.expr(&e.right)?.expect(lhs)?;
+                let operands = self.expr(&e.right)?.expect(lhs)?;
                 match e.op {
-                    Add(_) | Sub(_) | Mul(_) | Div(_) | Rem(_) => lhs.expect(Kind::Number),
-                    And(_) | Or(_) => lhs.expect(Kind::Bool),
-                    Eq(_) | Ne(_) | Lt(_) | Le(_) | Gt(_) | Ge(_) if lhs != Kind::Unit => {
+                    Add(_) | Sub(_) | Mul(_) | Div(_) | Rem(_) => operands.expect(Kind::Number("")),
+                    And(_) | Or(_) => operands.expect(Kind::Bool),
+                    Eq(_) | Ne(_) | Lt(_) | Le(_) | Gt(_) | Ge(_) if operands != Kind::Unit => {
                         Ok(Kind::Bool)
                     }
                     _ => Err("unsupported scalar operator".into()),
@@ -713,8 +944,14 @@ mod tests {
         let mut found = methods(source);
         assert_eq!(found.len(), 1);
         let p = found.pop().unwrap().projection.unwrap();
+        let dependencies = p
+            .dependencies
+            .iter()
+            .map(|(_, source)| source.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
         syn::parse_file(&format!(
-            "{}\n{}\n{}",
+            "{dependencies}\n{}\n{}\n{}",
             p.definition, p.implementation, p.wrapper
         ))
         .unwrap();
@@ -738,6 +975,7 @@ mod tests {
         assert_eq!(p.mode, Mode::PanicFreedom);
         assert_eq!(p.owner, "Reading");
         assert_eq!(p.definition, "pub struct Reading { pub value: u32 }");
+        assert!(p.dependencies.is_empty());
         assert_eq!(
             p.implementation,
             "impl Reading {\npub fn get(&self) -> u32 { self.value }\n}"
@@ -836,6 +1074,137 @@ mod tests {
             p.wrapper
                 .contains("(verificable_result, verificable_self.n)")
         );
+    }
+
+    #[test]
+    fn getter_keeps_nested_enums_derives_const_and_the_whole_receiver() {
+        let derives = "#[derive(Debug, Copy, Clone, PartialEq, Eq)]";
+        let item = format!("{derives}\nstruct Entry {{ n: u32, kind: Kind, fallback: Limit }}");
+        let kind =
+            format!("{derives}\nenum Kind {{ Fixed, Timed {{ limit: Limit }}, Repeated(Limit) }}");
+        let limit = format!("{derives}\npub enum Limit {{ Bounded(u32), Unlimited }}");
+        let body = "const fn n(&self) -> u32 { self.n }";
+        let p = one(&format!(
+            "\u{feff}// 🦀\r\nuse remote::Unrelated;\n{item}\n{kind}\nimpl Entry {{ {body} }}\n{limit}"
+        ));
+        assert_eq!(p.definition, item);
+        assert_eq!(
+            p.dependencies,
+            [("Limit".into(), limit), ("Kind".into(), kind)]
+        );
+        assert_eq!(p.implementation, format!("impl Entry {{\n{body}\n}}"));
+        assert_eq!(p.target.arity, 1);
+        assert_eq!(p.mode, Mode::PanicFreedom);
+        assert_eq!(
+            p.wrapper,
+            "#[hax_lib::ensures(|verificable_out| true)]\n\
+            pub(crate) fn verificable_method_456e747279_n(verificable_self: Entry) -> u32 {\n    \
+            verificable_self.n()\n}"
+        );
+    }
+
+    #[test]
+    fn shared_enum_definitions_and_getter_names_are_unambiguous() {
+        let source = "enum State { Full, Empty }
+            pub struct A { flag: bool, state: State }
+            struct B { state: State, flag: bool }
+            #[hax_lib::attributes] impl A {
+                #[hax_lib::ensures(|r| r == self.flag)] pub fn flag(&self) -> bool { self.flag }
+            }
+            impl B { fn flag(&self) -> bool { self.flag } }";
+        let mut found = methods(source);
+        let b = found.pop().unwrap();
+        let a = found.pop().unwrap();
+        assert_eq!(a.name, "A::flag");
+        assert_eq!(b.name, "B::flag");
+        let a = a.projection.unwrap();
+        let b = b.projection.unwrap();
+        assert_eq!(a.dependencies, b.dependencies);
+        assert_eq!(a.dependencies.len(), 1);
+        assert_eq!(a.mode, Mode::Contracts);
+        assert!(
+            a.wrapper
+                .contains("verificable_out == verificable_self.flag")
+        );
+        assert!(
+            a.wrapper
+                .contains("pub fn verificable_method_41_flag(verificable_self: A)")
+        );
+        assert!(
+            b.wrapper
+                .contains("fn verificable_method_42_flag(verificable_self: B)")
+        );
+    }
+
+    #[test]
+    fn never_converts_unknown_ambiguous_or_recursive_state_to_scalars() {
+        for (definition, reason) in [
+            ("enum State {}", "nonempty"),
+            ("enum State<T> { Value(T) }", "generic"),
+            ("enum State { On = 1, Off }", "variant"),
+            ("enum State { On, On }", "variant"),
+            ("enum State { A { n: u8, n: u8 } }", "duplicate field"),
+            (
+                "enum State { On, Off } enum State { Other }",
+                "duplicate enum",
+            ),
+            ("enum State { On } type State = u8;", "duplicate enum"),
+            ("enum State { A(Next) } enum Next { B(State) }", "cyclic"),
+            (
+                "enum State { A(Other) } struct Other { n: u32 }",
+                "local enum",
+            ),
+            ("enum State { A(&'static u32) }", "references"),
+            ("enum State { A(Vec<u8>) }", "local enum"),
+            ("enum State { A(Unknown) }", "local enum"),
+            ("#[cfg(test)] enum State { A }", "cfg"),
+            ("enum State { #[cfg(test)] A }", "variant"),
+            ("enum State { A(#[cfg(test)] u8) }", "cfg"),
+            ("#[derive(Custom)] enum State { A }", "derive"),
+            ("#[derive(some::Debug)] enum State { A }", "derive"),
+            (
+                "use other::Fake as Debug; #[derive(Debug)] enum State { A }",
+                "shadowed",
+            ),
+            ("use other::{A as State}; enum State { A }", "ambiguous"),
+            ("use imported::*; enum State { A }", "globs"),
+            ("type u32 = u8; enum State { A }", "shadowed"),
+            (
+                "use other::contracts as hax_lib; enum State { A }",
+                "shadowed",
+            ),
+            (
+                "#[macro_use] extern crate other; enum State { A }",
+                "macro imports",
+            ),
+        ] {
+            reject(
+                &format!(
+                    "{definition} struct S {{ n: u32, state: State }}
+                impl S {{ fn n(&self) -> u32 {{ self.n }} }}"
+                ),
+                reason,
+            );
+        }
+    }
+
+    #[test]
+    fn enum_receivers_only_expose_direct_shared_scalar_getters() {
+        for method in [
+            "fn get(&mut self) -> u32 { self.n }",
+            "fn get(&self) -> u32 { self.n + 1 }",
+            "fn get(&self) -> u32 { self.state }",
+            "fn get(&self) -> &u32 { &self.n }",
+            "fn get(&self, x: u32) -> u32 { self.n }",
+            "fn get(&self) -> u32 { self.other.n }",
+            "fn get(&self) -> u32 { self.call() }",
+            "fn get(&self) -> u8 { self.n }",
+            "fn set(&mut self, x: u32) { self.n = x; }",
+        ] {
+            let source =
+                format!("enum E {{ A, B }} struct S {{ state: E, n: u32 }} impl S {{ {method} }}");
+            assert!(methods(&source)[0].projection.is_err(), "{method}");
+        }
     }
 
     #[test]
@@ -963,6 +1332,7 @@ mod tests {
             ("#[hax_lib::requires(true)]", "ensures"),
             ("#[hax_lib::ensures(|x| true)]", "shadows"),
             ("#[hax_lib::ensures(|r| r)]", "incompatible"),
+            ("#[hax_lib::ensures(|r| r == 0u32)]", "incompatible"),
             ("#[hax_lib::ensures(|r| r == y)]", "binding y"),
             ("#[hax_lib::ensures(|r| r == self.missing)]", "unknown"),
             ("#[hax_lib::ensures(|r| r == future(x).n)]", "future"),

@@ -1,5 +1,6 @@
 # Verificable
 
+[![Built with Depot](https://depot.dev/badges/built-with-depot.svg)](https://depot.dev?utm_source=gosuda)
 [![Verify](https://github.com/gosuda/verificable/actions/workflows/verify.yml/badge.svg)](https://github.com/gosuda/verificable/actions/workflows/verify.yml)
 [![crates.io](https://img.shields.io/crates/v/verificable.svg)](https://crates.io/crates/verificable)
 

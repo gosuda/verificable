@@ -271,3 +271,48 @@ fn inherent_methods_keep_qualified_names_and_explicit_state() {
     );
     assert!(matches!(dropped, Err(Error::Input(_))));
 }
+
+#[test]
+fn complete_receiver_includes_its_unique_dependency_graph() {
+    let src = r#"
+#[derive(Debug, Clone, Copy)] enum Choice { Small, Large(u32) }
+#[derive(Debug)] struct Entry { threshold:u32, choice:Choice }
+impl Entry {
+    const fn threshold(&self)->u32{ self.threshold }
+    fn current(&self)->u32{ self.threshold }
+}
+"#;
+    let s = scan(src, None).unwrap();
+    assert!(s.blockers.is_empty());
+    assert_eq!(s.scope, Scope::File);
+    assert!(s.excludes_debug);
+    assert_eq!(s.targets[0].types, ["Choice", "Entry"]);
+    assert_eq!(s.targets[0].method.as_deref(), Some("Entry.impl.threshold"));
+    assert!(
+        !scan(include_str!("../cases/account.rs"), None)
+            .unwrap()
+            .excludes_debug
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("input.rs");
+    fs::write(&path, src).unwrap();
+    let keep = dir.path().join("kept");
+    let output = Command::new(env!("CARGO_BIN_EXE_cargo-verificable"))
+        .env("PATH", "")
+        .arg("--keep")
+        .arg(&keep)
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(3));
+    let projection = fs::read_to_string(keep.join("src/lib.rs")).unwrap();
+    for text in [
+        "enum Choice",
+        "struct Entry",
+        "const fn threshold",
+        "fn current",
+    ] {
+        assert_eq!(projection.matches(text).count(), 1, "{projection}");
+    }
+    assert_eq!(projection.matches("verificable_self: Entry").count(), 2);
+}

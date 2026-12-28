@@ -15,7 +15,7 @@ permissions:
   contents: read
 jobs:
   integration:
-    runs-on: ubuntu-24.04
+    runs-on: depot-ubuntu-24.04-4
     timeout-minutes: 75
     env:
       GIT_TERMINAL_PROMPT: "0"

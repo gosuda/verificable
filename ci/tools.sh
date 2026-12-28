@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# GitHub-hosted Ubuntu x86_64 only. No system installs or default toolchain changes.
+# Ubuntu x86_64 only. No system installs or default toolchain changes.
 set -euo pipefail
 cd "$RUNNER_TEMP"
 mkdir -p bin
