@@ -4,15 +4,90 @@ use std::{
     fs::{self, File},
     io::{self, Read, Seek, SeekFrom},
     path::Path,
-    process::{Command, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     time::{Duration, Instant},
 };
 
-pub(crate) struct Runner<'a> {
+/// Time since verification began, shared by all command and lock waits.
+pub(crate) trait Clock {
+    fn elapsed(&self) -> Duration;
+    fn sleep(&self, delay: Duration);
+}
+
+impl Clock for Instant {
+    fn elapsed(&self) -> Duration {
+        Instant::elapsed(self)
+    }
+
+    fn sleep(&self, delay: Duration) {
+        std::thread::sleep(delay);
+    }
+}
+
+pub(crate) struct Runner<'a, C = Instant> {
     pub dir: &'a Path,
-    pub start: Instant,
+    pub start: C,
     pub timeout: Duration,
     pub verbose: bool,
+}
+
+trait RunningChild {
+    fn poll(&mut self) -> io::Result<Option<ExitStatus>>;
+    fn stop(&mut self);
+    fn reap(&mut self);
+}
+
+impl RunningChild for Child {
+    fn poll(&mut self) -> io::Result<Option<ExitStatus>> {
+        self.try_wait()
+    }
+
+    fn stop(&mut self) {
+        #[cfg(unix)]
+        if let Some(pid) = rustix::process::Pid::from_raw(self.id() as i32) {
+            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+        }
+        let _ = self.kill();
+    }
+
+    fn reap(&mut self) {
+        let _ = self.wait();
+    }
+}
+
+impl<C: Clock> Runner<'_, C> {
+    pub(crate) fn remaining(&self, stage: &'static str) -> Result<Duration, Error> {
+        let remaining = self.timeout.saturating_sub(self.start.elapsed());
+        if remaining.is_zero() {
+            return Err(Error::Timeout(stage));
+        }
+        Ok(remaining)
+    }
+
+    pub(crate) fn pause(&self, stage: &'static str, interval: Duration) -> Result<(), Error> {
+        self.start.sleep(interval.min(self.remaining(stage)?));
+        Ok(())
+    }
+
+    fn wait_for_child(
+        &self,
+        stage: &'static str,
+        child: &mut impl RunningChild,
+    ) -> Result<ExitStatus, Error> {
+        loop {
+            let result = match child.poll() {
+                // try_wait has already reaped this child, even if we observed it too late.
+                Ok(Some(status)) => return self.remaining(stage).map(|_| status),
+                Ok(None) => self.pause(stage, Duration::from_millis(40)),
+                Err(error) => Err(error.into()),
+            };
+            if let Err(error) = result {
+                child.stop();
+                child.reap();
+                return Err(error);
+            }
+        }
+    }
 }
 
 impl Runner<'_> {
@@ -59,32 +134,11 @@ impl Runner<'_> {
             use std::os::unix::process::CommandExt;
             command.process_group(0);
         }
-        if self.start.elapsed() >= self.timeout {
-            return Err(Error::Timeout(log));
-        }
+        self.remaining(log)?;
         let mut child = command
             .spawn()
             .map_err(|source| Error::Launch { stage: log, source })?;
-        let status = loop {
-            let state = child.try_wait();
-            if state.is_err() || self.start.elapsed() >= self.timeout {
-                if !matches!(state, Ok(Some(_))) {
-                    #[cfg(unix)]
-                    if let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) {
-                        let _ =
-                            rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-                    }
-                    let _ = child.kill();
-                    let _ = child.wait();
-                }
-                state?;
-                return Err(Error::Timeout(log));
-            }
-            if let Some(status) = state? {
-                break status;
-            }
-            std::thread::sleep(Duration::from_millis(40));
-        };
+        let status = self.wait_for_child(log, &mut child)?;
         if !status.success() {
             return Err(Error::Tool {
                 stage: log,
@@ -114,10 +168,100 @@ fn tail(path: &Path) -> io::Result<String> {
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
 
+    impl Clock for Cell<Duration> {
+        fn elapsed(&self) -> Duration {
+            self.get()
+        }
+
+        fn sleep(&self, delay: Duration) {
+            assert!(!delay.is_zero(), "polling must advance virtual time");
+            self.set(self.get() + delay);
+        }
+    }
+
+    impl Runner<'static, Cell<Duration>> {
+        pub(crate) fn simulated(timeout: Duration) -> Self {
+            Self {
+                dir: Path::new("."),
+                start: Cell::new(Duration::ZERO),
+                timeout,
+                verbose: false,
+            }
+        }
+    }
+
+    struct ScriptedChild {
+        polls: std::vec::IntoIter<io::Result<Option<ExitStatus>>>,
+        cleanup: Vec<&'static str>,
+    }
+
+    fn child(polls: Vec<io::Result<Option<ExitStatus>>>) -> ScriptedChild {
+        ScriptedChild {
+            polls: polls.into_iter(),
+            cleanup: vec![],
+        }
+    }
+
+    impl RunningChild for ScriptedChild {
+        fn poll(&mut self) -> io::Result<Option<ExitStatus>> {
+            self.polls.next().expect("unexpected poll")
+        }
+
+        fn stop(&mut self) {
+            self.cleanup.push("stop");
+        }
+
+        fn reap(&mut self) {
+            self.cleanup.push("reap");
+        }
+    }
+
+    #[test]
+    fn a_second_stage_only_gets_the_remaining_time() {
+        let runner = Runner::simulated(Duration::from_millis(41));
+        let mut first = child(vec![Ok(None), Ok(Some(ExitStatus::default()))]);
+        let status = runner.wait_for_child("check", &mut first).unwrap();
+        assert!(status.success());
+        assert_eq!(runner.start.elapsed(), Duration::from_millis(40));
+        assert!(first.cleanup.is_empty());
+
+        let mut second = child(vec![Ok(None), Ok(None)]);
+        assert!(matches!(
+            runner.wait_for_child("extract", &mut second),
+            Err(Error::Timeout("extract"))
+        ));
+        assert_eq!(second.cleanup, ["stop", "reap"]);
+        assert_eq!(runner.start.elapsed(), runner.timeout);
+    }
+
+    #[test]
+    fn exit_observed_at_deadline_is_late_but_already_reaped() {
+        let runner = Runner::simulated(Duration::from_millis(40));
+        let mut exited = child(vec![Ok(None), Ok(Some(ExitStatus::default()))]);
+        assert!(matches!(
+            runner.wait_for_child("prove", &mut exited),
+            Err(Error::Timeout("prove"))
+        ));
+        assert!(exited.cleanup.is_empty());
+    }
+
+    #[test]
+    fn polling_error_still_stops_and_reaps_the_child() {
+        let runner = Runner::simulated(Duration::from_secs(1));
+        let mut failed = child(vec![Err(io::Error::other("poll failed"))]);
+        assert!(matches!(
+            runner.wait_for_child("build", &mut failed),
+            Err(Error::Io(_))
+        ));
+        assert_eq!(failed.cleanup, ["stop", "reap"]);
+    }
+
+    #[cfg(unix)]
     #[test]
     fn terminates_a_running_process_at_deadline() {
         let temp = tempfile::tempdir().unwrap();

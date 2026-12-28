@@ -1,8 +1,14 @@
-use crate::{Error, Report, input::Target, process::Runner, proof};
+use crate::{
+    Error, Report,
+    input::Target,
+    process::{Clock, Runner},
+    proof,
+};
 use std::{
     env,
     fs::{self, File},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 const LOCK: &str = include_str!("../lean/input.lock");
@@ -80,37 +86,54 @@ fn prepare(lean: &Path, targets: &[Target]) -> Result<(), Error> {
     Ok(())
 }
 
-// Serialize access to Lake's shared package checkouts. The root package,
-// including all of its oleans, is deliberately outside the cache.
-fn dependencies(runner: &Runner<'_>, lean: &Path) -> Result<File, Error> {
+struct LakeLock(File);
+
+impl Drop for LakeLock {
+    fn drop(&mut self) {
+        // A concurrent process launch can temporarily duplicate the descriptor.
+        // Release the lock here instead of waiting for the last copy to close.
+        let _ = self.0.unlock();
+    }
+}
+
+// Hold the lock on the shared packages through proof replay.
+fn link_packages(
+    runner: &Runner<'_, impl Clock>,
+    lean: &Path,
+    cache: &Path,
+) -> Result<LakeLock, Error> {
+    const STAGE: &str = "Lean dependency lock";
+    let packages = cache.join("packages");
+    fs::create_dir_all(&packages)?;
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(cache.join("lock"))?;
+    let lock = loop {
+        runner.remaining(STAGE)?;
+        match file.try_lock() {
+            Ok(()) => break LakeLock(file),
+            Err(fs::TryLockError::WouldBlock) => runner.pause(STAGE, Duration::from_millis(100))?,
+            Err(fs::TryLockError::Error(error)) => return Err(error.into()),
+        }
+    };
+    runner.remaining(STAGE)?;
+    fs::create_dir(lean.join(".lake"))?;
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(packages.canonicalize()?, lean.join(".lake/packages"))?;
+    Ok(lock)
+}
+
+// The root package, including all of its oleans, stays outside the cache.
+fn dependencies(runner: &Runner<'_>, lean: &Path) -> Result<LakeLock, Error> {
     let cache = env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| env::var_os("HOME").map(|p| PathBuf::from(p).join(".cache")))
         .unwrap_or_else(|| runner.dir.to_owned())
         .join("verificable/lean-4.36.0-hax-0.5.1");
-    let packages = cache.join("packages");
-    fs::create_dir_all(&packages)?;
-    let lock = File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(cache.join("lock"))?;
-    loop {
-        match lock.try_lock() {
-            Ok(()) => break,
-            Err(fs::TryLockError::WouldBlock) if runner.start.elapsed() >= runner.timeout => {
-                return Err(Error::Timeout("Lean dependency lock"));
-            }
-            Err(fs::TryLockError::WouldBlock) => {
-                std::thread::sleep(std::time::Duration::from_millis(100))
-            }
-            Err(fs::TryLockError::Error(error)) => return Err(error.into()),
-        }
-    }
-    fs::create_dir(lean.join(".lake"))?;
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(packages.canonicalize()?, lean.join(".lake/packages"))?;
+    let lock = link_packages(runner, lean, &cache)?;
     let mut args = vec!["exe", "cache", "get"];
     args.extend(include_str!("../lean/mathlib-modules").split_whitespace());
     runner.run(lean, "mathlib", "lake", &args)?;
@@ -204,4 +227,62 @@ pub(crate) fn verify(
         return Err(Error::Evidence("missing Lean kernel replay".into()));
     }
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lock_contention_uses_the_time_left_after_earlier_stages() {
+        let cache = tempfile::tempdir().unwrap();
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let owner = Runner::simulated(Duration::from_secs(1));
+        let lock = link_packages(&owner, first.path(), cache.path()).unwrap();
+        let waiter = Runner::simulated(Duration::from_millis(150));
+        waiter.start.sleep(Duration::from_millis(25));
+        assert!(matches!(
+            link_packages(&waiter, second.path(), cache.path()),
+            Err(Error::Timeout("Lean dependency lock"))
+        ));
+        assert_eq!(waiter.start.elapsed(), waiter.timeout);
+        assert!(!second.path().join(".lake").exists());
+
+        // A free lock at the deadline must not let the expired run proceed.
+        drop(lock);
+        assert!(matches!(
+            link_packages(&waiter, second.path(), cache.path()),
+            Err(Error::Timeout("Lean dependency lock"))
+        ));
+        assert!(!second.path().join(".lake").exists());
+    }
+
+    #[test]
+    fn setup_error_releases_the_os_lock_for_the_next_run() {
+        let cache = tempfile::tempdir().unwrap();
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        fs::create_dir(first.path().join(".lake")).unwrap();
+        let owner = Runner::simulated(Duration::from_secs(1));
+        assert!(matches!(
+            link_packages(&owner, first.path(), cache.path()),
+            Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::AlreadyExists
+        ));
+        let next = Runner::simulated(Duration::from_secs(1));
+        let lock = link_packages(&next, second.path(), cache.path()).unwrap();
+        assert_eq!(next.start.elapsed(), Duration::ZERO);
+        let probe = File::options()
+            .write(true)
+            .open(cache.path().join("lock"))
+            .unwrap();
+        assert!(matches!(
+            probe.try_lock(),
+            Err(fs::TryLockError::WouldBlock)
+        ));
+        // Model a duplicate that is still open while the owner exits.
+        let _other_handle = lock.0.try_clone().unwrap();
+        drop(lock);
+        probe.try_lock().unwrap();
+    }
 }
