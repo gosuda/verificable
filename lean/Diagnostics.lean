@@ -8,7 +8,7 @@ def main (args : List String) : IO Unit := do
   let [path] := args | throw (IO.userError "expected Lean JSON transcript")
   let contents ← IO.FS.readFile path
   let mut exhausted := false
-  let mut other := false
+  let mut other := contents.trimAscii.isEmpty
   for line in contents.splitOn "\n" do
     if line.isEmpty then continue
     let decoded : Except String (String × String × String) := do
@@ -26,7 +26,8 @@ def main (args : List String) : IO Unit := do
       else
         IO.println s!"{file}: {severity}: {data}"
         if severity == "error" && file == "VerificableProof.lean" &&
-            data.startsWith "vrml: no ladder rung closed the goal (tried [" then
+            data.startsWith "vrml: no ladder rung closed the goal (tried [" &&
+            data.endsWith "])" then
           exhausted := true
         else
           other := true

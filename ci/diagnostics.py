@@ -1,33 +1,72 @@
-"""Exercise the classification boundary without depending on solver timing."""
+"""Run deterministic stream mutations through the production Lean entrypoint."""
 import json
+import os
 import subprocess
 import tempfile
+from itertools import permutations
 from pathlib import Path
 
 
-def message(level, text):
-    return json.dumps({"fileName": "VerificableProof.lean", "severity": level, "data": text})
+def message(level, text, file="VerificableProof.lean"):
+    return json.dumps({"fileName": file, "severity": level, "data": text})
 
 
-exhausted = message("error", "vrml: no ladder rung closed the goal (tried [grind, omega])")
-other = message("error", "unknown identifier")
-padding = message("information", "x" * 25000)
+def streams():
+    reason = "vrml: no ladder rung closed the goal (tried [grind,\n omega])"
+    exhausted = message("error", reason)
+    yield "ERROR", []  # No diagnostics at all cannot attest to a proof.
+    yield "CLEAN", [message("information", exhausted)]
+    yield "ERROR", [message("error", "unexpected: " + reason)]
+    malformed = [
+        message("error", "unknown identifier"),
+        message("warning", reason),
+        message("error", reason, "Unrelated.lean"),
+        message("error", reason[:-2]),
+        message("error", 42),
+        '{"severity":"error"}',
+        exhausted[:-1],
+        "unstructured tool output",
+    ]
+    for size in (0, 16383, 16384, 16385, 25000):
+        padding = message("information", "x" * size)
+        yield "CLEAN", [padding]
+        yield "OPEN", [padding, exhausted]
+        yield "OPEN", [exhausted, padding]
+        yield "OPEN", [exhausted, padding, exhausted]
+        for bad in malformed:
+            for records in permutations((exhausted, padding, bad)):
+                yield "ERROR", records
+
+
+# Compile the actual module once. Only the loop over independent files lives
+# in the test driver. Each file still goes through main with a single path.
 with tempfile.TemporaryDirectory() as tmp:
-    path = Path(tmp) / "messages.log"
-    for verdict, lines in [
-        ("OPEN", [exhausted, padding]),
-        ("OPEN", [padding, exhausted]),
-        ("ERROR", [other, padding, exhausted]),
-        ("ERROR", [exhausted, padding, other]),
-        ("ERROR", [exhausted, "unstructured tool output"]),
-        ("ERROR", [message("error", "unexpected: " + exhausted)]),
-        ("CLEAN", [message("information", exhausted)]),
-    ]:
-        path.write_text("\n".join(lines) + "\n")
-        result = subprocess.run(
-            ["lean", "--run", "Diagnostics.lean", str(path)],
-            check=True, timeout=60, capture_output=True, text=True,
-        )
-        if result.stdout.splitlines()[-1] != f"DIAGNOSTICS {verdict}":
-            raise SystemExit(f"diagnostic classification failed for {verdict}")
-print("7 diagnostic controls passed, including mixed failures and long transcripts")
+    root = Path(tmp)
+    expected = []
+    for i, (verdict, records) in enumerate(streams()):
+        expected.append(verdict)
+        (root / str(i)).write_text("\n".join(records) + "\n")
+    subprocess.run(["lean", "-o", root / "Diagnostics.olean", "Diagnostics.lean"],
+                   check=True, timeout=90)
+    driver = root / "Batch.lean"
+    driver.write_text(f"""import Diagnostics
+def runAll : IO Unit := do
+  let some dir ← IO.getEnv "DIAGNOSTIC_CASES" | throw (IO.userError "missing cases")
+  for i in [:{len(expected)}] do
+    main [dir ++ "/" ++ toString i]
+#eval runAll
+""")
+    result = subprocess.run(
+        ["lean", driver], env={**os.environ, "LEAN_PATH": tmp, "DIAGNOSTIC_CASES": tmp},
+        timeout=120, stdout=subprocess.PIPE, text=True,
+    )
+    if result.returncode:
+        raise SystemExit(result.stdout[-1200:])
+    actual = [line.removeprefix("DIAGNOSTICS ") for line in result.stdout.splitlines()
+              if line.startswith("DIAGNOSTICS ")]
+    if len(actual) != len(expected):
+        raise SystemExit(f"received {len(actual)} classifications for {len(expected)} streams")
+    for i, (wanted, got) in enumerate(zip(expected, actual)):
+        if wanted != got:
+            raise SystemExit(f"stream {i} expected {wanted}, received {got}")
+print(f"{len(expected)} Lean diagnostic cases passed across sizes, permutations and malformed records")

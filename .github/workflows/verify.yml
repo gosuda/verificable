@@ -28,6 +28,10 @@ jobs:
         run: bash ci/upstream.sh
       - name: Install pinned proof tools
         run: bash ci/tools.sh
+      - name: Test the minimum Rust version
+        run: |
+          rustup toolchain install 1.89.0 --no-self-update --profile minimal
+          cargo +1.89.0 test --locked --target-dir "$RUNNER_TEMP/msrv"
       - name: Inspect the Cargo archive and install the candidate
         run: |
           rustup toolchain install 1.100.1 --no-self-update --profile minimal --component clippy,rustfmt

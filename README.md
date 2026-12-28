@@ -75,8 +75,15 @@ An independent witness is needed to call the contract false.
 ## Agent Skill
 
 The crate includes a self-contained [Agent Skill](https://github.com/gosuda/verificable/blob/main/skills/verificable/SKILL.md).
-After installing Verificable, run the following from the project root for
-a [project-local Codex installation](https://developers.openai.com/codex/skills/).
+For a [project-local Codex installation](https://developers.openai.com/codex/skills/),
+choose one method from the project root. With the skills CLI, select
+**Project** and decline any overwrite.
+
+```sh
+DISABLE_TELEMETRY=1 npx skills add gosuda/verificable --skill verificable -a codex
+```
+
+To use the exact version bundled with the installed crate, export it locally.
 The second `mkdir` protects an existing skill from being overwritten.
 
 ```sh
@@ -135,7 +142,7 @@ There is no interactive proof repair.
 Unreadable, malformed or unsupported inputs rejected at that stage create
 no directory. Its parent must exist and `NEW_DIR` must be new. Once created,
 it retains work up to the last completed or failing stage. Inspect
-`extract.log`, `prove.log`, `audit.log`, `replay.log` and
+`hax.log`, `extract.log`, `prove.log`, `audit.log`, `replay.log` and
 `proofs/lean/{Subject/Extraction,VerificableProof.lean}` as available. These files
 can contain source, paths and compiler diagnostics. Keep them private.
 Normally the per-run directory is removed. Each run creates a fresh Rust
@@ -237,3 +244,11 @@ re-extracts the mutated implementation, compares generated contracts and
 reproduces the boundary error in native Rust. It also checks
 [a Lean witness](https://github.com/gosuda/verificable/blob/main/ci/Witness.lean)
 against the mutated extraction to refute the specification at 4096.
+
+In a checkout, `cargo test --locked` runs fixed-seed property tests on
+the input parser and proof records, including duplicate records that hide
+a missing target. These tests use `proptest` only during development.
+To run the diagnostic tests with Python 3 and Lean, use
+`(cd lean && ELAN_TOOLCHAIN=leanprover/lean4:v4.36.0 python3 ../ci/diagnostics.py)`.
+The test compiles the production Lean classifier once and varies record
+order, syntax, output length and combinations of failures.

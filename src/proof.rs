@@ -17,13 +17,24 @@ namespace subject
 /// Use hax's theorem statements verbatim except for layout. Never infer a
 /// replacement proposition from the Rust names or the example contracts.
 pub(crate) fn scripts(targets: &[Target], template: &str) -> Result<(String, String), Error> {
-    let mut lines = template.lines().map(str::trim);
+    let mut lines = template
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty());
     let mut statements = Vec::new();
     while let Some(line) = lines.next() {
-        if !line.starts_with("theorem ") {
+        if line.starts_with("theorem ") {
+            return Err(Error::Evidence("hax theorem without @[spec]".into()));
+        }
+        if line != "@[spec]" {
             continue;
         }
-        let mut statement = line.to_owned();
+        let Some(header) = lines.next().filter(|l| l.starts_with("theorem ")) else {
+            return Err(Error::Evidence(
+                "expected one hax theorem after @[spec]".into(),
+            ));
+        };
+        let mut statement = header.to_owned();
         while !statement.contains(":=") {
             let Some(next) = lines.next() else {
                 return Err(Error::Evidence("unterminated obligation".into()));
@@ -39,7 +50,6 @@ pub(crate) fn scripts(targets: &[Target], template: &str) -> Result<(String, Str
     if targets.is_empty()
         || statements.len() != targets.len()
         || template.matches(":= by sorry").count() != targets.len()
-        || template.lines().filter(|l| l.trim() == "@[spec]").count() != targets.len()
     {
         return Err(Error::Evidence(format!(
             "expected {} obligations, found {}",
@@ -219,3 +229,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod properties;

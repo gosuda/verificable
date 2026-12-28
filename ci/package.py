@@ -45,6 +45,10 @@ with tarfile.open(archive, "r:gz") as package:
           "unexpected package metadata")
     check(manifest["lib"]["path"] == "src/lib.rs" and len(manifest["bin"]) == 1
           and manifest["bin"][0]["path"] == "src/bin/cargo-verificable.rs", "unexpected targets")
+    check("proptest" not in manifest["dependencies"]
+          and manifest["dev-dependencies"]["proptest"]["default-features"] is False
+          and manifest["dev-dependencies"]["proptest"]["features"] == ["std"],
+          "expected proptest only as a minimal development dependency")
     readme = read("README.md").decode()
     sample, consumer = re.findall(r"^```rust\n(.*?)^```$", readme, flags=re.S | re.M)
     check(sample.encode() == read("cases/packet.rs"), "README example drifted from tested source")
