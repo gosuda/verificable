@@ -349,7 +349,8 @@ fn diagnose(
                 format!(
                     "{NO_PROOF}\nWindows x86_64 supports the native CLI, scan, init and library. \
                      To run proofs, use WSL with Linux Rust, Cargo and proof tools installed inside the Linux distribution. \
-                     Run cargo verificable doctor there before verification or cargo test."
+                     In WSL, run cargo install --locked --version ={} verificable, then cargo verificable doctor.",
+                    env!("CARGO_PKG_VERSION")
                 ),
             ));
         }
@@ -483,6 +484,7 @@ mod tests {
         for word in ["WSL", "Linux Rust", "scan", "init", "No proof"] {
             assert!(message.contains(word));
         }
+        assert!(message.contains(concat!("--version =", env!("CARGO_PKG_VERSION"))));
         assert_eq!(fail("linux", "x86_64", false).0, 3);
         assert_eq!(fail("macos", "x86_64", false).0, 3);
     }

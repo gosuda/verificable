@@ -3,7 +3,7 @@ name: verificable
 description: Check Rust functions and methods for panic freedom or hax_lib contracts with Verificable, register cargo tests, and diagnose open goals and tool failures.
 ---
 
-# Check Rust with Verificable 0.1.1
+# Check Rust with Verificable 0.1.2
 
 For a Rust project or file, scan individual source files and select supported
 functions and methods in place. Report exclusions and avoid claiming whole-project
@@ -27,8 +27,8 @@ Ask only when an ambiguity affects the outcome and blocks the work.
 - Pick concrete inputs, initial states, expected returns and final states
   independently of the code and contract. In the [Quota example](https://github.com/gosuda/verificable/blob/main/demo/quota/quota.rs),
   `try_reserve(1)` from `(5, 0, 0)` must return `true` and leave `(4, 1, 1)`.
-  This case catches `amount > 1` even when both code and contract use it
-  and the five existing tests pass.
+  This case catches `amount > 1` even when both code and contract use it,
+  the five existing tests pass and Lean replays the proof.
 
 For a check-only request, report gaps without editing the project or
 installing tools. For setup or repository fixes, write and run regression
@@ -64,7 +64,7 @@ Never silently install WSL or forward code elsewhere.
 ```sh
 rustup toolchain install 1.100.1 --profile minimal
 tools=$(mktemp -d)
-cargo +1.100.1 install --locked --root "$tools" --version '=0.1.1' verificable
+cargo +1.100.1 install --locked --root "$tools" --version '=0.1.2' verificable
 export PATH="$tools/bin:$PATH"
 rustup toolchain install nightly-2026-11-25 --profile minimal --component rustc-dev,rust-src,llvm-tools,miri
 elan toolchain install leanprover/lean4:v4.36.0
@@ -83,9 +83,9 @@ In Windows PowerShell, set `$env:DISABLE_TELEMETRY = '1'` and run
 `npx.cmd skills add gosuda/verificable --skill verificable --global`.
 Choose compatible agents. Alternatively, save [the skill from GitHub](https://raw.githubusercontent.com/gosuda/verificable/main/skills/verificable/SKILL.md)
 or the output of `cargo verificable --print-skill` as `verificable/SKILL.md`
-in a supported skills directory. The CLI exports its release snapshot.
-Use GitHub for the latest guidance. Preserve existing files. Each Cargo
-package opts into tests separately.
+in a supported skills directory. The 0.1.2 CLI bundles this guidance.
+The 0.1.1 CLI exports its earlier snapshot. Use GitHub for the latest
+skill. Preserve existing files. Each Cargo package opts into tests separately.
 
 ## Verify the file
 
@@ -161,15 +161,16 @@ If a normal build compiles `#[hax_lib::…]` attributes, add the regular
 dependency with `cargo add 'hax-lib@=0.5.1'`. Skip it for unannotated Rust
 or standalone files read only as text.
 
-For an upgrade from 0.1.0, check the CLI, direct dependency and `Cargo.lock`.
-Within the authorized scope, update them to 0.1.1 and keep the dependency's
-role. Confirm with `cargo verificable --version` and
-`cargo tree --locked -i verificable`. Older tests retain the original APIs.
+When upgrading, check the CLI, direct dependency and `Cargo.lock`. Update
+to 0.1.2 where authorized and keep the dependency's role. Confirm with
+`cargo verificable --version` and `cargo tree --locked -i verificable`.
+New registrations require at least 0.1.1. Existing 0.1.1 tests stay
+compatible. Tests from 0.1.0 need regeneration to adopt scope checks.
 
 Register one supported file once. Use bare `init` for `src/lib.rs`.
 
 ```sh
-cargo add --dev 'verificable@=0.1.1'
+cargo add --dev 'verificable@=0.1.2'
 cargo verificable init packet.rs
 cargo test --test verificable -- --list
 cargo test

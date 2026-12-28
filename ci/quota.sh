@@ -2,7 +2,7 @@
 # Use the files shipped in the candidate, and rerun the selected method alone
 # after the fix to compare its obligation with that of the broken method.
 set -euo pipefail
-package=target/package/verificable-0.1.1
+package=target/package/verificable-0.1.2
 bash "$package/demo/quota/reproduce.sh" "$1"
 cd "$1"
 grep -F '1 passed' ordinary.log

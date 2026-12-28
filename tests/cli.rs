@@ -19,6 +19,18 @@ fn information_flags_only_succeed_alone() {
         );
         if flag == "--print-skill" {
             assert_eq!(stdout, include_str!("../skills/verificable/SKILL.md"));
+            assert!(stdout.contains(concat!(
+                "--version '=",
+                env!("CARGO_PKG_VERSION"),
+                "' verificable"
+            )));
+        } else if matches!(flag, "-h" | "--help") {
+            assert!(stdout.contains(concat!("verificable@=", env!("CARGO_PKG_VERSION"))));
+        } else {
+            assert_eq!(
+                stdout.trim(),
+                concat!("verificable ", env!("CARGO_PKG_VERSION"))
+            );
         }
         for arguments in [["bad.rs", flag], [flag, "bad.rs"], ["--verbose", flag]] {
             let output = cli().args(arguments).output().unwrap();

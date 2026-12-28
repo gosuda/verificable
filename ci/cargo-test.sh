@@ -12,9 +12,9 @@ prepare() {
   echo '#[test] fn existing() { assert_eq!(2 + 2, 4); }' > tests/existing.rs
   cp tests/existing.rs "$root/existing.rs"
   if [[ $REGISTRY == true ]]; then
-    cargo add --dev 'verificable@=0.1.1'
+    cargo add --dev 'verificable@=0.1.2'
   else
-    cargo add --dev --path "$GITHUB_WORKSPACE/target/package/verificable-0.1.1"
+    cargo add --dev --path "$GITHUB_WORKSPACE/target/package/verificable-0.1.2"
   fi
   test ! -e tests/verificable.rs
   cargo tree -e normal > normal.txt

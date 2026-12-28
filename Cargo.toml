@@ -1,6 +1,6 @@
 [package]
 name = "verificable"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 rust-version = "1.89"
 description = "Zero-config Rust contract verification for AI agents, powered by Lean 4."

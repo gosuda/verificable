@@ -217,6 +217,18 @@ fn reuses_an_enabled_explicit_target_but_rejects_collisions_and_disabled_targets
 }
 
 #[test]
+fn accepts_the_original_scoped_verification_api() {
+    let dir = package(&DEV.replace("'0.1'", "'=0.1.1'"));
+    let result = init(dir.path(), &[]);
+    assert!(result.status.success(), "{result:?}");
+    assert!(
+        fs::read_to_string(dir.path().join(TEST))
+            .unwrap()
+            .contains("verificable::verify_pinned_scope(")
+    );
+}
+
+#[test]
 fn rejects_incompatible_dependency_without_rewriting_the_lock() {
     for locked in [false, true] {
         let dep = if locked {

@@ -7,8 +7,16 @@ use std::{
 };
 use toml::Table;
 
-const ADD: &str = "expected a direct, non-optional dependency named verificable in this package. Run cargo add --dev verificable";
-const UPGRADE: &str = "generated tests require verificable 0.1.1 or newer. Update the dependency (cargo add --dev verificable@0.1.1) or run cargo update -p verificable";
+const ADD: &str = concat!(
+    "expected a direct, non-optional dependency named verificable in this package. Run cargo add --dev verificable@=",
+    env!("CARGO_PKG_VERSION")
+);
+const UPGRADE: &str = concat!(
+    "generated tests require verificable 0.1.1 or newer. Allow ",
+    env!("CARGO_PKG_VERSION"),
+    " in the existing dependency, then run cargo update -p verificable --precise ",
+    env!("CARGO_PKG_VERSION")
+);
 const TARGET: &str = "expected one enabled [[test]] named verificable at tests/verificable.rs with the default harness and no required features";
 
 fn same_file(target: &Value, path: &Path) -> bool {

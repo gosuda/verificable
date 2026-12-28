@@ -11,7 +11,8 @@ use std::{
 };
 use verificable::{Error, Scan, Scope, Verifier};
 
-const HELP: &str = "\
+const HELP: &str = concat!(
+    "\
 cargo verificable [--strict|--function NAME] [--keep NEW_DIR] [--timeout SECONDS] [--no-cache] [--verbose] [--] FILE.rs
 cargo verificable doctor
 cargo verificable scan [--json] [--function NAME] [--] FILE.rs
@@ -31,10 +32,13 @@ First use downloads tools and dependencies. The default timeout is 2700 seconds.
 --no-cache builds dependencies in the fresh workspace instead of sharing them.
 --print-skill prints the bundled Agent Skill without running verification.
 init registers a cargo test for FILE.rs (default src/lib.rs) in the current package.
-Run cargo add --dev 'verificable@=0.1.1' first. init itself does not verify the file.
+Run cargo add --dev 'verificable@=",
+    env!("CARGO_PKG_VERSION"),
+    "' first. init itself does not verify the file.
 
 Exit codes: 0 success, 1 open proof, 2 usage or input, 3 tool or evidence error,
-4 partial coverage, 124 timeout.";
+4 partial coverage, 124 timeout."
+);
 
 fn main() -> ExitCode {
     match run() {
