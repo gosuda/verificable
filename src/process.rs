@@ -51,12 +51,22 @@ fn configure_extraction(command: &mut Command, root: &Path) -> Result<(), Error>
         }
     }
 
+    // hax's own variables are internal, for its tests and other backends. They
+    // can choose the tools it installs or change the model. It also needs HOME
+    // and XDG_CACHE_HOME to find its tools, and proxies and certificates to
+    // download them. Those only say where a pinned version is.
+    let unwanted: [&[u8]; 7] = [
+        b"CARGO_PROFILE_",
+        b"CARGO_TARGET_",
+        b"CARGO_BUILD_RUST",
+        b"HAX_",
+        b"DRIVER_HAX_",
+        b"CHARON_",
+        b"AENEAS_",
+    ];
     for (key, _) in env::vars_os() {
         let name = key.as_encoded_bytes();
-        if name.starts_with(b"CARGO_PROFILE_")
-            || name.starts_with(b"CARGO_TARGET_")
-            || name.starts_with(b"CARGO_BUILD_RUST")
-        {
+        if unwanted.iter().any(|prefix| name.starts_with(prefix)) {
             command.env_remove(key);
         }
     }

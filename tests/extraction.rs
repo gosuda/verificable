@@ -248,6 +248,51 @@ fn caller_settings_never_reach_any_cargo_that_checks_or_extracts() {
     );
 }
 
+// With an empty tool cache, hax decides from its environment which Charon and
+// Aeneas to install. ci/overflow.sh repeats this with the real cargo-hax.
+#[test]
+fn caller_settings_never_choose_the_extraction_tools() {
+    let tools = Tools::new();
+    let crates_io = Some("registry+https://github.com/rust-lang/crates.io-index");
+    let macros = tools.package("home/registry/src/index", "hax-lib-macros", crates_io);
+    let cache = tools.root.dir().join("empty-cache");
+    fs::create_dir(&cache).unwrap();
+    let cache = cache.to_str().unwrap();
+    let kept = [
+        ("HTTPS_PROXY", "http://proxy.invalid"),
+        ("SSL_CERT_FILE", "/nonexistent/ca.pem"),
+        ("XDG_CACHE_HOME", cache),
+    ];
+    let dropped = [
+        ("AENEAS_OPTION", "1"),
+        ("CHARON_ARGS", "{}"),
+        ("DRIVER_HAX_FRONTEND_FULL_OPTS", "{}"),
+        ("HAX_CORE_MODELS_EXTRACTION_MODE", "on"),
+        ("HAX_ENGINE_BINARY", "/nonexistent"),
+        ("HAX_RUST_ENGINE_BINARY", "/nonexistent"),
+        ("HAX_TOOLS_MANIFEST", "/nonexistent"),
+        ("HAX_TOOLS_READ_TIMEOUT_SECS", "1"),
+        ("HAX_A_LATER_SETTING", "1"),
+    ];
+    tools.run(macros, &[&kept[..], &dropped[..]].concat());
+    let record = tools.root.dir().join("record");
+    for file in [
+        "hax---version.env",
+        "check---locked.env",
+        "hax-into.env",
+        "rustup.env",
+    ] {
+        let seen = fs::read_to_string(record.join(file)).unwrap();
+        for (name, value) in kept {
+            let line = format!("{name}={value}");
+            assert!(seen.lines().any(|seen| seen == line), "{file}: {line}");
+        }
+        for (name, _) in dropped {
+            assert!(!seen.contains(name), "{file}: {name}");
+        }
+    }
+}
+
 #[test]
 fn a_replaced_contract_macro_is_refused_before_reading_the_extraction() {
     let tools = Tools::new();

@@ -44,6 +44,14 @@ expect_open() {
 CARGO_PROFILE_DEV_OVERFLOW_CHECKS=false expect_open environment "$work/overflow.rs"
 CARGO_HOME="$work/settings" expect_open home "$work/contract.rs"
 
+# With an empty tool cache, hax must install its own pinned tools, whatever its
+# environment says. Share only the Lean dependencies.
+mkdir "$work/cache"
+ln -s "${XDG_CACHE_HOME:-$HOME/.cache}/verificable" "$work/cache/verificable"
+if HAX_TOOLS_MANIFEST="$work/absent.toml" XDG_CACHE_HOME="$work/cache" cargo hax tools install; then exit 1; fi
+HAX_TOOLS_MANIFEST="$work/absent.toml" XDG_CACHE_HOME="$work/cache" expect_open tools "$work/overflow.rs"
+test "$(cat "$work"/cache/hax/tools/*/*/hax-metadata.toml | grep -Fxc 'checksum_verified = true')" -eq 2
+
 # The same settings leave a guarded addition verified.
 CARGO_HOME="$work/settings" CARGO_PROFILE_DEV_OVERFLOW_CHECKS=false \
   cargo verificable --keep "$work/guarded" "$repo/cases/plain.rs" | tee "$work/guarded.txt"
