@@ -1,4 +1,4 @@
-"""Compare independent installed CLI calls on a fresh GitHub-hosted runner."""
+"""Compare independent installed CLI calls on a fresh runner."""
 import os
 import subprocess
 import sys

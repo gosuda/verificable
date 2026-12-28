@@ -62,6 +62,8 @@ jobs:
         run: bash ci/selection.sh "$RUNNER_TEMP/selection"
       - name: Prove method calls and reject three independent state regressions
         run: bash ci/methods.sh "$RUNNER_TEMP/methods"
+      - name: Reproduce a stale cancellation and replay both fixed method contracts
+        run: bash ci/quota.sh "$RUNNER_TEMP/quota"
       - name: Reject changed obligations and ambiguous proof errors
         working-directory: ${{ runner.temp }}/good/proofs/lean
         run: |
@@ -137,7 +139,7 @@ jobs:
       - name: Show proof diagnostics on failure
         if: failure()
         run: |
-          for dir in "$RUNNER_TEMP/methods"/{account,owners,stored,preserved,returned} "$RUNNER_TEMP/good" "$RUNNER_TEMP/warm" "$RUNNER_TEMP/bad" "$RUNNER_TEMP/names" "$RUNNER_TEMP/plain/good" "$RUNNER_TEMP/plain/bad"; do
+          for dir in "$RUNNER_TEMP/quota"/{broken,fixed,repaired} "$RUNNER_TEMP/methods"/{account,owners,stored,preserved,returned} "$RUNNER_TEMP/good" "$RUNNER_TEMP/warm" "$RUNNER_TEMP/bad" "$RUNNER_TEMP/names" "$RUNNER_TEMP/plain/good" "$RUNNER_TEMP/plain/bad"; do
             if test -d "$dir"; then
               tail -n 40 "$dir"/*.log
               if test -f "$dir/proofs/lean/VerificableProof.lean"; then

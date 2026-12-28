@@ -44,6 +44,17 @@ fn extract(runner: &Runner<'_>, source: &str, excludes_debug: bool) -> Result<Pa
     fs::write(root.join("src/lib.rs"), source)?;
     fs::write(root.join("Cargo.toml"), include_str!("../lean/input.toml"))?;
     fs::write(root.join("Cargo.lock"), LOCK)?;
+    // hax ships Lean backends for Linux and macOS. Never silently forward
+    // source files to a different installation or treat a scan as a proof.
+    if cfg!(windows) {
+        runner.remaining("hax")?;
+        return Err(Error::Evidence(format!(
+            "hax proofs require Linux in WSL on Windows. In WSL, run \
+             cargo install --locked --version ={} verificable, then cargo verificable doctor, \
+             install missing proof tools and rerun the check there",
+            env!("CARGO_PKG_VERSION")
+        )));
+    }
     let version = runner.run(root, "hax", "cargo", &["hax", "--version"])?;
     // A crates.io build doesn't carry a git checkout and reports commit=unknown.
     if !version.lines().any(|l| l == "version=0.5.1")

@@ -58,7 +58,38 @@ fn missing_tool_cannot_attest_an_input() {
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(3));
-        assert!(String::from_utf8_lossy(&output.stderr).contains("cannot start hax"));
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        if cfg!(windows) {
+            assert!(diagnostic.contains("WSL"));
+            assert!(diagnostic.contains("cargo verificable doctor"));
+        } else {
+            assert!(diagnostic.contains("cannot start hax"));
+        }
         assert!(output.stdout.is_empty());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn native_windows_never_attests_or_forwards_inputs() {
+    let src = include_str!("../cases/packet.rs");
+    assert!(verificable::scan(src, None).unwrap().blockers.is_empty());
+    let dir = tempfile::tempdir().unwrap();
+    let keep = dir.path().join("proof");
+    let verifier = verificable::Verifier {
+        keep: Some(keep.clone()),
+        ..Default::default()
+    };
+    let err = verifier.verify_contracts(src).unwrap_err().to_string();
+    assert!(err.contains("WSL"));
+    assert!(err.contains(concat!("--version =", env!("CARGO_PKG_VERSION"))));
+    for log in [
+        "hax.log",
+        "extract.log",
+        "prove.log",
+        "audit.log",
+        "replay.log",
+    ] {
+        assert!(!keep.join(log).exists());
     }
 }

@@ -1,6 +1,6 @@
 ---
 name: verificable
-description: Use Verificable to check scalar Rust for panic freedom or hax_lib contracts, register those checks with cargo test, and diagnose open goals or tool failures.
+description: Check Rust functions and methods for panic freedom or hax_lib contracts with Verificable, register cargo tests, and diagnose open goals and tool failures.
 ---
 
 # Check Rust with Verificable 0.1.1
@@ -9,34 +9,43 @@ Verify the user's actual file. Keep the implementation and contracts intact
 for the first run. Never weaken a postcondition, strengthen a precondition,
 drop a target or edit generated Lean to get a pass.
 
-## Check the environment
+## Start with a scan
 
-Use Linux x86-64 with Git, a C toolchain, rustup and elan.
+Check `cargo verificable --version`. If missing, install only where authorized.
+The crate requires Rust 1.89 or later. CI uses 1.100.1. First inspect the
+user's file without Lean. Substitute the real path for `packet.rs`.
 
 ```sh
-cargo verificable --version
-cargo hax --version
-rustup run nightly-2026-11-25 rustc --version
-elan run leanprover/lean4:v4.36.0 lean --version
+cargo verificable scan --json packet.rs
+cargo verificable doctor
 ```
 
-Expect Verificable 0.1.1, cargo-hax 0.5.1 and Lean 4.36.0. First use needs
-several minutes, several GB and network access for Charon, Aeneas, Lean
-packages and caches. Use a trusted environment. External tools run without
-a sandbox. No SMT solver is needed.
+Review `targets`, `excluded`, `blockers` and source byte ranges. Scanning
+does not prove anything or check which parent modules and features Cargo
+activates. Never report a syntax candidate as verified. Resolve blockers
+and have the user review any change in scope.
 
-Report missing tools or provision them where authorized. In a disposable
-environment with rustup and elan, install only missing prerequisites.
+For Linux x86-64 or arm64 and macOS arm64, install missing tools in an
+authorized environment with Git, curl, a C toolchain, rustup and elan.
+On Windows x86-64, scan and init work natively. For proofs use the same
+version in Linux under WSL. Rerun the command or Cargo tests inside WSL.
+Never silently install WSL or forward code elsewhere.
 
 ```sh
 rustup toolchain install 1.100.1 --profile minimal
-rustup toolchain install nightly-2026-11-25 --profile minimal --component rustc-dev,rust-src,llvm-tools,miri
-elan toolchain install leanprover/lean4:v4.36.0
 tools=$(mktemp -d)
-cargo +1.100.1 install --locked --root "$tools" --version '=0.5.1' cargo-hax
 cargo +1.100.1 install --locked --root "$tools" --version '=0.1.1' verificable
 export PATH="$tools/bin:$PATH"
+rustup toolchain install nightly-2026-11-25 --profile minimal --component rustc-dev,rust-src,llvm-tools,miri
+elan toolchain install leanprover/lean4:v4.36.0
+cargo +1.100.1 install --locked --root "$tools" --version '=0.5.1' cargo-hax
+cargo verificable doctor
 ```
+
+First use takes several minutes, several GB and network access. cargo-hax
+manages Charon and Aeneas. No separate backend or SMT solver is required.
+External tools run without a sandbox. Use a disposable isolated environment
+with trusted caches and no credentials for untrusted inputs.
 
 For user-wide installation with Node.js and Git, use
 `DISABLE_TELEMETRY=1 npx skills add gosuda/verificable --skill verificable --global`
@@ -47,24 +56,35 @@ package opts into tests separately.
 
 ## Verify the file
 
-Use one standalone Rust 2024 file. Each free function needs at least one
-by-value parameter and an explicit return type. Use lowercase ASCII names and
-`u8`, `u16`, `u32`, `u64` or `bool`. Simple arithmetic, comparisons, Boolean
-operators, immutable lets and `if/else` are supported. Calls, other macros,
-modules, loops, mutation, references and generics are outside the subset.
-An inline private `#[cfg(test)] mod tests` may remain. Cargo runs those
-tests only for a file compiled into a test target. Registering a standalone
-file reads its text and leaves its unit tests unregistered.
-Report unsupported code without claiming wider coverage.
-Standalone checks require no project settings or handwritten Lean.
+Use Rust 2024, lowercase ASCII function names and scalar `u8`, `u16`,
+`u32`, `u64` or `bool` values. Free functions need at least one by-value
+parameter and a scalar return. Keep expressions simple. Supported
+inherent methods can read or update named scalar fields, or act as
+associated functions. Some getters also support same-file enum fields.
+For `&mut self` inspect the returned value and every field after the
+borrow ends. Use `#[hax_lib::attributes]` on a contracted impl.
+`self.field` means input state and `future(self).field` means final state.
+
+Verify the original path. Use `cargo verificable --function create_tx_sequence tx.rs`
+or `cargo verificable --function Reading::get src/lib.rs` to check a named
+target in place. Report its source name, extracted wrapper and exclusions.
+Bare `cargo verificable FILE.rs` attempts all eligible targets.
+Use `--strict` for standalone files of free functions.
+
+External constants or calls, aliases, arbitrary macros, unsafe code, loops
+and generics fall outside the subset. Use property tests for loops, integration
+tests for calls and concurrency tests for interleavings. A sequential retry
+test should also check post-state. In the [Quota example](https://github.com/gosuda/verificable/blob/main/demo/quota/quota.rs)
+a stale cancellation returns false and preserves the total even when it
+incorrectly releases a newer reservation.
 
 - With no annotations, `mode=panic-freedom` checks every input for panics.
   Verificable adds a true postcondition to a temporary copy. For example,
   `if x < 255 { x + 1 } else { x }` guards a byte addition. Unconditional
   addition overflows at 255. This mode cannot infer a packet length policy.
 - For `mode=contracts`, give every function a `#[hax_lib::ensures]`
-  and optionally a `#[hax_lib::requires]`. Mixed files and lone preconditions
-  fail. Require this mode for functional guarantees.
+  and optionally a `#[hax_lib::requires]`. Mixed modes, unsupported explicit
+  contracts and lone preconditions fail. Require this mode for functional guarantees.
 
 Use the actual path in place of `packet.rs`. Run the command directly so
 its exit status is preserved. For a path starting with a dash, use
@@ -98,15 +118,21 @@ Register one supported file once. Use bare `init` for `src/lib.rs`.
 ```sh
 cargo add --dev 'verificable@=0.1.1'
 cargo verificable init packet.rs
+cargo test --test verificable -- --list
 cargo test
 cargo test --test verificable -- --nocapture
 ```
 
-Keep existing `tests/verificable.rs` and other tests intact. Review the
-registered path and mode. A file registered with contracts uses
-`verify_contracts` so deleting the last contract fails. Plain files use
-`verify`. Installing the CLI alone never registers a test. Confirm that the
-test ran, inspect the report, fix root causes and rerun the full suite.
+Alternatively run `cargo verificable init --function Reading::get src/lib.rs`
+for an explicit selection. Preserve existing tests. Check the registered
+path, names and modes, `#[test]` in `tests/verificable.rs` and exactly one
+`verify_source: test` in the list. For `autotests = false` init adds a
+missing `[[test]]` entry. Installing the CLI alone never registers a test.
+
+`verify_pinned` rejects renamed, missing or unsupported targets, lost
+contracts and new preconditions on unconditional panic checks. A standalone
+file is read as text. Existing unit tests run only in compiled Cargo targets.
+Fix root causes and rerun the full suite.
 
 For a repository review, read the docs, callers and tests. Identify invariants
 and boundaries, strengthen contracts on supported functions and add regression
@@ -116,13 +142,15 @@ proofs, test observations, unsupported code and blockers in the final report.
 ## Interpret and report
 
 Report the path, command, status, mode, theorem names, goal counts, axioms
-and replay result. The following codes apply to direct file checks. Registration,
-version, help and skill export never verify code. Cargo reports failures
+and replay result. The following codes apply to direct file checks. Scan, doctor,
+registration, version, help and skill export never verify code. Cargo reports failures
 through its own test harness.
 
 - **0** requires one `verified subject.<name>.spec.proof` record per
-  function with positive goal counts, followed by the matching `replayed`
-  count and `vrml=` ladder trace. Report any missing evidence as inconclusive.
+  target with the matching `replayed` count. `goals=0 closed_by=hax_mvcgen`
+  means normalization closed a real audited proof. `vrml=unused` means
+  no residual goals remained across the selection. Otherwise check each
+  `vrml` discharge. Missing evidence is inconclusive.
   The example has two goals for `increment`, three for `valid_length` and
   `replayed 2 theorem(s)`. Only `propext`, `Classical.choice` and `Quot.sound`
   are allowed. The result covers panic freedom and the extracted contracts
@@ -132,12 +160,14 @@ through its own test harness.
   For example, changing only `length < 4097` to `length < 4096` in a scratch
   copy rejects 4096, which the unchanged contract accepts.
 - **2** means usage or input rejection. **3** means a tool, workspace or
-  evidence failure. **124** means timeout. Every other failure is inconclusive.
+  evidence failure. **4** means the proof covers only a subset. Report
+  exclusions and avoid claiming whole-file success. **124** means timeout.
+  Every other failure is inconclusive.
 
 For diagnostics, use `cargo verificable --verbose --keep NEW_DIR packet.rs`
 with a fresh path under an existing private directory. Input rejection can
 precede directory creation. For initial tool failures, check `NEW_DIR/hax.log`
-and the CLI error. Inspect `extract.log`, `prove.log`, `audit.log`
+and the CLI error. Inspect `selection.json`, `src/lib.rs`, `extract.log`, `prove.log`, `audit.log`
 and `replay.log` as available. Keep logs private. Each run checks fresh
 proofs. Use `--no-cache` to bypass shared Lake builds. Use `--timeout SECONDS`
 to change the default 2700-second budget when appropriate. After an
