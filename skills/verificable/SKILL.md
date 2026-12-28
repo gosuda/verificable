@@ -39,6 +39,25 @@ inputs, boundaries, rejections and retries as applicable so a mismatch fails
 `cargo test`. Where useful, change only the implementation in a temporary
 copy and check that the unchanged contract or test catches the regression.
 
+## Bootstrap Verificable itself
+
+For the `gosuda/verificable` source checkout, use the local binary and
+library. Never add Verificable as a dependency of itself. Check the package
+identity, `src/proof/evidence.rs` and its registration in `tests/verificable.rs`.
+With proof tools ready, run `bash ci/bootstrap.sh` at the root. To set up
+missing proof tools in an authorized environment, review the scripts and
+run `bash ci/bootstrap.sh --install-tools` with rustup, elan, a C toolchain,
+Git, curl, tar and zstd available. Both paths run the full suite. Use WSL
+for proofs on Windows.
+
+Check the replay for `complete_records`, `accumulate_goals` and
+`complete_trace`. Only the accumulator needs a precondition. Check that
+the caller rejects totals beyond the host's `usize` limit before adding.
+Its postcondition requires that the total never decreases and the increase
+equals the added goal count. Report the caller's boundary tests separately
+from the proofs of these three functions. They leave log parsing, extraction
+and the rest of the verifier outside the proof.
+
 ## Start with a scan
 
 Check `cargo verificable --version`. Use the project's pinned tools when
