@@ -45,7 +45,7 @@ class Commits(unittest.TestCase):
         self.root = Path(tmp.name)
         self.output = self.root.parent / (self.root.name + ".out")
         self.addCleanup(self.output.unlink, missing_ok=True)
-        for file in (*POLICY["SOURCES"], *POLICY["EXAMPLES"], REG, "lean/input.lock",
+        for file in (*POLICY["SOURCES"], *POLICY["EXAMPLES"], REG, POLICY["PACKET_DEMO"], "lean/input.lock",
                      "lean/input.toml", "Cargo.toml", "Cargo.lock", "ci/contract_examples.py"):
             (self.root / file).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / file, self.root / file)
@@ -71,6 +71,8 @@ class Commits(unittest.TestCase):
         source = path.read_text()
         self.assertIn(old, source)
         path.write_text(source.replace(old, new, n))
+        if file == "cases/packet.rs":
+            shutil.copyfile(path, self.root / POLICY["PACKET_DEMO"])
 
     def inspect(self, review=None, proofs=None, *, base=None, head=None, pr=""):
         head = head or self.commit()
@@ -91,6 +93,13 @@ class Commits(unittest.TestCase):
             self.assertIn(f"Reviewed base {self.base}\nProposed head {head}", log)
             self.assertEqual(f"Verificable-Approve: {self.base} {head}" in log, review)
         return log
+
+    def test_packet_demo_tracks_the_verified_source(self):
+        demo = POLICY["PACKET_DEMO"]
+        self.edit(demo, "length < 4097", "length < 4096")
+        self.assertIn("differs from cases/packet.rs", self.inspect())
+        (self.root / demo).unlink()
+        self.assertIn("missing protected files", self.inspect())
 
     def test_no_op_and_body_only(self):
         self.inspect(False, False, head=self.base)

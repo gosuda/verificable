@@ -14,6 +14,7 @@ import tempfile
 
 EVIDENCE = "src/proof/evidence.rs"
 REGISTRATION = "tests/verificable.rs"
+PACKET_DEMO = "demo/packet/packet.rs"
 SOURCES = (
     EVIDENCE, "demo/quota/quota.rs", "cases/account.rs", "cases/calls.rs",
     "cases/names.rs", "cases/packet.rs", "cases/plain.rs", "cases/reading.rs",
@@ -48,7 +49,7 @@ def revisions(base, head, number):
 
 def export(commit, root):
     # Do not check out the proposal, follow its links or run its build scripts.
-    paths = (*SOURCES, REGISTRATION, *EXAMPLES, "lean/input.lock", "lean/input.toml")
+    paths = (*SOURCES, REGISTRATION, PACKET_DEMO, *EXAMPLES, "lean/input.lock", "lean/input.toml")
     found = set()
     for record in git("ls-tree", "-rzl", commit, "--", *paths).split(b"\0"):
         if not record:
@@ -63,6 +64,8 @@ def export(commit, root):
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(git("cat-file", "blob", oid))
     require(found == set(paths), f"missing protected files: {sorted(set(paths) - found)}")
+    require((root / PACKET_DEMO).read_bytes() == (root / "cases/packet.rs").read_bytes(),
+            f"{PACKET_DEMO} differs from cases/packet.rs")
 
 
 def check_registration(root, proposed):

@@ -22,7 +22,7 @@ archive = Path(sys.argv[1])
 prefix = "verificable-0.1.2/"
 tracked = git("ls-tree", "-r", "--name-only", "HEAD", "--", "src", "tests", "lean",
               "cases", "skills/verificable", "demo/quota/quota.rs", "demo/quota/reproduce.sh",
-              "demo/check.sh", "demo/grid", "demo/4096",
+              "demo/check.sh", "demo/grid", "demo/packet",
               "README.md", "Cargo.lock", "LICENSE", "NOTICE").decode().splitlines()
 with tarfile.open(archive, "r:gz") as package:
     members = package.getmembers()
@@ -75,6 +75,8 @@ with tarfile.open(archive, "r:gz") as package:
           "README plain function drifted from tested source")
     check(reading.encode() == read("cases/reading.rs"), "README getter drifted from tested source")
     check(sample.encode() == read("cases/packet.rs"), "README example drifted from tested source")
+    check(read("demo/packet/packet.rs") == read("cases/packet.rs"),
+          "packet demo differs from the verified packet source")
     skill = read("skills/verificable/SKILL.md").decode()
     for doc in (readme, skill):
         release = metadata["version"]
