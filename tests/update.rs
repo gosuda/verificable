@@ -128,6 +128,81 @@ fn preview_reads_only_and_apply_keeps_each_previous_registration() {
 }
 
 #[test]
+fn missing_postcondition_warns_before_rejection_for_both_selectors() {
+    let source = "#[hax_lib::requires(x != 0)]\n#[hax_lib::ensures(|r| r == x)]\n\
+                  pub fn value(x: u8) -> u8 { x }";
+    let edited = source.replace("#[hax_lib::ensures(|r| r == x)]\n", "");
+    for selector in [&[][..], &["--function", "value"]] {
+        let dir = registered(source, selector);
+        let root = dir.path();
+        let original = fs::read(root.join(TEST)).unwrap();
+        let manifest = fs::read(root.join("Cargo.toml")).unwrap();
+        fs::write(root.join(FILE), &edited).unwrap();
+        for flags in [&[][..], &["--apply"]] {
+            let out = cli(root)
+                .arg("update-reduced")
+                .args(flags)
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(2), "{out:?}");
+            let preview = String::from_utf8(out.stdout).unwrap();
+            assert!(
+                preview.contains("value: removed or no longer supported"),
+                "{preview}"
+            );
+            let errors = String::from_utf8(out.stderr).unwrap();
+            assert!(
+                errors.contains(&format!("warning: {FILE:?}: value: ensures changed")),
+                "{errors}"
+            );
+            assert!(errors.contains("unsupported explicit contract"), "{errors}");
+            assert_eq!(fs::read(root.join(TEST)).unwrap(), original);
+            assert_eq!(fs::read(root.join(FILE)).unwrap(), edited.as_bytes());
+            assert_eq!(fs::read(root.join("Cargo.toml")).unwrap(), manifest);
+            assert!(!root.join("Cargo.lock").exists());
+            assert!(backups(root).is_empty());
+        }
+    }
+}
+
+#[test]
+fn only_missing_targets_with_changed_headers_get_warnings() {
+    let lost = SOURCE.replace("bump", "lost");
+    let gone = SOURCE.replace("bump", "gone");
+    let unsupported = SOURCE.replace("bump", "unsupported");
+    let source = format!("{SOURCE}\n{lost}\n{gone}\n{unsupported}");
+    let dir = registered(&source, &[]);
+    let root = dir.path();
+    let edited = format!(
+        "{}\n{}\n{}",
+        SOURCE.replace("r > x", "r >= x"),
+        lost.replace("#[hax_lib::ensures(|r| r > x)]", ""),
+        unsupported.replace("x + 1", "loop {}")
+    );
+    fs::write(root.join(FILE), edited).unwrap();
+    let out = cli(root).arg("update-reduced").output().unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let preview = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        preview.contains(r#"bump ensures: "|r| r > x" -> "|r| r >= x""#),
+        "{preview}"
+    );
+    for name in ["lost", "gone", "unsupported"] {
+        assert!(
+            preview.contains(&format!("{name}: removed or no longer supported")),
+            "{preview}"
+        );
+    }
+    let errors = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(errors.matches("warning:").count(), 2, "{errors}");
+    assert!(errors.contains("lost: ensures changed"), "{errors}");
+    assert!(
+        errors.contains("gone: requires and ensures changed"),
+        "{errors}"
+    );
+}
+
+#[test]
 fn refuses_lost_targets_new_blockers_and_panic_freedom_downgrades() {
     let dir = registered(SOURCE, &[]);
     let root = dir.path();

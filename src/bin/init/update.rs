@@ -142,7 +142,12 @@ fn decode(text: &str) -> Option<Registration> {
     (!saved.targets.is_empty() && test_source(&saved) == text).then_some(saved)
 }
 
-fn preview(old: &Registration, new: &Registration) -> Result<(), String> {
+fn preview(
+    old: &Registration,
+    new: &Registration,
+    scan: &Scan,
+    source: &str,
+) -> Result<(), String> {
     let selector = old.function.as_deref().map_or_else(
         || "automatic".to_owned(),
         |name| format!("--function {name:?}"),
@@ -153,10 +158,12 @@ fn preview(old: &Registration, new: &Registration) -> Result<(), String> {
         old.scope(),
         new.scope()
     );
+    let mut missing = Vec::new();
     for before in &old.targets {
         let name = &before.name;
         let Some(after) = new.targets.iter().find(|t| &t.name == name) else {
             println!("{name}: removed or no longer supported");
+            missing.push((name.as_str(), before.header.as_str()));
             continue;
         };
         if before.header == after.header {
@@ -175,6 +182,16 @@ fn preview(old: &Registration, new: &Registration) -> Result<(), String> {
                     right[i].as_deref().unwrap_or("<absent>")
                 );
             }
+        }
+    }
+    // Losing an ensures clause can itself remove a target from the scan.
+    // Share one fallback parse across missing declarations, for diagnostics only.
+    if !missing.is_empty() {
+        for change in scan.registered_header_changes(source, &missing) {
+            eprintln!(
+                "warning: {:?}: {change} (removed or no longer supported)",
+                old.file
+            );
         }
     }
     for target in &new.targets {
@@ -319,7 +336,7 @@ pub(super) fn run(apply: bool) -> Result<(), String> {
     let new = Registration::from_scan(&file, function, &source, &scan)?;
     let updated = test_source(&new);
     println!("Registration comparison only. No proof was run.");
-    preview(&old, &new)?;
+    preview(&old, &new, &scan, &source)?;
     check_coverage(&old, &new, &scan)?;
     if updated == original {
         println!("No registration changes. Run cargo test to verify the current implementation.");
