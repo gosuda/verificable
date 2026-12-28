@@ -1,3 +1,4 @@
+mod compare;
 mod doctor;
 mod init;
 mod output;
@@ -18,13 +19,17 @@ const HELP: &str = concat!(
 cargo verificable [--json] [--strict|--function NAME] [--keep NEW_DIR] [--timeout SECONDS] [--no-cache] [--verbose] [--] FILE.rs
 cargo verificable doctor
 cargo verificable scan [--json] [--function NAME] [--] FILE.rs
+cargo verificable compare --baseline OLD.rs [--json] [--recheck] [--function NAME] NEW.rs
 cargo verificable init [--function NAME] [--] [FILE.rs]
 cargo verificable update-reduced [--apply]
 cargo verificable {--help|--version|--print-skill}
 
 Verify explicit hax_lib contracts or panic freedom for closed scalar targets.
---json returns one verification result. Only file_verified=true covers the whole file.
+--json returns one result. Only file_verified=true covers the whole file.
 scan inventories targets and exclusions without proof tools or verification.
+compare checks contracts and scope against a reviewed file without running proofs.
+--recheck asks Lean to prove the baseline contracts on the current implementation.
+Exit 5 means the comparison needs independent review, even after a successful recheck.
 doctor checks local prerequisites offline. It does not install tools or run proofs.
 Use native Linux GNU x86-64/arm64 or macOS arm64 for proofs. On Windows use WSL.
 --function selects exactly one source name. --strict requires a standalone file.
@@ -44,7 +49,7 @@ Review contract changes before applying. Run cargo test to verify the result.
 scan and registration comparisons require no hax or Lean build.
 
 Exit codes: 0 success, 1 open proof, 2 usage or input, 3 tool or evidence error,
-4 partial coverage, 124 timeout."
+4 partial coverage, 5 review required, 124 timeout."
 );
 
 fn main() -> ExitCode {
@@ -63,6 +68,10 @@ fn run() -> Result<(), (u8, String)> {
         args.next();
     }
     let usage = || (2, HELP.to_owned());
+    if args.peek().is_some_and(|a| a == "compare") {
+        args.next();
+        return compare::run(args.collect());
+    }
     if args.peek().is_some_and(|a| a == "update-reduced") {
         args.next();
         let apply = match (args.next(), args.next()) {

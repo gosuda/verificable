@@ -26,6 +26,9 @@ fn information_flags_only_succeed_alone() {
             )));
         } else if matches!(flag, "-h" | "--help") {
             assert!(stdout.contains(concat!("verificable@=", env!("CARGO_PKG_VERSION"))));
+            assert!(stdout.contains("compare --baseline OLD.rs"));
+            assert!(stdout.contains("[--recheck] [--function NAME] NEW.rs"));
+            assert!(stdout.contains("5 review required"));
         } else {
             assert_eq!(
                 stdout.trim(),
@@ -41,9 +44,15 @@ fn information_flags_only_succeed_alone() {
 }
 
 #[test]
-fn separator_turns_a_leading_dash_into_a_path() {
+fn separator_treats_options_and_subcommands_as_literal_paths() {
     let dir = tempfile::tempdir().unwrap();
-    for name in ["-case.rs", "--help", "--version", "--print-skill"] {
+    for name in [
+        "-case.rs",
+        "--help",
+        "--version",
+        "--print-skill",
+        "compare",
+    ] {
         fs::write(
             dir.path().join(name),
             "#[hax_lib::requires(x > 0)] fn no_contract(x: u8) -> u8 { x }",
