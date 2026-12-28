@@ -202,13 +202,13 @@ impl Verifier {
     ) -> Result<Report, Error> {
         let scratch;
         let dir = if let Some(path) = &self.keep {
-            let mut builder = fs::DirBuilder::new();
             #[cfg(unix)]
             {
                 use std::os::unix::fs::DirBuilderExt;
-                builder.mode(0o700);
+                fs::DirBuilder::new().mode(0o700).create(path)?;
             }
-            builder.create(path)?;
+            #[cfg(not(unix))]
+            fs::create_dir(path)?;
             path.canonicalize()?
         } else {
             scratch = tempfile::Builder::new().prefix("verificable-").tempdir()?;
