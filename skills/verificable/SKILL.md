@@ -44,7 +44,8 @@ copy and check that the unchanged contract or test catches the regression.
 Check `cargo verificable --version`. Use the project's pinned tools when
 compatible. Install missing tools only within the user's authorization.
 The crate requires Rust 1.89 or later. CI uses 1.100.1. First inspect the
-user's file without Lean. Substitute the real path for `packet.rs`.
+user's file. Scanning, registering and comparing registrations need no hax
+or Lean. Substitute the real path for `packet.rs`.
 
 ```sh
 cargo verificable scan --json packet.rs
@@ -189,7 +190,7 @@ and resolved library with `cargo verificable --version` and
 pin in its existing dependency section and run
 `cargo update -p verificable --precise 0.1.2` if needed. Older generated tests
 still compile. Version 0.1.0 checks the original file and 0.1.1 also pins
-scope. Review and regenerate them to adopt the new registration checks.
+scope. Both need a one-time, reviewed re-registration for the new checks.
 
 Register one supported file once. Use bare `init` for `src/lib.rs`.
 
@@ -207,13 +208,27 @@ path, names and modes, `#[test]` in `tests/verificable.rs` and exactly one
 `verify_source: test` in the list. For `autotests = false` init adds a
 missing `[[test]]` entry. Installing the CLI alone never registers a test.
 
-`verify_pinned_scope` rejects lost targets or contracts, new `requires` on
-unconditional targets and full-file coverage shrinking to partial. Any
-change to the target set requires registration again, even when coverage
-grows from partial to full. Review edits to existing conditions yourself.
-To change coverage deliberately, review the scan, move the old generated
-test aside, rerun `init` and review the diff. A standalone file is read as
-text. Existing unit tests run only in compiled Cargo targets. Fix root causes and rerun the full suite.
+Deleting every contract can switch a standalone check to panic freedom.
+Registered contract tests reject this, new assumptions on unconditional
+targets and a drop from full to partial coverage. Review any change in the
+target list, even if coverage grows. Standalone inputs are read as text.
+Existing unit tests run only in compiled Cargo targets.
+
+On a contract warning, report the file, function and changed `requires` or
+`ensures`. Even whitespace in a recorded header matters. Preview with
+`cargo verificable update-reduced` from the package root. Compare the
+change against independent expectations. Fix unintended edits. Use
+`cargo verificable update-reduced --apply` only with explicit approval of
+the reviewed changes. Never refresh a registration just to pass tests.
+Applying saves the previous test as `tests/verificable.rs.*.bak` and replaces
+only the generated test. Keep the backup private. Neither command proves
+anything. Inspect the diff and rerun the full `cargo test` suite.
+
+The command refuses older or modified templates, lost targets and new
+production exclusions. Preserve hand-written tests and custom `[[test]]` paths.
+For an approved migration, back up only an unmodified legacy generated test
+outside the package. Rerun `init` with the same arguments, diff against the
+backup, confirm one listed test and rerun the suite.
 
 For a repository review, strengthen contracts on supported functions only
 where the evidence warrants it. Preserve existing assertions. Never change

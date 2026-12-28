@@ -82,6 +82,30 @@ echo 'const EXTRA: u8 = 1;' >> packet.rs
 expect_failed_test 'registered scope file changed to partial'
 sed '/^#\[hax_lib::/d' "$GITHUB_WORKSPACE/cases/packet.rs" > packet.rs
 expect_failed_test 'registered contracts removed'
+
+# The policy is unchanged for unsigned lengths. Require review even for
+# equivalent contract text and only accept the edited registration on --apply.
+sed 's/length >= 1/length > 0/' "$GITHUB_WORKSPACE/cases/packet.rs" > packet.rs
+cp tests/verificable.rs registered.rs
+cp packet.rs reviewed.rs
+cp Cargo.toml before.toml
+expect_failed_test 'warning: "packet.rs": valid_length: ensures changed'
+cargo verificable update-reduced | tee preview.txt
+grep -F 'valid_length ensures:' preview.txt
+grep -F 'No files changed.' preview.txt
+test -z "$(find tests -name 'verificable.rs.*.bak')"
+cmp registered.rs tests/verificable.rs
+cmp reviewed.rs packet.rs
+cargo verificable update-reduced --apply
+cmp registered.rs tests/verificable.rs.*.bak
+if cmp -s registered.rs tests/verificable.rs; then exit 1; fi
+cmp reviewed.rs packet.rs
+cmp before.toml Cargo.toml
+cmp tests/existing.rs "$root/existing.rs"
+listed
+cargo test --locked -- --nocapture 2>&1 | tee approved.txt
+grep -F 'verify_source ... ok' approved.txt
+grep -Fx 'replayed 2 theorem(s)' approved.txt
 df -h .
 
 # A package that manages test targets manually still runs the pinned projection

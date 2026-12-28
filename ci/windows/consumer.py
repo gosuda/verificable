@@ -119,6 +119,8 @@ manifest = Path("Cargo.toml").read_bytes()
 cargo("verificable", "init", source)
 test = Path("tests/verificable.rs")
 registered = test.read_bytes()
+cargo("verificable", "update-reduced")
+check(test.read_bytes() == registered, "preview changed the generated registration")
 cargo("verificable", "init", source.as_posix())
 check(test.read_bytes() == registered and source.read_bytes() == original
       and Path("Cargo.toml").read_bytes() == manifest

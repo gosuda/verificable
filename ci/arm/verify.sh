@@ -21,6 +21,9 @@ cargo run --locked | tee library.txt
 grep -F 'subject.increment.spec.proof: 2 goals' library.txt
 grep -F 'subject.valid_length.spec.proof: 3 goals' library.txt
 cargo verificable init packet.rs
+cp tests/verificable.rs registered.rs
+cargo verificable update-reduced
+cmp registered.rs tests/verificable.rs
 cargo test --locked --test verificable -- --list | tee listed.txt
 test "$(grep -Fxc 'verify_source: test' listed.txt)" = 1
 cargo test --locked -- --nocapture 2>&1 | tee registered.txt
