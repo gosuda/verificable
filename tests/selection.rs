@@ -633,3 +633,49 @@ fn blocked_primitive_bindings_cannot_emit_scalar_witnesses() {
         assert!(plan(src, filter).is_err());
     }
 }
+
+#[test]
+fn literal_false_is_impossible_beyond_the_scalar_search_limit() {
+    let fields = (0..33)
+        .map(|i| format!("x{i}: u8"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    for (condition, status) in [
+        ("false", "impossible"),
+        ("(((false)))", "impossible"),
+        ("x0 > 255", "unknown"),
+    ] {
+        let free = format!(
+            "#[hax_lib::requires({condition})] #[hax_lib::ensures(|r|r == x0)] fn pick({fields})->u8 {{ x0 }}"
+        );
+        let getter = format!(
+            r#"
+            enum Kind {{ A, B }}
+            struct Entry {{ kind: Kind, {fields} }}
+            #[hax_lib::attributes]
+            impl Entry {{
+                #[hax_lib::requires({})]
+                #[hax_lib::ensures(|r| r == self.x0)]
+                fn get(&self) -> u8 {{ self.x0 }}
+            }}
+        "#,
+            condition.replace("x0", "self.x0")
+        );
+        let blocked = status == "impossible";
+        assert_eq!(verificable::verification_mode(&free).is_err(), blocked);
+        for (src, name) in [(&free, "pick"), (&getter, "Entry::get")] {
+            for filter in [None, Some(name)] {
+                let s = scan(src, filter).unwrap();
+                assert_eq!(s.targets.len(), 1, "{s:?}");
+                assert_eq!(s.json()["targets"][0]["precondition"]["status"], status);
+                assert_eq!(plan(src, filter).is_err(), blocked);
+                if blocked {
+                    assert!(matches!(
+                        verificable::verify_selected(src, filter),
+                        Err(Error::Input(_))
+                    ));
+                }
+            }
+        }
+    }
+}

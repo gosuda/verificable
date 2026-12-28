@@ -58,6 +58,7 @@ const MAX_PARAMS: usize = 32;
 const MAX_TOKENS: usize = 256;
 const MAX_DEPTH: usize = 32;
 const MAX_STEPS: usize = 65_536;
+const CONSTANT_FALSE: &str = "requires contains a constant false condition";
 const LIMIT: &str = "precondition analysis limit reached";
 const TYPES: &str = "unsupported or inconsistent precondition types";
 const SYNTAX: &str = "unsupported precondition syntax";
@@ -68,7 +69,7 @@ type Check<T> = Result<T, &'static str>;
 /// The caller still validates the input language, including its policy on
 /// duplicate attributes. Analyze all requires together, without dropping any.
 pub(crate) fn analyze(function: &ItemFn) -> Status {
-    inspect(function, || parameters(function))
+    inspect(function, function.sig.inputs.len(), || parameters(function))
         .unwrap_or_else(|reason| Status::Unknown(reason.into()))
 }
 
@@ -77,9 +78,9 @@ pub(crate) fn analyze(function: &ItemFn) -> Status {
 // the actual receiver in the proof and use only those scalars for this search.
 pub(crate) fn analyze_getter<'a>(
     function: &ItemFn,
-    fields: impl Iterator<Item = (&'a str, &'a str)>,
+    fields: impl ExactSizeIterator<Item = (&'a str, &'a str)>,
 ) -> Status {
-    inspect(function, || {
+    inspect(function, fields.len(), || {
         let mut args = function.sig.inputs.iter();
         let (Some(FnArg::Typed(receiver)), None) = (args.next(), args.next()) else {
             return Err(TYPES);
@@ -89,9 +90,6 @@ pub(crate) fn analyze_getter<'a>(
         };
         let mut params = Vec::new();
         for (field, ty) in fields {
-            if params.len() == MAX_PARAMS {
-                return Err(LIMIT);
-            }
             params.push(Param {
                 name: format!("{}.{field}", receiver.ident),
                 ty: if ty == "bool" {
@@ -106,7 +104,11 @@ pub(crate) fn analyze_getter<'a>(
     .unwrap_or_else(|reason| Status::Unknown(reason.into()))
 }
 
-fn inspect(f: &ItemFn, parameters: impl FnOnce() -> Check<Vec<Param>>) -> Check<Status> {
+fn inspect(
+    f: &ItemFn,
+    parameter_count: usize,
+    parameters: impl FnOnce() -> Check<Vec<Param>>,
+) -> Check<Status> {
     let mut tokens = MAX_TOKENS;
     let mut clauses = Vec::new();
     for attr in &f.attrs {
@@ -136,6 +138,20 @@ fn inspect(f: &ItemFn, parameters: impl FnOnce() -> Check<Vec<Param>>) -> Check<
     }
     if clauses.is_empty() {
         return Ok(Status::Absent);
+    }
+    if parameter_count > MAX_PARAMS {
+        // A literal false (including parentheses) needs no input assignments.
+        // Parse only within the existing token/depth budget. Do not fold
+        // expressions or attempt any search once the input bound is exceeded.
+        if let [clause] = clauses.as_slice()
+            && let Ok(Term {
+                ty: Ty::Bool,
+                node: Node::Literal(0),
+            }) = Term::parse(clause, &[], 0)
+        {
+            return Ok(Status::Impossible(CONSTANT_FALSE.into()));
+        }
+        return Err(LIMIT);
     }
     let params = parameters()?;
     let mut cuts = Vec::new();
@@ -175,7 +191,7 @@ fn inspect(f: &ItemFn, parameters: impl FnOnce() -> Check<Vec<Param>>) -> Check<
             .iter()
             .any(|p| matches!(p.node, Node::Literal(0)))
         {
-            "requires contains a constant false condition"
+            CONSTANT_FALSE
         } else {
             "no input satisfies all requires under the declared scalar bounds and comparisons"
         };
@@ -243,9 +259,6 @@ struct Param {
 }
 
 fn parameters(f: &ItemFn) -> Check<Vec<Param>> {
-    if f.sig.inputs.len() > MAX_PARAMS {
-        return Err(LIMIT);
-    }
     if f.sig.generics.lt_token.is_some()
         || f.sig.generics.where_clause.is_some()
         || f.sig.variadic.is_some()
@@ -862,6 +875,14 @@ mod tests {
             .collect::<Vec<_>>()
             .join(", ");
         assert_eq!(check(&args, &["true"]), Status::Unknown(LIMIT.into()));
+        let deep_false = format!(
+            "{}false{}",
+            "(".repeat(MAX_DEPTH + 1),
+            ")".repeat(MAX_DEPTH + 1)
+        );
+        assert_eq!(check(&args, &[&deep_false]), Status::Unknown(LIMIT.into()));
+        let wide_false = "false || ".repeat(MAX_TOKENS) + "false";
+        assert_eq!(check(&args, &[&wide_false]), Status::Unknown(LIMIT.into()));
     }
 
     proptest! {

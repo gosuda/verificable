@@ -29,10 +29,10 @@ does not prove anything or check which parent modules and features Cargo
 activates. Never report a syntax candidate as verified. Resolve blockers
 and have the user review any change in scope.
 
-For Linux x86-64 or arm64 and macOS arm64, install missing tools in an
-authorized environment with Git, curl, a C toolchain, rustup and elan.
-On Windows x86-64, scan and init work natively. For proofs use the same
-version in Linux under WSL. Rerun the command or Cargo tests inside WSL.
+On Linux x86-64 GNU, Linux arm64 GNU and macOS arm64, install missing tools
+in an authorized environment with Git, curl, a C toolchain, rustup and elan.
+On Windows x86-64 MSVC, scan and init work natively. Use the same version
+in Linux under WSL for proofs. Rerun the command or Cargo tests inside WSL.
 Never silently install WSL or forward code elsewhere.
 
 ```sh
@@ -51,9 +51,11 @@ manages Charon and Aeneas. No separate backend or SMT solver is required.
 External tools run without a sandbox. Use a disposable isolated environment
 with trusted caches and no credentials for untrusted inputs.
 
-For user-wide installation with Node.js and Git, use
-`DISABLE_TELEMETRY=1 npx skills add gosuda/verificable --skill verificable --global`
-and choose compatible agents. Alternatively, save [the skill from GitHub](https://raw.githubusercontent.com/gosuda/verificable/main/skills/verificable/SKILL.md)
+For user-wide installation with Node.js and Git, use a POSIX shell to run
+`DISABLE_TELEMETRY=1 npx skills add gosuda/verificable --skill verificable --global`.
+In Windows PowerShell, set `$env:DISABLE_TELEMETRY = '1'` and run
+`npx.cmd skills add gosuda/verificable --skill verificable --global`.
+Choose compatible agents. Alternatively, save [the skill from GitHub](https://raw.githubusercontent.com/gosuda/verificable/main/skills/verificable/SKILL.md)
 or the output of `cargo verificable --print-skill` as `verificable/SKILL.md`
 in a supported skills directory. Preserve existing files. Each Cargo
 package opts into tests separately.
@@ -128,6 +130,15 @@ pub fn valid_length(length: u32) -> bool {
 
 When asked to set up testing, inspect the package manifest and existing
 tests. From the package root, add a direct dev-dependency only if missing.
+If a normal build compiles `#[hax_lib::…]` attributes, add the regular
+dependency with `cargo add 'hax-lib@=0.5.1'`. Skip it for unannotated Rust
+or standalone files read only as text.
+
+For an upgrade from 0.1.0, check the CLI, direct dependency and `Cargo.lock`.
+Within the authorized scope, update them to 0.1.1 and keep the dependency's
+role. Confirm with `cargo verificable --version` and
+`cargo tree --locked -i verificable`. Older tests retain the original APIs.
+
 Register one supported file once. Use bare `init` for `src/lib.rs`.
 
 ```sh
@@ -145,11 +156,12 @@ path, names and modes, `#[test]` in `tests/verificable.rs` and exactly one
 missing `[[test]]` entry. Installing the CLI alone never registers a test.
 
 `verify_pinned_scope` rejects lost targets or contracts, new `requires` on
-unconditional targets and full-file coverage shrinking to partial. Review
-edits to existing conditions yourself. To change coverage deliberately,
-review the scan, move the old generated test aside, rerun `init` and review
-the diff. A standalone file is read as text. Existing unit tests run only
-in compiled Cargo targets. Fix root causes and rerun the full suite.
+unconditional targets and full-file coverage shrinking to partial. Any
+change to the target set requires registration again, even when coverage
+grows from partial to full. Review edits to existing conditions yourself.
+To change coverage deliberately, review the scan, move the old generated
+test aside, rerun `init` and review the diff. A standalone file is read as
+text. Existing unit tests run only in compiled Cargo targets. Fix root causes and rerun the full suite.
 
 For a repository review, read the docs, callers and tests. Identify invariants
 and boundaries, strengthen contracts on supported functions and add regression

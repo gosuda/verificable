@@ -36,9 +36,17 @@ guides AI agents through setup, stronger contracts and fixes for failing checks.
 
 Install the [Verificable skill](https://github.com/gosuda/verificable/tree/main/skills/verificable)
 for your AI agents across projects. You need Node.js, npx and Git.
+In a POSIX shell, run the following command.
 
 ```sh
 DISABLE_TELEMETRY=1 npx skills add gosuda/verificable --skill verificable --global
+```
+
+In Windows PowerShell, use these commands.
+
+```powershell
+$env:DISABLE_TELEMETRY = '1'
+npx.cmd skills add gosuda/verificable --skill verificable --global
 ```
 
 Choose your agents and **Symlink** to share `~/.agents/skills/verificable`.
@@ -122,8 +130,8 @@ to see eligible targets, modes and exclusions without Lean. Run
 setup instructions if a local check fails. Install just the missing
 tools before running a proof.
 
-One crate supports four hosts. [hax](https://pereq.dev/hax/manual/) sets
-the platform requirements for native proofs.
+The four tested hosts use GNU targets on Linux and MSVC on Windows.
+[hax](https://pereq.dev/hax/manual/) sets the platform requirements for native proofs.
 
 | Host | Scan and register | Run proofs and registered tests |
 | --- | --- | --- |
@@ -269,6 +277,10 @@ test. Use a direct, non-optional dependency named `verificable`. New tests
 need the 0.1.1 API. Installing the CLI or adding the dependency alone
 leaves your tests unchanged.
 
+If your package compiles `#[hax_lib::…]` attributes in a normal build, run
+`cargo add 'hax-lib@=0.5.1'` to add a regular dependency. Unannotated Rust
+and standalone files read only as text need no `hax-lib` in your manifest.
+
 ```sh
 cargo add --dev 'verificable@=0.1.1'
 cargo verificable init
@@ -288,8 +300,9 @@ The test reads the file on every run. `verify_pinned_scope` checks the
 registered names, modes, scope and which targets had `requires`. It rejects
 missing targets, lost contracts, new preconditions on unconditional targets
 and a drop from full-file to partial coverage. You can add an unconditional
-postcondition. A partial registration can grow to cover the file, and
-`--function` stays focused on the named target.
+postcondition. A partial registration can grow to cover the file if the
+target set stays the same. Adding or removing a target requires a new
+registration. `--function` stays focused on the named target.
 
 Review edits to existing assumptions and postconditions yourself. The
 registration does not compare their meaning. To change the registration,
@@ -299,6 +312,15 @@ review the new `scan`, move the previous generated test aside, rerun
 Cargo runs existing unit tests only for files compiled into a test target.
 Pointing `init` at a standalone file reads its text without registering its
 internal tests. CI needs the same proof prerequisites as your workstation.
+
+**Upgrading from 0.1.0** — Install the 0.1.1 CLI with the
+[setup command](#install-the-proof-tools). Update the direct dependency
+where it is declared, preserving its regular or dev-only role. If the
+manifest allows 0.1.1 but the lockfile still selects 0.1.0, run
+`cargo update -p verificable --precise 0.1.1`. Review `Cargo.toml` and
+`Cargo.lock`, then check `cargo verificable --version` and
+`cargo tree --locked -i verificable`. Older generated tests still use
+the original APIs. Regenerate them to adopt the new scope checks.
 
 ## Use the library
 
