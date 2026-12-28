@@ -49,6 +49,7 @@ pub(super) struct Context {
     pub blockers: Vec<String>,
     contracts: HashSet<String>,
     patterns: HashSet<String>,
+    shadows_future: bool,
 }
 
 impl Context {
@@ -111,6 +112,7 @@ impl Context {
                 ctx.ambiguous.insert(id);
             }
         }
+        ctx.shadows_future = functions.contains("future") || ctx.names.contains("future");
         for name in ["u8", "u16", "u32", "u64", "bool", "hax_lib"] {
             if ctx.names.contains(name) {
                 ctx.blockers.push(format!("local name shadows {name}"));
@@ -143,6 +145,9 @@ impl Context {
         attrs: &[Attribute],
         block: &syn::Block,
     ) -> Result<(), String> {
+        if self.shadows_future && borrowed(sig) {
+            return Err("local declaration shadows future in a borrowed function".into());
+        }
         if self.patterns.is_empty() {
             return Ok(());
         }
@@ -207,10 +212,19 @@ impl<'ast> Visit<'ast> for Locals {
     }
 }
 
+fn borrowed(sig: &syn::Signature) -> bool {
+    matches!(sig.inputs.first(), Some(FnArg::Typed(p)) if matches!(&*p.ty, syn::Type::Reference(_)))
+}
+
 // Only the single, resolved tail call can refer to a function name. The
 // caller's contracts must close over their own scalar bindings as before.
 pub(super) fn closed(f: &ItemFn, callee: Option<&str>) -> Result<(), String> {
     let mut scope = Locals::default();
+    // The grammar has already restricted this marker to *future(x) in the
+    // postcondition of one mutable scalar reference.
+    if borrowed(&f.sig) {
+        scope.bound.push("future".to_owned());
+    }
     for arg in &f.sig.inputs {
         if let FnArg::Typed(p) = arg {
             scope.bind(&p.pat);

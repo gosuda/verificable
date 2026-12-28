@@ -93,8 +93,13 @@ skill. Preserve existing files. Each Cargo package opts into tests separately.
 ## Verify the file
 
 Use Rust 2024, lowercase ASCII function names and scalar `u8`, `u16`,
-`u32`, `u64` or `bool` values. Free functions need at least one by-value
-parameter and a scalar return. Keep expressions simple. Supported
+`u32`, `u64` or `bool` values. Free functions need at least one parameter
+and a scalar return. Parameters pass by value except for an optional first
+[`&T` or `&mut T`](https://github.com/gosuda/verificable/blob/main/cases/references.rs).
+For a mutable borrow, check both the return value and `*future(x)` after
+the borrow ends. In the postcondition `*x` is the input value. This form
+excludes lifetimes, reborrowing, explicit `requires` and helper calls.
+Keep expressions simple. Supported
 inherent methods can read or update named scalar fields, or act as
 associated functions. Some getters also support same-file enum fields.
 For `&mut self` inspect the returned value and every field after the

@@ -232,6 +232,12 @@ the file to free functions and an optional test module. The default command
 and `verify_selected(source, None)` check both contracts and the argument
 order. Selecting only the caller fails. The strict APIs still exclude calls.
 
+To check a [borrowed scalar](https://github.com/gosuda/verificable/blob/main/cases/references.rs),
+run `cargo verificable cases/references.rs`. In the contract for
+`replace(x: &mut u16, next: u16)`, `*x` is the old value and `*future(x)`
+is the value after the borrow ends. The proof checks both the returned
+old value and the final value stored at `x`.
+
 ## Try it in an empty directory
 
 Save this as `plain.rs` and run `cargo verificable plain.rs`.
@@ -471,9 +477,12 @@ Cargo, hax, elan and Mathlib also maintain their own caches.
 ## Scope and trust
 
 - Use Rust 2024 and scalar `u8`, `u16`, `u32`, `u64` or `bool` values.
-  Free functions take at least one by-value argument and return a scalar.
+  Free functions take at least one argument and return a scalar.
   Use lowercase ASCII names starting with a letter, simple arithmetic,
   comparisons, Boolean operators, immutable lets and `if/else` expressions.
+- Arguments pass by value, with one optional `&T` or `&mut T` in first
+  position. This form supports reads and direct writes through the borrow.
+  It excludes explicit lifetimes, reborrowing, `requires` and helper calls.
 - Use inherent methods on same-file named structs with scalar fields.
   Supported forms include `&self`, updates through `&mut self` and simple
   associated functions. Some direct getters also accept complete receivers

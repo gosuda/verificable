@@ -86,6 +86,8 @@ jobs:
         run: python3 ci/boolean_contracts.py "$RUNNER_TEMP/selection"
       - name: Check both sides of a scalar call and reject helper and argument edits
         run: bash ci/calls.sh "$RUNNER_TEMP/calls"
+      - name: Check a borrowed scalar and reject independent result and final value edits
+        run: bash ci/references.sh "$RUNNER_TEMP/references"
       - name: Prove method calls and reject three independent state regressions
         run: bash ci/methods.sh "$RUNNER_TEMP/methods"
       - name: Reproduce a stale cancellation and replay both fixed method contracts

@@ -1,4 +1,6 @@
 //! Validate a small scalar language before preparing a temporary extraction copy.
+mod borrow;
+use self::borrow::Access;
 use crate::{Error, Mode, Precondition};
 use std::{borrow::Cow, collections::BTreeMap};
 use syn::spanned::Spanned;
@@ -39,22 +41,40 @@ pub(crate) fn scalar(ty: &Type) -> Option<&syn::Ident> {
     (p.qself.is_none() && ["u8", "u16", "u32", "u64", "bool"].iter().any(|s| id == s)).then_some(id)
 }
 
-fn body(block: &Block) -> bool {
+fn body(block: &Block, access: Access<'_>) -> bool {
     let Some((Stmt::Expr(out, None), statements)) = block.stmts.split_last() else {
         return false;
     };
-    expression(out) && statements.iter().all(|stmt| {
-        matches!(stmt, Stmt::Local(local) if local.attrs.is_empty() && local.modifiers.require_empty().is_ok() && binding(&local.pat)
-            && local.init.as_ref().is_some_and(|init| init.diverge.is_none() && expression(&init.expr)))
-    })
+    expression(out, access)
+        && statements.iter().all(|stmt| match stmt {
+            Stmt::Local(local) => {
+                local.attrs.is_empty()
+                    && local.modifiers.require_empty().is_ok()
+                    && access.binding(&local.pat)
+                    && local.init.as_ref().is_some_and(|init| {
+                        init.diverge.is_none() && expression(&init.expr, access)
+                    })
+            }
+            Stmt::Expr(Expr::Assign(a), Some(_)) => {
+                a.attrs.is_empty() && access.can_assign(&a.left) && expression(&a.right, access)
+            }
+            _ => false,
+        })
 }
 
-fn expression(expr: &Expr) -> bool {
+fn expression(expr: &Expr, access: Access<'_>) -> bool {
     match expr {
-        Expr::Path(_) => simple_name(expr).is_some(),
+        Expr::Path(_) => simple_name(expr).is_some_and(|id| access.name(id)),
         Expr::Lit(e) => e.attrs.is_empty() && matches!(e.lit, Lit::Bool(_) | Lit::Int(_)),
-        Expr::Paren(e) => e.attrs.is_empty() && expression(&e.expr),
-        Expr::Unary(e) => e.attrs.is_empty() && matches!(e.op, UnOp::Not(_)) && expression(&e.expr),
+        Expr::Paren(e) => e.attrs.is_empty() && expression(&e.expr, access),
+        Expr::Unary(e) => {
+            e.attrs.is_empty()
+                && match e.op {
+                    UnOp::Not(_) => expression(&e.expr, access),
+                    UnOp::Deref(_) => access.dereference(&e.expr),
+                    _ => false,
+                }
+        }
         Expr::Binary(e) => {
             e.attrs.is_empty()
                 && matches!(
@@ -73,17 +93,17 @@ fn expression(expr: &Expr) -> bool {
                         | BinOp::And(_)
                         | BinOp::Or(_)
                 )
-                && expression(&e.left)
-                && expression(&e.right)
+                && expression(&e.left, access)
+                && expression(&e.right, access)
         }
-        Expr::Block(e) => e.attrs.is_empty() && e.label.is_none() && body(&e.block),
+        Expr::Block(e) => e.attrs.is_empty() && e.label.is_none() && body(&e.block, access),
         Expr::If(e) => {
             e.attrs.is_empty()
-                && expression(&e.cond)
-                && body(&e.then_branch)
+                && expression(&e.cond, access)
+                && body(&e.then_branch, access)
                 && e.else_branch
                     .as_ref()
-                    .is_some_and(|(_, branch)| expression(branch))
+                    .is_some_and(|(_, branch)| expression(branch, access))
         }
         _ => false,
     }
@@ -169,14 +189,15 @@ pub(crate) fn tail_call(block: &Block) -> Option<(&syn::Ident, &syn::ExprCall)> 
 
 // Recheck the caller's own byte slice, including the exact argument order,
 // against the edge resolved from the complete file. Never admit other calls.
-fn matches_body(f: &syn::ItemFn, edge: Option<&(String, Vec<usize>)>) -> bool {
+fn matches_body(f: &syn::ItemFn, access: Access<'_>, edge: Option<&(String, Vec<usize>)>) -> bool {
     let Some((expected, args)) = edge else {
-        return body(&f.block);
+        return body(&f.block, access);
     };
     let Some((name, call)) = tail_call(&f.block) else {
         return false;
     };
-    name == expected
+    access.by_value()
+        && name == expected
         && call.args.len() == args.len()
         && call.args.iter().zip(args).all(|(arg, &i)| {
             let Some(FnArg::Typed(param)) = f.sig.inputs.get(i) else {
@@ -197,6 +218,10 @@ pub(crate) fn parse_with_calls(
             "expected one or more standalone functions and no crate attributes".into(),
         ));
     }
+    let shadows_future = file
+        .items
+        .iter()
+        .any(|i| matches!(i, Item::Fn(f) if f.sig.ident == "future"));
     let mut targets = Vec::new();
     let mut plain = Vec::new();
     for item in file.items {
@@ -211,16 +236,31 @@ pub(crate) fn parse_with_calls(
         f.modifiers.require_empty()?;
         let sig = &f.sig;
         let name = sig.ident.to_string();
-        if !plain_name(&sig.ident) || sig.constness.is_some() || sig.asyncness.is_some()
-            || !matches!(sig.safety, syn::Safety::Default) || sig.abi.is_some() || sig.variadic.is_some()
-            || !sig.generics.params.is_empty() || sig.generics.where_clause.is_some()
-            || sig.inputs.is_empty() || !sig.inputs.iter().all(|arg| {
-                matches!(arg, FnArg::Typed(p) if p.attrs.is_empty() && binding(&p.pat) && scalar(&p.ty).is_some())
-            })
+        let Some(access) = Access::inputs(sig) else {
+            return Err(Error::Input(format!(
+                "{name} uses an unsupported signature or expression"
+            )));
+        };
+        if !access.by_value() && shadows_future {
+            return Err(Error::Input(
+                "a function named future conflicts with borrow contracts".into(),
+            ));
+        }
+        if !plain_name(&sig.ident)
+            || sig.constness.is_some()
+            || sig.asyncness.is_some()
+            || !matches!(sig.safety, syn::Safety::Default)
+            || sig.abi.is_some()
+            || sig.variadic.is_some()
+            || !sig.generics.params.is_empty()
+            || sig.generics.where_clause.is_some()
+            || sig.inputs.is_empty()
             || !matches!(&sig.output, ReturnType::Type(_, ty) if scalar(ty).is_some())
-            || !matches_body(&f, direct_calls.get(&name))
+            || !matches_body(&f, access, direct_calls.get(&name))
         {
-            return Err(Error::Input(format!("{name} uses an unsupported signature or expression")));
+            return Err(Error::Input(format!(
+                "{name} uses an unsupported signature or expression"
+            )));
         }
         if targets.iter().any(|t: &Target| t.name == name) {
             return Err(Error::Input(format!("duplicate function {name}")));
@@ -242,7 +282,13 @@ pub(crate) fn parse_with_calls(
                 return Err(Error::Input(format!("{name} has an unsupported attribute")));
             }
             match path.segments[1].ident.to_string().as_str() {
-                "requires" if !requires && expression(&attr.parse_args()?) => requires = true,
+                "requires"
+                    if !requires
+                        && access.by_value()
+                        && expression(&attr.parse_args()?, access) =>
+                {
+                    requires = true
+                }
                 "ensures" if !ensures => {
                     let post: syn::ExprClosure = attr.parse_args()?;
                     if !post.attrs.is_empty()
@@ -252,9 +298,9 @@ pub(crate) fn parse_with_calls(
                         || post.lifetimes.is_some()
                         || post.modifiers.require_empty().is_err()
                         || post.inputs.len() != 1
-                        || !binding(&post.inputs[0])
+                        || !access.result(&post.inputs[0], sig)
                         || !matches!(post.output, ReturnType::Default)
-                        || !expression(&post.body)
+                        || !expression(&post.body, access.post())
                     {
                         return Err(Error::Input(format!(
                             "{name} needs a scalar postcondition |result| expression"
