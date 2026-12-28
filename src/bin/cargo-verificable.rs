@@ -131,6 +131,13 @@ fn run() -> Result<(), (u8, String)> {
     if inspect {
         return inspect_source(&source, function, json);
     }
+    // Report changes to the temporary Rust input even when an external tool
+    // subsequently fails or the contract leaves a goal open.
+    if let Ok(scan) = verificable::scan(&source, function)
+        && scan.blockers.is_empty()
+    {
+        diagnostics(&scan);
+    }
     let (report, scope) = if strict {
         (verifier.verify(&source).map_err(failure)?, Scope::File)
     } else {
@@ -195,6 +202,17 @@ fn failure(error: Error) -> (u8, String) {
     (code, error.to_string())
 }
 
+fn diagnostics(scan: &Scan) {
+    for target in &scan.targets {
+        if target.normalized_postcondition {
+            eprintln!(
+                "verificable: {} normalized_postcondition=true (typed Boolean equality in temporary Rust input)",
+                target.name
+            );
+        }
+    }
+}
+
 fn describe(scan: &Scan) {
     println!(
         "scope={} targets={} excluded={} (standalone source semantics)",
@@ -246,6 +264,7 @@ fn inspect_source(source: &str, function: Option<&str>, json: bool) -> Result<()
     } else {
         println!("scan only, no proofs run");
         describe(&scan);
+        diagnostics(&scan);
     }
     if !scan.blockers.is_empty() {
         return Err((2, scan.blockers.join("; ")));

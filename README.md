@@ -98,6 +98,17 @@ and no preconditions, [the repaired example](https://github.com/gosuda/verificab
 passes five tests and replays two proofs. Vermilion discharges 10 goals for
 `try_reserve` and 13 for `cancel`. The example models sequential retries.
 
+<img src="https://raw.githubusercontent.com/gosuda/verificable/397a3be1ff841619c0a640477b9b76b8402b2819/demo/asciinema/reservations/comparison.gif" width="100%" alt="Verificable (ON) at left leaves a stale cancellation proof open. A separate Rust test confirms B lost its reservation. Normal Tests (OFF) at right pass.">
+
+The two recordings are edited to 32 seconds for synchronized playback.
+They do not measure execution speed.
+
+[Verificable (ON)](https://raw.githubusercontent.com/gosuda/verificable/397a3be1ff841619c0a640477b9b76b8402b2819/demo/asciinema/reservations/verificable-on.gif)
+· [Normal Tests (OFF)](https://raw.githubusercontent.com/gosuda/verificable/397a3be1ff841619c0a640477b9b76b8402b2819/demo/asciinema/reservations/verificable-off.gif)
+· [Comparison cast](https://raw.githubusercontent.com/gosuda/verificable/397a3be1ff841619c0a640477b9b76b8402b2819/demo/asciinema/reservations/comparison.cast)
+· [ON cast](https://raw.githubusercontent.com/gosuda/verificable/397a3be1ff841619c0a640477b9b76b8402b2819/demo/asciinema/reservations/verificable-on.cast)
+· [OFF cast](https://raw.githubusercontent.com/gosuda/verificable/397a3be1ff841619c0a640477b9b76b8402b2819/demo/asciinema/reservations/verificable-off.cast)
+
 Run `bash demo/quota/reproduce.sh` in a checkout after installing the proof
 tools to reproduce both outcomes. Pass a new directory to keep the evidence.
 
@@ -369,6 +380,15 @@ checks the exact target, arguments in order, concrete definitions and
 contract references. For methods it also checks that the extracted wrapper
 calls the expected Lean declaration. Only `propext`, `Classical.choice` and
 `Quot.sound` may occur in `Lean.collectAxioms`. Any `sorryAx` fails.
+
+hax 0.5.1 can translate a Boolean equality in a postcondition to a Lean
+proposition where a Boolean is required. For supported free functions,
+`normalized_postcondition=true` records a local rewrite of `L == R` where
+`L` compares unsigned scalars and `R` is a known Boolean expression. The
+temporary Rust copy uses `if L { R } else if R { false } else { true }`.
+It evaluates each side once, in order. Original byte ranges, method bodies
+and generated Lean statements stay intact. See the
+[translation controls](https://github.com/gosuda/verificable/actions/runs/52285494422).
 
 Each proof starts with one original obligation. `goals=0` requires a
 complete proof from `hax_mvcgen`. Otherwise every residual goal needs

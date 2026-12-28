@@ -344,3 +344,35 @@ fn extracting_an_item_cannot_change_a_path_pattern_into_a_binding() {
         }
     }
 }
+
+#[test]
+fn boolean_postconditions_are_reported_on_the_original_function_only() {
+    let src = "use other::Item;\n#[hax_lib::ensures(|r| (r < 10) == v)] fn f(v: bool) -> u8 { if v { 1 } else { 20 } }\n#[hax_lib::ensures(|r| r == x)] fn same(x:u8) -> u8 { x }";
+    let scan = scan(src, None).unwrap();
+    assert!(scan.blockers.is_empty());
+    assert!(scan.targets[0].normalized_postcondition);
+    assert!(!scan.targets[1].normalized_postcondition);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("original.rs");
+    fs::write(&path, src).unwrap();
+    let keep = dir.path().join("workspace");
+    let output = Command::new(env!("CARGO_BIN_EXE_cargo-verificable"))
+        .env("PATH", "")
+        .args(["--function", "f", "--keep"])
+        .arg(&keep)
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("f normalized_postcondition=true"));
+    let selected = &scan.targets[0];
+    assert_eq!(src.lines().nth(1), Some(&src[selected.start..selected.end]));
+    assert_eq!(fs::read_to_string(path).unwrap(), src);
+    let projected = fs::read_to_string(keep.join("src/lib.rs")).unwrap();
+    assert!(projected.contains("(if (r < 10) { v } else if v { false } else { true })"));
+    assert!(projected.ends_with("fn f(v: bool) -> u8 { if v { 1 } else { 20 } }\n"));
+    assert!(!projected.contains("fn same"));
+    assert!(include_str!("../cases/packet.rs").contains("accepted == (length"));
+    let previous = verificable::scan(include_str!("../cases/packet.rs"), None).unwrap();
+    assert!(previous.targets.iter().all(|t| !t.normalized_postcondition));
+}

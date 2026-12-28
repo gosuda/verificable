@@ -47,6 +47,9 @@ pub struct Selected {
     pub mode: Mode,
     /// True when the check assumes an explicit precondition.
     pub requires: bool,
+    /// A typed Boolean comparison in the postcondition was rewritten as an
+    /// equivalent conditional in the temporary Rust input for hax.
+    pub normalized_postcondition: bool,
     /// First source line, starting at one.
     pub line: usize,
     /// Inclusive byte offset.
@@ -94,7 +97,9 @@ impl Scan {
             .map(|t| {
                 json!({
                     "name":t.name, "extracted":t.extracted, "mode":t.mode.to_string(),
-                    "requires":t.requires, "method":t.method, "types":t.types, "line":t.line, "start":t.start, "end":t.end
+                    "requires":t.requires, "method":t.method, "types":t.types,
+                    "normalized_postcondition":t.normalized_postcondition,
+                    "line":t.line, "start":t.start, "end":t.end
                 })
             })
             .collect();
@@ -348,6 +353,7 @@ fn method_item<'a>(
         Ok(Input {
             source: Cow::Owned(format!("{}\n{}", p.implementation, p.wrapper)),
             mode: p.mode,
+            normalized_postcondition: false,
             targets: vec![p.target],
         })
     });
@@ -450,6 +456,7 @@ fn assemble<'a>(
                         method,
                         types,
                         requires: target.requires,
+                        normalized_postcondition: input.normalized_postcondition,
                         mode: input.mode,
                         line,
                         start: span.start,
@@ -502,6 +509,7 @@ fn assemble<'a>(
         Some(full) if function.is_none() && full.targets == targets => full,
         _ => Input {
             mode: mode.unwrap_or(Mode::PanicFreedom),
+            normalized_postcondition: scan.targets.iter().any(|t| t.normalized_postcondition),
             source: Cow::Owned(projection),
             targets,
         },

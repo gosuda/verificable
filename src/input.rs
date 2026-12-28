@@ -1,4 +1,4 @@
-//! A small, explicit input language. Preserve all user-written Rust verbatim.
+//! Validate a small scalar language before preparing a temporary extraction copy.
 use crate::{Error, Mode};
 use std::borrow::Cow;
 use syn::spanned::Spanned;
@@ -85,6 +85,7 @@ fn expression(expr: &Expr) -> bool {
 pub(crate) struct Input<'a> {
     pub mode: Mode,
     pub source: Cow<'a, str>,
+    pub normalized_postcondition: bool,
     pub targets: Vec<Target>,
 }
 
@@ -211,9 +212,11 @@ pub(crate) fn parse(source: &str) -> Result<Input<'_>, Error> {
         ));
     }
     if plain.is_empty() {
+        let normalized = crate::boolean_contracts::normalize(source)?;
         return Ok(Input {
             mode: Mode::Contracts,
-            source: Cow::Borrowed(source),
+            normalized_postcondition: normalized.is_some(),
+            source: normalized.map_or(Cow::Borrowed(source), Cow::Owned),
             targets,
         });
     }
@@ -244,6 +247,7 @@ pub(crate) fn parse(source: &str) -> Result<Input<'_>, Error> {
     Ok(Input {
         mode: Mode::PanicFreedom,
         source: Cow::Owned(annotated),
+        normalized_postcondition: false,
         targets,
     })
 }

@@ -160,6 +160,7 @@ pub(super) fn register(input: &Path, function: Option<&str>) -> Result<(), Strin
     let source = fs::read_to_string(&path).map_err(|e| format!("cannot read {file:?}: {e}"))?;
     let expected = plan(&source, function).map_err(|e| e.to_string())?;
     let scan = verificable::scan(&source, function).map_err(|e| e.to_string())?;
+    super::diagnostics(&scan);
     if scan.scope != verificable::Scope::File {
         super::describe(&scan);
     }

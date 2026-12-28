@@ -17,6 +17,7 @@
 //! assert_eq!(report.theorems[0].name, "subject.increment.spec.proof");
 //! # Ok::<_, verificable::Error>(())
 //! ```
+mod boolean_contracts;
 mod input;
 mod methods;
 mod process;

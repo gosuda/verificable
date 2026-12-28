@@ -86,6 +86,10 @@ incorrectly releases a newer reservation.
   and optionally a `#[hax_lib::requires]`. Mixed modes, unsupported explicit
   contracts and lone preconditions fail. Require this mode for functional guarantees.
 
+Report `normalized_postcondition=true` when present. It marks an equivalent
+conditional for a typed Boolean equality in the temporary Rust input to hax.
+Check the original source and `--keep` copy separately.
+
 Use the actual path in place of `packet.rs`. Run the command directly so
 its exit status is preserved. For a path starting with a dash, use
 `cargo verificable -- -case.rs`.
