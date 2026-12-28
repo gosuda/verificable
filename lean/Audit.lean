@@ -84,6 +84,15 @@ private def forwardsCall (env : Environment) (wrapper method : DefinitionVal) : 
   -- unchanged. A flattened shared receiver was reconstructed above.
   return body == call
 
+-- A source leaf has no calls to other subject functions. In particular, an
+-- unqualified RustM.ok can resolve to a local Percent.ok.
+private def checkLeaf (env : Environment) (ns : Name) (decl : DefinitionVal) :
+    Elab.Command.CommandElabM Unit := do
+  for dep in decl.value.getUsedConstants do
+    if ns.isPrefixOf dep && !env.isProjectionFn dep then
+      if let some (.defnInfo _) := env.checked.get.find? dep then
+        throwError "unexpected reference to {dep} in {decl.name}"
+
 /-- Check the actual Lean call and its wiring to the wrapper's output.
     This relies on the extracted method signature and structure layout. -/
 def auditCall (wrapper callee : Name) : Elab.Command.CommandElabM Unit := do
@@ -95,13 +104,33 @@ def auditCall (wrapper callee : Name) : Elab.Command.CommandElabM Unit := do
     throwError "{wrapper} does not call {callee}"
   unless forwardsCall env body method do
     throwError "wrong arguments or return state for {wrapper} calling {callee}"
-  -- The supported method language has no calls to other subject functions.
-  -- In particular, an unqualified RustM.ok can resolve to a local Percent.ok.
-  for dep in method.value.getUsedConstants do
-    if wrapper.getPrefix.isPrefixOf dep && !env.isProjectionFn dep then
-      if let some (.defnInfo _) := kernel.find? dep then
-        throwError "unexpected reference to {dep} in {callee}"
+  checkLeaf env wrapper.getPrefix method
   IO.println s!"VERIFICABLE METHOD {wrapper} {callee}"
+
+/-- Check a scalar function for unexpected references within the extraction. -/
+def auditLeaf (fn : Name) : Elab.Command.CommandElabM Unit := do
+  let env ← getEnv
+  let some (.defnInfo decl) := env.checked.get.find? fn | throwError "missing function {fn}"
+  checkLeaf env fn.getPrefix decl
+
+/-- A direct call must be the entire body. Compare zero-based Rust argument
+    positions to the Lean binders without unfolding or simplifying the call. -/
+def auditDirect (caller callee : Name) (arity : Nat) (positions : Array Nat) :
+    Elab.Command.CommandElabM Unit := do
+  let env ← getEnv
+  let kernel := env.checked.get
+  let some (.defnInfo fn) := kernel.find? caller | throwError "missing caller {caller}"
+  let some (.defnInfo helper) := kernel.find? callee | throwError "missing helper {callee}"
+  unless caller != callee && caller.getPrefix == callee.getPrefix &&
+      fn.type.getForallArity == arity && helper.type.getForallArity == positions.size &&
+      !positions.isEmpty && positions.all (· < arity) do
+    throwError "invalid direct call from {caller} to {callee}"
+  let args := positions.map fun i => mkBVar (arity - 1 - i)
+  unless fn.value.getLambdaBody == mkAppN (mkConst callee) args do
+    throwError "wrong direct call from {caller} to {callee}"
+  checkLeaf env caller.getPrefix helper
+  let indices := String.intercalate "," (positions.toList.map toString)
+  IO.println s!"VERIFICABLE CALL {caller} {callee} {indices}"
 
 end Verificable
 

@@ -1,6 +1,6 @@
 //! Validate a small scalar language before preparing a temporary extraction copy.
 use crate::{Error, Mode, Precondition};
-use std::borrow::Cow;
+use std::{borrow::Cow, collections::BTreeMap};
 use syn::spanned::Spanned;
 use syn::{BinOp, Block, Expr, FnArg, Item, Lit, Pat, ReturnType, Stmt, Type, UnOp};
 
@@ -26,9 +26,17 @@ fn binding(pattern: &Pat) -> bool {
         && id.subpat.is_none() && plain_name(&id.ident))
 }
 
-fn scalar(ty: &Type) -> bool {
-    matches!(ty, Type::Path(p) if p.qself.is_none()
-        && ["u8", "u16", "u32", "u64", "bool"].iter().any(|s| p.path.is_ident(s)))
+/// A single, unqualified value name, without attributes or type arguments.
+pub(crate) fn simple_name(expr: &Expr) -> Option<&syn::Ident> {
+    let Expr::Path(p) = expr else { return None };
+    let id = p.path.get_ident()?;
+    (p.attrs.is_empty() && p.qself.is_none() && plain_name(id)).then_some(id)
+}
+
+pub(crate) fn scalar(ty: &Type) -> Option<&syn::Ident> {
+    let Type::Path(p) = ty else { return None };
+    let id = p.path.get_ident()?;
+    (p.qself.is_none() && ["u8", "u16", "u32", "u64", "bool"].iter().any(|s| id == s)).then_some(id)
 }
 
 fn body(block: &Block) -> bool {
@@ -43,9 +51,7 @@ fn body(block: &Block) -> bool {
 
 fn expression(expr: &Expr) -> bool {
     match expr {
-        Expr::Path(e) => {
-            e.attrs.is_empty() && e.qself.is_none() && e.path.get_ident().is_some_and(plain_name)
-        }
+        Expr::Path(_) => simple_name(expr).is_some(),
         Expr::Lit(e) => e.attrs.is_empty() && matches!(e.lit, Lit::Bool(_) | Lit::Int(_)),
         Expr::Paren(e) => e.attrs.is_empty() && expression(&e.expr),
         Expr::Unary(e) => e.attrs.is_empty() && matches!(e.op, UnOp::Not(_)) && expression(&e.expr),
@@ -83,11 +89,16 @@ fn expression(expr: &Expr) -> bool {
     }
 }
 
+/// Caller -> (helper, zero-based indices into the caller's parameters).
+pub(crate) type DirectCalls = BTreeMap<String, (String, Vec<usize>)>;
+
 pub(crate) struct Input<'a> {
     pub mode: Mode,
     pub source: Cow<'a, str>,
     pub normalized_postcondition: bool,
     pub targets: Vec<Target>,
+    /// Validated caller -> helper edges for unfolding and the Lean call audit.
+    pub direct_calls: DirectCalls,
 }
 
 impl Target {
@@ -138,6 +149,45 @@ pub(crate) fn test_module(item: &Item) -> bool {
 }
 
 pub(crate) fn parse(source: &str) -> Result<Input<'_>, Error> {
+    parse_with_calls(source, DirectCalls::new())
+}
+
+/// A call can only occupy the entire body of a selected free function.
+/// Never extend the expression grammar used by contracts or helper bodies.
+pub(crate) fn tail_call(block: &Block) -> Option<(&syn::Ident, &syn::ExprCall)> {
+    let [Stmt::Expr(Expr::Call(call), None)] = block.stmts.as_slice() else {
+        return None;
+    };
+    if !call.attrs.is_empty() {
+        return None;
+    }
+    Some((simple_name(&call.func)?, call))
+}
+
+// Recheck the caller's own byte slice, including the exact argument order,
+// against the edge resolved from the complete file. Never admit other calls.
+fn matches_body(f: &syn::ItemFn, edge: Option<&(String, Vec<usize>)>) -> bool {
+    let Some((expected, args)) = edge else {
+        return body(&f.block);
+    };
+    let Some((name, call)) = tail_call(&f.block) else {
+        return false;
+    };
+    name == expected
+        && call.args.len() == args.len()
+        && call.args.iter().zip(args).all(|(arg, &i)| {
+            let Some(FnArg::Typed(param)) = f.sig.inputs.get(i) else {
+                return false;
+            };
+            matches!(&*param.pat, Pat::Ident(id) if simple_name(arg) == Some(&id.ident))
+        })
+}
+
+/// Selection supplies only edges between original, statically checked items.
+pub(crate) fn parse_with_calls(
+    source: &str,
+    direct_calls: DirectCalls,
+) -> Result<Input<'_>, Error> {
     let file = syn::parse_file(source)?;
     if file.shebang.is_some() || !file.attrs.is_empty() || file.items.is_empty() {
         return Err(Error::Input(
@@ -162,10 +212,10 @@ pub(crate) fn parse(source: &str) -> Result<Input<'_>, Error> {
             || !matches!(sig.safety, syn::Safety::Default) || sig.abi.is_some() || sig.variadic.is_some()
             || !sig.generics.params.is_empty() || sig.generics.where_clause.is_some()
             || sig.inputs.is_empty() || !sig.inputs.iter().all(|arg| {
-                matches!(arg, FnArg::Typed(p) if p.attrs.is_empty() && binding(&p.pat) && scalar(&p.ty))
+                matches!(arg, FnArg::Typed(p) if p.attrs.is_empty() && binding(&p.pat) && scalar(&p.ty).is_some())
             })
-            || !matches!(&sig.output, ReturnType::Type(_, ty) if scalar(ty))
-            || !body(&f.block)
+            || !matches!(&sig.output, ReturnType::Type(_, ty) if scalar(ty).is_some())
+            || !matches_body(&f, direct_calls.get(&name))
         {
             return Err(Error::Input(format!("{name} uses an unsupported signature or expression")));
         }
@@ -234,6 +284,12 @@ pub(crate) fn parse(source: &str) -> Result<Input<'_>, Error> {
             "expected at least one production function".into(),
         ));
     }
+    if let Some(caller) = direct_calls
+        .keys()
+        .find(|&name| !targets.iter().any(|t| t.name == *name))
+    {
+        return Err(Error::Input(format!("missing direct caller {caller}")));
+    }
     if plain.is_empty() {
         let normalized = crate::boolean_contracts::normalize(source)?;
         return Ok(Input {
@@ -241,6 +297,7 @@ pub(crate) fn parse(source: &str) -> Result<Input<'_>, Error> {
             normalized_postcondition: normalized.is_some(),
             source: normalized.map_or(Cow::Borrowed(source), Cow::Owned),
             targets,
+            direct_calls,
         });
     }
     if plain.len() != targets.len() {
@@ -272,6 +329,7 @@ pub(crate) fn parse(source: &str) -> Result<Input<'_>, Error> {
         source: Cow::Owned(annotated),
         normalized_postcondition: false,
         targets,
+        direct_calls,
     })
 }
 

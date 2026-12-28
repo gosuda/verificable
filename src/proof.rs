@@ -1,5 +1,16 @@
-use crate::{Error, Mode, Report, Selected, Theorem, input::Target};
+use crate::{
+    Error, Mode, Report, Selected, Theorem,
+    input::{DirectCalls, Target},
+};
 use std::fmt::Write;
+
+fn indices(positions: &[usize]) -> String {
+    positions
+        .iter()
+        .map(usize::to_string)
+        .collect::<Vec<_>>()
+        .join(",")
+}
 
 const PRELUDE: &str = r#"import Subject.Extraction
 import Hax
@@ -20,6 +31,7 @@ pub(crate) fn scripts_for(
     targets: &[Target],
     template: &str,
     selected: &[Selected],
+    direct_calls: &DirectCalls,
 ) -> Result<(String, String), Error> {
     if !selected.is_empty()
         && !selected
@@ -30,6 +42,31 @@ pub(crate) fn scripts_for(
         return Err(Error::Evidence(
             "selection does not match the extracted targets".into(),
         ));
+    }
+    // Both caller and helper must have proof obligations in this selection.
+    for (caller, (helper, positions)) in direct_calls {
+        let Some(target) = targets.iter().find(|t| &t.name == caller) else {
+            return Err(Error::Evidence(format!("unexpected caller {caller}")));
+        };
+        if caller == helper
+            || !helper.starts_with(|c: char| c.is_ascii_lowercase())
+            || !helper
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+            || positions.is_empty()
+            || positions.iter().any(|i| *i >= target.arity)
+            || !targets
+                .iter()
+                .any(|t| &t.name == helper && t.arity == positions.len())
+            || selected.iter().any(|s| {
+                (&s.extracted == caller || &s.extracted == helper)
+                    && (s.method.is_some() || s.extracted != s.name)
+            })
+        {
+            return Err(Error::Evidence(format!(
+                "invalid direct call from {caller} to {helper}"
+            )));
+        }
     }
     let mut lines = template
         .lines()
@@ -75,7 +112,9 @@ pub(crate) fn scripts_for(
     let mut audit = String::from("import VerificableProof\nimport Audit\n");
     for (index, target) in targets.iter().enumerate() {
         let name = &target.name;
-        let callee = selected.get(index).and_then(|s| s.method.as_deref());
+        let method = selected.get(index).and_then(|s| s.method.as_deref());
+        let direct = direct_calls.get(name);
+        let callee = method.or_else(|| direct.map(|(helper, _)| helper.as_str()));
         let call = callee.map_or(String::new(), |path| format!(" _root_.subject.{path}"));
         let prefix = format!("theorem {name}.spec.proof ");
         let escaped = format!("theorem «{name}».spec.proof ");
@@ -106,12 +145,22 @@ run_cmd Verificable.audit `subject.{name} {} {}"#,
             target.arity, target.requires
         )
         .unwrap();
-        if let Some(path) = callee {
+        if let Some(path) = method {
             writeln!(
                 audit,
                 "run_cmd Verificable.auditCall `subject.{name} `subject.{path}"
             )
             .unwrap();
+        } else if let Some((helper, positions)) = direct {
+            writeln!(
+                audit,
+                "run_cmd Verificable.auditDirect `subject.{name} `subject.{helper} {} #[{}]",
+                target.arity,
+                indices(positions)
+            )
+            .unwrap();
+        } else {
+            writeln!(audit, "run_cmd Verificable.auditLeaf `subject.{name}").unwrap();
         }
     }
     script.push_str("\nend subject\n");
@@ -120,29 +169,37 @@ run_cmd Verificable.audit `subject.{name} {} {}"#,
 
 #[cfg(test)]
 fn scripts(targets: &[Target], template: &str) -> Result<(String, String), Error> {
-    scripts_for(targets, template, &[])
+    scripts_for(targets, template, &[], &DirectCalls::new())
 }
 
-pub(crate) fn check_calls(selected: &[Selected], audit: &str) -> Result<(), Error> {
-    let calls: Vec<_> = audit
+pub(crate) fn check_calls(
+    selected: &[Selected],
+    audit: &str,
+    direct_calls: &DirectCalls,
+) -> Result<(), Error> {
+    let mut calls: Vec<_> = audit
         .lines()
-        .filter_map(|l| l.strip_prefix("VERIFICABLE METHOD "))
+        .filter(|l| l.starts_with("VERIFICABLE METHOD ") || l.starts_with("VERIFICABLE CALL "))
         .collect();
-    let mut count = 0;
+    let mut expected = Vec::new();
     for item in selected {
         if let Some(method) = &item.method {
-            count += 1;
-            let expected = format!("subject.{} subject.{method}", item.extracted);
-            if !calls.contains(&expected.as_str()) {
-                return Err(Error::Evidence(format!(
-                    "missing method call for {}",
-                    item.name
-                )));
-            }
+            expected.push(format!(
+                "VERIFICABLE METHOD subject.{} subject.{method}",
+                item.extracted
+            ));
         }
     }
-    if calls.len() != count {
-        return Err(Error::Evidence("unexpected method call records".into()));
+    for (caller, (helper, positions)) in direct_calls {
+        expected.push(format!(
+            "VERIFICABLE CALL subject.{caller} subject.{helper} {}",
+            indices(positions)
+        ));
+    }
+    calls.sort_unstable();
+    expected.sort_unstable();
+    if calls != expected {
+        return Err(Error::Evidence("missing or unexpected call records".into()));
     }
     Ok(())
 }
@@ -343,7 +400,7 @@ mod tests {
             })
             .collect();
         let audit = rows.concat();
-        check_calls(&scan.targets, &audit).unwrap();
+        check_calls(&scan.targets, &audit, &DirectCalls::new()).unwrap();
         for bad in [
             String::new(),
             audit.replace("Account.impl.balance", "Account.balance"),
@@ -351,7 +408,54 @@ mod tests {
             audit.replace(&rows[1], &rows[0]),
             audit.repeat(2),
         ] {
-            assert!(check_calls(&scan.targets, &bad).is_err());
+            assert!(check_calls(&scan.targets, &bad, &DirectCalls::new()).is_err());
+        }
+    }
+
+    #[test]
+    fn direct_call_checks_the_helper_and_argument_positions() {
+        let targets = ["pick", "forward"].map(|name| Target {
+            name: name.into(),
+            arity: 2,
+            requires: false,
+            precondition: crate::Precondition::Absent,
+        });
+        let template = |name: &str| {
+            format!(
+                "@[spec]\ntheorem {name}.spec.proof (x y : Std.U32) : {name}.spec x y := by sorry\n"
+            )
+        };
+        let obligations = template("pick") + &template("forward");
+        let edge = |from: &str, to: &str, order: &[usize]| {
+            DirectCalls::from([(from.to_owned(), (to.to_owned(), order.to_vec()))])
+        };
+        let plan = edge("forward", "pick", &[1, 0]);
+        let (proof, audit) = scripts_for(&targets, &obligations, &[], &plan).unwrap();
+        assert!(proof.contains("_root_.subject.forward _root_.subject.pick"));
+        assert!(audit.contains("Verificable.auditLeaf `subject.pick"));
+        assert!(audit.contains("Verificable.auditDirect `subject.forward `subject.pick 2 #[1,0]"));
+        for invalid in [
+            edge("missing", "pick", &[1, 0]),
+            edge("forward", "forward", &[1, 0]),
+            edge("forward", "missing", &[1, 0]),
+            edge("forward", "pick", &[2, 0]),
+            edge("forward", "pick", &[0]),
+            edge("forward", "Other.pick", &[1, 0]),
+        ] {
+            assert!(scripts_for(&targets, &obligations, &[], &invalid).is_err());
+        }
+        let record = "VERIFICABLE CALL subject.forward subject.pick 1,0\n";
+        check_calls(&[], record, &plan).unwrap();
+        assert!(check_calls(&[], record, &DirectCalls::new()).is_err());
+        for bad in [
+            String::new(),
+            record.repeat(2),
+            record.replace("forward", "other"),
+            record.replace("pick", "wrong"),
+            record.replace("1,0", "0,1"),
+            record.replace("CALL", "METHOD"),
+        ] {
+            assert!(check_calls(&[], &bad, &plan).is_err());
         }
     }
 

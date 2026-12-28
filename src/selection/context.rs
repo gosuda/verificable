@@ -207,9 +207,9 @@ impl<'ast> Visit<'ast> for Locals {
     }
 }
 
-// Called only after the grammar check, which rules out calls, macros,
-// non-scalar arguments, complex patterns and qualified paths.
-pub(super) fn closed(f: &ItemFn) -> Result<(), String> {
+// Only the single, resolved tail call can refer to a function name. The
+// caller's contracts must close over their own scalar bindings as before.
+pub(super) fn closed(f: &ItemFn, callee: Option<&str>) -> Result<(), String> {
     let mut scope = Locals::default();
     for arg in &f.sig.inputs {
         if let FnArg::Typed(p) = arg {
@@ -221,6 +221,9 @@ pub(super) fn closed(f: &ItemFn) -> Result<(), String> {
             let expr = attr.parse_args::<Expr>().map_err(|e| e.to_string())?;
             scope.visit_expr(&expr);
         }
+    }
+    if let Some(name) = callee {
+        scope.bound.push(name.to_owned());
     }
     scope.visit_block(&f.block);
     match scope.missing {

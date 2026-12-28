@@ -1,6 +1,6 @@
 use crate::{
     Error, Report, Scan, Selected,
-    input::{Input, Target},
+    input::Input,
     process::{Clock, Runner},
     proof,
 };
@@ -85,7 +85,7 @@ fn extract(runner: &Runner<'_>, source: &str, excludes_debug: bool) -> Result<Pa
 
 /// Materialize only the pinned Lean sources. No prebuilt subject, proofs or
 /// audit results are included in the crate or reused between calls.
-fn prepare(lean: &Path, targets: &[Target], selected: &[Selected]) -> Result<(), Error> {
+fn prepare(lean: &Path, input: &Input<'_>, selected: &[Selected]) -> Result<(), Error> {
     let mut lake = fs::read_to_string(lean.join("lakefile.toml"))?;
     if !lake.contains("rev = \"build-cfd79c8\"") || !lake.contains("rev = \"v0.3.46\"") {
         return Err(Error::Evidence(
@@ -106,7 +106,8 @@ fn prepare(lean: &Path, targets: &[Target], selected: &[Selected]) -> Result<(),
     }
     let extraction = lean.join("Subject/Extraction");
     let template = fs::read_to_string(extraction.join("ProofObligations.lean"))?;
-    let (script, audit) = proof::scripts_for(targets, &template, selected)?;
+    let (script, audit) =
+        proof::scripts_for(&input.targets, &template, selected, &input.direct_calls)?;
     fs::write(lean.join("Check.lean"), audit)?;
     fs::write(lean.join("VerificableProof.lean"), script)?;
     Ok(())
@@ -247,7 +248,7 @@ pub(crate) fn verify(
         &input.source,
         scope.is_some_and(|s| s.excludes_debug),
     )?;
-    prepare(&lean, &input.targets, selected)?;
+    prepare(&lean, input, selected)?;
     let version = runner.run(&lean, "lean", "lean", &["--githash"])?;
     if !version.lines().any(|line| line == LEAN_REV) {
         return Err(Error::Evidence("expected Lean 4.36.0".into()));
@@ -304,7 +305,7 @@ pub(crate) fn verify(
         &["env", "lean", "-DwarningAsError=true", "Check.lean"],
         lock,
     )?;
-    proof::check_calls(selected, &audit)?;
+    proof::check_calls(selected, &audit, &input.direct_calls)?;
     let audited = proof::checked(input.mode, &input.targets, &log, &audit)?;
     let replay = runner.run_with_lock(
         &lean,

@@ -1,5 +1,6 @@
 //! Select self-contained items without resolving a workspace or running tools.
 //! Both scan and verification use this same analysis of the same input bytes.
+mod calls;
 mod context;
 
 use crate::{
@@ -206,8 +207,17 @@ impl Deref for SelectionReport {
 
 // The byte range must parse back into exactly the intended item. This also
 // protects against changes in how the parser counts BOMs and doc comments.
-fn free<'a>(source: &'a str, f: &ItemFn, ctx: &Context) -> Result<Input<'a>, String> {
-    let input = input::parse(source).map_err(|e| e.to_string())?;
+fn free<'a>(
+    source: &'a str,
+    f: &ItemFn,
+    ctx: &Context,
+    call: Option<(String, Vec<usize>)>,
+) -> Result<Input<'a>, String> {
+    let calls = call
+        .map(|edge| (f.sig.ident.to_string(), edge))
+        .into_iter()
+        .collect();
+    let input = input::parse_with_calls(source, calls).map_err(|e| e.to_string())?;
     let [target] = input.targets.as_slice() else {
         return Err("expected one function".into());
     };
@@ -223,7 +233,11 @@ fn free<'a>(source: &'a str, f: &ItemFn, ctx: &Context) -> Result<Input<'a>, Str
         return Err("visibility depends on parent modules".into());
     }
     ctx.check_patterns(&f.sig, &f.attrs, &f.block)?;
-    closed(f)?;
+    let callee = input
+        .direct_calls
+        .get(&target.name)
+        .map(|(id, _)| id.as_str());
+    closed(f, callee)?;
     Ok(input)
 }
 
@@ -265,7 +279,6 @@ struct Candidate<'a> {
 fn select<'a>(source: &'a str, function: Option<&str>) -> Result<Selection<'a>, Error> {
     let file = syn::parse_file(source)?;
     let ctx = Context::new(&file);
-    let original = input::parse(source).ok();
     let mut items = Vec::new();
     let mut methods = crate::methods::analyze(source, &file).into_iter();
     let offset = usize::from(source.starts_with('\u{feff}')) * '\u{feff}'.len_utf8()
@@ -320,7 +333,7 @@ fn select<'a>(source: &'a str, function: Option<&str>) -> Result<Selection<'a>, 
                 let text = source
                     .get(span.clone())
                     .ok_or_else(|| Error::Input("invalid source span".into()))?;
-                free(text, f, &ctx)
+                free(text, f, &ctx, None)
             }
             _ if input::test_module(item) => {
                 kind = "test-module";
@@ -342,6 +355,8 @@ fn select<'a>(source: &'a str, function: Option<&str>) -> Result<Selection<'a>, 
     if methods.next().is_some() {
         return Err(Error::Input("unexpected method inventory".into()));
     }
+    let edges = calls::resolve(source, &file, &ctx, &mut items);
+    let original = input::parse_with_calls(source, edges).ok();
     assemble(original, items, ctx.blockers, function)
 }
 
@@ -385,6 +400,7 @@ fn method_item<'a>(
             mode: p.mode,
             normalized_postcondition: false,
             targets: vec![p.target],
+            direct_calls: Default::default(),
         })
     });
     Candidate {
@@ -435,6 +451,7 @@ fn assemble<'a>(
     let mut mode = None;
     let mut projection = String::new();
     let mut targets = Vec::new();
+    let mut direct_calls = input::DirectCalls::new();
     let mut definitions = std::collections::HashMap::new();
     let mut used = HashSet::new();
     let mut names = HashSet::new();
@@ -475,6 +492,7 @@ fn assemble<'a>(
                         .push(format!("ambiguous extraction name {}", target.name));
                 }
                 if function.is_none_or(|requested| requested == name) {
+                    direct_calls.extend(input.direct_calls);
                     let types = deps.iter().map(|(id, _)| id.clone()).collect();
                     for (id, definition) in deps {
                         match definitions.get(&id) {
@@ -547,13 +565,27 @@ fn assemble<'a>(
     if function.is_none() && targets.is_empty() {
         scan.blockers.push("no supported production targets".into());
     }
+    for (caller, (helper, _)) in &direct_calls {
+        if !targets.iter().any(|t| t.name == *helper) {
+            scan.blockers.push(format!(
+                "{caller} calls {helper}: select the file without --function to prove both"
+            ));
+        }
+    }
     let input = match original {
-        Some(full) if function.is_none() && full.targets == targets => full,
+        Some(full)
+            if function.is_none()
+                && full.targets == targets
+                && full.direct_calls == direct_calls =>
+        {
+            full
+        }
         _ => Input {
             mode: mode.unwrap_or(Mode::PanicFreedom),
             normalized_postcondition: scan.targets.iter().any(|t| t.normalized_postcondition),
             source: Cow::Owned(projection),
             targets,
+            direct_calls,
         },
     };
     Ok(Selection { scan, input })

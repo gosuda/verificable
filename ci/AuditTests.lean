@@ -172,4 +172,37 @@ def raw (x : Nat) := Percent.raw x
 #guard_msgs in
 run_cmd Verificable.auditCall `Fixture.raw `Fixture.Percent.raw
 
+def pick (x _y : Nat) : RustM Nat := RustM.ok x
+def forward (a _b c : Nat) := pick c a
+run_cmd Verificable.auditLeaf `Fixture.pick
+run_cmd Verificable.auditDirect `Fixture.forward `Fixture.pick 3 #[2, 0]
+
+/-- error: unexpected reference to Fixture.pick in Fixture.forward -/
+#guard_msgs in
+run_cmd Verificable.auditLeaf `Fixture.forward
+
+/-- error: wrong direct call from Fixture.forward to Fixture.pick -/
+#guard_msgs in
+run_cmd Verificable.auditDirect `Fixture.forward `Fixture.pick 3 #[0, 2]
+
+/-- error: invalid direct call from Fixture.forward to Fixture.pick -/
+#guard_msgs in
+run_cmd Verificable.auditDirect `Fixture.forward `Fixture.pick 3 #[3, 0]
+
+/-- error: missing helper Fixture.gone -/
+#guard_msgs in
+run_cmd Verificable.auditDirect `Fixture.forward `Fixture.gone 3 #[2, 0]
+
+def ignored (a b : Nat) : RustM Nat := do
+  let _ ← pick a b
+  ok b
+/-- error: wrong direct call from Fixture.ignored to Fixture.pick -/
+#guard_msgs in
+run_cmd Verificable.auditDirect `Fixture.ignored `Fixture.pick 2 #[0, 1]
+
+def conditional (a b : Nat) : RustM Nat := if a < a then pick a b else ok b
+/-- error: wrong direct call from Fixture.conditional to Fixture.pick -/
+#guard_msgs in
+run_cmd Verificable.auditDirect `Fixture.conditional `Fixture.pick 2 #[0, 1]
+
 end Fixture
