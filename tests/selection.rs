@@ -555,3 +555,81 @@ fn bounded_precondition_diagnostics_do_not_claim_an_existence_proof() {
         }
     }
 }
+
+#[test]
+fn whole_receiver_getters_check_scalar_constraints_even_with_enum_fields() {
+    use verificable::Precondition;
+    let source = |assumption: &str| {
+        format!(
+            r#"
+        enum Choice {{ Small, Large(u32) }}
+        struct Entry {{ floor:u8, choice:Choice, enabled:bool }}
+        #[hax_lib::attributes]
+        impl Entry {{
+            #[hax_lib::requires({assumption})]
+            #[hax_lib::ensures(|r| r == self.floor)]
+            fn get(&self) -> u8 {{ self.floor }}
+        }}"#
+        )
+    };
+    let verifier = Verifier {
+        timeout: Duration::ZERO,
+        ..Verifier::default()
+    };
+    for filter in [None, Some("Entry::get")] {
+        for assumption in [
+            "false",
+            "!true",
+            "1u8 > 1u8",
+            "self.floor > 255",
+            "self.enabled && !self.enabled",
+            "self.floor < 10 && self.floor >= 10",
+        ] {
+            let original = source(assumption);
+            let s = scan(&original, filter).unwrap();
+            assert_eq!(s.targets.len(), 1, "{s:?}");
+            assert_eq!(s.targets[0].types, ["Choice", "Entry"]);
+            assert!(
+                matches!(s.targets[0].precondition, Precondition::Impossible(_)),
+                "{s:?}"
+            );
+            assert!(!s.blockers.is_empty());
+            assert!(matches!(
+                verifier.verify_selected(&original, filter),
+                Err(Error::Input(_))
+            ));
+        }
+        let valid = source("self.enabled && self.floor >= 255");
+        let s = scan(&valid, filter).unwrap();
+        assert!(s.blockers.is_empty(), "{s:?}");
+        assert_eq!(
+            s.targets[0].precondition,
+            Precondition::Witness(vec![
+                ("verificable_self.floor".into(), "255".into()),
+                ("verificable_self.enabled".into(), "true".into()),
+            ])
+        );
+        let hard = scan(&source("self.floor * self.floor == 3"), filter).unwrap();
+        assert!(matches!(
+            hard.targets[0].precondition,
+            Precondition::Unknown(_)
+        ));
+        assert!(hard.blockers.is_empty());
+    }
+}
+
+#[test]
+fn blocked_primitive_bindings_cannot_emit_scalar_witnesses() {
+    let src = "type u16 = u8; #[hax_lib::requires(x > 255)] #[hax_lib::ensures(|r| r == x)] fn pick(x:u16)->u16{x}";
+    for filter in [None, Some("pick")] {
+        let s = scan(src, filter).unwrap();
+        assert!(s.blockers.iter().any(|b| b.contains("shadows u16")));
+        assert_eq!(s.json()["targets"][0]["precondition"]["status"], "unknown");
+        assert!(
+            s.json()["targets"][0]["precondition"]
+                .get("inputs")
+                .is_none()
+        );
+        assert!(plan(src, filter).is_err());
+    }
+}

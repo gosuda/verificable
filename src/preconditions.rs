@@ -12,7 +12,8 @@ pub enum Status {
     Absent,
     /// No possible input in the supported comparison domain.
     Impossible(String),
-    /// One checked input in signature order, including unused arguments.
+    /// One checked scalar assignment in declaration order. Whole-receiver
+    /// getters list the scalar fields, leaving independent enum fields free.
     Witness(Vec<(String, String)>),
     /// Satisfiability could not be established. Any proof remains conditional.
     Unknown(String),
@@ -67,10 +68,45 @@ type Check<T> = Result<T, &'static str>;
 /// The caller still validates the input language, including its policy on
 /// duplicate attributes. Analyze all requires together, without dropping any.
 pub(crate) fn analyze(function: &ItemFn) -> Status {
-    inspect(function).unwrap_or_else(|reason| Status::Unknown(reason.into()))
+    inspect(function, || parameters(function))
+        .unwrap_or_else(|reason| Status::Unknown(reason.into()))
 }
 
-fn inspect(f: &ItemFn) -> Check<Status> {
+// A whole-receiver getter can only mention scalar fields. The method checker
+// has validated every field and the nonempty acyclic enum definitions. Keep
+// the actual receiver in the proof and use only those scalars for this search.
+pub(crate) fn analyze_getter<'a>(
+    function: &ItemFn,
+    fields: impl Iterator<Item = (&'a str, &'a str)>,
+) -> Status {
+    inspect(function, || {
+        let mut args = function.sig.inputs.iter();
+        let (Some(FnArg::Typed(receiver)), None) = (args.next(), args.next()) else {
+            return Err(TYPES);
+        };
+        let Pat::Ident(receiver) = &*receiver.pat else {
+            return Err(TYPES);
+        };
+        let mut params = Vec::new();
+        for (field, ty) in fields {
+            if params.len() == MAX_PARAMS {
+                return Err(LIMIT);
+            }
+            params.push(Param {
+                name: format!("{}.{field}", receiver.ident),
+                ty: if ty == "bool" {
+                    Ty::Bool
+                } else {
+                    Ty::unsigned(ty)?
+                },
+            });
+        }
+        Ok(params)
+    })
+    .unwrap_or_else(|reason| Status::Unknown(reason.into()))
+}
+
+fn inspect(f: &ItemFn, parameters: impl FnOnce() -> Check<Vec<Param>>) -> Check<Status> {
     let mut tokens = MAX_TOKENS;
     let mut clauses = Vec::new();
     for attr in &f.attrs {
@@ -101,7 +137,7 @@ fn inspect(f: &ItemFn) -> Check<Status> {
     if clauses.is_empty() {
         return Ok(Status::Absent);
     }
-    let params = parameters(f)?;
+    let params = parameters()?;
     let mut cuts = Vec::new();
     let mut predicates = Vec::new();
     for clause in &clauses {
@@ -302,6 +338,17 @@ impl Term {
                 } else {
                     return Err(SYNTAX);
                 }
+            }
+            Expr::Field(e) if e.attrs.is_empty() => {
+                let (Expr::Path(base), syn::Member::Named(field)) = (&*e.base, &e.member) else {
+                    return Err(SYNTAX);
+                };
+                if !base.attrs.is_empty() || base.qself.is_some() {
+                    return Err(SYNTAX);
+                }
+                let name = format!("{}.{field}", base.path.get_ident().ok_or(SYNTAX)?);
+                let i = params.iter().position(|p| p.name == name).ok_or(TYPES)?;
+                (params[i].ty, Node::Parameter(i))
             }
             Expr::Lit(e) if e.attrs.is_empty() => match &e.lit {
                 Lit::Bool(b) => (Ty::Bool, Node::Literal(b.value.into())),

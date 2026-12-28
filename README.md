@@ -358,8 +358,10 @@ looks for concrete inputs, including arguments of generated method wrappers.
 It runs before the proof tools.
 
 - `absent` means the check has no explicit input assumption.
-- `witness` lists one satisfying input in declaration order. For a flattened
-  method, `verificable_field0` is the first declared field.
+- `witness` lists satisfying scalar values in declaration order. For a
+  flattened method, `verificable_field0` is the first field. A whole-receiver
+  getter lists scalar fields such as `verificable_self.value`. Its enum
+  fields can take any value because the condition cannot reference them.
 - `impossible` blocks the run with exit 2. For instance, no `u8` exceeds 255.
 - `unknown` means satisfiability is unresolved. Arithmetic and search limits
   can cause this result. Review the assumption and provide a concrete case.

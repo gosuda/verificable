@@ -394,6 +394,9 @@ fn assemble<'a>(
     blockers: Vec<String>,
     function: Option<&str>,
 ) -> Result<Selection<'a>, Error> {
+    // A blocked enclosing context can shadow primitive types or contract
+    // attributes. Do not issue scalar witnesses or bounds claims in that case.
+    let resolved_context = blockers.is_empty();
     let mut scan = Scan {
         scope: Scope::File,
         targets: Vec::new(),
@@ -423,10 +426,15 @@ fn assemble<'a>(
         }
         let reason = match input {
             Ok(input) => {
-                let [target]: [_; 1] = input
+                let [mut target]: [_; 1] = input
                     .targets
                     .try_into()
                     .map_err(|_| Error::Input(format!("{name}: expected one extraction target")))?;
+                if !resolved_context && target.requires {
+                    target.precondition = crate::Precondition::Unknown(
+                        "cannot resolve the enclosing file context".into(),
+                    );
+                }
                 if let Some(reason) = target.blocker(&name) {
                     scan.blockers.push(reason);
                 }

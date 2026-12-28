@@ -90,8 +90,9 @@ incorrectly releases a newer reservation.
   and optionally a `#[hax_lib::requires]`. Mixed modes, unsupported explicit
   contracts and lone preconditions fail. Require this mode for functional guarantees.
 
-Inspect each `precondition`. Report `witness` as one concrete input and
-`absent` as unconditional. `impossible` blocks verification. For `unknown`,
+Inspect each `precondition`. Report `witness` as one satisfying scalar
+assignment (enum fields of a whole receiver are free) and `absent` as
+unconditional. `impossible` blocks verification. For `unknown`,
 say that satisfiability remains unconfirmed even if the proof replays.
 Review assumptions against callers and try a concrete input. This bounded
 Rust check does not prove existence in Lean.

@@ -350,7 +350,14 @@ fn project(
     let precondition = if pre.is_some() {
         let function = syn::parse_str::<syn::ItemFn>(&wrapper)
             .map_err(|e| format!("invalid projected method wrapper: {e}"))?;
-        crate::preconditions::analyze(&function)
+        if call.receiver == Receiver::WholeGetter {
+            crate::preconditions::analyze_getter(
+                &function,
+                call.fields.iter().map(|f| (f.name.as_str(), f.ty)),
+            )
+        } else {
+            crate::preconditions::analyze(&function)
+        }
     } else {
         crate::Precondition::Absent
     };
