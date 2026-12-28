@@ -734,6 +734,112 @@ environment with trusted caches and no credentials for untrusted inputs.
 Proofs cover the extracted Rust semantics under stated assumptions.
 Check your contract against the intended behavior separately.
 
+## Protect contracts in GitHub Actions
+
+A proof can pass after someone changes both the code and the rule it
+checks. Keep a reviewed revision outside the proposed change. CI can
+then compare both versions without an agent or a skill.
+
+### Start with one file
+
+For a public repository with a registered `src/lib.rs`, save this as
+`.github/workflows/contracts.yml`. Adjust the source and test paths for
+your project. The example checks out the base, reads the proposed file
+as data and fails on any change to the registration or declarations.
+It needs Rust and Cargo, but no proof tools.
+
+```yaml
+name: Check contracts
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  compare:
+    name: Verificable contracts
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - name: Compare one registered file with the PR base
+        shell: bash
+        env:
+          NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "refs/pull/$NUMBER/head"
+          test "$(git rev-parse FETCH_HEAD)" = "$HEAD_SHA"
+          git rev-parse HEAD FETCH_HEAD
+          git cat-file blob HEAD:tests/verificable.rs >/dev/null
+          git diff --quiet HEAD FETCH_HEAD -- tests/verificable.rs
+          test "$(git ls-tree FETCH_HEAD -- src/lib.rs | cut -f1 -d' ')" = 100644
+          git cat-file blob FETCH_HEAD:src/lib.rs > "$RUNNER_TEMP/proposed.rs"
+          cargo install --locked --root "$RUNNER_TEMP/cli" --version '=0.1.2' verificable
+          "$RUNNER_TEMP/cli/bin/cargo-verificable" compare --json \
+            --baseline src/lib.rs "$RUNNER_TEMP/proposed.rs"
+```
+
+Exit 5 stops this minimal workflow for review. A body-only edit can
+pass the comparison. Keep your normal `cargo test` job and use
+[`compare --recheck`](#compare-a-proposed-change) with the proof tools
+to test the old contract against the new body.
+
+### How this repository checks a pull request
+
+The [full workflow](https://github.com/gosuda/verificable/blob/main/.github/workflows/contracts.yml)
+adds independent examples, proofs and an approval step.
+
+1. **Compare.** Build the CLI from the PR base SHA. Read the proposed
+   head SHA from the event and check it against the fetched Git commit.
+   The [base policy](https://github.com/gosuda/verificable/blob/main/ci/contract_baseline.py)
+   lists the protected sources. Check their targets, scope, types,
+   preconditions and postconditions. Recreate the registration from
+   the proposed evidence source and compare it byte for byte. Both a
+   changed contract and its regenerated test stay visible.
+2. **Recheck.** On a separate disposable runner, prove the reviewed
+   contracts on changed bodies. Also prove changed declarations under
+   the new rules. Run the [reviewed Rust tests](https://github.com/gosuda/verificable/blob/main/ci/contract_examples.py)
+   against the proposed implementations, even if the PR edits its tests.
+   Changing both occurrences of `amount > 0` to `amount > 1` in Quota
+   fails the earlier proof and violates the one-unit example.
+3. **Decide.** Changes to rules, independent examples, registration or
+   policy need an [independent review](https://github.com/gosuda/verificable/blob/main/ci/contract_review.py).
+   A human reviewer with write access other than the PR author must
+   approve the current head. Use the exact line printed by the comparison
+   as the entire approval body, replacing both placeholders with full SHAs.
+
+```text
+Verificable-Approve: <base-sha> <head-sha>
+```
+
+A new base or head requires fresh approval. A dismissed approval or a
+request for changes can block the check. Approval cannot override a
+missing registration, lost coverage, an unavailable recheck, a failed
+proof or a failing example. Handle incompatible requirements in a separate
+reviewed migration. A push to `main` runs the workflow's self-tests against
+that commit. It cannot retroactively review a direct push.
+
+### Require the check before merging
+
+A workflow reports a result. To enforce it, configure a
+[branch protection rule](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches)
+for `main` under **Settings → Branches**.
+
+- Require a pull request, at least one independent approval and dismissal
+  of stale approvals. Require code-owner review for workflow files, the
+  policy, the independent tests and the ownership rules themselves.
+- Require the unique **Verificable contracts** check from GitHub Actions
+  and your normal test job. Require an up-to-date branch before merging.
+- Disable bypass if the rule should apply to administrators too. Protect
+  the workflow definition itself since a PR can propose edits to it.
+  Run proposed Rust on isolated runners without secrets or write access.
+
+Enabling the workflow alone leaves repository settings unchanged.
+
 ## Pinned components
 
 | Component | Revision |

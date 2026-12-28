@@ -22,6 +22,7 @@ archive = Path(sys.argv[1])
 prefix = "verificable-0.1.2/"
 tracked = git("ls-tree", "-r", "--name-only", "HEAD", "--", "src", "tests", "lean",
               "cases", "skills/verificable", "demo/quota/quota.rs", "demo/quota/reproduce.sh",
+              "demo/check.sh", "demo/grid", "demo/4096",
               "README.md", "Cargo.lock", "LICENSE", "NOTICE").decode().splitlines()
 with tarfile.open(archive, "r:gz") as package:
     members = package.getmembers()
