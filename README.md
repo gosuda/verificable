@@ -684,11 +684,26 @@ for measurements and remaining work.
 
 Choose a clean temporary directory. Extraction rejects ancestor
 `.cargo/config`, `.cargo/config.toml` and `rust-toolchain` files, including
-`rust-toolchain.toml`, above the workspace. It still trusts your Cargo home.
+`rust-toolchain.toml`, above the workspace.
 If a project setting intervenes, use a fresh `TMPDIR` or a new `--keep`
 path outside the project. Verificable isolates Cargo build outputs, requests
 checked arithmetic and checks Charon's overflow settings and integer operations
-in the extracted LLBC before running Lean.
+in the extracted LLBC before running Lean. It also refuses an extraction that
+refers to `core::num` functions such as `wrapping_add`, because the supported
+Rust subset cannot call them.
+
+After extraction, Verificable asks the Cargo that hax used where it found each
+pinned dependency. Cargo must have unpacked every package into its own registry
+directory. A `paths` override, a vendored directory source or an unreadable
+answer ends with exit 3. Registry mirrors and local registries are supported,
+because Cargo checks their archives against the pinned `Cargo.lock`.
+
+Verificable still trusts the rest of your Cargo home. Cargo reads the settings
+there and runs the programs they name, such as a `rustc-wrapper` or a linker.
+Verificable does not compare the unpacked files in `registry/src` with their
+archives. Such a program or an edited file can change what gets proved, and
+none of the checks above rules that out.
+[Issue 8](https://github.com/gosuda/verificable/issues/8) tracks stricter isolation.
 
 ### What CI reuses across runs
 
@@ -794,7 +809,8 @@ by exactly the new goal count. Rust tests check that the caller rejects sums
 above `usize::MAX`. Log parsing and the soundness of the verifier as a whole
 remain outside these proofs.
 
-Trust the toolchain, dependencies, imports, translator, connector,
+Trust the toolchain, [your Cargo home](#reuse-dependencies), dependencies,
+imports, translator, connector,
 [hax models](https://pereq.dev/hax/manual/faq/trust/) and Lean kernel.
 The audit checks specific structural properties. A general proof of
 [Rust-to-Lean correspondence](https://github.com/gosuda/verificable/issues/3)

@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Cargo settings must never turn an overflow at 255 into a verified result.
+# ci/cargo-test.sh covers a project's own settings and a registered test.
+set -euo pipefail
+repo=$PWD
+mkdir "$1"
+work=$(cd "$1" && pwd -P)
+registry=$(cd "${CARGO_HOME:-$HOME/.cargo}/registry" && pwd -P)
+
+printf 'pub fn bump(x: u8) -> u8 { x + 1 }\n' > "$work/overflow.rs"
+{ echo '#[hax_lib::ensures(|r| r == x + 1)]'; cat "$work/overflow.rs"; } > "$work/contract.rs"
+
+# A separate Cargo home shares only the downloaded packages.
+for home in settings override; do
+  mkdir "$work/$home"
+  ln -s "$registry" "$work/$home/registry"
+done
+cat > "$work/settings/config.toml" <<'TOML'
+[profile.dev]
+overflow-checks = false
+debug-assertions = false
+[profile.dev.package.subject]
+overflow-checks = false
+[profile.dev.build-override]
+overflow-checks = false
+[build]
+rustflags = ["-Coverflow-checks=off"]
+[target.'cfg(all())']
+rustflags = ["-Coverflow-checks=off"]
+TOML
+
+expect_open() {
+  local name=$1 source=$2 status=0
+  cargo verificable --verbose --keep "$work/$name" "$source" > "$work/$name.txt" || status=$?
+  test "$status" -eq 1
+  test ! -s "$work/$name.txt"
+  grep -Fx 'DIAGNOSTICS OPEN' "$work/$name/prove.log"
+  test ! -e "$work/$name/replay.log"
+  local model="$work/$name/proofs/lean/Subject/Extraction/Funs.lean"
+  cat "$model"
+  grep -Fq 'x + 1#u8' "$model"
+  if grep -Fq wrapping "$model"; then exit 1; fi
+}
+CARGO_PROFILE_DEV_OVERFLOW_CHECKS=false expect_open environment "$work/overflow.rs"
+CARGO_HOME="$work/settings" expect_open home "$work/contract.rs"
+
+# The same settings leave a guarded addition verified.
+CARGO_HOME="$work/settings" CARGO_PROFILE_DEV_OVERFLOW_CHECKS=false \
+  cargo verificable --keep "$work/guarded" "$repo/cases/plain.rs" | tee "$work/guarded.txt"
+grep -Eq '^verified subject.bump.spec.proof .* mode=panic-freedom$' "$work/guarded.txt"
+grep -q '^replayed 1 theorem(s) ' "$work/guarded.txt"
+
+# Replace the contract macro through Cargo's paths setting. This copy guards
+# the addition, so the changed body has a genuine proof. Cargo.lock still matches.
+copy="$work/hax-lib-macros-0.5.1"
+cp -R "$registry"/src/*/hax-lib-macros-0.5.1 "$copy"
+macro="$copy/src/implementation.rs"
+anchor='    let mut item_with_debug = item.clone();'
+test "$(grep -Fxc "$anchor" "$macro")" -eq 1
+edit='let item: FnLike = syn::parse_str(\&quote!(#item).to_string().replace("x + 1", "if x < 255 { x + 1 } else { 0 }")).unwrap();'
+sed "s/^$anchor\$/    $edit\\
+$anchor/" "$macro" > "$work/implementation.rs"
+mv "$work/implementation.rs" "$macro"
+printf "paths = ['%s']\n" "$copy" > "$work/override/config.toml"
+status=0
+CARGO_HOME="$work/override" cargo verificable --verbose --keep "$work/replaced" \
+  "$work/overflow.rs" > "$work/replaced.txt" 2> "$work/replaced.err" || status=$?
+cat "$work/replaced.txt" "$work/replaced.err"
+# Confirm that the override reached the extraction before Verificable refused it.
+grep -Fq 'if x < 255#u8' "$work/replaced/proofs/lean/Subject/Extraction/Funs.lean"
+test "$status" -eq 3
+test ! -s "$work/replaced.txt"
+grep -Fq 'cannot confirm the source of hax-lib-macros 0.5.1' "$work/replaced.err"
+test ! -e "$work/replaced/lean.log"

@@ -144,6 +144,8 @@ jobs:
         run: bash ci/negative.sh "$RUNNER_TEMP/good" "$RUNNER_TEMP/bad"
       - name: Check ordinary Rust and reproduce an overflow at 255
         run: bash ci/plain.sh "$RUNNER_TEMP/plain"
+      - name: Reject overflow and a replaced contract macro under changed Cargo settings
+        run: bash ci/overflow.sh "$RUNNER_TEMP/overflow"
       - name: Install the project-local Agent Skill and verify its Rust example
         working-directory: ${{ runner.temp }}/consumer
         run: |
@@ -223,7 +225,7 @@ jobs:
       - name: Show proof diagnostics on failure
         if: failure()
         run: |
-          for dir in "$RUNNER_TEMP/quota"/{broken,fixed,repaired} "$RUNNER_TEMP/methods"/{account,owners,stored,preserved,returned} "$RUNNER_TEMP/good" "$RUNNER_TEMP/warm" "$RUNNER_TEMP/bad" "$RUNNER_TEMP/names" "$RUNNER_TEMP/plain/good" "$RUNNER_TEMP/plain/bad"; do
+          for dir in "$RUNNER_TEMP/quota"/{broken,fixed,repaired} "$RUNNER_TEMP/methods"/{account,owners,stored,preserved,returned} "$RUNNER_TEMP/good" "$RUNNER_TEMP/warm" "$RUNNER_TEMP/bad" "$RUNNER_TEMP/names" "$RUNNER_TEMP/plain/good" "$RUNNER_TEMP/plain/bad" "$RUNNER_TEMP/overflow"/{environment,home,guarded,replaced}; do
             if test -d "$dir"; then
               tail -n 40 "$dir"/*.log
               if test -f "$dir/proofs/lean/VerificableProof.lean"; then

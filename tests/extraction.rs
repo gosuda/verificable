@@ -73,3 +73,163 @@ fn the_users_cargo_home_is_distinct_from_a_project_configuration() {
     assert!(message.contains(".cargo/config.toml"), "{message}");
     assert_eq!(tmp.read_dir().unwrap().count(), 0);
 }
+
+// Stand-ins for Cargo and rustup record their environment and arguments. They
+// check what Verificable passes on without hax. ci/overflow.sh runs the same
+// four routes and the replaced macro with the real tools and Lean.
+const CARGO: &str = r#"#!/bin/sh
+/usr/bin/env > "$RECORD/$1-$2.env"
+case "$1 $2" in
+  'hax --version') echo version=0.5.1; echo commit=unknown ;;
+  'hax into')
+    /bin/mkdir -p proofs/lean/llbc
+    echo 'leanprover/lean4:v4.36.0' > proofs/lean/lean-toolchain
+    echo '{}' > proofs/lean/llbc/subject.llbc ;;
+esac
+"#;
+const RUSTUP: &str = r#"#!/bin/sh
+/usr/bin/env > "$RECORD/rustup.env"
+echo "$@" > "$RECORD/rustup.args"
+echo 'warning: a message from Cargo'
+exec /usr/bin/sed "s|WORKSPACE|$PWD|" "$RECORD/metadata.json"
+"#;
+
+struct Tools {
+    root: tempfile::TempDir,
+}
+
+impl Tools {
+    fn new() -> Self {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        for dir in ["bin", "tmp", "record", "home"] {
+            fs::create_dir(root.path().join(dir)).unwrap();
+        }
+        for (name, script) in [("cargo", CARGO), ("rustup", RUSTUP)] {
+            let path = root.path().join("bin").join(name);
+            fs::write(&path, script).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        Self { root }
+    }
+
+    fn package(&self, dir: &str, name: &str, source: Option<&str>) -> serde_json::Value {
+        let manifest = self
+            .root
+            .path()
+            .join(dir)
+            .join(format!("{name}-0.5.1/Cargo.toml"));
+        fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+        fs::write(&manifest, "").unwrap();
+        serde_json::json!({
+            "name": name, "version": "0.5.1", "source": source, "manifest_path": manifest,
+        })
+    }
+
+    fn run(&self, macros: serde_json::Value, settings: &[(&str, &str)]) -> String {
+        let crates_io = Some("registry+https://github.com/rust-lang/crates.io-index");
+        let registry = "home/registry/src/index";
+        let metadata = serde_json::json!({ "packages": [
+            { "name": "subject", "version": "0.0.0", "source": null,
+              "manifest_path": "WORKSPACE/Cargo.toml" },
+            self.package(registry, "hax-lib", crates_io),
+            macros,
+            self.package(registry, "hax-lib-macros-types", crates_io),
+        ]});
+        let dir = self.root.path();
+        fs::write(dir.join("record/metadata.json"), format!("{metadata}\n")).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_cargo-verificable"))
+            .env_clear()
+            .envs(settings.iter().copied())
+            .env("HOME", dir)
+            .env("CARGO_HOME", dir.join("home"))
+            .env("TMPDIR", dir.join("tmp"))
+            .env("PATH", dir.join("bin"))
+            .env("RECORD", dir.join("record"))
+            .args(["verificable", "cases/plain.rs"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(3));
+        assert!(output.stdout.is_empty());
+        String::from_utf8(output.stderr).unwrap()
+    }
+}
+
+#[test]
+fn caller_settings_never_reach_any_cargo_that_checks_or_extracts() {
+    let tools = Tools::new();
+    let off = "-Coverflow-checks=off";
+    let macros = tools.package(
+        "home/registry/src/index",
+        "hax-lib-macros",
+        Some("registry+https://github.com/rust-lang/crates.io-index"),
+    );
+    let message = tools.run(
+        macros,
+        &[
+            ("CARGO_PROFILE_DEV_OVERFLOW_CHECKS", "false"),
+            ("CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS", "false"),
+            ("CARGO_PROFILE_DEV_DEBUG_ASSERTIONS", "false"),
+            ("CARGO_PROFILE_DEV_INHERITS", "release"),
+            ("CARGO_PROFILE_DEV_BUILD_OVERRIDE_OVERFLOW_CHECKS", "false"),
+            ("CARGO_PROFILE_DEV_PACKAGE_SUBJECT_OVERFLOW_CHECKS", "false"),
+            ("CARGO_BUILD_RUSTFLAGS", off),
+            ("CARGO_ENCODED_RUSTFLAGS", off),
+            ("CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS", off),
+            ("RUSTFLAGS", off),
+            ("RUSTC_WRAPPER", "/nonexistent"),
+        ],
+    );
+    // The dependency check passed. The empty extraction was refused next.
+    assert!(message.contains("overflow-checks=true"), "{message}");
+    let record = tools.root.path().join("record");
+    for (file, flags) in [
+        ("hax---version.env", "-Coverflow-checks=yes"),
+        ("check---locked.env", "-Coverflow-checks=yes"),
+        ("hax-into.env", "-Coverflow-checks=yes"),
+        ("rustup.env", "-Coverflow-checks=yes --cfg hax"),
+    ] {
+        let seen = fs::read_to_string(record.join(file)).unwrap();
+        let mut seen: Vec<_> = seen
+            .lines()
+            .filter(|line| {
+                line.starts_with("CARGO_PROFILE_")
+                    || line.starts_with("RUSTC")
+                    || line.split('=').next().unwrap().ends_with("RUSTFLAGS")
+            })
+            .collect();
+        seen.sort_unstable();
+        assert_eq!(
+            seen,
+            [
+                "CARGO_PROFILE_DEV_OVERFLOW_CHECKS=true",
+                "CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true",
+                &format!("RUSTFLAGS={flags}"),
+            ],
+            "{file}"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(record.join("rustup.args")).unwrap(),
+        "run nightly-2026-11-25 cargo metadata --locked --format-version 1 \
+         --filter-platform host-tuple\n"
+    );
+}
+
+#[test]
+fn a_replaced_contract_macro_is_refused_before_reading_the_extraction() {
+    let tools = Tools::new();
+    let crates_io = Some("registry+https://github.com/rust-lang/crates.io-index");
+    // Cargo reports a paths override without a source and a vendored copy as
+    // crates.io. Neither was unpacked from an archive checked against the lock.
+    for (dir, source) in [("override", None), ("vendor", crates_io)] {
+        let message = tools.run(tools.package(dir, "hax-lib-macros", source), &[]);
+        assert!(
+            message.contains("cannot confirm the source of hax-lib-macros 0.5.1"),
+            "{message}"
+        );
+        assert!(message.contains("paths") && message.contains("Registry mirrors"));
+        assert!(!message.contains("overflow-checks"), "{message}");
+    }
+}

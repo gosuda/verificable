@@ -55,6 +55,16 @@ grep -Fq 'test result: ok. 1 passed' plain.txt
 sed -i 's/if x < 255 { x + 1 } else { x }/x + 1/' src/lib.rs
 expect_failed_test 'OpenGoals'
 grep -Fq 'tests::ordinary_input ... ok' failure.txt
+# Neither the caller nor this project's Cargo settings can hide the overflow.
+mkdir .cargo
+printf '[profile.dev]\noverflow-checks = false\n[build]\nrustflags = ["-Coverflow-checks=off"]\n' > .cargo/config.toml
+CARGO_PROFILE_DEV_OVERFLOW_CHECKS=false expect_failed_test 'OpenGoals'
+status=0
+cargo verificable --keep kept src/lib.rs > kept.txt 2>&1 || status=$?
+cat kept.txt
+test "$status" -eq 3
+grep -Fq 'unexpected Rust workspace configuration' kept.txt
+test ! -e kept/hax.log
 
 prepare contracts
 cp "$GITHUB_WORKSPACE/cases/packet.rs" .

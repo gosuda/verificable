@@ -1,7 +1,7 @@
 use crate::{
     Error, Report, Scan, Selected,
     input::Input,
-    process::{Clock, Runner},
+    process::{Clock, Runner, cargo_home},
     proof,
 };
 use serde_json::Value;
@@ -20,6 +20,9 @@ const LOCK: &str = include_str!("../lean/input.lock");
 const MANIFEST: &str = include_str!("../lean/lake-manifest.json");
 const HAX_REV: &str = "commit=c11a456ec29ac39154cd5e98bc5a9dab26496b39";
 const LEAN_REV: &str = "611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9";
+// The toolchain and Cargo that hax 0.5.1 always uses to compile the subject.
+const HAX_TOOLCHAIN: &str = "nightly-2026-11-25";
+const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
 
 macro_rules! sources {
     ($($path:literal),+ $(,)?) => {
@@ -72,6 +75,81 @@ fn checked_operations(value: &Value) -> bool {
     }
 }
 
+// The supported Rust subset has no external calls. A core::num function such
+// as wrapping_add, or an unchecked intrinsic, cannot come from the source.
+// rustc itself lowers a checked x + 1 to core::intrinsics::add_with_overflow.
+fn foreign_arithmetic(item: &Value) -> bool {
+    let ident = |i: usize| item["item_meta"]["name"][i]["Ident"][0].as_str();
+    match (ident(0), ident(1)) {
+        (Some("core"), Some("num")) => true,
+        (Some("core"), Some("intrinsics")) => {
+            !ident(2).is_some_and(|name| name.ends_with("_with_overflow"))
+        }
+        _ => false,
+    }
+}
+
+// A Cargo setting can replace a pinned dependency without changing
+// Cargo.lock, for example with a paths override. hax-lib's macros receive
+// every contracted function, so a different copy can rewrite its body. Accept
+// only packages which Cargo unpacked from an archive checked against the lock.
+fn check_dependencies(log: &str, root: &Path, home: Option<PathBuf>) -> Result<(), Error> {
+    let unconfirmed = |what: String| {
+        Error::Evidence(format!(
+            "{what}. Cargo must unpack the pinned crates.io packages itself, from archives it checks \
+             against Cargo.lock. Remove paths overrides and vendored directory sources from the \
+             Cargo configuration. Registry mirrors and local registries are supported"
+        ))
+    };
+    let mut documents = log.lines().filter(|line| line.starts_with('{'));
+    let (Some(document), None) = (documents.next(), documents.next()) else {
+        return Err(unconfirmed("cannot read cargo metadata".into()));
+    };
+    let metadata: Value =
+        serde_json::from_str(document).map_err(|_| unconfirmed("invalid cargo metadata".into()))?;
+    let unpacked = home.and_then(|home| root.join(home).join("registry/src").canonicalize().ok());
+    let subject = root.join("Cargo.toml");
+    let mut names = Vec::new();
+    for package in metadata["packages"].as_array().into_iter().flatten() {
+        let (Some(name), Some(version), Some(manifest)) = (
+            package["name"].as_str(),
+            package["version"].as_str(),
+            package["manifest_path"].as_str().map(Path::new),
+        ) else {
+            return Err(unconfirmed("incomplete cargo metadata".into()));
+        };
+        names.push(name);
+        if name == "subject" && package["source"].is_null() && manifest == subject {
+            continue;
+        }
+        // <Cargo home>/registry/src/<registry>/<name>-<version>/Cargo.toml
+        let archive = unpacked.as_ref().zip(manifest.canonicalize().ok());
+        let archive = archive.is_some_and(|(unpacked, path)| {
+            path.strip_prefix(unpacked).is_ok_and(|path| {
+                path.components().count() == 3
+                    && path.ends_with(format!("{name}-{version}/Cargo.toml"))
+            })
+        });
+        if package["source"] != CRATES_IO || !archive {
+            return Err(unconfirmed(format!(
+                "cannot confirm the source of {name} {version} at {}",
+                manifest.display()
+            )));
+        }
+    }
+    for name in [
+        "subject",
+        "hax-lib",
+        "hax-lib-macros",
+        "hax-lib-macros-types",
+    ] {
+        if names.iter().filter(|&&seen| seen == name).count() != 1 {
+            return Err(unconfirmed(format!("cargo metadata does not list {name}")));
+        }
+    }
+    Ok(())
+}
+
 fn check_llbc(bytes: &[u8]) -> Result<(), Error> {
     let llbc: Value = serde_json::from_slice(bytes)
         .map_err(|_| Error::Evidence("invalid hax LLBC extraction".into()))?;
@@ -84,7 +162,7 @@ fn check_llbc(bytes: &[u8]) -> Result<(), Error> {
                 item["item_meta"]["is_local"] == true && item["body"]["Structured"].is_object()
             }) && functions
                 .iter()
-                .all(|item| checked_operations(&item["body"]))
+                .all(|item| checked_operations(&item["body"]) && !foreign_arithmetic(item))
         })
     {
         return Err(Error::Evidence(
@@ -129,6 +207,25 @@ fn extract(runner: &Runner<'_>, source: &str, excludes_debug: bool) -> Result<Pa
         args.push("--charon-args=--exclude 'crate::{impl core::fmt::Debug for _}'");
     }
     runner.run(root, "extract", "cargo", &args)?;
+    // Ask the same Cargo, from the same directory with the same settings,
+    // where it found each package. An unconfirmed answer is a failure.
+    let metadata = runner.run(
+        root,
+        "dependencies",
+        "rustup",
+        &[
+            "run",
+            HAX_TOOLCHAIN,
+            "cargo",
+            "metadata",
+            "--locked",
+            "--format-version",
+            "1",
+            "--filter-platform",
+            "host-tuple",
+        ],
+    )?;
+    check_dependencies(&metadata, root, cargo_home())?;
     let lean = root.join("proofs/lean");
     if fs::read_to_string(root.join("Cargo.lock"))? != LOCK
         || fs::read_to_string(root.join("src/lib.rs"))? != source
@@ -459,6 +556,145 @@ mod tests {
         llbc["translated"]["fun_decls"] = json!([]);
         assert!(matches!(check(&llbc), Err(Error::Evidence(_))));
         assert!(matches!(check_llbc(b"{"), Err(Error::Evidence(_))));
+    }
+
+    #[test]
+    fn extraction_rejects_arithmetic_functions_the_source_cannot_call() {
+        let name = |path: &[&str]| {
+            let path: Vec<_> = path.iter().map(|s| json!({"Ident": [s, 0]})).collect();
+            json!({ "item_meta": { "is_local": false, "name": path }, "body": "Opaque" })
+        };
+        let check = |item: Value| {
+            let llbc = json!({
+                "has_errors": false,
+                "translated": {
+                    "crate_name": "subject",
+                    "runtime_checks": { "overflow_checks": true },
+                    "fun_decls": [item, {
+                        "item_meta": {
+                            "is_local": true,
+                            // A user's own function can have any of these names.
+                            "name": [{"Ident": ["subject", 0]}, {"Ident": ["wrapping_add", 0]}]
+                        },
+                        "body": { "Structured": {} }
+                    }]
+                }
+            });
+            check_llbc(&serde_json::to_vec(&llbc).unwrap())
+        };
+        for path in [
+            ["core", "intrinsics", "add_with_overflow"].as_slice(),
+            &["core", "intrinsics", "sub_with_overflow"],
+            &[
+                "core",
+                "panicking",
+                "panic_const",
+                "panic_const_add_overflow",
+            ],
+            &["core", "clone", "Clone", "clone_from"],
+        ] {
+            check(name(path)).unwrap();
+        }
+        let mut method = name(&["core", "num", "", "wrapping_add"]);
+        method["item_meta"]["name"][2] = json!({"Impl": {"Ty": {}}});
+        for item in [
+            method,
+            name(&["core", "num", "wrapping", "Wrapping"]),
+            name(&["core", "intrinsics", "wrapping_add"]),
+            name(&["core", "intrinsics", "unchecked_add"]),
+        ] {
+            assert!(matches!(check(item), Err(Error::Evidence(_))));
+        }
+    }
+
+    // The registry layout which Cargo itself creates when it unpacks archives.
+    fn registry(home: &Path) -> impl Fn(&str, &str) -> Value + use<> {
+        let source = home.join("registry/src/index.crates.io-1949cf8c6b5b557f");
+        move |name: &str, version: &str| {
+            let manifest = source.join(format!("{name}-{version}/Cargo.toml"));
+            fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+            fs::write(&manifest, "").unwrap();
+            json!({
+                "name": name, "version": version, "source": CRATES_IO, "manifest_path": manifest,
+            })
+        }
+    }
+
+    #[test]
+    fn dependencies_must_come_from_archives_checked_against_the_lock() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("workspace");
+        let home = temp.path().join("home");
+        fs::create_dir(&root).unwrap();
+        let unpacked = registry(&home);
+        let good = vec![
+            json!({
+                "name": "subject", "version": "0.0.0", "source": null,
+                "manifest_path": root.join("Cargo.toml"),
+            }),
+            unpacked("hax-lib", "0.5.1"),
+            unpacked("hax-lib-macros", "0.5.1"),
+            unpacked("hax-lib-macros-types", "0.5.1"),
+            unpacked("syn", "2.0.119"),
+        ];
+        let check = |packages: &[Value], home: &Path| {
+            let log = format!("warning: from Cargo\n{}\n", json!({ "packages": packages }));
+            check_dependencies(&log, &root, Some(home.to_owned()))
+        };
+        check(&good, &home).unwrap();
+        // Cargo resolves a relative home against the workspace.
+        check(&good, Path::new("../home")).unwrap();
+
+        let copy = temp.path().join("copy/hax-lib-macros-0.5.1/Cargo.toml");
+        fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        fs::write(&copy, "").unwrap();
+        let nested = home.join("registry/src/a/b/hax-lib-macros-0.5.1/Cargo.toml");
+        fs::create_dir_all(nested.parent().unwrap()).unwrap();
+        fs::write(&nested, "").unwrap();
+        let missing = home.join("registry/src/other/hax-lib-macros-0.5.1/Cargo.toml");
+        for (field, value) in [
+            // A paths override and a copy that still claims to be crates.io.
+            ("source", Value::Null),
+            ("source", json!("registry+https://example.invalid/index")),
+            ("source", json!("git+https://example.invalid/hax#0123")),
+            ("manifest_path", json!(copy)),
+            ("manifest_path", json!(nested)),
+            ("manifest_path", json!(missing)),
+            ("manifest_path", good[1]["manifest_path"].clone()),
+            ("manifest_path", Value::Null),
+            ("version", json!("0.5.0")),
+            ("name", json!("subject")),
+            ("name", json!("renamed")),
+        ] {
+            let mut packages = good.clone();
+            packages[2][field] = value.clone();
+            let Err(Error::Evidence(reason)) = check(&packages, &home) else {
+                panic!("accepted {field}={value}");
+            };
+            assert!(reason.contains("Registry mirrors"), "{reason}");
+        }
+        for index in 0..4 {
+            let mut packages = good.clone();
+            packages.remove(index);
+            assert!(matches!(check(&packages, &home), Err(Error::Evidence(_))));
+            packages = good.clone();
+            packages.push(good[index].clone());
+            assert!(matches!(check(&packages, &home), Err(Error::Evidence(_))));
+        }
+        let document = json!({ "packages": good }).to_string();
+        for log in [
+            String::new(),
+            "error: no metadata".into(),
+            document[..document.len() - 1].into(),
+            "{}".into(),
+            format!("{document}\n{document}"),
+        ] {
+            let result = check_dependencies(&log, &root, Some(home.clone()));
+            assert!(matches!(result, Err(Error::Evidence(_))), "{log}");
+        }
+        assert!(check(&good, &temp.path().join("elsewhere")).is_err());
+        let unknown_home = check_dependencies(&document, &root, None);
+        assert!(matches!(unknown_home, Err(Error::Evidence(_))));
     }
 
     #[cfg(unix)]

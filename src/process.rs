@@ -9,15 +9,19 @@ use std::{
     time::{Duration, Instant},
 };
 
+// Cargo resolves a relative CARGO_HOME against its own working directory.
+pub(crate) fn cargo_home() -> Option<PathBuf> {
+    env::var_os("CARGO_HOME")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|p| PathBuf::from(p).join(".cargo")))
+}
+
 // Cargo discovers configuration from the working directory up to the root.
 // A retained workspace and the system temporary directory can both live
 // inside an unrelated project. Do this before launching even cargo hax --version.
 fn configure_extraction(command: &mut Command, root: &Path) -> Result<(), Error> {
-    let cargo_home = env::var_os("CARGO_HOME")
-        .filter(|p| !p.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| env::var_os("HOME").map(|p| PathBuf::from(p).join(".cargo")))
-        .filter(|p| p.is_absolute());
+    let cargo_home = cargo_home().filter(|p| p.is_absolute());
     for dir in root.ancestors() {
         for name in [
             ".cargo/config",
@@ -328,8 +332,13 @@ impl Runner<'_> {
         ] {
             command.env_remove(key);
         }
-        if program == "cargo" {
+        // rustup only launches the Cargo which hax itself uses to extract.
+        if matches!(program, "cargo" | "rustup") {
             configure_extraction(&mut command, cwd)?;
+        }
+        if program == "rustup" {
+            // hax compiles with this cfg, which enables more dependencies.
+            command.env("RUSTFLAGS", "-Coverflow-checks=yes --cfg hax");
         }
         let file = self.dir.join(format!("{log}.log"));
         let output = File::create(&file)?;
@@ -367,7 +376,7 @@ impl Runner<'_> {
         }
         // Only protocol logs are parsed. A missing or oversized transcript is a failure.
         match log {
-            "hax" | "lean" | "prove" | "audit" | "replay" => {
+            "hax" | "dependencies" | "lean" | "prove" | "audit" | "replay" => {
                 if file.metadata()?.len() > 4 * 1024 * 1024 {
                     return Err(Error::Evidence(format!("oversized {log} transcript")));
                 }
@@ -420,6 +429,62 @@ mod tests {
                 #[cfg(unix)]
                 scratch: None,
             }
+        }
+    }
+
+    // Run a real Cargo without hax. The control shows that each setting does
+    // turn off overflow checks when nothing overrides it.
+    #[cfg(unix)]
+    #[test]
+    fn settings_in_cargo_home_cannot_disable_overflow_checks() {
+        // An inherited TMPDIR can sit below the developer's own settings.
+        let temp = tempfile::tempdir_in("/tmp").unwrap();
+        let root = temp.path().join("subject");
+        let home = root.with_file_name("home");
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::create_dir(&home).unwrap();
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = 'subject'\nedition = '2024'\n[workspace]\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("src/main.rs"),
+            "fn main() { let x = std::env::args().count() as u8 + 254; println!(\"{}\", x + 1); }",
+        )
+        .unwrap();
+        for config in [
+            "[profile.dev]\noverflow-checks = false",
+            "[profile.dev.package.subject]\noverflow-checks = false",
+            "[build]\nrustflags = ['-Coverflow-checks=off']",
+            "[target.'cfg(all())']\nrustflags = ['-Coverflow-checks=off']",
+        ] {
+            fs::write(home.join("config.toml"), config).unwrap();
+            let run = |isolated: bool| {
+                let mut command = Command::new("cargo");
+                command.args(["run", "--quiet", "--offline"]);
+                command.current_dir(&root).env("CARGO_HOME", &home);
+                for (key, _) in env::vars_os() {
+                    let name = key.as_encoded_bytes();
+                    if name.starts_with(b"CARGO_PROFILE_") || name.ends_with(b"RUSTFLAGS") {
+                        command.env_remove(key);
+                    }
+                }
+                if isolated {
+                    configure_extraction(&mut command, &root).unwrap();
+                }
+                command.output().unwrap()
+            };
+            let control = run(false);
+            assert!(control.status.success(), "{config}: {control:?}");
+            assert_eq!(control.stdout.trim_ascii(), b"0", "{config}");
+            let isolated = run(true);
+            assert_eq!(isolated.status.code(), Some(101), "{config}");
+            let message = String::from_utf8(isolated.stderr).unwrap();
+            assert!(
+                message.contains("attempt to add with overflow"),
+                "{message}"
+            );
         }
     }
 
