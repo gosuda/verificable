@@ -4,10 +4,9 @@ import Audit
 -- definitions are imported by the verifier or included in the published crate.
 namespace Fixture
 
-/-- error: no residual verification conditions for solved -/
-#guard_msgs in
 example : True := by
   verificable_goals "solved" => trivial
+    using fail "discharger called on a closed goal"
 
 def inc (n : Nat) := n + 1
 def inc.pre (n : Nat) := n < 255
@@ -15,7 +14,7 @@ def inc.post (n r : Nat) := n < r
 def inc.spec (n : Nat) := inc.pre n → inc.post n (inc n)
 theorem inc.spec.proof (n : Nat) : inc.spec n := by
   verificable_goals "inc" => unfold inc.spec inc.post inc
-  omega
+    using omega
 run_cmd Verificable.audit `Fixture.inc 1 true
 
 /-- error: incomplete extraction for Fixture.inc.spec -/

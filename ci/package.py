@@ -19,7 +19,7 @@ def check(condition, reason):
 
 
 archive = Path(sys.argv[1])
-prefix = "verificable-0.1.0/"
+prefix = "verificable-0.1.1/"
 tracked = git("ls-tree", "-r", "--name-only", "HEAD", "--", "src", "tests", "lean",
               "cases", "skills/verificable", "README.md", "Cargo.lock", "LICENSE", "NOTICE").decode().splitlines()
 with tarfile.open(archive, "r:gz") as package:
@@ -40,7 +40,7 @@ with tarfile.open(archive, "r:gz") as package:
         check(read(path) == git("show", f"HEAD:{original}"), f"unexpected package bytes for {path}")
     manifest = tomllib.loads(read("Cargo.toml").decode())
     metadata = manifest["package"]
-    check(metadata["name"] == "verificable" and metadata["version"] == "0.1.0"
+    check(metadata["name"] == "verificable" and metadata["version"] == "0.1.1"
           and metadata["description"] == "Zero-config Rust contract verification for AI agents, powered by Lean 4."
           and metadata["license"] == "Apache-2.0" and metadata["build"] is False,
           "unexpected package metadata")

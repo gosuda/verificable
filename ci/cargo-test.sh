@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Two independent downstream packages. No CLI hook or changes to global Cargo settings.
+# Independent downstream packages. No CLI hook or changes to global Cargo settings.
 set -euo pipefail
 root="$1"
 mkdir "$root"
@@ -12,16 +12,22 @@ prepare() {
   echo '#[test] fn existing() { assert_eq!(2 + 2, 4); }' > tests/existing.rs
   cp tests/existing.rs "$root/existing.rs"
   if [[ $REGISTRY == true ]]; then
-    cargo add --dev 'verificable@=0.1.0'
+    cargo add --dev 'verificable@=0.1.1'
   else
-    cargo add --dev --path "$GITHUB_WORKSPACE/target/package/verificable-0.1.0"
+    cargo add --dev --path "$GITHUB_WORKSPACE/target/package/verificable-0.1.1"
   fi
   test ! -e tests/verificable.rs
   cargo tree -e normal > normal.txt
   if grep -q 'verificable v' normal.txt; then exit 1; fi
 }
 
+listed() {
+  cargo test --test verificable -- --list | tee listed.txt
+  test "$(grep -Fxc 'verify_source: test' listed.txt)" = 1
+}
+
 expect_failed_test() {
+  listed
   local reason=$1
   local status=0
   cargo test > failure.txt 2>&1 || status=$?
@@ -29,6 +35,7 @@ expect_failed_test() {
   test "$status" -eq 101
   grep -Fq 'Running tests/verificable.rs' failure.txt
   grep -Fq 'test result: FAILED.' failure.txt
+  grep -Fq 'verify_source ... FAILED' failure.txt
   grep -Fq "$reason" failure.txt
   cmp tests/existing.rs "$root/existing.rs"
 }
@@ -36,6 +43,7 @@ expect_failed_test() {
 prepare ordinary
 cp "$GITHUB_WORKSPACE/cases/plain.rs" src/lib.rs
 cargo verificable init
+listed
 cmp src/lib.rs "$GITHUB_WORKSPACE/cases/plain.rs"
 cmp tests/existing.rs "$root/existing.rs"
 cat tests/verificable.rs
@@ -51,10 +59,11 @@ grep -Fq 'tests::ordinary_input ... ok' failure.txt
 prepare contracts
 cp "$GITHUB_WORKSPACE/cases/packet.rs" .
 cargo verificable init packet.rs
+listed
 cmp packet.rs "$GITHUB_WORKSPACE/cases/packet.rs"
 cmp tests/existing.rs "$root/existing.rs"
 cat tests/verificable.rs
-grep -Fq 'verify_contracts' tests/verificable.rs
+grep -Fq 'verify_pinned' tests/verificable.rs
 cargo test --test verificable -- --nocapture 2>&1 | tee packet.txt
 grep -Fq 'Contracts' packet.txt
 grep -Fq 'subject.increment.spec.proof' packet.txt
@@ -64,5 +73,53 @@ grep -Fq 'test result: ok. 1 passed' packet.txt
 sed -i 's/length < 4097/length < 4096/' packet.rs
 expect_failed_test 'OpenGoals'
 sed '/^#\[hax_lib::/d' "$GITHUB_WORKSPACE/cases/packet.rs" > packet.rs
-expect_failed_test 'explicit hax_lib::ensures contracts required'
+expect_failed_test 'registered contracts removed'
 df -h .
+
+# A package that manages test targets manually still runs the pinned projection
+# on every cargo test. Its existing target, source and dependency remain intact.
+prepare selected
+sed -i '/^\[package\]/a autotests = false' Cargo.toml
+cat >> Cargo.toml <<'TOML'
+
+[[test]]
+name = "existing"
+path = "tests/existing.rs"
+TOML
+cat > src/lib.rs <<'RUST'
+pub const OTHER: u8 = 4;
+pub fn pick(x: u8) -> u8 { if x < 255 { x + 1 } else { x } }
+pub fn separate() -> u8 { OTHER }
+RUST
+cp src/lib.rs "$root/mixed.rs"
+cargo verificable init --function pick
+listed
+cmp "$root/mixed.rs" src/lib.rs
+cargo test -- --nocapture 2>&1 | tee selected.txt
+grep -Fq 'existing ... ok' selected.txt
+grep -Fq 'subject.pick.spec.proof' selected.txt
+grep -Fq 'replayed 1 theorem(s)' selected.txt
+sed -i 's/if x < 255 { x + 1 } else { x }/x + 1/' src/lib.rs
+expect_failed_test 'OpenGoals'
+sed -i 's/fn pick(/fn gone(/' src/lib.rs
+expect_failed_test 'no supported target named pick'
+
+# Existing generated 0.1.0 tests still compile and run their strict APIs.
+prepare legacy
+cp "$GITHUB_WORKSPACE/cases/packet.rs" packet.rs
+cat > tests/verificable.rs <<'RUST'
+extern crate verificable;
+#[test]
+fn verify_source() -> Result<(), Box<dyn std::error::Error>> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("packet.rs");
+    let source = std::fs::read_to_string(path)?;
+    let report = verificable::verify_contracts(&source)?;
+    println!("replayed {} theorem(s)", report.theorems.len());
+    Ok(())
+}
+RUST
+listed
+cargo test --test verificable -- --nocapture 2>&1 | tee legacy.txt
+grep -Fq 'replayed 2 theorem(s)' legacy.txt
+sed -i '/^#\[hax_lib::/d' packet.rs
+expect_failed_test 'explicit hax_lib::ensures contracts required'

@@ -3,7 +3,7 @@ name: verificable
 description: Use Verificable to check scalar Rust for panic freedom or hax_lib contracts, register those checks with cargo test, and diagnose open goals or tool failures.
 ---
 
-# Check Rust with Verificable 0.1.0
+# Check Rust with Verificable 0.1.1
 
 Verify the user's actual file. Keep the implementation and contracts intact
 for the first run. Never weaken a postcondition, strengthen a precondition,
@@ -20,7 +20,7 @@ rustup run nightly-2026-11-25 rustc --version
 elan run leanprover/lean4:v4.36.0 lean --version
 ```
 
-Expect Verificable 0.1.0, cargo-hax 0.5.1 and Lean 4.36.0. First use needs
+Expect Verificable 0.1.1, cargo-hax 0.5.1 and Lean 4.36.0. First use needs
 several minutes, several GB and network access for Charon, Aeneas, Lean
 packages and caches. Use a trusted environment. External tools run without
 a sandbox. No SMT solver is needed.
@@ -34,7 +34,7 @@ rustup toolchain install nightly-2026-11-25 --profile minimal --component rustc-
 elan toolchain install leanprover/lean4:v4.36.0
 tools=$(mktemp -d)
 cargo +1.100.1 install --locked --root "$tools" --version '=0.5.1' cargo-hax
-cargo +1.100.1 install --locked --root "$tools" --version '=0.1.0' verificable
+cargo +1.100.1 install --locked --root "$tools" --version '=0.1.1' verificable
 export PATH="$tools/bin:$PATH"
 ```
 
@@ -96,7 +96,7 @@ tests. From the package root, add a direct dev-dependency only if missing.
 Register one supported file once. Use bare `init` for `src/lib.rs`.
 
 ```sh
-cargo add --dev 'verificable@=0.1.0'
+cargo add --dev 'verificable@=0.1.1'
 cargo verificable init packet.rs
 cargo test
 cargo test --test verificable -- --nocapture

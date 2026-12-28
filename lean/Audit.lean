@@ -34,20 +34,27 @@ def audit (fn : Name) (arity : Nat) (hasPre : Bool) : Elab.Command.CommandElabM 
 
 end Verificable
 
+-- A single tactic owns normalization and optional discharge so that a goal
+-- already closed by hax_mvcgen never calls (or claims to have called) vrml.
 open Lean Elab Tactic in
-elab "verificable_goals " fn:str " => " generate:tactic : tactic => do
+elab "verificable_goals " fn:str " => " generate:tactic
+    " using " step:tactic : tactic => do
+  let [initial] ← getUnsolvedGoals | throwError "expected one input goal"
+  let stage := (generate.raw.reprint.getD "").trimAscii.toString
   evalTactic generate
   let goals ← getUnsolvedGoals
-  if goals.isEmpty then throwError "no residual verification conditions for {fn.getString}"
   IO.println s!"VERIFICABLE GOALS {fn.getString} {goals.length}"
   for goal in goals do
     logInfo (← Meta.ppGoal goal)
-
--- Keep the unused-tactic linter enabled. Lean flags all_goals on a
--- singleton, and the number of conditions is only known after hax_mvcgen.
-open Lean Elab Tactic in
-elab "verificable_each " action:tactic : tactic => do
-  let goals ← getUnsolvedGoals
-  if goals.isEmpty then throwError "no goals to discharge"
-  if goals.length == 1 then evalTactic action
-  else evalTactic (← `(tactic| all_goals $action:tactic))
+  let mut closer := stage
+  unless goals.isEmpty do
+    closer := (step.raw.reprint.getD "").trimAscii.toString
+    -- all_goals on a singleton triggers the unused-tactic linter.
+    if goals.length == 1 then evalTactic step
+    else evalTactic (← `(tactic| all_goals $step:tactic))
+  unless (← getUnsolvedGoals).isEmpty do return
+  unless ← initial.isAssigned do
+    throwError "incomplete discharge for {fn.getString}"
+  let proof ← instantiateMVars (mkMVar initial)
+  if proof.hasExprMVar then throwError "unassigned proof for {fn.getString}"
+  IO.println s!"VERIFICABLE CLOSED {fn.getString} {stage} 1 {goals.length} {closer}"

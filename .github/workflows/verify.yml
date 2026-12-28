@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       registry:
-        description: Verify the published 0.1.0 instead of installing from the local archive
+        description: Verify the published 0.1.1 instead of installing from the local archive
         type: boolean
         default: false
 defaults:
@@ -40,11 +40,11 @@ jobs:
           cargo +1.100.1 test --locked
           cargo +1.100.1 package --locked --list
           cargo +1.100.1 package --locked
-          python3 ci/package.py target/package/verificable-0.1.0.crate "$RUNNER_TEMP/consumer"
+          python3 ci/package.py target/package/verificable-0.1.1.crate "$RUNNER_TEMP/consumer"
           if [[ $REGISTRY == true ]]; then
-            cargo +1.100.1 install --locked --version '=0.1.0' verificable --root "$RUNNER_TEMP/install"
+            cargo +1.100.1 install --locked --version '=0.1.1' verificable --root "$RUNNER_TEMP/install"
           else
-            cargo +1.100.1 install --locked --path target/package/verificable-0.1.0 --root "$RUNNER_TEMP/install"
+            cargo +1.100.1 install --locked --path target/package/verificable-0.1.1 --root "$RUNNER_TEMP/install"
           fi
           echo "$RUNNER_TEMP/install/bin" >> "$GITHUB_PATH"
       - name: Verify twice and compare cold and warm Lake artifacts
@@ -58,6 +58,8 @@ jobs:
           grep -q '^VERIFICABLE GOALS increment 2$' prove.log
           grep -q '^VERIFICABLE GOALS valid_length 3$' prove.log
           test "$(grep -c '^\[vrml.ladder\] discharged by grind' prove.log)" -eq 5
+      - name: Replay a closed function from an unchanged mixed source file
+        run: bash ci/selection.sh "$RUNNER_TEMP/selection"
       - name: Reject changed obligations and ambiguous proof errors
         working-directory: ${{ runner.temp }}/good/proofs/lean
         run: |
@@ -82,7 +84,7 @@ jobs:
           cargo +1.100.1 install --locked --root "$tools" --version '=0.5.1' cargo-hax
           export PATH="$tools/bin:$PATH"
           test "$(command -v cargo-hax)" = "$tools/bin/cargo-hax"
-          cargo verificable --version | grep -Fx 'verificable 0.1.0'
+          cargo verificable --version | grep -Fx 'verificable 0.1.1'
           cargo hax --version 2>&1 | tee hax-version.txt
           grep -Fx 'version=0.5.1' hax-version.txt
           rustup run nightly-2026-11-25 rustc --version
@@ -97,21 +99,21 @@ jobs:
           cat > Cargo.toml <<EOF
           [package]
           name = "consumer"
-          version = "0.1.0"
+          version = "0.1.1"
           edition = "2024"
           [dependencies]
           EOF
           if [[ $REGISTRY == true ]]; then
-            cargo +1.100.1 add 'verificable@=0.1.0'
+            cargo +1.100.1 add 'verificable@=0.1.1'
           else
-            echo "verificable = { path = \"$GITHUB_WORKSPACE/target/package/verificable-0.1.0\" }" >> Cargo.toml
+            echo "verificable = { path = \"$GITHUB_WORKSPACE/target/package/verificable-0.1.1\" }" >> Cargo.toml
           fi
           cargo +1.100.1 run | tee consumer.out
           cargo +1.100.1 tree --depth 1
           if [[ $REGISTRY == true ]]; then
             grep -A3 '^name = "verificable"$' Cargo.lock | tee registry.txt
             grep -q '^source = "registry+' registry.txt
-            archive="$GITHUB_WORKSPACE/target/package/verificable-0.1.0.crate"
+            archive="$GITHUB_WORKSPACE/target/package/verificable-0.1.1.crate"
             checksum=$(sha256sum "$archive" | cut -d' ' -f1)
             grep -Fx "checksum = \"$checksum\"" registry.txt
           fi

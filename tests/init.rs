@@ -37,24 +37,20 @@ fn only_direct_enabled_dependencies_opt_in() {
         "[dependencies]\nverificable={package='other',version='0.1'}",
         "[dev-dependencies]\nother={package='verificable',version='0.1'}",
     ] {
-        let dir = package(extra);
+        let dir = package(&format!("autotests=false\n{extra}"));
         let out = init(dir.path(), &[]);
         assert_eq!(out.status.code(), Some(2), "{extra}");
         assert!(String::from_utf8_lossy(&out.stderr).contains("cargo add --dev verificable"));
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+        assert_eq!(
+            fs::read_to_string(dir.path().join("Cargo.toml")).unwrap(),
+            format!("{PACKAGE}autotests=false\n{extra}")
+        );
     }
 }
 
 #[test]
-fn init_requires_discovery_and_an_unambiguous_file() {
-    for extra in [
-        format!("autotests=false\n{DEV}"),
-        format!("{DEV}\n[[test]]\nname='verificable'\nharness=false"),
-    ] {
-        let dir = package(&extra);
-        assert!(!init(dir.path(), &[]).status.success());
-        assert!(!dir.path().join("tests").exists());
-    }
+fn init_requires_an_unambiguous_file() {
     let dir = package(DEV);
     for args in [
         vec!["--help"],
@@ -77,7 +73,8 @@ fn registers_once_without_replacing_user_edits() {
         assert!(init(root, &[]).status.success());
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains("\"src/lib.rs\""));
-        assert!(text.contains("verificable::verify(&source)?"));
+        assert!(text.contains("verificable::verify_pinned(&source, None, expected)?"));
+        assert!(text.contains("(\"f\", Mode::PanicFreedom)"));
         assert!(text.contains("replayed"));
         assert!(init(root, &["./src/lib.rs"]).status.success());
         fs::write(root.join("other.rs"), include_str!("../cases/plain.rs")).unwrap();
@@ -104,19 +101,184 @@ fn registration_preserves_explicit_contracts_after_removal() {
     fs::write(&src, include_str!("../cases/packet.rs")).unwrap();
     assert!(init(root, &[]).status.success());
     let test = fs::read_to_string(root.join(TEST)).unwrap();
-    assert!(test.contains("verificable::verify_contracts(&source)?"));
+    assert!(test.contains("(\"increment\", Mode::Contracts)"));
+    assert!(test.contains("(\"valid_length\", Mode::Contracts)"));
     fs::write(&src, include_str!("../cases/plain.rs")).unwrap();
     assert!(!init(root, &[]).status.success());
     assert_eq!(fs::read_to_string(root.join(TEST)).unwrap(), test);
 }
 
 #[test]
+fn pins_the_selected_function_and_refuses_to_retarget() {
+    let dir = package(DEV);
+    let root = dir.path();
+    let src = root.join("src/lib.rs");
+    fs::write(&src, include_str!("../cases/packet.rs")).unwrap();
+    assert!(!init(root, &["--function", "absent"]).status.success());
+    assert!(!root.join(TEST).exists());
+    let out = init(root, &["--function", "increment", "--", "src/lib.rs"]);
+    assert!(out.status.success(), "{out:?}");
+    let test = fs::read_to_string(root.join(TEST)).unwrap();
+    assert!(test.contains("(\"increment\", Mode::Contracts)"));
+    assert!(test.contains("Some(\"increment\")"));
+    assert!(!test.contains("valid_length"));
+    assert!(!init(root, &["--function", "valid_length"]).status.success());
+    assert_eq!(fs::read_to_string(root.join(TEST)).unwrap(), test);
+}
+
+#[test]
+fn preserves_three_manual_tests_and_adds_only_the_missing_target() {
+    for auto in [false, true] {
+        let dir = package(&format!(
+            "autotests={auto}\n{DEV}\n\
+             [[test]]\nname='suite'\npath='tests.rs'\n\
+             [[test]]\nname='tx_decode_heap'\npath='tx_decode_heap_tests.rs'\n\
+             [[test]]\nname='rpc_diagnostics'\npath='rpc_diagnostics_tests.rs'\n\
+             # keep this comment"
+        ));
+        let root = dir.path();
+        for file in [
+            "tests.rs",
+            "tx_decode_heap_tests.rs",
+            "rpc_diagnostics_tests.rs",
+        ] {
+            fs::write(root.join(file), "#[test] fn existing() {}").unwrap();
+        }
+        let manifest = root.join("Cargo.toml");
+        let before = fs::read_to_string(&manifest).unwrap().replace('\n', "\r\n");
+        fs::write(&manifest, &before).unwrap();
+        let expected = if auto {
+            before
+        } else {
+            format!("{before}\r\n\r\n[[test]]\r\nname = \"verificable\"\r\npath = \"{TEST}\"\r\n")
+        };
+        for _ in 0..2 {
+            let result = init(root, &[]);
+            assert!(result.status.success(), "{result:?}");
+            assert_eq!(fs::read_to_string(&manifest).unwrap(), expected);
+            assert!(!root.join("Cargo.lock").exists());
+        }
+        let output = Command::new(env!("CARGO"))
+            .args(["metadata", "--no-deps", "--frozen", "--format-version", "1"])
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let info: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let mut names: Vec<_> = info["packages"][0]["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["kind"][0] == "test" && t["test"] == true)
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            ["rpc_diagnostics", "suite", "tx_decode_heap", "verificable"]
+        );
+    }
+}
+
+#[test]
+fn reuses_an_enabled_explicit_target_but_rejects_collisions_and_disabled_targets() {
+    let existing = format!("autotests=false\n{DEV}\n[[test]]\nname='verificable'\npath='{TEST}'");
+    let dir = package(&existing);
+    let out = init(dir.path(), &[]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("Cargo.toml")).unwrap(),
+        format!("{PACKAGE}{existing}")
+    );
+    for conflict in [
+        format!("{existing}\nharness=false"),
+        format!("{existing}\ntest=false"),
+        format!("{existing}\nrequired-features=['extra']\n[features]\nextra=[]"),
+        format!("{existing}\n[[test]]\nname='verificable'\npath='other.rs'"),
+        format!("{DEV}\n[[test]]\nname='verificable'\npath='user.rs'"),
+        format!("{DEV}\n[[test]]\nname='user'\npath='./{TEST}'"),
+        format!("{DEV}\n[[bin]]\nname='user'\npath='{TEST}'"),
+        format!("{DEV}\n[[test]]\nname='verificable'\nharness=false"),
+    ] {
+        let dir = package(&conflict);
+        let root = dir.path();
+        assert!(!init(root, &[]).status.success(), "{conflict}");
+        assert_eq!(
+            fs::read_to_string(root.join("Cargo.toml")).unwrap(),
+            format!("{PACKAGE}{conflict}")
+        );
+        assert!(!root.join("tests").exists());
+    }
+}
+
+#[test]
+fn rejects_incompatible_dependency_without_rewriting_the_lock() {
+    for locked in [false, true] {
+        let dep = if locked {
+            DEV.into()
+        } else {
+            DEV.replace("'0.1'", "'=0.1.0'")
+        };
+        let dir = package(&format!("autotests=false\n{dep}"));
+        let root = dir.path();
+        let lock = root.join("Cargo.lock");
+        let contents = "version = 4\n[[package]]\nname='consumer'\nversion='0.1.0'\ndependencies=['verificable']\n[[package]]\nname='verificable'\nversion='0.1.0'\n";
+        if locked {
+            fs::write(&lock, contents).unwrap();
+        }
+        let result = init(root, &[]);
+        assert_eq!(result.status.code(), Some(2));
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains("0.1.1"),
+            "{result:?}"
+        );
+        assert!(!root.join("tests").exists());
+        assert_eq!(
+            fs::read_to_string(lock).ok().as_deref(),
+            locked.then_some(contents)
+        );
+    }
+}
+
+#[test]
+fn checks_the_inherited_version_of_a_path_dependency() {
+    let dir = package(
+        "[workspace]\nmembers=['dep']\n[workspace.package]\nversion='0.1.0'\n[dev-dependencies]\nverificable={path='dep'}",
+    );
+    let root = dir.path();
+    fs::create_dir_all(root.join("dep/src")).unwrap();
+    fs::write(root.join("dep/src/lib.rs"), "").unwrap();
+    fs::write(
+        root.join("dep/Cargo.toml"),
+        "[package]\nname='verificable'\nversion.workspace=true\nedition='2024'",
+    )
+    .unwrap();
+    let out = init(root, &[]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("0.1.1"),
+        "{out:?}"
+    );
+    assert!(!root.join(TEST).exists());
+    assert!(!root.join("Cargo.lock").exists());
+}
+
+#[test]
 fn workspace_inheritance_is_explicit_and_local_to_the_member() {
     let root = tempfile::tempdir().unwrap();
     let member = root.path().join("member");
+    let sibling = root.path().join("sibling");
+    fs::create_dir_all(sibling.join("src")).unwrap();
+    fs::write(sibling.join("src/lib.rs"), "").unwrap();
+    let other = PACKAGE.replace("consumer", "sibling");
+    fs::write(
+        sibling.join("Cargo.toml"),
+        format!("{other}[[test]]\nname='other'\npath='../member/{TEST}'"),
+    )
+    .unwrap();
     fs::create_dir_all(member.join("src")).unwrap();
     fs::write(member.join("src/lib.rs"), include_str!("../cases/plain.rs")).unwrap();
-    fs::write(root.path().join("Cargo.toml"), "[workspace]\nmembers=['member']\nresolver='2'\n[workspace.dependencies]\nverificable='0.1'").unwrap();
+    fs::write(root.path().join("Cargo.toml"), "[workspace]\nmembers=['member','sibling']\nresolver='2'\n[workspace.dependencies]\nverificable='0.1'").unwrap();
     fs::write(member.join("Cargo.toml"), PACKAGE).unwrap();
     assert!(!init(&member, &[]).status.success());
     fs::write(
@@ -124,9 +286,15 @@ fn workspace_inheritance_is_explicit_and_local_to_the_member() {
         format!("{PACKAGE}[dev-dependencies]\nverificable.workspace=true"),
     )
     .unwrap();
+    let conflict = init(&member, &[]);
+    assert!(!conflict.status.success());
+    assert!(String::from_utf8_lossy(&conflict.stderr).contains("another workspace member"));
+    assert!(!member.join("tests").exists());
+    fs::write(sibling.join("Cargo.toml"), other).unwrap();
     let result = init(&member, &[]);
     assert!(result.status.success(), "{result:?}");
     assert!(member.join(TEST).is_file());
+    assert!(!sibling.join("tests").exists());
     assert!(!root.path().join("tests").exists());
     assert!(!root.path().join("Cargo.lock").exists());
 }
@@ -157,4 +325,69 @@ fn paths_are_rust_literals_and_links_are_not_overwritten() {
     let text = fs::read_to_string(root.join(TEST)).unwrap();
     assert!(text.contains(&format!("let file = {file:?};")));
     syn::parse_file(&text).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn another_target_cannot_share_the_generated_file_through_a_link() {
+    let dir = package(&format!(
+        "autotests=false\n{DEV}\n[[test]]\nname='other'\npath='src/alias.rs'"
+    ));
+    let root = dir.path();
+    let before = fs::read(root.join("Cargo.toml")).unwrap();
+    std::os::unix::fs::symlink("../tests/verificable.rs", root.join("src/alias.rs")).unwrap();
+    assert!(!init(root, &[]).status.success());
+    assert!(root.join("src/alias.rs").is_symlink());
+    assert!(!root.join("tests").exists());
+    assert_eq!(fs::read(root.join("Cargo.toml")).unwrap(), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_metadata_check_restores_the_manifest_and_only_removes_new_files() {
+    use std::os::unix::fs::PermissionsExt;
+    for already_exists in [false, true] {
+        let dir = package(&format!("autotests=false\n{DEV}\n# preserve me"));
+        let root = dir.path();
+        let manifest = root.join("Cargo.toml");
+        let before = fs::read(&manifest).unwrap();
+        fs::set_permissions(&manifest, fs::Permissions::from_mode(0o640)).unwrap();
+        let installed = if already_exists {
+            assert!(init(root, &[]).status.success());
+            fs::write(&manifest, &before).unwrap();
+            Some(fs::read(root.join(TEST)).unwrap())
+        } else {
+            None
+        };
+        let cargo = root.join("cargo-check");
+        fs::write(
+            &cargo,
+            r#"#!/bin/sh
+if grep -q 'tests/verificable.rs' Cargo.toml && test -f tests/verificable.rs; then
+    echo "post-registration failure" >&2
+    exit 1
+fi
+exec "$REAL_CARGO" "$@"
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&cargo, fs::Permissions::from_mode(0o700)).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_cargo-verificable"))
+            .args(["verificable", "init"])
+            .env("CARGO", &cargo)
+            .env("REAL_CARGO", env!("CARGO"))
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("post-registration failure"));
+        assert_eq!(fs::read(&manifest).unwrap(), before);
+        assert_eq!(
+            fs::metadata(&manifest).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        assert_eq!(fs::read(root.join(TEST)).ok(), installed);
+        assert_eq!(root.join("tests").exists(), already_exists);
+        assert!(!root.join("Cargo.lock").exists());
+    }
 }

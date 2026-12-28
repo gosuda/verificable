@@ -1,132 +1,45 @@
+mod cargo;
+
 use std::{
-    env, fs,
+    fs,
     io::{self, Write},
     path::Path,
-    process::Command,
 };
-use toml::{Table, Value};
-use verificable::{Mode, verification_mode};
+use tempfile::NamedTempFile;
+use verificable::{Mode, plan};
 
+const MANIFEST: &str = "Cargo.toml";
 const TEST: &str = "tests/verificable.rs";
-const ADD: &str = "expected a direct, non-optional dependency named verificable in this package. Run cargo add --dev verificable";
 
-fn manifest(path: &Path) -> Result<Table, String> {
-    let text =
-        fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    text.parse()
-        .map_err(|e| format!("invalid {}: {e}", path.display()))
-}
-
-fn workspace_manifest() -> Result<Table, String> {
-    let output = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
-        .args([
-            "locate-project",
-            "--workspace",
-            "--offline",
-            "--message-format",
-            "plain",
-        ])
-        .output()
-        .map_err(|e| format!("cannot locate Cargo workspace: {e}"))?;
-    if !output.status.success() {
-        return Err(format!("cannot resolve workspace dependency. {ADD}"));
-    }
-    let path = String::from_utf8(output.stdout).map_err(|_| "expected a UTF-8 workspace path")?;
-    manifest(Path::new(path.trim_end()))
-}
-
-fn plain(spec: &Value) -> bool {
-    spec.get("optional")
-        .is_none_or(|v| v.as_bool() == Some(false))
-        && spec
-            .get("package")
-            .is_none_or(|v| v.as_str() == Some("verificable"))
-        && spec.get("artifact").is_none()
-}
-
-fn check_dependency(doc: &Table) -> Result<(), String> {
-    let mut found = false;
-    for dep in ["dev-dependencies", "dependencies"]
+fn test_source(file: &str, function: Option<&str>, expected: &[(String, Mode)]) -> String {
+    let pins: String = expected
         .iter()
-        .filter_map(|group| doc.get(*group)?.get("verificable"))
-    {
-        let workspace;
-        let spec = if dep.get("workspace").is_some() {
-            if dep.get("workspace").and_then(Value::as_bool) != Some(true) || !plain(dep) {
-                return Err(ADD.into());
-            }
-            workspace = workspace_manifest()?;
-            workspace
-                .get("workspace")
-                .and_then(|w| w.get("dependencies"))
-                .and_then(|d| d.get("verificable"))
-                .ok_or(ADD)?
-        } else {
-            dep
-        };
-        let source = spec.as_str().or_else(|| {
-            ["version", "path", "git"]
-                .iter()
-                .find_map(|k| spec.get(*k)?.as_str())
-        });
-        if !plain(spec) || source.is_none_or(|s| s.trim().is_empty()) {
-            return Err(ADD.into());
-        }
-        found = true;
-    }
-    if !found {
-        return Err(ADD.into());
-    }
-    Ok(())
-}
-
-fn check_discovery(doc: &Table, package: &Table) -> Result<(), String> {
-    let manual = doc.get("test").and_then(Value::as_array);
-    let modern = matches!(
-        package.get("edition").and_then(Value::as_str),
-        Some("2018" | "2021" | "2024")
-    );
-    let enabled = package
-        .get("autotests")
-        .map_or(modern || manual.is_none(), |v| v.as_bool() == Some(true));
-    if !enabled {
-        return Err(
-            "automatic test discovery is disabled or unclear. Set package.autotests = true".into(),
-        );
-    }
-    if manual.is_some_and(|tests| {
-        tests.iter().any(|test| {
-            test.get("name").and_then(Value::as_str) == Some("verificable")
-                || test
-                    .get("path")
-                    .and_then(Value::as_str)
-                    .is_some_and(|s| Path::new(s).ends_with(TEST))
+        .map(|(name, mode)| {
+            let mode = match mode {
+                Mode::Contracts => "Contracts",
+                Mode::PanicFreedom => "PanicFreedom",
+            };
+            format!("        ({name:?}, Mode::{mode}),\n")
         })
-    }) {
-        return Err(format!(
-            "an explicit [[test]] already uses the name verificable or {TEST}"
-        ));
-    }
-    Ok(())
-}
-
-fn test_source(file: &str, mode: Mode) -> String {
-    // A test registered with functional contracts must never silently fall
-    // back to checking only panic freedom after the last annotation is lost.
-    let verify = match mode {
-        Mode::Contracts => "verify_contracts",
-        Mode::PanicFreedom => "verify",
-    };
+        .collect();
     format!(
         r#"extern crate verificable;
+use verificable::Mode;
 
 #[test]
 fn verify_source() -> Result<(), Box<dyn std::error::Error>> {{
     let file = {file:?};
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(file);
     let source = std::fs::read_to_string(path)?;
-    let report = verificable::{verify}(&source)?;
-    println!("verified {{file}}\n{{report:#?}}");
+    let expected = &[
+        // Fail if a selected function disappears or loses its contract.
+{pins}    ];
+    let report = verificable::verify_pinned(&source, {function:?}, expected)?;
+    println!("verified {{expected:?}} in {{file}}\n{{report:#?}}");
+    for proof in &report.theorems {{
+        let closer = if proof.used_vrml() {{ "vrml" }} else {{ "hax_mvcgen" }};
+        println!("{{}} goals={{}} closed_by={{closer}}", proof.name, proof.conditions);
+    }}
     println!("replayed {{}} theorem(s)", report.theorems.len());
     Ok(())
 }}
@@ -134,44 +47,102 @@ fn verify_source() -> Result<(), Box<dyn std::error::Error>> {{
     )
 }
 
-fn install(contents: &str) -> io::Result<()> {
-    match fs::create_dir("tests") {
-        Ok(()) => {}
-        Err(e)
-            if e.kind() == io::ErrorKind::AlreadyExists
-                && fs::symlink_metadata("tests")?.is_dir() => {}
-        Err(e) => return Err(e),
+fn unchanged(path: &str, expected: &str) -> io::Result<()> {
+    if !fs::symlink_metadata(path)?.is_file() || fs::read(path)? != expected.as_bytes() {
+        return Err(io::Error::other(format!(
+            "refusing to replace an existing file or link at {path}"
+        )));
     }
+    Ok(())
+}
+
+fn create_test(contents: &str) -> io::Result<bool> {
     if Path::new("tests/verificable/main.rs").try_exists()? {
         return Err(io::Error::other(
             "tests/verificable/main.rs already defines this test target",
         ));
     }
     match fs::symlink_metadata(TEST) {
-        Ok(meta) if meta.is_file() && fs::read(TEST)? == contents.as_bytes() => return Ok(()),
         Ok(_) => {
-            return Err(io::Error::other(
-                "refusing to replace an existing file or link",
-            ));
+            unchanged(TEST, contents)?;
+            return Ok(false);
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
-    let mut temp = tempfile::NamedTempFile::new_in("tests")?;
+    let mut temp = NamedTempFile::new_in("tests")?;
     temp.write_all(contents.as_bytes())?;
     temp.persist_noclobber(TEST)?;
-    Ok(())
+    Ok(true)
 }
 
-pub(super) fn register(input: &Path) -> Result<(), String> {
-    let doc = manifest(Path::new("Cargo.toml"))?;
-    let package = doc
-        .get("package")
-        .and_then(Value::as_table)
-        .ok_or_else(|| format!("run init from a package directory. {ADD}"))?;
-    check_dependency(&doc)?;
-    check_discovery(&doc, package)?;
+// Stage both copies beside Cargo.toml before replacing it. A failed Cargo
+// check can then restore the original without allocating another file.
+fn replace_manifest(original: &str, updated: &str) -> io::Result<NamedTempFile> {
+    let permissions = fs::symlink_metadata(MANIFEST)?.permissions();
+    if permissions.readonly() {
+        return Err(io::Error::other("Cargo.toml is read-only"));
+    }
+    let stage = |text: &str| -> io::Result<NamedTempFile> {
+        let mut temp = NamedTempFile::new_in(".")?;
+        temp.write_all(text.as_bytes())?;
+        temp.as_file().set_permissions(permissions.clone())?;
+        Ok(temp)
+    };
+    let backup = stage(original)?;
+    let replacement = stage(updated)?;
+    unchanged(MANIFEST, original)?;
+    replacement.persist(MANIFEST)?;
+    Ok(backup)
+}
 
+fn install(contents: &str, original: &str, update: Option<&str>) -> io::Result<()> {
+    let new_dir = match fs::create_dir("tests") {
+        Ok(()) => true,
+        Err(e)
+            if e.kind() == io::ErrorKind::AlreadyExists
+                && fs::symlink_metadata("tests")?.is_dir() =>
+        {
+            false
+        }
+        Err(e) => return Err(e),
+    };
+    let mut created = false;
+    let result = (|| {
+        created = create_test(contents)?;
+        let backup = update
+            .map(|new| replace_manifest(original, new))
+            .transpose()?;
+        if let Err(error) = cargo::confirm() {
+            if let (Some(backup), Some(new)) = (backup, update) {
+                unchanged(MANIFEST, new)?;
+                backup.persist(MANIFEST)?;
+            }
+            return Err(io::Error::other(error));
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        if created {
+            unchanged(TEST, contents)?;
+            fs::remove_file(TEST)?;
+        }
+        if new_dir {
+            fs::remove_dir("tests")?;
+        }
+    }
+    result
+}
+
+pub(super) fn register(input: &Path, function: Option<&str>) -> Result<(), String> {
+    let meta =
+        fs::symlink_metadata(MANIFEST).map_err(|e| format!("cannot read {MANIFEST}: {e}"))?;
+    if !meta.is_file() {
+        return Err("expected a regular Cargo.toml in the package directory".into());
+    }
+    let original =
+        fs::read_to_string(MANIFEST).map_err(|e| format!("cannot read {MANIFEST}: {e}"))?;
+    let update = cargo::manifest_change(&original)?;
     let root = Path::new(".").canonicalize().map_err(|e| e.to_string())?;
     let path = input
         .canonicalize()
@@ -187,10 +158,19 @@ pub(super) fn register(input: &Path) -> Result<(), String> {
     #[cfg(windows)]
     let file = &file.replace('\\', "/");
     let source = fs::read_to_string(&path).map_err(|e| format!("cannot read {file:?}: {e}"))?;
-    let mode = verification_mode(&source).map_err(|e| e.to_string())?;
-    install(&test_source(file, mode)).map_err(|e| format!("cannot register {TEST}: {e}"))?;
+    let expected = plan(&source, function).map_err(|e| e.to_string())?;
+    let scan = verificable::scan(&source, function).map_err(|e| e.to_string())?;
+    if scan.scope != verificable::Scope::File {
+        super::describe(&scan);
+    }
+    install(
+        &test_source(file, function, &expected),
+        &original,
+        update.as_deref(),
+    )
+    .map_err(|e| format!("cannot register {TEST}: {e}"))?;
     println!(
-        "Registered {TEST} for {file:?} (mode={mode}). Run cargo test --test verificable -- --nocapture to see proof details."
+        "Registered {TEST} for {file:?} with {expected:?}. Run cargo test --test verificable -- --nocapture to see proof details."
     );
     Ok(())
 }

@@ -79,7 +79,7 @@ pub(crate) fn scripts(targets: &[Target], template: &str) -> Result<(String, Str
   unfold _root_.subject.{name}.spec _root_.subject.{name}
   unfold _root_.subject.{name}.post{pre}
   verificable_goals "{name}" => hax_mvcgen
-  verificable_each vrml"#
+    using vrml"#
         )
         .unwrap();
         writeln!(
@@ -121,16 +121,25 @@ pub(crate) fn checked(
         .lines()
         .filter_map(|l| l.strip_prefix("VERIFICABLE GOALS "))
         .collect();
+    let closed: Vec<_> = log
+        .lines()
+        .filter_map(|l| l.strip_prefix("VERIFICABLE CLOSED "))
+        .collect();
     let checks: Vec<_> = audit
         .lines()
         .filter_map(|l| l.strip_prefix("VERIFICABLE CHECKED "))
         .collect();
-    if targets.is_empty() || goals.len() != targets.len() || checks.len() != targets.len() {
+    if targets.is_empty()
+        || closed.len() != targets.len()
+        || goals.len() != targets.len()
+        || checks.len() != targets.len()
+    {
         return Err(Error::Evidence(
             "missing or unexpected Lean audit records".into(),
         ));
     }
     let mut proofs = Vec::new();
+    let mut discharged = 0usize;
     for target in targets {
         let name = &target.name;
         let marker = format!("{name} ");
@@ -138,8 +147,19 @@ pub(crate) fn checked(
             .iter()
             .find_map(|line| line.strip_prefix(&marker))
             .and_then(|n| n.parse::<usize>().ok())
-            .filter(|n| *n != 0)
-            .ok_or_else(|| Error::Evidence(format!("missing residual goals for {name}")))?;
+            .ok_or_else(|| Error::Evidence(format!("missing goal count for {name}")))?;
+        let closer = if conditions == 0 {
+            "hax_mvcgen"
+        } else {
+            "vrml"
+        };
+        let record = format!("{name} hax_mvcgen 1 {conditions} {closer}");
+        if !closed.contains(&record.as_str()) {
+            return Err(Error::Evidence(format!("missing discharge for {name}")));
+        }
+        discharged = discharged
+            .checked_add(conditions)
+            .ok_or_else(|| Error::Evidence("invalid goal count".into()))?;
         let theorem = format!("subject.{name}.spec.proof");
         let marker = format!("{theorem} ");
         let axioms = checks
@@ -166,8 +186,10 @@ pub(crate) fn checked(
         .filter_map(|l| l.trim().strip_prefix("[vrml.ladder] discharged by "))
         .map(str::to_owned)
         .collect();
-    if rungs.is_empty() || rungs.iter().any(|r| r.is_empty()) {
-        return Err(Error::Evidence("no Vermilion ladder discharge".into()));
+    if rungs.len() != discharged || rungs.iter().any(|r| r.is_empty()) {
+        return Err(Error::Evidence(
+            "inconsistent Vermilion ladder trace".into(),
+        ));
     }
     Ok(Audited(Report {
         mode,
@@ -198,7 +220,7 @@ mod tests {
         assert!(proof.contains("unfold _root_.subject.by.spec _root_.subject.by"));
         assert!(proof.contains("unfold _root_.subject.by.post _root_.subject.by.pre"));
         assert!(proof.contains("=> hax_mvcgen"));
-        assert!(proof.contains("verificable_each vrml"));
+        assert!(proof.contains("using vrml"));
         assert!(!proof.contains("sorry"));
         assert!(audit.contains("Verificable.audit `subject.by 1 true"));
     }
@@ -222,8 +244,40 @@ mod tests {
     }
 
     #[test]
+    fn normalization_requires_a_complete_named_proof_and_no_fictitious_rung() {
+        let goals = "VERIFICABLE GOALS by 0\nVERIFICABLE CLOSED by hax_mvcgen 1 0 hax_mvcgen\n";
+        let audit = "VERIFICABLE CHECKED subject.by.spec.proof propext\n";
+        let run = |log: &str, audit: &str| checked(Mode::Contracts, &[target()], log, audit);
+        let report = run(goals, audit)
+            .unwrap()
+            .replayed(Ok("replaying VerificableProof".into()))
+            .unwrap();
+        assert!(!report.theorems[0].used_vrml());
+        assert!(report.rungs.is_empty());
+        for bad in [
+            "VERIFICABLE GOALS by 0\n".into(),
+            goals.replace("1 0", "0 0"),
+            goals.replace("1 0", "1 1"),
+            goals.replace("0 hax_mvcgen", "0 vrml"),
+            goals.replace("CLOSED by", "CLOSED f"),
+            goals.repeat(2),
+            format!("{goals}[vrml.ladder] discharged by grind\n"),
+        ] {
+            assert!(run(&bad, audit).is_err(), "{bad}");
+        }
+        assert!(run(goals, "").is_err());
+        assert!(run(goals, &audit.replace("propext", "sorryAx")).is_err());
+        assert!(
+            run(goals, audit)
+                .unwrap()
+                .replayed(Ok(String::new()))
+                .is_err()
+        );
+    }
+
+    #[test]
     fn no_verdict_without_goal_ladder_and_unique_approved_axiom_evidence() {
-        let goals = "VERIFICABLE GOALS by 1\n[vrml.ladder] discharged by omega\n";
+        let goals = "VERIFICABLE GOALS by 1\nVERIFICABLE CLOSED by hax_mvcgen 1 1 vrml\n[vrml.ladder] discharged by omega\n";
         let audit = "VERIFICABLE CHECKED subject.by.spec.proof propext,Quot.sound\n";
         let report = checked(Mode::Contracts, &[target()], goals, audit)
             .unwrap()

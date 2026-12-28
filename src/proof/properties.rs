@@ -90,7 +90,7 @@ proptest! {
         }
         let reversed: String = obligations.iter().rev().cloned().collect();
         let (proof, audit) = scripts(&targets, &reversed).unwrap();
-        prop_assert_eq!(proof.matches("verificable_each vrml").count(), rows.len());
+        prop_assert_eq!(proof.matches("using vrml").count(), rows.len());
         for row in &rows {
             let name = &row.name;
             let declaration = format!("theorem {name}.spec.proof ");
@@ -126,7 +126,7 @@ proptest! {
             name: row.name.clone(), arity: row.arity, requires: row.pre,
         }).collect();
         let goals: Vec<_> = rows.iter().map(|row|
-            format!("VERIFICABLE GOALS {} {}\n", row.name, row.goals)
+            format!("VERIFICABLE GOALS {0} {1}\nVERIFICABLE CLOSED {0} hax_mvcgen 1 {1} vrml\n", row.name, row.goals)
         ).collect();
         let trace = "[vrml.ladder] discharged by grind\n".repeat(rows.iter().map(|r| r.goals).sum());
         let checks: Vec<_> = rows.iter().map(|row|

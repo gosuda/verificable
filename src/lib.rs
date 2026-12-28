@@ -17,6 +17,11 @@ mod input;
 mod process;
 mod project;
 mod proof;
+mod selection;
+
+pub use selection::{
+    Excluded, Scan, Scope, Selected, SelectionReport, plan, scan, verify_pinned, verify_selected,
+};
 
 use std::{
     fs, io,
@@ -80,6 +85,14 @@ pub struct Theorem {
     pub conditions: usize,
     /// Transitive dependencies reported by Lean.collectAxioms.
     pub axioms: Vec<String>,
+}
+
+impl Theorem {
+    /// Whether Vermilion discharged residual goals. A false value means that
+    /// hax_mvcgen closed the original goal, with the same audit and replay.
+    pub fn used_vrml(&self) -> bool {
+        self.conditions > 0
+    }
 }
 
 /// Property checked for every function in a file.
@@ -173,6 +186,15 @@ impl Verifier {
                 "explicit hax_lib::ensures contracts required".into(),
             ));
         }
+        self.run(start, &input, None)
+    }
+
+    fn run(
+        &self,
+        start: Instant,
+        input: &input::Input<'_>,
+        scope: Option<&Scan>,
+    ) -> Result<Report, Error> {
         let scratch;
         let dir = if let Some(path) = &self.keep {
             let mut builder = fs::DirBuilder::new();
@@ -193,6 +215,9 @@ impl Verifier {
             timeout: self.timeout,
             verbose: self.verbose,
         };
-        project::verify(&runner, &input, self.reuse_dependencies)
+        if let Some(scan) = scope {
+            fs::write(dir.join("selection.json"), scan.json().to_string())?;
+        }
+        project::verify(&runner, input, self.reuse_dependencies)
     }
 }

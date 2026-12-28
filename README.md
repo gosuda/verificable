@@ -91,7 +91,7 @@ rustup toolchain install 1.100.1 --profile minimal
 rustup toolchain install nightly-2026-11-25 --profile minimal --component rustc-dev,rust-src,llvm-tools,miri
 elan toolchain install leanprover/lean4:v4.36.0
 cargo +1.100.1 install --locked --version '=0.5.1' cargo-hax
-cargo +1.100.1 install --locked --version '=0.1.0' verificable
+cargo +1.100.1 install --locked --version '=0.1.1' verificable
 ```
 
 The crate supports Rust 1.89+. Charon uses the pinned nightly. Allow several
@@ -163,15 +163,15 @@ Both sides pass five tests that skip 4096. The right side stops there.
 On the left, Verificable also checks the contract and leaves a proof
 obligation open. Testing 4096 separately confirms the bug.
 
-<img src="https://raw.githubusercontent.com/gosuda/verificable/efc7c08c90293802e87d678b553b3127811ab8a0/demo/asciinema/comparison.gif" width="100%" alt="Verificable ON at left leaves a proof open and the 4096 input confirms the bug. Tests alone on the right pass with Verificable OFF.">
+<img src="https://raw.githubusercontent.com/gosuda/verificable/eb021ad24878cf8bad773f2435949b852c225d07/demo/asciinema/comparison.gif" width="100%" alt="Verificable (ON) at left leaves a proof open and the 4096 input confirms the bug. Normal Tests (OFF) on the right pass.">
 
 Both recordings are edited to 32 seconds for side-by-side playback.
 The timing does not measure verification speed.
 
-[Verificable ON](https://raw.githubusercontent.com/gosuda/verificable/efc7c08c90293802e87d678b553b3127811ab8a0/demo/asciinema/verificable-on.gif)
-· [Tests only (OFF)](https://raw.githubusercontent.com/gosuda/verificable/efc7c08c90293802e87d678b553b3127811ab8a0/demo/asciinema/verificable-off.gif)
-· [Comparison cast](https://raw.githubusercontent.com/gosuda/verificable/efc7c08c90293802e87d678b553b3127811ab8a0/demo/asciinema/comparison.cast)
-· [Recordings and replay instructions](https://github.com/gosuda/verificable/tree/efc7c08c90293802e87d678b553b3127811ab8a0/demo/asciinema)
+[Verificable (ON)](https://raw.githubusercontent.com/gosuda/verificable/eb021ad24878cf8bad773f2435949b852c225d07/demo/asciinema/verificable-on.gif)
+· [Normal Tests (OFF)](https://raw.githubusercontent.com/gosuda/verificable/eb021ad24878cf8bad773f2435949b852c225d07/demo/asciinema/verificable-off.gif)
+· [Comparison cast](https://raw.githubusercontent.com/gosuda/verificable/eb021ad24878cf8bad773f2435949b852c225d07/demo/asciinema/comparison.cast)
+· [Recordings and replay instructions](https://github.com/gosuda/verificable/tree/eb021ad24878cf8bad773f2435949b852c225d07/demo/asciinema)
 
 ## Run with cargo test
 
@@ -179,7 +179,7 @@ In a library package with the `bump` example in `src/lib.rs`, run these
 commands from the package root after installing the proof tools.
 
 ```sh
-cargo add --dev 'verificable@=0.1.0'
+cargo add --dev 'verificable@=0.1.1'
 cargo verificable init
 cargo test
 cargo test --test verificable -- --nocapture
@@ -202,7 +202,7 @@ after an edit removes the last annotation. Plain files use automatic mode.
 
 ## Use the library
 
-Run `cargo add verificable@=0.1.0`, put `packet.rs` in the application root
+Run `cargo add verificable@=0.1.1`, put `packet.rs` in the application root
 and use this `src/main.rs`. The library runs the same external tools.
 
 ```rust
