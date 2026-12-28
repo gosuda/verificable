@@ -1,0 +1,58 @@
+name: Windows amd64
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      registry:
+        description: Verify the published 0.1.1 instead of installing from the local archive
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: depot-windows-2025-4
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      # Preserve the exact source bytes for Cargo packaging, including on checkout.
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: "false"
+      GIT_TERMINAL_PROMPT: "0"
+      CARGO_TERM_COLOR: never
+      # Cargo tree uses UTF-8 even when the runner's redirected Python streams use cp1252.
+      PYTHONUTF8: "1"
+      RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
+      REGISTRY: ${{ inputs.registry || false }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Select native x64 MSVC tools
+        run: |
+          if ($env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64') {
+            throw 'Expected a Windows x64 runner'
+          }
+          if ((git config --get core.autocrlf) -ne 'false') { throw 'Unexpected checkout configuration' }
+          "RUSTUP_HOME=$env:RUNNER_TEMP\rustup" >> $env:GITHUB_ENV
+          "CARGO_HOME=$env:RUNNER_TEMP\cargo" >> $env:GITHUB_ENV
+      - name: Install the pinned Rust toolchain in runner-local storage
+        run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+      - name: Check the host and run all default Rust tests
+        run: |
+          $version = rustc -vV
+          $version
+          if ($version -cnotcontains 'host: x86_64-pc-windows-msvc') { throw 'Expected native MSVC' }
+          cargo test --locked --no-fail-fast
+      - name: Package the candidate
+        run: cargo package --locked
+      - name: Compare archive contents with the Git tree
+        run: python ci/package.py target/package/verificable-0.1.1.crate "$env:RUNNER_TEMP\consumer"
+      - name: Test installed CLI, library, registration and failure propagation
+        run: python ci/windows/consumer.py
