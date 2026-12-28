@@ -187,6 +187,7 @@ fn free<'a>(source: &'a str, f: &ItemFn, ctx: &Context) -> Result<Input<'a>, Str
     {
         return Err("visibility depends on parent modules".into());
     }
+    ctx.check_patterns(&f.sig, &f.attrs, &f.block)?;
     closed(f)?;
     Ok(input)
 }
@@ -319,6 +320,7 @@ fn method_item<'a>(
     let mut definitions = Vec::new();
     let mut method = None;
     let input = item.projection.and_then(|p| {
+        ctx.check_patterns(&f.sig, &f.attrs, &f.block)?;
         if ctx.ambiguous.contains(&p.owner) || ctx.names.contains(&p.target.name) {
             return Err(format!("ambiguous name in {}", item.name));
         }

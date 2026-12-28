@@ -48,6 +48,7 @@ pub(super) struct Context {
     pub ambiguous: HashSet<String>,
     pub blockers: Vec<String>,
     contracts: HashSet<String>,
+    patterns: HashSet<String>,
 }
 
 impl Context {
@@ -98,8 +99,13 @@ impl Context {
                 }
                 _ => continue,
             };
+            if matches!(item, Item::Const(_) | Item::Static(_) | Item::Struct(_)) {
+                ctx.patterns.insert(canonical(id));
+            }
             declarations.push(canonical(id));
         }
+        // An unresolved import could also be a constant or a unit constructor.
+        ctx.patterns.extend(ctx.names.iter().cloned());
         for id in declarations {
             if !ctx.names.insert(id.clone()) {
                 ctx.ambiguous.insert(id);
@@ -111,6 +117,49 @@ impl Context {
             }
         }
         ctx
+    }
+}
+
+// A path pattern can look like a binding to syn. Dropping its import or a
+// module constant during extraction must not turn it into a fresh variable.
+struct Patterns<'a> {
+    names: &'a HashSet<String>,
+    collision: Option<String>,
+}
+
+impl<'ast> Visit<'ast> for Patterns<'_> {
+    fn visit_pat_ident(&mut self, p: &'ast syn::PatIdent) {
+        let id = canonical(&p.ident);
+        if self.names.contains(&id) {
+            self.collision = Some(id);
+        }
+    }
+}
+
+impl Context {
+    pub(super) fn check_patterns(
+        &self,
+        sig: &syn::Signature,
+        attrs: &[Attribute],
+        block: &syn::Block,
+    ) -> Result<(), String> {
+        if self.patterns.is_empty() {
+            return Ok(());
+        }
+        let mut check = Patterns {
+            names: &self.patterns,
+            collision: None,
+        };
+        check.visit_signature(sig);
+        check.visit_block(block);
+        for attr in attrs.iter().filter(|a| !a.path().is_ident("doc")) {
+            let expr = attr.parse_args::<Expr>().map_err(|e| e.to_string())?;
+            check.visit_expr(&expr);
+        }
+        match check.collision {
+            Some(id) => Err(format!("ambiguous binding {id} may refer to a module item")),
+            None => Ok(()),
+        }
     }
 }
 

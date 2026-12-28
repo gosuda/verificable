@@ -316,3 +316,31 @@ impl Entry {
     }
     assert_eq!(projection.matches("verificable_self: Entry").count(), 2);
 }
+
+#[test]
+fn extracting_an_item_cannot_change_a_path_pattern_into_a_binding() {
+    for item in [
+        "fn same(k: u8) -> u8 { k }",
+        "fn local(x: u8) -> u8 { let k = x; k }",
+        "#[hax_lib::ensures(|k| k == x)] fn post(x: u8) -> u8 { x }",
+        "struct A { v:u8 } impl A { fn write(&mut self,k:u8) { self.v=k; } }",
+        "struct A { v:u8 } impl A { fn read(&self)->u8 { let k=self.v; k } }",
+    ] {
+        for prefix in [
+            "const k:u8=0;",
+            "use dependency::VALUE as k;",
+            "static k:u8=0;",
+        ] {
+            let src = format!("{prefix} {item}");
+            let inv = scan(&src, None).unwrap();
+            assert!(inv.targets.is_empty(), "{src}");
+            assert!(
+                inv.excluded
+                    .iter()
+                    .any(|e| e.reason.contains("ambiguous binding k")),
+                "{src}: {inv:?}"
+            );
+            assert!(plan(&src, None).is_err());
+        }
+    }
+}
