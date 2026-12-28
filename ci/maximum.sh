@@ -14,7 +14,14 @@ timeout 120 lake env lean WithoutMaximum.lean > without-maximum.log 2>&1 || stat
 cat without-maximum.log
 test "$status" -eq 1
 test "$(grep -c 'error:' without-maximum.log)" -eq 1
-grep -q 'error: unsolved goals' without-maximum.log
-grep -Eq '^⊢ .*(subject|other)' without-maximum.log
-test "$(grep -c 'vrml.ladder\] discharged by ' ../../prove.log)" -gt \
-     "$(grep -c 'vrml.ladder\] discharged by ' without-maximum.log)"
+grep -Eq '^WithoutMaximum\.lean:[0-9]+:[0-9]+: error: unsolved goals$' without-maximum.log
+# The comparison appears in the hypotheses. Each impossible branch has
+# false = true as its conclusion, printed by both the error and trace_state.
+grep -Fq ': subject < other' without-maximum.log
+grep -Fq ': ¬other ≥ subject' without-maximum.log
+grep -Fxq '⊢ false = true' without-maximum.log
+for log in ../../prove.log without-maximum.log; do
+  grep -Fxq 'VERIFICABLE GOALS maximum 4' "$log"
+done
+test "$(grep -Fc '[vrml.ladder] discharged by grind' ../../prove.log)" -eq 14
+test "$(grep -Fc '[vrml.ladder] discharged by grind' without-maximum.log)" -eq 10

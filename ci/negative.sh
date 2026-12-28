@@ -13,6 +13,10 @@ grep -q '⊢ .*length < 4096#u32.*length ≤ 4096#u32' "$bad/prove.log"
 grep -q '^VERIFICABLE GOALS valid_length 3$' "$bad/prove.log"
 grep -q '^DIAGNOSTICS OPEN$' "$bad/prove.log"
 test ! -e "$bad/audit.log"
+for shared in packages build/lib/lean/Vermilion/Obligations.olean; do
+  test "$good/proofs/lean/.lake/$shared" -ef "$bad/proofs/lean/.lake/$shared"
+done
+test ! "$good/proofs/lean/llbc/subject.llbc" -ef "$bad/proofs/lean/llbc/subject.llbc"
 a="$good/proofs/lean/Subject/Extraction"
 b="$bad/proofs/lean/Subject/Extraction"
 cmp "$a/Specs.lean" "$b/Specs.lean"

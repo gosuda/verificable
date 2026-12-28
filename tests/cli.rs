@@ -46,12 +46,15 @@ fn separator_turns_a_leading_dash_into_a_path() {
 
 #[test]
 fn missing_tool_cannot_attest_an_input() {
-    let output = cli()
-        .env("PATH", "")
-        .arg("cases/packet.rs")
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(3));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("cannot start hax"));
-    assert!(output.stdout.is_empty());
+    for flags in [vec![], vec!["--no-cache"]] {
+        let output = cli()
+            .env("PATH", "")
+            .args(flags)
+            .arg("cases/packet.rs")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(3));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("cannot start hax"));
+        assert!(output.stdout.is_empty());
+    }
 }

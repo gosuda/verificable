@@ -47,10 +47,10 @@ jobs:
             cargo +1.100.1 install --locked --path target/package/verificable-0.1.0 --root "$RUNNER_TEMP/install"
           fi
           echo "$RUNNER_TEMP/install/bin" >> "$GITHUB_PATH"
-      - name: Verify the Rust contracts with the installed crate
+      - name: Verify twice and compare cold and warm Lake artifacts
         run: |
           cargo verificable --version
-          cargo verificable --verbose --keep "$RUNNER_TEMP/good" cases/packet.rs
+          python3 ci/cache.py "$RUNNER_TEMP"
           cd "$RUNNER_TEMP/good"
           cat hax.log extract.log
           cat proofs/lean/Subject/Extraction/{Funs,Specs,ProofObligations}.lean
@@ -129,7 +129,7 @@ jobs:
       - name: Show proof diagnostics on failure
         if: failure()
         run: |
-          for dir in "$RUNNER_TEMP/good" "$RUNNER_TEMP/bad" "$RUNNER_TEMP/names"; do
+          for dir in "$RUNNER_TEMP/good" "$RUNNER_TEMP/warm" "$RUNNER_TEMP/bad" "$RUNNER_TEMP/names"; do
             if test -d "$dir"; then
               tail -n 40 "$dir"/*.log
               if test -f "$dir/proofs/lean/VerificableProof.lean"; then

@@ -101,6 +101,9 @@ pub struct Verifier {
     pub keep: Option<PathBuf>,
     /// Print the stage and command to standard error.
     pub verbose: bool,
+    /// Share pinned Lake packages and Vermilion build outputs between runs.
+    /// Defaults to true. The subject, proofs, audit and replay always run afresh.
+    pub reuse_dependencies: bool,
 }
 
 impl Default for Verifier {
@@ -109,6 +112,7 @@ impl Default for Verifier {
             timeout: Duration::from_secs(45 * 60),
             keep: None,
             verbose: false,
+            reuse_dependencies: true,
         }
     }
 }
@@ -143,6 +147,6 @@ impl Verifier {
             timeout: self.timeout,
             verbose: self.verbose,
         };
-        project::verify(&runner, source, &targets)
+        project::verify(&runner, source, &targets, self.reuse_dependencies)
     }
 }

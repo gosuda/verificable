@@ -7,6 +7,7 @@ use crate::{
 use std::{
     env,
     fs::{self, File},
+    hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -15,6 +16,27 @@ const LOCK: &str = include_str!("../lean/input.lock");
 const MANIFEST: &str = include_str!("../lean/lake-manifest.json");
 const HAX_REV: &str = "commit=c11a456ec29ac39154cd5e98bc5a9dab26496b39";
 const LEAN_REV: &str = "611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9";
+
+macro_rules! sources {
+    ($($path:literal),+ $(,)?) => {
+        &[$(($path, include_str!(concat!("../lean/", $path)))),+]
+    };
+}
+
+const TACTICS: &[(&str, &str)] = sources!(
+    "Vermilion/Metadata.lean",
+    "Vermilion/Obligations.lean",
+    "Vermilion/Prelude.lean",
+    "Vermilion/Types.lean",
+    "Vermilion/Vstd/Bytes.lean",
+    "Vermilion/Vstd/Map.lean",
+    "Vermilion/Vstd/Multiset.lean",
+    "Vermilion/Vstd/Rotate.lean",
+    "Vermilion/Vstd/Seq.lean",
+    "Vermilion/Vstd/SeqLib.lean",
+    "Vermilion/Vstd/Set.lean",
+    "Vermilion/Vstd/Wrapping.lean",
+);
 
 fn extract(runner: &Runner<'_>, source: &str) -> Result<PathBuf, Error> {
     let root = runner.dir;
@@ -57,27 +79,14 @@ fn prepare(lean: &Path, targets: &[Target]) -> Result<(), Error> {
     fs::write(lean.join("lakefile.toml"), lake)?;
     fs::write(lean.join("lake-manifest.json"), MANIFEST)?;
     fs::create_dir_all(lean.join("Vermilion/Vstd"))?;
-    macro_rules! modules {
-        ($($path:literal),+ $(,)?) => {
-            $(fs::write(lean.join($path), include_str!(concat!("../lean/", $path)))?;)+
-        };
+    fs::write(lean.join("Audit.lean"), include_str!("../lean/Audit.lean"))?;
+    fs::write(
+        lean.join("Diagnostics.lean"),
+        include_str!("../lean/Diagnostics.lean"),
+    )?;
+    for (path, contents) in TACTICS {
+        fs::write(lean.join(path), contents)?;
     }
-    modules!(
-        "Audit.lean",
-        "Diagnostics.lean",
-        "Vermilion/Metadata.lean",
-        "Vermilion/Obligations.lean",
-        "Vermilion/Prelude.lean",
-        "Vermilion/Types.lean",
-        "Vermilion/Vstd/Bytes.lean",
-        "Vermilion/Vstd/Map.lean",
-        "Vermilion/Vstd/Multiset.lean",
-        "Vermilion/Vstd/Rotate.lean",
-        "Vermilion/Vstd/Seq.lean",
-        "Vermilion/Vstd/SeqLib.lean",
-        "Vermilion/Vstd/Set.lean",
-        "Vermilion/Vstd/Wrapping.lean",
-    );
     let extraction = lean.join("Subject/Extraction");
     let template = fs::read_to_string(extraction.join("ProofObligations.lean"))?;
     let (script, audit) = proof::scripts(targets, &template)?;
@@ -87,6 +96,33 @@ fn prepare(lean: &Path, targets: &[Target]) -> Result<(), Error> {
 }
 
 struct LakeLock(File);
+
+// These keys partition a trusted local cache. Lake still checks its own
+// dependency graph and module traces on every build, including warm runs.
+fn partition(inputs: impl Hash) -> String {
+    let mut hasher = DefaultHasher::new();
+    inputs.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
+fn cache_dir(reuse: bool, xdg: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
+    if !reuse || !cfg!(unix) {
+        return None;
+    }
+    let base = xdg
+        .filter(|p| p.is_absolute())
+        .or_else(|| home.filter(|p| p.is_absolute()).map(|p| p.join(".cache")))?;
+    let key = partition((
+        env::consts::OS,
+        env::consts::ARCH,
+        // Aeneas enables native precompilation when CI is unset.
+        env::var_os("CI").is_some(),
+        LEAN_REV,
+        HAX_REV,
+        MANIFEST,
+    ));
+    Some(base.join("verificable").join(format!("lake-v1-{key}")))
+}
 
 impl Drop for LakeLock {
     fn drop(&mut self) {
@@ -103,8 +139,14 @@ fn link_packages(
     cache: &Path,
 ) -> Result<LakeLock, Error> {
     const STAGE: &str = "Lean dependency lock";
-    let packages = cache.join("packages");
-    fs::create_dir_all(&packages)?;
+    let mut directories = fs::DirBuilder::new();
+    directories.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        directories.mode(0o700);
+    }
+    directories.create(cache)?;
     let file = File::options()
         .create(true)
         .truncate(false)
@@ -119,21 +161,43 @@ fn link_packages(
         }
     };
     runner.remaining(STAGE)?;
-    fs::create_dir(lean.join(".lake"))?;
+    let lake = lean.join(".lake");
+    fs::create_dir(&lake)?;
     #[cfg(unix)]
-    std::os::unix::fs::symlink(packages.canonicalize()?, lean.join(".lake/packages"))?;
+    {
+        let tactics = cache.join(format!("vrml-{}", partition(TACTICS)));
+        // Never link the entire build tree. Subject, Audit and proof objects
+        // must stay private even when the caller retains this workspace.
+        for (shared, local) in [
+            (cache.join("packages"), "packages"),
+            (tactics.join("lib"), "build/lib/lean/Vermilion"),
+            (tactics.join("ir"), "build/ir/Vermilion"),
+        ] {
+            directories.create(&shared)?;
+            let link = lake.join(local);
+            directories.create(link.parent().unwrap())?;
+            std::os::unix::fs::symlink(shared.canonicalize()?, link)?;
+        }
+    }
     Ok(lock)
 }
 
-// The root package, including all of its oleans, stays outside the cache.
-fn dependencies(runner: &Runner<'_>, lean: &Path) -> Result<LakeLock, Error> {
-    let cache = env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| env::var_os("HOME").map(|p| PathBuf::from(p).join(".cache")))
-        .unwrap_or_else(|| runner.dir.to_owned())
-        .join("verificable/lean-4.36.0-hax-0.5.1");
-    let lock = link_packages(runner, lean, &cache)?;
+fn dependencies(runner: &Runner<'_>, lean: &Path, reuse: bool) -> Result<Option<LakeLock>, Error> {
+    let cache = cache_dir(
+        reuse,
+        env::var_os("XDG_CACHE_HOME").map(PathBuf::from),
+        env::var_os("HOME").map(PathBuf::from),
+    );
+    if runner.verbose {
+        match &cache {
+            Some(path) => eprintln!("[cache] shared Lake dependencies in {}", path.display()),
+            None => eprintln!("[cache] workspace-local Lake dependencies"),
+        }
+    }
+    let lock = cache
+        .as_deref()
+        .map(|path| link_packages(runner, lean, path))
+        .transpose()?;
     let mut args = vec!["exe", "cache", "get"];
     args.extend(include_str!("../lean/mathlib-modules").split_whitespace());
     runner.run(lean, "mathlib", "lake", &args)?;
@@ -160,6 +224,7 @@ pub(crate) fn verify(
     runner: &Runner<'_>,
     source: &str,
     targets: &[Target],
+    reuse: bool,
 ) -> Result<Report, Error> {
     let lean = extract(runner, source)?;
     prepare(&lean, targets)?;
@@ -167,7 +232,7 @@ pub(crate) fn verify(
     if !version.lines().any(|line| line == LEAN_REV) {
         return Err(Error::Evidence("expected Lean 4.36.0".into()));
     }
-    let _lock = dependencies(runner, &lean)?;
+    let _lock = dependencies(runner, &lean, reuse)?;
     let result = runner.run(
         &lean,
         "messages",
@@ -229,6 +294,59 @@ pub(crate) fn verify(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn reuse_requires_an_absolute_base_and_can_be_disabled() {
+        let home = Some(PathBuf::from("/home/test"));
+        let xdg = Some(PathBuf::from("/cache"));
+        assert!(cache_dir(false, xdg.clone(), home.clone()).is_none());
+        assert!(cache_dir(true, None, None).is_none());
+        let shared = cache_dir(true, xdg, home.clone()).unwrap();
+        assert!(shared.starts_with("/cache/verificable"));
+        let fallback = cache_dir(true, Some("relative".into()), home).unwrap();
+        assert!(fallback.starts_with("/home/test/.cache/verificable"));
+        assert_eq!(shared.file_name(), fallback.file_name());
+        assert_ne!(partition(TACTICS), partition(&TACTICS[1..]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn consecutive_workspaces_link_only_common_build_directories() {
+        let cache = tempfile::tempdir().unwrap();
+        let runner = Runner::simulated(Duration::from_secs(1));
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let shared = |workspace: &Path| {
+            let _guard = link_packages(&runner, workspace, cache.path()).unwrap();
+            let lake = workspace.join(".lake");
+            let lib = lake.join("build/lib/lean");
+            for dir in [&lake, &lib, &lake.join("build/ir")] {
+                assert!(!dir.is_symlink());
+                assert!(
+                    dir.canonicalize()
+                        .unwrap()
+                        .starts_with(workspace.canonicalize().unwrap())
+                );
+            }
+            assert!(!lib.join("Subject").exists());
+            assert!(!lib.join("Audit.olean").exists());
+            assert!(!lib.join("VerificableProof.olean").exists());
+            fs::create_dir(lib.join("Subject")).unwrap();
+            [
+                lake.join("packages"),
+                lib.join("Vermilion"),
+                lake.join("build/ir/Vermilion"),
+            ]
+            .map(|link| {
+                assert!(link.is_symlink());
+                let resolved = link.canonicalize().unwrap();
+                assert!(resolved.starts_with(cache.path().canonicalize().unwrap()));
+                resolved
+            })
+        };
+        assert_eq!(shared(first.path()), shared(second.path()));
+    }
 
     #[test]
     fn lock_contention_uses_the_time_left_after_earlier_stages() {

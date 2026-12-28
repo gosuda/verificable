@@ -9,7 +9,47 @@ conditions to Vermilion's `vrml` tactic, audits the resulting theorems and
 replays the proof module with Lean's kernel. This is an experimental, narrow
 verifier for scalar functions.
 
-## Install
+## Agent Skill
+
+From the **target project root**, install just the
+[Verificable skill](https://github.com/gosuda/verificable/tree/main/skills/verificable)
+from GitHub. With Node.js and npx, run this command and select **Project**.
+Keep any existing skill unless you intend to replace it.
+
+```sh
+DISABLE_TELEMETRY=1 npx skills add gosuda/verificable --skill verificable -a codex
+```
+
+You can install the skill without cloning this repository or installing Cargo or Lean.
+Without Node.js, give your agent the [raw SKILL.md](https://raw.githubusercontent.com/gosuda/verificable/main/skills/verificable/SKILL.md)
+and ask it to save the file as `.agents/skills/verificable/SKILL.md` in
+the project. For repeatable installs, replace `main` in that URL with a
+reviewed commit SHA.
+
+Open the project in [Codex](https://developers.openai.com/codex/skills/)
+and check that `/skills` lists `verificable`. To run a proof, install the
+[proof tools](#install-the-proof-tools) separately. With the
+[example file](#try-it-in-an-empty-directory) in the project, try this request.
+
+```text
+$verificable Check packet.rs and report each theorem, its goals, axioms and replay result. Preserve the contracts.
+```
+
+<details>
+<summary>Offline installation from an existing Verificable CLI</summary>
+
+Export the exact skill bundled with the installed crate. The second
+`mkdir` prevents overwriting an existing directory.
+
+```sh
+mkdir -p .agents/skills &&
+  mkdir .agents/skills/verificable &&
+  cargo verificable --print-skill > .agents/skills/verificable/SKILL.md
+```
+
+</details>
+
+## Install the proof tools
 
 Use a Linux x86-64 host with Git, a C toolchain, [rustup](https://rustup.rs/)
 and [elan](https://github.com/leanprover/elan) on `PATH`. CI uses Ubuntu 24.04.
@@ -72,38 +112,6 @@ The proof for `valid_length` should fail. The concrete counterexample is
 requires true. In general, a failed proof search means the goal is open.
 An independent witness is needed to call the contract false.
 
-## Agent Skill
-
-The crate includes a self-contained [Agent Skill](https://github.com/gosuda/verificable/blob/main/skills/verificable/SKILL.md).
-For a [project-local Codex installation](https://developers.openai.com/codex/skills/),
-choose one method from the project root. With the skills CLI, select
-**Project** and decline any overwrite.
-
-```sh
-DISABLE_TELEMETRY=1 npx skills add gosuda/verificable --skill verificable -a codex
-```
-
-To use the exact version bundled with the installed crate, export it locally.
-The second `mkdir` protects an existing skill from being overwritten.
-
-```sh
-mkdir -p .agents/skills &&
-  mkdir .agents/skills/verificable &&
-  cargo verificable --print-skill > .agents/skills/verificable/SKILL.md
-```
-
-Start a session in that project, then invoke the skill with a prompt like
-the following.
-
-```text
-$verificable Check packet.rs and report each theorem, its goals, axioms and replay result. Preserve the contracts.
-```
-
-For another Agent Skills client, copy the `skills/verificable` folder to
-its skills directory. The skill guides the agent through prerequisites,
-`cargo verificable packet.rs` and failure diagnosis. Exporting the skill
-does not run a proof or install the external tools.
-
 ## Library and agent use
 
 Add `verificable = "=0.1.0"` to an application's dependencies or run
@@ -145,11 +153,31 @@ it retains work up to the last completed or failing stage. Inspect
 `hax.log`, `extract.log`, `prove.log`, `audit.log`, `replay.log` and
 `proofs/lean/{Subject/Extraction,VerificableProof.lean}` as available. These files
 can contain source, paths and compiler diagnostics. Keep them private.
-Normally the per-run directory is removed. Each run creates a fresh Rust
-crate, LLBC, Lean extraction, proof source and proof object. Lake dependencies
-are shared under `$XDG_CACHE_HOME/verificable` (default `~/.cache/verificable`)
-through a lock and a symlink. Cargo, hax, elan and Mathlib also use their
-own caches.
+Normally the per-run directory is removed.
+
+## Reusing dependencies
+
+Verificable shares pinned Lake packages and their builds between calls.
+It also shares the Lean and intermediate build outputs of the twelve
+Vermilion modules. The default location is `$XDG_CACHE_HOME/verificable`
+or `~/.cache/verificable`. Use `--verbose` to see the active directory.
+The OS, architecture, Aeneas CI mode, Lean and hax revisions and Lake
+manifest determine the package directory. A separate key covers the
+bundled tactic sources.
+
+Each invocation still creates a fresh subject crate, LLBC, extraction,
+proof and audit modules, and logs. It runs Lake's dependency and build
+checks, `vrml`, the axiom audit and kernel replay anew. Lake checks module
+traces and can rebuild missing outputs. A file lock protects the shared
+directories through replay. Lock waits count against the timeout.
+
+Use only trusted local caches. Lake build metadata can contain paths.
+A retained directory has links to shared dependencies, so treat them as
+read-only. For an isolated build, including when inspecting or changing
+retained files, use `cargo verificable --no-cache packet.rs` or set
+`Verifier::reuse_dependencies` to `false`. To start over after an interrupted
+checkout, set `XDG_CACHE_HOME` to a fresh absolute directory. Cargo, hax,
+elan and Mathlib maintain their own caches independently.
 
 ## What is covered
 

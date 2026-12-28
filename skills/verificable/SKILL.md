@@ -38,9 +38,9 @@ cargo +1.100.1 install --locked --root "$tools" --version '=0.1.0' verificable
 export PATH="$tools/bin:$PATH"
 ```
 
-For another Codex project, create a new `.agents/skills/verificable/`
-directory there and save `cargo verificable --print-skill` output as
-`SKILL.md` inside it. Preserve existing files.
+For another Codex project, save [the skill from GitHub](https://raw.githubusercontent.com/gosuda/verificable/main/skills/verificable/SKILL.md)
+as `.agents/skills/verificable/SKILL.md` there. Preserve existing files.
+Offline, use the output of `cargo verificable --print-skill`.
 
 ## Verify the file
 
@@ -99,6 +99,7 @@ For diagnostics, use `cargo verificable --verbose --keep NEW_DIR packet.rs`
 with a fresh path under an existing private directory. Input rejection can
 precede directory creation. For initial tool failures, check `NEW_DIR/hax.log`
 and the CLI error. Inspect `extract.log`, `prove.log`, `audit.log`
-and `replay.log` as available. Keep logs private. Use `--timeout SECONDS`
+and `replay.log` as available. Keep logs private. Each run checks fresh
+proofs. Use `--no-cache` to bypass shared Lake builds. Use `--timeout SECONDS`
 to change the default 2700-second budget when appropriate. After an
 authorized fix, rerun the same contracts and report the new evidence.
