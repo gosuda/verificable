@@ -1,12 +1,80 @@
 //! All child commands share one wall-clock budget, including first-use setup.
 use crate::Error;
 use std::{
+    env,
     fs::{self, File},
     io::{self, Read, Seek, SeekFrom},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
     time::{Duration, Instant},
 };
+
+// Cargo discovers configuration from the working directory up to the root.
+// A retained workspace and the system temporary directory can both live
+// inside an unrelated project. Do this before launching even cargo hax --version.
+fn configure_extraction(command: &mut Command, root: &Path) -> Result<(), Error> {
+    let cargo_home = env::var_os("CARGO_HOME")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|p| PathBuf::from(p).join(".cargo")))
+        .filter(|p| p.is_absolute());
+    for dir in root.ancestors() {
+        for name in [
+            ".cargo/config",
+            ".cargo/config.toml",
+            "rust-toolchain",
+            "rust-toolchain.toml",
+        ] {
+            let path = dir.join(name);
+            match fs::symlink_metadata(&path) {
+                Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+                Err(err) => return Err(err.into()),
+                Ok(_) => {}
+            }
+            // Keep the user's normal Cargo home (including offline settings).
+            if name.starts_with(".cargo/")
+                && cargo_home.as_ref().is_some_and(|home| {
+                    path.parent() == Some(home.as_path())
+                        || home.canonicalize().ok().as_deref() == path.parent()
+                })
+            {
+                continue;
+            }
+            return Err(Error::Evidence(format!(
+                "unexpected Rust workspace configuration at {}. Choose a clean TMPDIR or --keep path outside this tree",
+                path.display()
+            )));
+        }
+    }
+
+    for (key, _) in env::vars_os() {
+        let name = key.as_encoded_bytes();
+        if name.starts_with(b"CARGO_PROFILE_")
+            || name.starts_with(b"CARGO_TARGET_")
+            || name.starts_with(b"CARGO_BUILD_RUST")
+        {
+            command.env_remove(key);
+        }
+    }
+    for name in [
+        "CARGO_BUILD_TARGET",
+        "CARGO_BUILD_TARGET_DIR",
+        "CARGO_ALIAS_HAX",
+        "CARGO_INCREMENTAL",
+        "RUSTC",
+    ] {
+        command.env_remove(name);
+    }
+    // Encoded rustflags would mask hax's own compilation flags. Use the
+    // ordinary variable and verify the resulting Charon operations as well.
+    command
+        .env("CARGO_TARGET_DIR", root.join("target"))
+        .env("CARGO_BUILD_BUILD_DIR", root.join("target"))
+        .env("CARGO_PROFILE_DEV_OVERFLOW_CHECKS", "true")
+        .env("CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS", "true")
+        .env("RUSTFLAGS", "-Coverflow-checks=yes");
+    Ok(())
+}
 
 /// Time since verification began, shared by all command and lock waits.
 pub(crate) trait Clock {
@@ -29,6 +97,8 @@ pub(crate) struct Runner<'a, C = Instant> {
     pub start: C,
     pub timeout: Duration,
     pub verbose: bool,
+    #[cfg(unix)]
+    pub scratch: Option<ScratchGuard>,
 }
 
 trait RunningChild {
@@ -40,7 +110,57 @@ trait RunningChild {
 struct Tool {
     child: Child,
     #[cfg(unix)]
-    guard: Option<LakeGuard>,
+    guard: GroupGuard,
+}
+
+// TempDir owns normal cleanup. If the verifier dies without running Drop,
+// wait for the command guard to close its copy of the pipe as well. Anchor
+// traversal at the original scratch directory and never follow cache links.
+// Retained workspaces never get this watcher.
+#[cfg(unix)]
+pub(crate) struct ScratchGuard(Child);
+
+#[cfg(unix)]
+impl ScratchGuard {
+    pub fn start(dir: &Path) -> io::Result<Self> {
+        use std::os::unix::process::CommandExt;
+
+        const CLEANUP: &str = r#"
+            while read -r unused; do :; done
+            case "${1##*/}" in verificable-*) ;; *) exit 1 ;; esac
+            [ ! -L "$1" ] && [ . -ef "$1" ] || exit 1
+            /usr/bin/find -P . -xdev -depth -mindepth 1 -delete
+            [ . -ef "$1" ] && /bin/rmdir "$1"
+        "#;
+        Command::new("/bin/sh")
+            .env_clear()
+            .current_dir(dir)
+            .args(["-c", CLEANUP, "verificable-cleanup"])
+            .arg(dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .map(Self)
+    }
+
+    fn hold(&self) -> io::Result<Stdio> {
+        use std::os::fd::AsFd;
+
+        let writer = self.0.stdin.as_ref().expect("piped scratch guard");
+        Ok(Stdio::from(writer.as_fd().try_clone_to_owned()?))
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ScratchGuard {
+    fn drop(&mut self) {
+        if matches!(self.0.try_wait(), Ok(None)) {
+            let _ = self.0.kill();
+        }
+        let _ = self.0.wait();
+    }
 }
 
 #[cfg(unix)]
@@ -50,42 +170,53 @@ fn kill_group(leader: &Child) {
     }
 }
 
-// Lake runs outside the terminal's foreground group. Watch the verifier's
+// Tools run outside the terminal's foreground group. Watch the verifier's
 // lifetime without installing process-wide signal handlers in library callers.
 // A worker that detaches into a different group can still outlive this guard.
 #[cfg(unix)]
-struct LakeGuard(Child);
+struct GroupGuard(Child);
 
 #[cfg(unix)]
-impl LakeGuard {
-    fn start(command: &mut Command, lock: Option<&File>) -> io::Result<Self> {
+impl GroupGuard {
+    fn start(
+        command: &mut Command,
+        lock: Option<&File>,
+        scratch: Option<&ScratchGuard>,
+    ) -> io::Result<Self> {
         use std::os::unix::process::CommandExt;
 
-        // The shell never writes stdout. Keep an independent lock descriptor
-        // there even when Lake closes or redirects its own stdin. On EOF,
-        // signal the guard's private group, never a saved PID or the caller.
+        // Hold the Lake lock on stdout even if a tool closes stdin. Hold
+        // the scratch pipe open on stderr until the group has been stopped.
+        // On EOF from our parent, signal only the guard's private group.
         let leader = Command::new("/bin/sh")
             .env_clear()
             .args(["-c", "read -r unused || kill -s KILL 0"])
             .stdin(Stdio::piped())
             .stdout(inherited_lock(lock)?)
-            .stderr(Stdio::null())
+            .stderr(match scratch {
+                Some(watcher) => watcher.hold()?,
+                None => Stdio::null(),
+            })
             .process_group(0)
             .spawn()?;
         command.process_group(leader.id() as i32);
         Ok(Self(leader))
     }
-}
 
-#[cfg(unix)]
-impl Drop for LakeGuard {
-    fn drop(&mut self) {
-        // Lake may have exited before one of its workers. Only signal the
+    fn stop(&mut self) {
+        // A tool may have exited before one of its workers. Only signal the
         // group while we still own its leader, before releasing the lock.
         if matches!(self.0.try_wait(), Ok(None)) {
             kill_group(&self.0);
             let _ = self.0.kill();
         }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for GroupGuard {
+    fn drop(&mut self) {
+        self.stop();
         let _ = self.0.wait();
     }
 }
@@ -97,11 +228,7 @@ impl RunningChild for Tool {
 
     fn stop(&mut self) {
         #[cfg(unix)]
-        if let Some(guard) = self.guard.take() {
-            drop(guard);
-        } else {
-            kill_group(&self.child);
-        }
+        self.guard.stop();
         let _ = self.child.kill();
     }
 
@@ -171,15 +298,12 @@ impl Runner<'_> {
         args: &[&str],
         lock: Option<&File>,
     ) -> Result<String, Error> {
-        let file = self.dir.join(format!("{log}.log"));
-        let output = File::create(&file)?;
+        self.remaining(log)?;
         let mut command = Command::new(program);
         command
             .args(args)
             .current_dir(cwd)
             .stdin(inherited_lock(lock)?)
-            .stdout(output.try_clone()?)
-            .stderr(output)
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("CARGO_TERM_COLOR", "never")
             // Keep Lake's optional machine-wide artifact store out of the
@@ -204,23 +328,25 @@ impl Runner<'_> {
         ] {
             command.env_remove(key);
         }
+        if program == "cargo" {
+            configure_extraction(&mut command, cwd)?;
+        }
+        let file = self.dir.join(format!("{log}.log"));
+        let output = File::create(&file)?;
+        command.stdout(output.try_clone()?).stderr(output);
         if self.verbose {
             eprintln!("[{log}] {program} {}", args.join(" "));
         }
         self.remaining(log)?;
         #[cfg(unix)]
-        let guard = if program == "lake" {
-            let guard = LakeGuard::start(&mut command, lock).map_err(|source| Error::Launch {
-                stage: "Lake guard",
-                source,
+        let guard =
+            GroupGuard::start(&mut command, lock, self.scratch.as_ref()).map_err(|source| {
+                Error::Launch {
+                    stage: "command guard",
+                    source,
+                }
             })?;
-            self.remaining(log)?;
-            Some(guard)
-        } else {
-            use std::os::unix::process::CommandExt;
-            command.process_group(0);
-            None
-        };
+        self.remaining(log)?;
         let child = command
             .spawn()
             .map_err(|source| Error::Launch { stage: log, source })?;
@@ -291,6 +417,8 @@ mod tests {
                 start: Instant::now(),
                 timeout: Duration::from_secs(3),
                 verbose: false,
+                #[cfg(unix)]
+                scratch: None,
             }
         }
     }
@@ -306,16 +434,13 @@ mod tests {
         held.try_lock().unwrap();
         let mut command = Command::new("sleep");
         command.arg("10").stdin(Stdio::null());
-        let mut guard = LakeGuard::start(&mut command, Some(&held)).unwrap();
+        let mut guard = GroupGuard::start(&mut command, Some(&held), None).unwrap();
         let child = command.spawn().unwrap();
         drop(held);
         let contended = next.try_lock();
         // Simulate dying without running Drop. Only EOF can trigger cleanup.
         drop(guard.0.stdin.take());
-        let mut tool = Tool {
-            child,
-            guard: Some(guard),
-        };
+        let mut tool = Tool { child, guard };
         let status = Runner::for_test(Path::new(".")).wait_for_child("build", &mut tool);
         drop(tool);
         assert!(matches!(contended, Err(fs::TryLockError::WouldBlock)));
@@ -323,6 +448,71 @@ mod tests {
             status.unwrap().signal(),
             Some(rustix::process::Signal::KILL.as_raw())
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn losing_the_parent_during_extraction_cleans_only_the_private_workspace() {
+        use std::os::unix::{fs::symlink, process::ExitStatusExt};
+
+        let parent = tempfile::tempdir().unwrap();
+        let scratch = tempfile::Builder::new()
+            .prefix("verificable-")
+            .tempdir_in(parent.path())
+            .unwrap();
+        let dir = scratch.path().canonicalize().unwrap();
+        let outside = parent.path().join("cache");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("object"), b"keep").unwrap();
+        fs::create_dir(dir.join("target")).unwrap();
+        fs::write(dir.join("target/object"), b"private").unwrap();
+        symlink(outside.canonicalize().unwrap(), dir.join("packages")).unwrap();
+        let mut watcher = ScratchGuard::start(&dir).unwrap();
+        let mut command = Command::new("sleep");
+        command.arg("10").current_dir(&dir);
+        let guard = GroupGuard::start(&mut command, None, Some(&watcher)).unwrap();
+        let mut tool = Tool {
+            child: command.spawn().unwrap(),
+            guard,
+        };
+        let runner = Runner::for_test(parent.path());
+
+        // Simulate parent termination, closing the scratch pipe first.
+        drop(watcher.0.stdin.take());
+        assert!(watcher.0.try_wait().unwrap().is_none());
+        drop(tool.guard.0.stdin.take());
+        let status = runner.wait_for_child("extract", &mut tool).unwrap();
+        assert_eq!(
+            status.signal(),
+            Some(rustix::process::Signal::KILL.as_raw())
+        );
+        drop(tool);
+        while watcher.0.try_wait().unwrap().is_none() {
+            runner.pause("cleanup", Duration::from_millis(10)).unwrap();
+        }
+        assert!(!dir.exists());
+        assert_eq!(fs::read(outside.join("object")).unwrap(), b"keep");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn interrupted_cleanup_skips_a_replaced_directory() {
+        let parent = tempfile::tempdir().unwrap();
+        let dir = parent.path().join("verificable-scratch");
+        let moved = parent.path().join("moved");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("original"), b"old").unwrap();
+        let mut watcher = ScratchGuard::start(&dir).unwrap();
+        fs::rename(&dir, &moved).unwrap();
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("replacement"), b"new").unwrap();
+        drop(watcher.0.stdin.take());
+        let runner = Runner::for_test(parent.path());
+        while watcher.0.try_wait().unwrap().is_none() {
+            runner.pause("cleanup", Duration::from_millis(10)).unwrap();
+        }
+        assert_eq!(fs::read(dir.join("replacement")).unwrap(), b"new");
+        assert_eq!(fs::read(moved.join("original")).unwrap(), b"old");
     }
 
     #[cfg(unix)]
@@ -375,6 +565,8 @@ mod tests {
                 start: Cell::new(Duration::ZERO),
                 timeout,
                 verbose: false,
+                #[cfg(unix)]
+                scratch: None,
             }
         }
     }
@@ -466,6 +658,7 @@ mod tests {
             start: Instant::now(),
             timeout: Duration::from_millis(200),
             verbose: false,
+            scratch: None,
         };
         let result = runner.run(temp.path(), "sleeper", "sleep", &["30"]);
         assert!(matches!(result, Err(Error::Timeout("sleeper"))));

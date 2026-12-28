@@ -4,6 +4,7 @@ use crate::{
     process::{Clock, Runner},
     proof,
 };
+use serde_json::Value;
 use std::{
     env,
     fs::{self, File},
@@ -37,6 +38,59 @@ const TACTICS: &[(&str, &str)] = sources!(
     "Vermilion/Vstd/Set.lean",
     "Vermilion/Vstd/Wrapping.lean",
 );
+
+// The pinned Charon represents integer arithmetic as, for example,
+// {"BinaryOp":[{"Add":"Panic"}, ...]}. With checks disabled this becomes
+// {"Add":"Wrap"} and Aeneas produces a different Lean program. Inspect
+// structured operations, never user-provided identifiers or comments.
+fn checked_binary_op(op: &Value) -> bool {
+    match op {
+        Value::String(name) => matches!(name.as_str(), "Eq" | "Ne" | "Lt" | "Le" | "Gt" | "Ge"),
+        Value::Object(mode) if mode.len() == 1 => ["Add", "Sub", "Mul", "Div", "Rem"]
+            .iter()
+            .any(|&key| mode.get(key).is_some_and(|value| value == "Panic")),
+        _ => false,
+    }
+}
+
+fn checked_operations(value: &Value) -> bool {
+    match value {
+        Value::Array(values) => values.iter().all(checked_operations),
+        Value::Object(fields) => {
+            if let Some(binary) = fields.get("BinaryOp")
+                && !matches!(binary.as_array().map(Vec::as_slice),
+                    Some([op, _, _]) if checked_binary_op(op))
+            {
+                return false;
+            }
+            fields.values().all(checked_operations)
+        }
+        _ => true,
+    }
+}
+
+fn check_llbc(bytes: &[u8]) -> Result<(), Error> {
+    let llbc: Value = serde_json::from_slice(bytes)
+        .map_err(|_| Error::Evidence("invalid hax LLBC extraction".into()))?;
+    let krate = &llbc["translated"];
+    if llbc["has_errors"] != false
+        || krate["crate_name"] != "subject"
+        || krate["runtime_checks"]["overflow_checks"] != true
+        || !krate["fun_decls"].as_array().is_some_and(|functions| {
+            functions.iter().any(|item| {
+                item["item_meta"]["is_local"] == true && item["body"]["Structured"].is_object()
+            }) && functions
+                .iter()
+                .all(|item| checked_operations(&item["body"]))
+        })
+    {
+        return Err(Error::Evidence(
+            "hax extraction does not establish checked integer arithmetic (overflow-checks=true)"
+                .into(),
+        ));
+    }
+    Ok(())
+}
 
 fn extract(runner: &Runner<'_>, source: &str, excludes_debug: bool) -> Result<PathBuf, Error> {
     let root = runner.dir;
@@ -80,6 +134,7 @@ fn extract(runner: &Runner<'_>, source: &str, excludes_debug: bool) -> Result<Pa
     {
         return Err(Error::Evidence("inconsistent hax extraction".into()));
     }
+    check_llbc(&fs::read(lean.join("llbc/subject.llbc"))?)?;
     Ok(lean)
 }
 
@@ -208,8 +263,39 @@ fn dependencies(runner: &Runner<'_>, lean: &Path, reuse: bool) -> Result<Option<
             None => eprintln!("[cache] workspace-local Lake dependencies"),
         }
     }
+    let result = build_dependencies(runner, lean, cache.as_deref());
+    if cache.is_some() {
+        result.map_err(cache_help)
+    } else {
+        result
+    }
+}
+
+// Never delete a lock or retry against another graph on the user's behalf.
+fn cache_help(error: Error) -> Error {
+    const HELP: &str = "\nIf the shared Lake cache is damaged, retry with --no-cache or a fresh absolute XDG_CACHE_HOME. Do not delete the lock file.";
+    match error {
+        Error::Io(e) => Error::Io(std::io::Error::new(e.kind(), format!("{e}{HELP}"))),
+        Error::Tool {
+            stage,
+            status,
+            diagnostic,
+        } => Error::Tool {
+            stage,
+            status,
+            diagnostic: diagnostic + HELP,
+        },
+        Error::Evidence(reason) => Error::Evidence(reason + HELP),
+        other => other,
+    }
+}
+
+fn build_dependencies(
+    runner: &Runner<'_>,
+    lean: &Path,
+    cache: Option<&Path>,
+) -> Result<Option<LakeLock>, Error> {
     let lock = cache
-        .as_deref()
         .map(|path| link_packages(runner, lean, path))
         .transpose()?;
     let mut args = vec!["exe", "cache", "get"];
@@ -320,6 +406,68 @@ pub(crate) fn verify(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn extraction_requires_checked_arithmetic_in_metadata_and_function_bodies() {
+        let mut llbc = json!({
+            "has_errors": false,
+            "translated": {
+                "crate_name": "subject",
+                "runtime_checks": { "overflow_checks": true },
+                "fun_decls": [null, {
+                    "item_meta": { "is_local": true, "name": "wrapping_add" },
+                    "body": { "Structured": { "body": [
+                        { "BinaryOp": ["Lt", {}, {}] },
+                        { "Assign": [{}, { "BinaryOp": [{"Add": "Panic"}, {}, {}] }] }
+                    ] }}
+                }]
+            }
+        });
+        let check = |value: &Value| check_llbc(&serde_json::to_vec(value).unwrap());
+        check(&llbc).unwrap();
+        for flag in [json!(false), Value::Null] {
+            llbc["translated"]["runtime_checks"]["overflow_checks"] = flag;
+            assert!(matches!(check(&llbc), Err(Error::Evidence(_))));
+        }
+        llbc["translated"]["runtime_checks"]["overflow_checks"] = json!(true);
+        let op = "/translated/fun_decls/1/body/Structured/body/1/Assign/1/BinaryOp/0";
+        for name in ["Add", "Sub", "Mul", "Div", "Rem"] {
+            *llbc.pointer_mut(op).unwrap() = json!({(name): "Panic"});
+            check(&llbc).unwrap();
+            *llbc.pointer_mut(op).unwrap() = json!({(name): "Wrap"});
+            assert!(matches!(check(&llbc), Err(Error::Evidence(_))));
+        }
+        *llbc.pointer_mut(op).unwrap() = json!("Add");
+        assert!(matches!(check(&llbc), Err(Error::Evidence(_))));
+        llbc["translated"]["fun_decls"] = json!([]);
+        assert!(matches!(check(&llbc), Err(Error::Evidence(_))));
+        assert!(matches!(check_llbc(b"{"), Err(Error::Evidence(_))));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn damaged_cache_advice_preserves_the_lock_and_timeout_errors() {
+        let cache = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let lock = cache.path().join("lock");
+        fs::write(&lock, b"not empty").unwrap();
+        let runner = Runner::for_test(workspace.path());
+        let result =
+            build_dependencies(&runner, workspace.path(), Some(cache.path())).map_err(cache_help);
+        let Err(Error::Io(err)) = result else {
+            panic!("nonempty cache lock must be refused before running Lake");
+        };
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("--no-cache"));
+        assert!(err.to_string().contains("XDG_CACHE_HOME"));
+        assert_eq!(fs::read(&lock).unwrap(), b"not empty");
+        assert!(!workspace.path().join("mathlib.log").exists());
+        assert!(matches!(
+            cache_help(Error::Timeout("Lean dependency lock")),
+            Error::Timeout("Lean dependency lock")
+        ));
+    }
 
     #[cfg(unix)]
     #[test]

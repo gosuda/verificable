@@ -227,6 +227,12 @@ impl Verifier {
             start,
             timeout: self.timeout,
             verbose: self.verbose,
+            #[cfg(unix)]
+            scratch: if self.keep.is_none() && start.elapsed() < self.timeout {
+                Some(process::ScratchGuard::start(&dir)?)
+            } else {
+                None
+            },
         };
         if let Some(scan) = scope {
             fs::write(dir.join("selection.json"), scan.json().to_string())?;

@@ -15,6 +15,11 @@ grep -Fxq 'replaying VerificableProof' "$work/good/replay.log"
 cmp cases/plain.rs "$work/safe.rs"
 
 status=0
+# The caller's release or development settings must never turn x + 1
+# into a wrapping operation in the extracted program.
+CARGO_PROFILE_DEV_OVERFLOW_CHECKS=false CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=false \
+CARGO_PROFILE_DEV_DEBUG_ASSERTIONS=false CARGO_BUILD_RUSTFLAGS=-Coverflow-checks=no \
+RUSTFLAGS=-Coverflow-checks=no CARGO_ENCODED_RUSTFLAGS=-Coverflow-checks=no \
 cargo verificable --verbose --keep "$work/bad" "$work/overflow.rs" || status=$?
 test "$status" -eq 1
 grep -Fxq 'DIAGNOSTICS OPEN' "$work/bad/prove.log"

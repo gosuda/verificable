@@ -346,7 +346,9 @@ keeps a single test. Conflicting targets and user-written tests are preserved.
 The test reads the file on every run. It checks the target names, modes,
 scope and which targets had `requires`. A missing function, a lost contract,
 a new precondition on an unconditional target or a drop from file to partial
-coverage fails the test. A partial registration tracks the kinds, names and
+coverage fails the test. A fresh standalone check can switch to panic freedom
+if you delete every contract. A registered contract test rejects that edit.
+A partial registration tracks the kinds, names and
 counts of excluded production items. It can grow to full coverage if the
 target set stays the same. Adding or removing a target requires review and
 registration. `--function` stays focused on the named target.
@@ -464,7 +466,9 @@ by OS, architecture, Aeneas CI mode, Lean and hax revisions, Lake manifest
 and tactic sources. Lake checks build traces on every run. A file lock
 protects shared builds through replay.
 
-Every run creates a fresh Rust crate, extraction, proofs, audit and logs.
+The shared cache holds dependencies only. It never stores your Rust input,
+proofs, verdicts or logs. Every run creates a fresh Rust crate, extraction,
+proofs and audit, then replays successful proofs.
 Verificable disables Lake's external artifact store for its child processes.
 Use trusted local caches and treat shared links in retained directories as
 read-only. On Unix a private process group and a pipe monitor the verifier
@@ -473,6 +477,14 @@ an interruption. **Never delete the lock file.** Check that prior builds
 have stopped, set `XDG_CACHE_HOME` to a new absolute directory or run with
 `--no-cache`. The library equivalent is `Verifier::reuse_dependencies = false`.
 Cargo, hax, elan and Mathlib also maintain their own caches.
+
+Choose a clean temporary directory. Extraction rejects ancestor
+`.cargo/config`, `.cargo/config.toml` and `rust-toolchain` files, including
+`rust-toolchain.toml`, above the workspace. It still trusts your Cargo home.
+If a project setting intervenes, use a fresh `TMPDIR` or a new `--keep`
+path outside the project. Verificable isolates Cargo build outputs, requests
+checked arithmetic and checks Charon's overflow settings and integer operations
+in the extracted LLBC before running Lean.
 
 ## Scope and trust
 

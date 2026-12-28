@@ -132,6 +132,8 @@ incorrectly releases a newer reservation.
 - For `mode=contracts`, give every function a `#[hax_lib::ensures]`
   and optionally a `#[hax_lib::requires]`. Mixed modes, unsupported explicit
   contracts and lone preconditions fail. Require this mode for functional guarantees.
+  Deleting every contract can switch an independent run to panic freedom.
+  A registered contract test must reject that change.
 
 Inspect each `precondition`. Report `absent` as unconditional and `witness`
 as one satisfying assignment. A witness cannot justify a caller restriction.
@@ -248,8 +250,11 @@ For diagnostics, use `cargo verificable --verbose --keep NEW_DIR packet.rs`
 with a fresh path under an existing private directory. Input rejection can
 precede directory creation. For initial tool failures, check `NEW_DIR/hax.log`
 and the CLI error. Inspect `selection.json`, `src/lib.rs`, `extract.log`, `prove.log`, `audit.log`
-and `replay.log` as available. Keep logs private. Each run checks fresh
-proofs. After an interruption, leave the lock file in place. Confirm earlier
+and `replay.log` as available. Keep logs private. If ancestor Cargo or
+toolchain settings block extraction, use a clean `TMPDIR` or a fresh
+`--keep` path outside the project. The shared cache reuses dependencies
+only. Each run extracts the source and checks fresh proofs. After an
+interruption, leave the lock file in place. Confirm earlier
 builds have stopped or use `--no-cache` to isolate Lake. Use `--timeout SECONDS`
 to change the default 2700-second budget when appropriate. After an
 authorized fix, rerun the same contracts and report the new evidence.
