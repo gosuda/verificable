@@ -24,6 +24,7 @@ mod preconditions;
 mod process;
 mod project;
 mod proof;
+mod registration;
 mod selection;
 
 pub use preconditions::Status as Precondition;
