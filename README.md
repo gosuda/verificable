@@ -329,12 +329,12 @@ replace the `init` command with `cargo verificable init packet.rs` or
 it also adds a missing `[[test]]` entry. Repeating the same registration
 keeps a single test. Conflicting targets and user-written tests are preserved.
 
-The test reads the file on every run. `verify_pinned_scope` checks the
-registered names, modes, scope and which targets had `requires`. It rejects
-missing targets, lost contracts, new preconditions on unconditional targets
-and a drop from full-file to partial coverage. You can add an unconditional
-postcondition. A partial registration can grow to cover the file if the
-target set stays the same. Adding or removing a target requires a new
+The test reads the file on every run. It checks the target names, modes,
+scope and which targets had `requires`. A missing function, a lost contract,
+a new precondition on an unconditional target or a drop from file to partial
+coverage fails the test. A partial registration tracks the kinds, names and
+counts of excluded production items. It can grow to full coverage if the
+target set stays the same. Adding or removing a target requires review and
 registration. `--function` stays focused on the named target.
 
 Review edits to existing assumptions and postconditions yourself. The
@@ -383,6 +383,9 @@ rules. For mixed source files use `scan(&source, None)`, `plan` and
 assumptions on panic-freedom checks, but has no history of file scope or
 contract preconditions. `verify_pinned_scope` checks both before a proof.
 `Scan::validate_pinned_scope` runs the same preflight without proof tools.
+It does not compare individual clauses. The generated test also calls
+`Scan::registered_header_changes` with the same source bytes and separately
+checks the exclusions for partial registrations.
 
 ## Read the result
 
