@@ -18,6 +18,7 @@
 //! # Ok::<_, verificable::Error>(())
 //! ```
 mod boolean_contracts;
+mod guard;
 mod input;
 mod methods;
 mod preconditions;
@@ -40,6 +41,13 @@ use std::{
     time::{Duration, Instant},
 };
 use thiserror::Error;
+
+// The CLI parses previous registrations as Rust when reviewing updates.
+// Use the same input limits as the library before invoking the parser.
+#[doc(hidden)]
+pub fn check_source_limits(source: &str) -> Result<(), Error> {
+    guard::source(source)
+}
 
 /// A failed check. No error establishes that the contract is false.
 #[derive(Debug, Error)]

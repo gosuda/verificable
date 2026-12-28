@@ -277,6 +277,7 @@ struct Candidate<'a> {
 }
 
 fn select<'a>(source: &'a str, function: Option<&str>) -> Result<Selection<'a>, Error> {
+    crate::guard::source(source)?;
     let file = syn::parse_file(source)?;
     let ctx = Context::new(&file);
     let mut items = Vec::new();
@@ -415,8 +416,10 @@ fn method_item<'a>(
     }
 }
 
-fn derives_debug(definition: &str) -> Result<bool, Error> {
-    let attrs = match syn::parse_str::<Item>(definition)? {
+fn derives_debug(definition: &str, blockers: &mut Vec<String>) -> Result<bool, Error> {
+    let item = syn::parse_str::<Item>(definition)?;
+    blockers.extend(crate::guard::definition(&item));
+    let attrs = match item {
         Item::Struct(s) => s.attrs,
         Item::Enum(e) => e.attrs,
         _ => return Err(Error::Input("unexpected receiver dependency".into())),
@@ -492,12 +495,14 @@ fn assemble<'a>(
                         .push(format!("ambiguous extraction name {}", target.name));
                 }
                 if function.is_none_or(|requested| requested == name) {
+                    scan.blockers.extend(crate::guard::name(&name));
                     direct_calls.extend(input.direct_calls);
                     let types = deps.iter().map(|(id, _)| id.clone()).collect();
                     for (id, definition) in deps {
                         match definitions.get(&id) {
                             None => {
-                                scan.excludes_debug |= derives_debug(&definition)?;
+                                scan.excludes_debug |=
+                                    derives_debug(&definition, &mut scan.blockers)?;
                                 projection.push_str(&definition);
                                 projection.push('\n');
                                 definitions.insert(id, definition);

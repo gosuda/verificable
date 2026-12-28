@@ -11,6 +11,11 @@ impl Scan {
     /// require review. Diagnostics omit the source and make no semantic claims.
     /// Use [Self::validate_pinned_scope] as well to check selection and blockers.
     pub fn registered_header_changes(&self, source: &str, headers: &[(&str, &str)]) -> Vec<String> {
+        // This public API may receive text other than the source we scanned.
+        // Never parse it for diagnostics when it exceeds the input limits.
+        if let Err(error) = crate::guard::source(source) {
+            return vec![format!("cannot compare registered headers: {error}")];
+        }
         let mut fallback = None;
         let mut changes = Vec::new();
         for &(name, header) in headers {
@@ -78,6 +83,9 @@ fn declarations(source: &str) -> HashMap<String, &str> {
 
 fn contracts(item: &str) -> [Vec<String>; 2] {
     let mut clauses = [Vec::new(), Vec::new()];
+    if crate::guard::source(item).is_err() {
+        return clauses;
+    }
     if let Ok(f) = syn::parse_str::<ImplItemFn>(item) {
         for attr in f.attrs {
             let Meta::List(list) = attr.meta else {

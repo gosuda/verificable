@@ -138,6 +138,13 @@ impl Target {
 
 impl Input<'_> {
     pub(crate) fn check_assumptions(&self) -> Result<(), Error> {
+        if let Some(reason) = self
+            .targets
+            .iter()
+            .find_map(|t| crate::guard::name(&t.name))
+        {
+            return Err(Error::Input(reason));
+        }
         if let Some(reason) = self.targets.iter().find_map(|t| t.blocker(&t.name)) {
             return Err(Error::Input(reason));
         }
@@ -212,6 +219,7 @@ pub(crate) fn parse_with_calls(
     source: &str,
     direct_calls: DirectCalls,
 ) -> Result<Input<'_>, Error> {
+    crate::guard::source(source)?;
     let file = syn::parse_file(source)?;
     if file.shebang.is_some() || !file.attrs.is_empty() || file.items.is_empty() {
         return Err(Error::Input(
