@@ -618,6 +618,13 @@ two cases. Both require the audit and `leanchecker -v VerificableProof`
 replay. Missing, duplicate or inconsistent evidence, mixed errors,
 malformed diagnostics and proof transcripts over 4 MiB prevent success.
 
+Verificable checks two of its own [evidence predicates](https://github.com/gosuda/verificable/blob/main/src/proof/evidence.rs).
+`complete_records` requires a nonzero target count and matching counts of
+goal reports, completed proofs and audits. `complete_trace` requires as many
+tactic records as residual goals and a clear invalid-tactic flag. The two
+proofs cover these decisions given their inputs. They leave the parsing
+of those inputs and the soundness of the verifier as a whole unproved.
+
 Trust the toolchain, dependencies, imports, translator, connector,
 [hax models](https://pereq.dev/hax/manual/faq/trust/) and Lean kernel.
 The audit checks specific structural properties. A general proof of

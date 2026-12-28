@@ -47,6 +47,8 @@ with tarfile.open(archive, "r:gz") as package:
           "unexpected package metadata")
     check(manifest["lib"]["path"] == "src/lib.rs" and len(manifest["bin"]) == 1
           and manifest["bin"][0]["path"] == "src/bin/cargo-verificable.rs", "unexpected targets")
+    check(manifest["dependencies"]["hax-lib"]["version"] == "=0.5.1",
+          "the evidence contracts require the pinned hax-lib dependency")
     check("proptest" not in manifest["dependencies"]
           and manifest["dev-dependencies"]["proptest"]["default-features"] is False
           and manifest["dev-dependencies"]["proptest"]["features"] == ["std"],
