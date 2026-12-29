@@ -272,15 +272,23 @@ fn a_held_workspace_member_still_owns_its_shared_tests() {
     );
     put(root, file, test);
     let other = "pub fn units(n: u8) -> u8 { n.max(1) }\n#[cfg(test)] ";
-    put(
-        root,
-        "counter/src/lib.rs",
-        &format!("{other}#[path = \"../../stock/src/checks.rs\"] mod checks;\n"),
-    );
-    for (members, defaults) in [
-        ("'stock','counter'", ""),
-        ("'counter','stock'", "default-members=['stock']\n"),
+    let path = "#[path = \"../../stock/src/checks.rs\"] mod checks;";
+    let selected = "default-members=['stock']\n";
+    for (members, defaults, load) in [
+        ("'stock','counter'", "", path),
+        ("'counter','stock'", selected, path),
+        (
+            "'counter','stock'",
+            selected,
+            r#"mod checks { include!("../../stock/src/checks.rs"); }"#,
+        ),
+        (
+            "'counter','stock'",
+            selected,
+            r#"#[cfg_attr(test, path = "../../stock/src/checks.rs")] mod checks;"#,
+        ),
     ] {
+        put(root, "counter/src/lib.rs", &format!("{other}{load}\n"));
         put(
             root,
             "Cargo.toml",
@@ -316,7 +324,13 @@ fn a_held_workspace_member_still_owns_its_shared_tests() {
     }
 
     // Two independent copies may start with identical bytes.
-    put(root, "counter/src/lib.rs", &format!("{other}mod checks;\n"));
+    put(
+        root,
+        "counter/src/lib.rs",
+        &format!(
+            "{other}mod checks {{ include!(\"checks.rs\"); }}\n#[derive(Debug)] pub struct Entry;\n"
+        ),
+    );
     put(root, "counter/src/checks.rs", test);
     let written = generalize(root, &["--all-tests", "--write"], 0);
     assert!(written.contains("Updated 1 file"), "{written}");

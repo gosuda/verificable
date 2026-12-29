@@ -105,20 +105,56 @@ fn module_guard(attrs: &[Attribute]) -> Option<String> {
     None
 }
 
+fn literal_path(meta: &Meta) -> Option<String> {
+    if meta.path().is_ident("path")
+        && let Meta::NameValue(value) = meta
+        && let Expr::Lit(lit) = &value.value
+        && let Lit::Str(text) = &lit.lit
+    {
+        return Some(text.value());
+    }
+    None
+}
+
 fn explicit_path(attrs: &[Attribute]) -> Result<Option<String>, String> {
     let mut path = None;
     for attr in attrs.iter().filter(|a| a.path().is_ident("path")) {
-        if path.is_none()
-            && let Meta::NameValue(value) = &attr.meta
-            && let Expr::Lit(lit) = &value.value
-            && let Lit::Str(text) = &lit.lit
-        {
-            path = Some(text.value());
-        } else {
+        if path.is_some() {
             return Err("expected one literal #[path]".into());
         }
+        path = Some(literal_path(&attr.meta).ok_or("expected one literal #[path]")?);
     }
     Ok(path)
+}
+
+// Any literal alternative can make another target an owner. Discovery does
+// not evaluate the cfg predicate or try to expand arbitrary Rust macros.
+fn conditional_paths(meta: &Meta, paths: &mut BTreeSet<String>) {
+    if let Meta::List(list) = meta
+        && list.path.is_ident("cfg_attr")
+        && let Ok(args) = list
+            .parse_args_with(syn::punctuated::Punctuated::<Meta, syn::Token![,]>::parse_terminated)
+    {
+        for attr in args.iter().skip(1) {
+            if let Some(path) = literal_path(attr) {
+                paths.insert(path);
+            } else {
+                conditional_paths(attr, paths);
+            }
+        }
+    }
+}
+
+fn included_path(mac: &syn::Macro) -> Option<String> {
+    if mac.path.segments.last()?.ident != "include" {
+        return None;
+    }
+    let args = mac
+        .parse_body_with(
+            syn::punctuated::Punctuated::<syn::LitStr, syn::Token![,]>::parse_terminated,
+        )
+        .ok()?;
+    (args.len() == 1).then(|| args[0].value())
 }
 
 // In foo.rs an ordinary mod bar looks in foo/, while a #[path] is
@@ -129,6 +165,13 @@ struct Directory {
 }
 
 impl Directory {
+    fn at(base: PathBuf) -> Self {
+        Self {
+            ordinary: base.clone(),
+            explicit: base,
+        }
+    }
+
     fn child(&self, name: &str, path: Option<PathBuf>) -> Result<(PathBuf, Self), String> {
         let flat = self.ordinary.join(format!("{name}.rs"));
         let nested = self.ordinary.join(name).join("mod.rs");
@@ -160,6 +203,13 @@ struct Search<'a> {
 }
 
 impl Search<'_> {
+    fn reference(&mut self, path: PathBuf) {
+        if let Some(base) = path.parent() {
+            let dir = Directory::at(base.to_owned());
+            let _ = self.file(&path, String::new(), dir, None, false, false);
+        }
+    }
+
     fn file(
         &mut self,
         path: &Path,
@@ -238,7 +288,23 @@ impl Search<'_> {
         }
         let mut children = Vec::new();
         for item in &mut module.items {
+            // include! is relative to the containing source, even inside
+            // inline modules whose ordinary mod declarations use a subdir.
+            if let Item::Macro(item) = item
+                && let Some(path) = included_path(&item.mac)
+            {
+                self.reference(module.path.with_file_name(path));
+            }
             let Item::Mod(child) = item else { continue };
+            if child.content.is_none() {
+                let mut alternatives = BTreeSet::new();
+                for attr in &child.attrs {
+                    conditional_paths(&attr.meta, &mut alternatives);
+                }
+                for path in alternatives {
+                    self.reference(dir.explicit.join(path));
+                }
+            }
             let ident = child.ident.to_string();
             let plain = ident.trim_start_matches("r#");
             let name = if module.name.is_empty() {
@@ -260,10 +326,7 @@ impl Search<'_> {
                             items,
                             hold,
                         },
-                        Directory {
-                            ordinary: base.clone(),
-                            explicit: base,
-                        },
+                        Directory::at(base),
                     ));
                     Ok(())
                 } else {
@@ -403,10 +466,7 @@ pub(super) fn discover(filter: Option<&str>) -> Result<Project, String> {
             matched |= selected;
             let path = PathBuf::from(field(t, "src_path")?);
             let base = path.parent().ok_or("missing target directory")?.to_owned();
-            let dir = Directory {
-                ordinary: base.clone(),
-                explicit: base,
-            };
+            let dir = Directory::at(base);
             let mut target = Target {
                 kind,
                 extern_prelude: matches!(t["edition"].as_str(), Some("2018" | "2021" | "2024")),
