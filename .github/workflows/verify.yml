@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       registry:
-        description: Verify the published 0.3.0 instead of installing from the local archive
+        description: Verify the published 0.3.1 instead of installing from the local archive
         type: boolean
         default: false
 defaults:
@@ -52,7 +52,7 @@ jobs:
       - name: Test the Cargo installer, cache filters and contract review decision
         if: &rust github.job == 'suites'
         run: |
-          for suite in install_cargo download_cache build_cache contract_review verify; do
+          for suite in install_cargo download_cache build_cache contract_review verify results; do
             python3 -B "ci/test_$suite.py"
           done
       - name: Install the pinned Cargo fork
@@ -83,19 +83,19 @@ jobs:
       - name: Inspect the Cargo archive and install the candidate
         run: |
           cargo +1.100.1 package --locked
-          python3 ci/package.py target/package/verificable-0.3.0.crate "$RUNNER_TEMP/consumer"
+          python3 ci/package.py target/package/verificable-0.3.1.crate "$RUNNER_TEMP/consumer"
           # Releases use the Cargo that ships with Rust. Its archive must match.
           rustup run 1.100.1 cargo --version | grep -Fx 'cargo 1.100.1 (3acc79c0c 2026-11-05)'
           rustup run 1.100.1 cargo package --locked --no-verify --target-dir "$RUNNER_TEMP/official"
-          sha256sum target/package/verificable-0.3.0.crate "$RUNNER_TEMP/official/package/verificable-0.3.0.crate"
-          cmp target/package/verificable-0.3.0.crate "$RUNNER_TEMP/official/package/verificable-0.3.0.crate"
+          sha256sum target/package/verificable-0.3.1.crate "$RUNNER_TEMP/official/package/verificable-0.3.1.crate"
+          cmp target/package/verificable-0.3.1.crate "$RUNNER_TEMP/official/package/verificable-0.3.1.crate"
           # The fork verifies its own copy outside target. Later steps use this one.
-          tar -xzf target/package/verificable-0.3.0.crate -C target/package
+          tar -xzf target/package/verificable-0.3.1.crate -C target/package
           if [[ $REGISTRY == true ]]; then
             source ci/official_cargo.sh
-            cargo +1.100.1 install --locked --version '=0.3.0' verificable --root "$RUNNER_TEMP/install"
+            cargo +1.100.1 install --locked --version '=0.3.1' verificable --root "$RUNNER_TEMP/install"
           else
-            cargo +1.100.1 install --locked --path target/package/verificable-0.3.0 --root "$RUNNER_TEMP/install"
+            cargo +1.100.1 install --locked --path target/package/verificable-0.3.1 --root "$RUNNER_TEMP/install"
           fi
       - name: Test independent quota expectations against shared mistakes
         if: *rust
@@ -141,7 +141,7 @@ jobs:
         run: |
           source ci/official_cargo.sh
           export RUSTUP_TOOLCHAIN=1.100.1
-          cd target/package/verificable-0.3.0
+          cd target/package/verificable-0.3.1
           cargo run --locked --example network
           bash examples/lean_schedule/check.sh
           cargo test --locked --example refund_schedule -- --include-ignored --test-threads=1
@@ -230,7 +230,7 @@ jobs:
             export PATH="$tools/bin:$PATH"
           fi
           test "$(command -v cargo-hax)" = "$tools/bin/cargo-hax"
-          cargo verificable --version | grep -Fx 'verificable 0.3.0'
+          cargo verificable --version | grep -Fx 'verificable 0.3.1'
           cargo hax --version 2>&1 | tee hax-version.txt
           grep -Fx 'version=0.5.1' hax-version.txt
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
@@ -247,15 +247,15 @@ jobs:
           cat > Cargo.toml <<EOF
           [package]
           name = "consumer"
-          version = "0.3.0"
+          version = "0.3.1"
           edition = "2024"
           [dependencies]
           EOF
           if [[ $REGISTRY == true ]]; then
             source "$GITHUB_WORKSPACE/ci/official_cargo.sh"
-            cargo +1.100.1 add 'verificable@=0.3.0'
+            cargo +1.100.1 add 'verificable@=0.3.1'
           else
-            echo "verificable = { path = \"$GITHUB_WORKSPACE/target/package/verificable-0.3.0\" }" >> Cargo.toml
+            echo "verificable = { path = \"$GITHUB_WORKSPACE/target/package/verificable-0.3.1\" }" >> Cargo.toml
           fi
           cargo +1.100.1 run | tee consumer.out
           cargo +1.100.1 test --locked --test retry --test verificable_dst | tee simulations.out
@@ -266,7 +266,7 @@ jobs:
           if [[ $REGISTRY == true ]]; then
             grep -A3 '^name = "verificable"$' Cargo.lock | tee registry.txt
             grep -q '^source = "registry+' registry.txt
-            archive="$GITHUB_WORKSPACE/target/package/verificable-0.3.0.crate"
+            archive="$GITHUB_WORKSPACE/target/package/verificable-0.3.1.crate"
             checksum=$(sha256sum "$archive" | cut -d' ' -f1)
             grep -Fx "checksum = \"$checksum\"" registry.txt
           fi
