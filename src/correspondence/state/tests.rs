@@ -134,6 +134,37 @@ fn associated_functions_and_enum_getters_have_different_receivers() {
 }
 
 #[test]
+fn checks_the_whole_domain_of_a_getter_with_shared_nested_enum_payloads() {
+    let source = "enum Size { Default, Small { n: u64 } }
+        enum Mode { Single, Range(u32, Size), Fallback { fallback: Size, active: bool } }
+        struct Window { mode: Mode, min: u8, max: u8 }
+        impl Window { const fn min(&self) -> u8 { self.min } }";
+    let file = syn::parse_file(source).unwrap();
+    let selected = target(source, "Window::min");
+    let check = layout(&file, &selected).unwrap();
+    assert!(check.contains("(`subject.Mode.Range, #[`Aeneas.Std.U32, `subject.Size])"));
+    assert!(check.contains("(`subject.Mode.Fallback, #[`subject.Size, `Bool])"));
+    assert_eq!(check.matches("(`subject.Size, #[").count(), 1);
+    assert!(
+        check.contains("(`subject.Size.Default, #[]), (`subject.Size.Small, #[`Aeneas.Std.U64])")
+    );
+    let missing = syn::parse_file(source.split_once('\n').unwrap().1).unwrap();
+    assert!(layout(&missing, &selected).is_err());
+}
+
+#[test]
+fn preserves_unicode_names_and_resolves_raw_variant_identifiers() {
+    let source = "enum État { r#type, Inactif(u8) }
+        struct Entry { n: u16, state: État }
+        impl Entry { fn value(&self) -> u16 { self.n } }";
+    let file = syn::parse_file(source).unwrap();
+    let check = layout(&file, &target(source, "Entry::value")).unwrap();
+    assert!(check.contains("(s1 : _root_.subject.«État»)"));
+    assert!(check.contains("(`subject.«État».type, #[])"));
+    assert!(check.contains("(`subject.«État».Inactif, #[`Aeneas.Std.U8])"));
+}
+
+#[test]
 fn scalar_borrow_separates_the_initial_value_result_and_final_value() {
     let file = syn::parse_file(REFS).unwrap();
     let [Item::Fn(read), Item::Fn(replace)] = file.items.as_slice() else {
