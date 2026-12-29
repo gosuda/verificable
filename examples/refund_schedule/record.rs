@@ -19,7 +19,7 @@ pub fn check_network(plan: Plan<'_>, saved: &Value) -> Result<()> {
 
 type Trace = Vec<(Vec<[usize; 2]>, [usize; 2])>;
 
-pub fn capture(rust: &threads::Execution, path: &lean::Recording) -> Value {
+pub fn capture(rust: &threads::Execution, path: &lean::Recording) -> Result<Value> {
     let id = |step: &Step| [step.thread, step.site];
     let trace: Trace = rust
         .run
@@ -28,8 +28,11 @@ pub fn capture(rust: &threads::Execution, path: &lean::Recording) -> Value {
         .map(|d| (d.runnable.iter().map(id).collect(), id(&d.chosen)))
         .collect();
     let states: Vec<_> = rust.states.iter().map(|s| (s.value, &s.returns)).collect();
-    json!({"trace": trace, "states": states, "choices": path.choices(),
-           "failed":path.failed(), "lean": path.encode()})
+    let approved = batch::approved(path.states().last().ok_or("missing observation")?)?;
+    Ok(
+        json!({"trace": trace, "states": states, "choices": path.choices(),
+          "approved":approved.to_string(), "failed":path.failed(), "lean": path.encode()}),
+    )
 }
 
 pub fn envelope(records: Value) -> Value {
@@ -66,7 +69,7 @@ fn replay_one(programs: &mut [Program], plan: Plan<'_>, saved: &Value) -> Result
             entry["lean"].as_str().ok_or("missing Lean path")?,
         )?;
         let retries = compare::check(program, &rust, &path, *plan.input)?;
-        if capture(&rust, &path) != *entry
+        if capture(&rust, &path)? != *entry
             || path.failed() != (name == "split")
             || (name == "cas" && retries != 1)
         {
@@ -120,16 +123,10 @@ pub fn describe(records: &Value) -> Result<()> {
     {
         return Err("expected split failure or successful CAS retry missing".into());
     }
-    let lean: Value = serde_json::from_str(fixed["lean"].as_str().ok_or("missing split path")?)?;
-    let end = lean[1][1]
-        .as_array()
-        .and_then(|s| s.last())
-        .and_then(Value::as_str)
-        .ok_or("missing snapshot")?;
     println!(
         "Expected split failure: {} approved={} balance=3000 returns=[true,true]",
         fixed["choices"],
-        batch::approved(end)?
+        fixed["approved"].as_str().ok_or("missing approval total")?
     );
     println!(
         "CAS retry: {} balance=0 returns=[true,true]",

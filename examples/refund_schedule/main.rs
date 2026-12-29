@@ -2,12 +2,18 @@
 //! Lake available. Append `-- record FILE` or `-- replay FILE` for witnesses.
 //! These are checks of two ready calls, SeqCst operations or one lock, and
 //! a separate virtual network. OS timing and weak memory are outside scope.
-//! Run `bash examples/lean_schedule/check.sh` separately for the model proofs.
+//! The file keeps a path per subject and network for each witness, including
+//! the original and reduced failures. Replay checks only those saved paths.
+//! Run `cargo test --locked --example refund_schedule -- --include-ignored`
+//! for the same run and replay checks, or `bash examples/lean_schedule/check.sh`
+//! separately for the model proofs.
 #[path = "../lean_schedule/batch.rs"]
 mod batch;
 mod compare;
 mod network;
 mod record;
+#[cfg(test)]
+mod tests;
 
 use serde_json::{Value, json};
 use std::{env, fs};
@@ -135,17 +141,15 @@ fn compare_all(
         )
         .into());
     }
-    let mut selected = 0;
+    let mut selected = None;
     for (i, (rust, path)) in report.executions.iter().zip(paths).enumerate() {
         let retries = compare::check(program, rust, path, input)?;
-        if selected == 0 && (path.failed() || retries > 0) {
-            selected = i;
+        if path.failed() || retries > 0 {
+            selected.get_or_insert(i);
         }
     }
-    Ok(record::capture(
-        &report.executions[selected],
-        &paths[selected],
-    ))
+    let selected = selected.unwrap_or(0);
+    record::capture(&report.executions[selected], &paths[selected])
 }
 
 fn explore(programs: &mut [Program], plans: &[Plan<'_>]) -> Result<Vec<Value>> {
@@ -180,10 +184,11 @@ fn explore(programs: &mut [Program], plans: &[Plan<'_>]) -> Result<Vec<Value>> {
             let report = reports.get(i).ok_or("missing Rust input")?;
             records[i][method] = compare_all(method, program, *p.input, report, &paths)?;
             count += paths.len();
-            failed += paths.iter().filter(|p| p.failed()).count();
+            let here = paths.iter().filter(|p| p.failed()).count();
+            failed += here;
             if *p.input == FIXED[0] {
                 println!(
-                    "  {method} {:?}: paths={} failures={failed}",
+                    "  {method} {:?}: paths={} failures={here}",
                     p.input,
                     paths.len()
                 );
@@ -251,7 +256,10 @@ fn run(programs: &mut [Program]) -> Result<Value> {
         fixed.len(),
         generated.len()
     );
-    println!("per input and model: DFS<=8 samples<=2 steps<=32; Lean checks every order");
+    println!(
+        "Per Rust or network model and input: DFS<={} samples<={} steps<={}. Lean checks every order.",
+        LIMITS.paths, LIMITS.samples, LIMITS.steps
+    );
     let plans: Vec<_> = fixed.into_iter().chain(generated).collect();
     let records = explore(programs, &plans)?;
     let (i, original) = plans
@@ -274,16 +282,20 @@ fn run(programs: &mut [Program]) -> Result<Value> {
     let witnesses = json!({"fixed": records[0], "exact": records[1], "original": records[i],
         "index":i-FIXED.len(), "shrunk":shrunk});
     record::describe(&witnesses)?;
-    println!("All orders checked for the tested inputs; schedule samples=0 interrupted=0.");
+    println!("All orders checked for the tested inputs. Schedule samples=0 interrupted=0.");
     Ok(record::envelope(witnesses))
+}
+
+fn compile() -> Result<Vec<Program>> {
+    SUBJECTS
+        .iter()
+        .map(|(_, source)| Ok(threads::compile(source)?))
+        .collect()
 }
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
-    let mut programs = SUBJECTS
-        .iter()
-        .map(|(_, source)| threads::compile(source))
-        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let mut programs = compile()?;
     match args.as_slice() {
         [] => {
             run(&mut programs)?;

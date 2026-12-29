@@ -78,6 +78,9 @@ pub fn check(
             if path.failed() != (u128::from(state.value) + total != u128::from(funds)) {
                 return Err("different conservation verdicts".into());
             }
+            if path.failed() && state.returns != [Some(true); 2] {
+                return Err("expected the two approvals of a lost update".into());
+            }
             // Conservation alone misses a refusal following a stale CAS.
             if u128::from(a) + u128::from(b) <= u128::from(funds)
                 && state.returns != [Some(true); 2]
