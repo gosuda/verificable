@@ -1,5 +1,5 @@
 use super::super::{
-    generation::Kind,
+    generation::{Kind, plan::boundary},
     harness::choices::{Deck, Hints, MAX_LENGTH, Source},
 };
 
@@ -72,13 +72,9 @@ impl Generator {
     fn boundary(&mut self, max: u128, signed: bool) -> Option<u128> {
         let top = max - u128::from(signed);
         let edge = self.edge.map(|edge| match edge {
-            0 => 0,
-            1 => top,
-            2 => (1 + u128::from(signed)).min(max),
+            2 if signed => 2,
             3 if signed => max,
-            3 => max.saturating_sub(1),
-            _ if (edge + self.field).is_multiple_of(2) => 0,
-            _ => top,
+            _ => boundary(edge, self.field, top),
         });
         self.field += 1;
         edge
