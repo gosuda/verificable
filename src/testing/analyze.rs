@@ -325,7 +325,7 @@ struct Site<'a> {
 }
 
 struct Analysis<'a> {
-    requested: Option<&'a generic::Call>,
+    calls: &'a generic::Calls,
     original: &'a str,
     /// The original text without contracts.
     text: &'a str,
@@ -433,6 +433,9 @@ impl Analysis<'_> {
         // `self.total()` does not name the type that has the method.
         let sig = site.sig.span().byte_range();
         code.names.extend(read(self.text, sig, &[]).names);
+        if let Some(call) = site.call {
+            code.join(&Mentions::new(call.name.parse().unwrap_or_default()));
+        }
         code.names.extend(site.owner.clone());
         let mut uses = Vec::new();
         for (i, kept) in self.reach(None, &code).kept {
@@ -761,23 +764,22 @@ impl Listing<'_> {
         }
     }
 
-    /// A function and whatever `search` found inside it.
+    /// One target. Hidden functions are listed once per definition.
     fn function(
         &mut self,
         name: String,
         span: proc_macro2::Span,
         mut plan: Result<Plan, String>,
         uses: Vec<String>,
-        search: Search<'_>,
+        nested_contract: bool,
     ) {
         if let Ok(plan) = &mut plan
-            && search.contract
+            && nested_contract
         {
             plan.notes
                 .push("the contract of a function inside it was not checked".into());
         }
         self.add(name, span, true, (plan, uses));
-        self.hidden(search, None);
     }
 
     fn item(&mut self, index: usize, item: &Item, analysis: &Analysis<'_>, makes: &Generators) {
@@ -785,19 +787,28 @@ impl Listing<'_> {
         let inside = |path: &str| Search::new(makes, path, path.is_empty()).below(item);
         let (kind, ident) = match item {
             Item::Fn(f) => {
-                let call = analysis.requested.filter(|c| f.sig.ident == c.function);
-                let site = Site {
-                    call,
-                    item: index,
-                    part: None,
-                    owner: None,
-                    attrs: &f.attrs,
-                    sig: &f.sig,
-                };
-                let name = call.map_or_else(|| f.sig.ident.to_string(), |c| c.name.clone());
-                let plan = analysis.plan(&site);
+                let name = f.sig.ident.to_string();
                 let search = inside(&name);
-                return self.function(name, span, plan, analysis.uses(&site), search);
+                let calls = analysis.calls.get(&name);
+                let instances = calls.into_iter().flatten().map(Some);
+                for call in instances.chain(calls.is_none().then_some(None)) {
+                    let site = Site {
+                        call,
+                        item: index,
+                        part: None,
+                        owner: None,
+                        attrs: &f.attrs,
+                        sig: &f.sig,
+                    };
+                    self.function(
+                        call.map_or(&name, |c| &c.name).clone(),
+                        span,
+                        analysis.plan(&site),
+                        analysis.uses(&site),
+                        search.contract,
+                    );
+                }
+                return self.hidden(search, None);
             }
             Item::Impl(block) => return self.methods(index, block, analysis, makes),
             Item::Mod(m) => {
@@ -905,24 +916,23 @@ impl Listing<'_> {
             let name = format!("{shown}::{}", f.sig.ident);
             let mut search = Search::new(makes, &name, false);
             visit::visit_impl_item_fn(&mut search, f);
-            self.function(name, span, plan, analysis.uses(&site), search);
+            self.function(name, span, plan, analysis.uses(&site), search.contract);
+            self.hidden(search, None);
         }
     }
 }
 
 /// Every function in the file, in source order.
 pub(super) fn analyze(source: &str) -> Result<File, Error> {
-    selected(source, None)
+    selected(source, &generic::Selection::File)
 }
 
-pub(super) fn selected(source: &str, requested: Option<&generic::Call>) -> Result<File, Error> {
+pub(super) fn selected(source: &str, selection: &generic::Selection<'_>) -> Result<File, Error> {
     let scan = crate::scan(source, None)?;
     let original = source.strip_prefix('\u{feff}').unwrap_or(source);
     let offset = source.len() - original.len();
     let file = syn::parse_file(original)?;
-    if let Some(call) = requested {
-        call.check(&file.items)?;
-    }
+    let calls = selection.calls(&file.items)?;
     if file.shebang.is_some() {
         return Err(Error::Input(
             "a script with a shebang cannot be tested".into(),
@@ -972,7 +982,7 @@ pub(super) fn selected(source: &str, requested: Option<&generic::Call>) -> Resul
         .map(|item| (!crate::input::test_module(item)).then(|| reader.node(item)))
         .collect();
     let analysis = Analysis {
-        requested,
+        calls: &calls,
         original,
         text: &text,
         items: &file.items,
