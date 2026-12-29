@@ -100,6 +100,7 @@ impl<'a> Scope<'a> {
                 Item::Enum(e) if !leaf => &e.ident,
                 Item::Union(u) if !leaf => &u.ident,
                 Item::Trait(t) if !leaf => &t.ident,
+                Item::TraitAlias(t) if !leaf => &t.ident,
                 Item::Struct(s) => &s.ident,
                 _ => continue,
             };
@@ -177,6 +178,13 @@ impl<'a> Context<'a> {
         };
         let external = || {
             if !scope.target.extern_prelude || scope.target.kind == "lib" {
+                return None;
+            }
+            let root = Scope::find(scope.target, "")?;
+            if root.module.items.iter().any(|item| {
+                matches!(item, Item::ExternCrate(e)
+                if e.rename.as_ref().is_some_and(|(_, alias)| name(alias) == *first))
+            }) {
                 return None;
             }
             let library = self
