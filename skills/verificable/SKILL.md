@@ -422,8 +422,10 @@ same counters. A guided candidate can still be rejected.
   `x.count_ones() % 2 == 0` alone.
 
 Every candidate still faces the original Rust predicate in source order.
-Independent boundary probes can expose overflow or indexing a slice
-before checking its length, even with `--cases 1`. Report
+Boundary probes check raw limits and the edges inside supported guards,
+including opposite limits of nonadjacent arguments. They can expose
+overflow or indexing a slice before checking its length, even with
+`--cases 1`. Report
 `requires_panicked` separately from a rejected input. Include checks for
 zero, integer limits and empty slices where relevant. Never reorder the
 contract just to improve the generation statistics.
@@ -719,18 +721,24 @@ cargo verificable test --json
 ```
 
 Here `cargo test` exits 0. The project command exits 6 with `verified=false`.
-Read `files[].targets[].dst` for each scenario's seed, inputs, paths,
-samples, steps, failures and interruption. With seed 42 and 32 inputs,
-`delivery` runs 128 paths and `withdraw` runs 64. The project seed can
-differ. Explicit CLI `--seed` and `--cases` override scenario defaults.
-An incomplete search fails the Cargo test and can give project exit 8.
-Even with `--prove`, simulations remain tests.
+With seed 42 and 32 inputs, `delivery` runs 128 paths and `withdraw` runs 64.
+Read `files[].targets[].dst` for the actual seed, inputs, paths, samples,
+steps, failures and interruption. When `seed_scope` is `default`, the
+summary seed can differ from the scenarios' seeds. Explicit `--seed`
+and `--cases` override the seed and generated input count.
+
+For a guided scenario, check `dst.generation`, `dst.attempts` and
+`dst.probes`. A fresh run's method-level `attempts` includes the probes.
+The raw `dst.attempts` counts draws separately. An incomplete search fails
+the Cargo test and can give project exit 8. Even with `--prove`,
+simulations remain tests.
 
 On a duplicate charge or a wrong balance, compare the Cargo failure
 with the project report (exit 7). Use the same private token from
 either run with `cargo verificable test --dst-replay TOKEN`. Do not add
 a file, `--function`, `--seed`, `--cases` or `--prove`. A matching
-failure repeats one path, sets `reproduced=true` and still exits 7.
+failure repeats one path, reports the saved seed, sets `reproduced=true`
+and still exits 7. Replay uses the recorded input without fresh probes.
 A changed token, rejected input, changed choices, observations or
 failure must stop replay. Keep inputs small and losslessly serializable.
 Tokens contain the inputs. Do not publish them or commit them.
@@ -835,12 +843,18 @@ A scalar example needs an explicit relation or an independent
 `hax_lib` postcondition. `assert_eq!(refund(7, 9), 7)` alone yields a
 suggestion. It cannot tell you what other inputs should return.
 
+`hold` and `suggest` leave the example unverified. If `include!`, an
+item macro, a derive such as `Debug` or a `cfg_attr` can introduce names,
+nearby tests in that module and its children can be held for review.
+Check which function each import or alias selects. Exit 0 with
+`No changes needed.` gives no evidence that a property ran.
+
 For example, suppose `capped` in `tests/refund.rs` calls
 `refund(paid, requested)` with `paid = 10u8` and `requested = 12u8`.
 Keep both `assert_eq!(amount, 10)` and `assert!(amount <= paid)`.
 Use the cap as a property only if it also applies to other inputs.
-When asked to edit a trusted
-project, choose one command. Both can change multiple files.
+When asked to edit a trusted project, choose one command. Both run
+Cargo and can change multiple files.
 
 - `cargo verificable generalize --all-tests --write` keeps `capped` and adds
   `verificable_generalized_capped` beside it. Run both with
