@@ -2,7 +2,7 @@
 //! dependencies. The parent process reads the events and never trusts a
 //! program that exits without a final one.
 use super::{
-    choices::{self, Hints, Source},
+    choices::{self, Candidate, Hints, Object, Source},
     generation::Plan,
     guidance::Guide,
 };
@@ -254,13 +254,43 @@ impl<T: Arb> Arb for Vec<T> {
 
 /// Which of `count` objects of the same type an argument is, counted from its
 /// own one. Usually it has its own.
-pub fn select(s: &mut Source, count: usize) -> usize {
+fn select(s: &mut Source, count: usize) -> usize {
     let last = count as u64 - 1;
     let pick = |_: &mut Source, rng: &mut choices::Rng| match rng.up_to(3) {
         0 => 1 + rng.up_to(last - 1),
         _ => 0,
     };
     s.draw(last, pick) as usize
+}
+
+pub fn object_value<T: Arb>(s: &mut Source, index: usize) -> T {
+    let start = s.position();
+    let value = T::arb(s.argument(index));
+    s.objects.push(Object {
+        index,
+        value: start..s.position(),
+        uses: Vec::new(),
+        keep: None,
+    });
+    value
+}
+
+pub fn select_object(s: &mut Source, objects: &[usize]) -> usize {
+    let at = s.position();
+    let selected = select(s, objects.len());
+    // A replay of just one call's own arguments has no shared objects.
+    if let Some(object) = s.objects.iter_mut().find(|o| o.index == objects[selected]) {
+        object.uses.push(at);
+    }
+    selected
+}
+
+pub fn keep(s: &mut Source, index: usize) -> usize {
+    let at = s.position();
+    if let Some(object) = s.objects.iter_mut().find(|o| o.index == index) {
+        object.keep = Some(at);
+    }
+    select(s, 2)
 }
 
 fn list<'a, T: Arb + 'a>(items: impl Iterator<Item = &'a mut T>) -> String {
@@ -716,6 +746,9 @@ impl Program {
         let probes = guide.as_ref().map_or(0, Guide::probes);
         let mut deck = choices::Deck::default();
         let mut rng = choices::Rng::new(self.seed);
+        // Start the offset seeds half a SplitMix64 period away. Sharing
+        // a seed would tie the first ordinary flag to an offset's low bit.
+        let mut offset_seeds = choices::Rng::new(self.seed ^ (1 << 63));
         let mut seen = HashSet::new();
         let mut orders = HashSet::new();
         let (mut tried, mut dropped, mut waits) = (HashSet::new(), HashSet::new(), 0);
@@ -724,7 +757,7 @@ impl Program {
         let mut repeated = false;
         for attempt in 0.. {
             let mut offsets = None;
-            let choices = match &mut pending {
+            let Candidate { choices, key } = match &mut pending {
                 Some(all) => match all.next() {
                     Some(choices) => choices,
                     None => break,
@@ -735,28 +768,40 @@ impl Program {
                     {
                         break;
                     }
-                    let seed = rng.next();
-                    let mut source = Source::resume(fixed.to_vec(), seed, self.hints);
+                    let mut source = Source::resume(fixed.to_vec(), rng.next(), self.hints);
                     if let Some(guide) = &guide {
                         // Keep ordinary draws for independent checks, also
                         // when a tiny constructed domain keeps repeating.
                         let ordinary = repeated || attempt % 128 == 127;
-                        offsets = guide.prepare(&mut source, attempt, ordinary, seed, &mut deck);
+                        offsets = guide.prepare(
+                            &mut source,
+                            attempt,
+                            ordinary,
+                            &mut offset_seeds,
+                            &mut deck,
+                        );
                     }
                     drop((self.target.input)(&mut source));
-                    let mut choices = source.choices();
+                    let mut candidate = source.candidate();
                     if scheduled {
                         let few = rng.up_to(7) < 3;
-                        choices.push(choices::order(&mut rng, steps, few));
+                        let order = choices::order(&mut rng, steps, few);
+                        candidate.choices.push(order);
+                        if let Some(key) = &mut candidate.key {
+                            key.push(order);
+                        }
                     }
-                    choices
+                    candidate
                 }
             };
             ATTEMPTS.fetch_add(1, Ordering::Relaxed);
             if offsets.is_some() {
                 GUIDED.fetch_add(1, Ordering::Relaxed);
             }
-            repeated = !finite && !seen.insert(choices.clone());
+            repeated = match key {
+                Some(key) => !seen.insert(key),
+                None => !finite && !seen.insert(choices.clone()),
+            };
             if repeated {
                 DUPLICATES.fetch_add(1, Ordering::Relaxed);
                 continue;

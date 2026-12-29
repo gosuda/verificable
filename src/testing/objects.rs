@@ -40,6 +40,16 @@ impl Objects {
         self.choices.len() + self.kept.len()
     }
 
+    /// Only objects that can be selected by another argument need a
+    /// record of which draws initialized them.
+    pub fn argument(&self, at: usize) -> String {
+        if self.choices.iter().any(|(i, _)| *i == at) {
+            format!("crate::rt::object_value(s, {at})")
+        } else {
+            format!("crate::rt::Arb::arb(s.argument({at}))")
+        }
+    }
+
     /// The type of the selection in a tuple type, or nothing.
     pub fn kind(&self) -> String {
         match self.len() {
@@ -50,11 +60,15 @@ impl Objects {
 
     /// Draws a selection. Zeros stand for different objects without clones.
     pub fn build(&self) -> String {
-        let choices = self.choices.iter().map(|(_, objects)| objects.len());
-        let counts = choices.chain(self.kept.iter().map(|_| 2));
-        let draws: String = counts
-            .map(|count| format!("crate::rt::select(s, {count}), "))
-            .collect();
+        let choices = self
+            .choices
+            .iter()
+            .map(|(_, objects)| format!("crate::rt::select_object(s, &{objects:?}), "));
+        let clones = self
+            .kept
+            .iter()
+            .map(|i| format!("crate::rt::keep(s, {i}), "));
+        let draws: String = choices.chain(clones).collect();
         match self.len() {
             0 => String::new(),
             _ => format!("[{draws}], "),

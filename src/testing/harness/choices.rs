@@ -83,6 +83,15 @@ pub enum Proposal {
     Length(usize),
 }
 
+/// Where a selectable object was initialized, which arguments selected it
+/// (possibly in several calls), and which choice kept a caller's clone.
+pub struct Object {
+    pub index: usize,
+    pub value: std::ops::Range<usize>,
+    pub uses: Vec<usize>,
+    pub keep: Option<usize>,
+}
+
 pub struct Source {
     prefix: Vec<u64>,
     used: Vec<(u64, u64)>,
@@ -90,6 +99,7 @@ pub struct Source {
     hints: Hints,
     /// Per parameter, one proposal for each call, last one first.
     pub proposals: Vec<Vec<Option<Proposal>>>,
+    pub objects: Vec<Object>,
     length: Option<usize>,
     pub shape: Shape,
     /// The current choices are for an element of a collection.
@@ -119,6 +129,7 @@ impl Source {
             rng: Some(Rng::new(seed)),
             hints,
             proposals: Vec::new(),
+            objects: Vec::new(),
             length: None,
             shape: Shape::Independent,
             nested: false,
@@ -144,6 +155,7 @@ impl Source {
             rng: None,
             hints: Hints::default(),
             proposals: Vec::new(),
+            objects: Vec::new(),
             length: None,
             shape: Shape::Independent,
             nested: false,
@@ -202,6 +214,40 @@ impl Source {
 
     pub fn choices(&self) -> Vec<u64> {
         self.used.iter().map(|&(value, _)| value).collect()
+    }
+
+    /// Replay needs all the draws. For equality, number objects in order
+    /// of first use and include only their values and live caller clones.
+    /// Work with draws rather than display strings (e.g. NaN payloads).
+    pub fn candidate(&self) -> Candidate {
+        let choices = self.choices();
+        let key = (!self.objects.is_empty()).then(|| {
+            let mut key = choices.clone();
+            for object in &self.objects {
+                if let Some(at) = object.keep {
+                    key[at] = 0;
+                }
+            }
+            let mut live: Vec<_> = self.objects.iter().filter(|o| !o.uses.is_empty()).collect();
+            live.sort_unstable_by_key(|o| o.uses[0]);
+            for (id, object) in live.iter().enumerate() {
+                for &at in &object.uses {
+                    key[at] = id as u64;
+                }
+                key.push(object.value.len() as u64);
+                key.extend_from_slice(&choices[object.value.clone()]);
+                if let Some(at) = object.keep {
+                    key.push(choices[at]);
+                }
+            }
+            // The stored values precede the selections. Remove them last
+            // so the positions above are still those of the v1 recording.
+            for object in self.objects.iter().rev() {
+                key.drain(object.value.clone());
+            }
+            key
+        });
+        Candidate { choices, key }
     }
 
     /// How many choices were made so far.
@@ -323,16 +369,23 @@ impl Source {
 /// The longest slice, vector or string.
 pub const MAX_LENGTH: usize = 300;
 
+pub struct Candidate {
+    pub choices: Vec<u64>,
+    /// Only needed when different recordings can describe the same call.
+    pub key: Option<Vec<u64>>,
+}
+
 pub struct All {
-    pub inputs: Vec<Vec<u64>>,
+    pub inputs: Vec<Candidate>,
     /// False if [`MAX_LENGTH`] left some out.
     pub complete: bool,
 }
 
 /// All inputs in order when there are at most `limit`, otherwise None.
 /// `generate` must draw every choice that makes up one input, starting with
-/// the `fixed` ones. Long vectors come early in this order, so also give up
-/// after 16 draws per input.
+/// the `fixed` ones. Long vectors come early in this order, so also limit
+/// the work to 16 argument draws per input. The fixed method prefix is
+/// needed for replay but never varies during enumeration.
 pub fn enumerate(
     fixed: &[u64],
     limit: usize,
@@ -347,11 +400,12 @@ pub fn enumerate(
     loop {
         let mut source = Source::replay(prefix);
         generate(&mut source);
-        if all.inputs.len() == limit || draws < source.used.len() {
+        if all.inputs.len() == limit {
             return None;
         }
-        draws -= source.used.len();
-        all.inputs.push(source.choices());
+        let arguments = source.used.len().checked_sub(fixed.len())?;
+        draws = draws.checked_sub(arguments)?;
+        all.inputs.push(source.candidate());
         all.complete &= !source.capped;
         let last = source.used.iter().rposition(|&(value, max)| value < max);
         let Some(last) = last.filter(|last| *last >= fixed.len()) else {
