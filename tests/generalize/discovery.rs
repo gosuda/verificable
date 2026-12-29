@@ -285,6 +285,25 @@ fn a_held_workspace_member_still_owns_its_shared_tests() {
         (
             "'counter','stock'",
             selected,
+            r#"mod checks { include!(concat!("../../stock", "/src/checks.rs")); }"#,
+        ),
+        (
+            "'counter','stock'",
+            selected,
+            r#"mod checks { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../stock/src/checks.rs")); }"#,
+        ),
+        (
+            "'counter','stock'",
+            selected,
+            r#"mod checks {
+                include!(std::concat!(
+                    env!("CARGO_MANIFEST_DIR"), core::concat!("/..", "/stock"), "/src/checks.rs",
+                ));
+            }"#,
+        ),
+        (
+            "'counter','stock'",
+            selected,
             r#"#[cfg_attr(test, path = "../../stock/src/checks.rs")] mod checks;"#,
         ),
     ] {
@@ -324,13 +343,10 @@ fn a_held_workspace_member_still_owns_its_shared_tests() {
     }
 
     // Two independent copies may start with identical bytes.
-    put(
-        root,
-        "counter/src/lib.rs",
-        &format!(
-            "{other}mod checks {{ include!(\"checks.rs\"); }}\n#[derive(Debug)] pub struct Entry;\n"
-        ),
-    );
+    let own = r#"mod checks { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/checks.rs")); }
+#[derive(Debug)] pub struct Entry;
+"#;
+    put(root, "counter/src/lib.rs", &format!("{other}{own}"));
     put(root, "counter/src/checks.rs", test);
     let written = generalize(root, &["--all-tests", "--write"], 0);
     assert!(written.contains("Updated 1 file"), "{written}");
@@ -341,6 +357,46 @@ fn a_held_workspace_member_still_owns_its_shared_tests() {
         after.contains("2 passed") && after.contains("1 passed"),
         "{after}"
     );
+    let replaced = generalize(root, &["--all-tests", "--replace"], 0);
+    assert!(replaced.contains("Updated 1 file"), "{replaced}");
+    assert_eq!(read(root, "counter/src/checks.rs"), test);
+    let after = cargo(root, &["--locked", "--workspace", "--lib"], 0);
+    assert_eq!(after.matches("1 passed").count(), 2, "{after}");
+}
+
+#[test]
+fn include_discovery_requires_a_complete_static_path() {
+    let dir = package();
+    let root = dir.path();
+    put(root, "tests/refund.rs", REFUND);
+    // Inspect inactive paths too, without asking rustc to expand these expressions.
+    put(
+        root,
+        "tests/other.rs",
+        r#"#[cfg(any())] mod alternate { include!((concat!(("re"), "fund.rs"))); }"#,
+    );
+    let held = generalize(root, &["--test", "refund"], 0);
+    assert!(held.contains("multiple Cargo targets"), "{held}");
+
+    put(
+        root,
+        "tests/other.rs",
+        r#"#[cfg(any())] mod alternate {
+            include!(concat!(env!("EXAMPLE_DIR"), "/tests/refund.rs"));
+            include!(concat!("re", custom!(), "fund.rs"));
+        }"#,
+    );
+    let preview = result(
+        cli(root)
+            .args(["generalize", "--test", "refund"])
+            .env("EXAMPLE_DIR", root)
+            .output()
+            .unwrap(),
+        0,
+    );
+    assert!(preview.contains("action=convert"), "{preview}");
+    assert_eq!(read(root, "tests/refund.rs"), REFUND);
+    assert!(!root.join("Cargo.lock").exists());
 }
 
 #[test]

@@ -18,6 +18,8 @@ cargo verificable generalize --all-tests --replace keep the original name and fi
 
 Preview follows Cargo's default members, unit tests and integration tests.
 Other workspace targets also count when checking for shared sources.
+For item-level include! paths, discovery recognizes string literals, concat!
+and env!(\"CARGO_MANIFEST_DIR\"). Check other include! paths for sharing by hand.
 Edits that change production exclusions pinned by init are held for review.
 Only scalar examples with an explicit relation or an independent hax_lib
 postcondition can become property tests. A fixed answer alone supplies no rule.
