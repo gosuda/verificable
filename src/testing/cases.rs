@@ -69,6 +69,30 @@
 //! # Ok::<_, Box<dyn std::error::Error>>(())
 //! ```
 //!
+//! # Generate from a precondition
+//!
+//! [`requires!`] takes typed names and a Rust expression. The property
+//! tester can use integer bounds, comparisons, safe sums and differences,
+//! and collection lengths to generate candidates. [`Cases::requires`]
+//! takes a runtime closure, which can only filter existing candidates.
+//!
+//! ```
+//! use verificable::testing::cases::{Generation, requires};
+//!
+//! let batch = requires!(|x: u64, y: u64|
+//!     (1..=9999).contains(&x) && (1..=9999).contains(&y) && x + y == 10_000
+//! ).seed(42).prepare();
+//! assert_eq!(batch.generation, Some(Generation::Direct));
+//! assert_eq!(batch.inputs().len(), 32);
+//! assert!(batch.inputs().all(|&(x, y)| x > 0 && y > 0 && x + y == 10_000));
+//! ```
+//!
+//! Every candidate and every changed input tried during shrinking must
+//! satisfy the original Rust condition. A supported prefix followed by
+//! other tests yields [`Generation::Partial`]. A condition the generator
+//! cannot use yields [`Generation::Filter`]. Check [`Batch::error`] and
+//! [`Batch::exhausted`] when iterating over inputs directly.
+//!
 //! # Share one batch across executors
 //!
 //! A custom generator can use earlier draws as inclusive bounds. For
@@ -111,6 +135,14 @@
 //! choices and schedule indices. It preserves the failure kind but does
 //! not guarantee a minimum. Fixed input values are never changed.
 //!
+//! [`requires!`] checks six raw boundary inputs. In tuples each signed
+//! integer also takes a turn at its minimum while the others are at
+//! their maxima. Partial generation checks both inferred endpoints.
+//! At most 16 such checks count toward [`Batch::probes`] and none start
+//! a path. A zero case or attempt budget skips these checks.
+//! A precondition panic that unwinds yields [`Status::Error`]. Probes
+//! cannot catch every bad input.
+//!
 //! Only run trusted generators, predicates, models and observers. Calls
 //! must be deterministic and return. A step budget cannot interrupt one.
 
@@ -118,14 +150,20 @@ mod input;
 mod model;
 mod recording;
 mod report;
+mod required;
 #[cfg(test)]
 mod tests;
 
+pub use super::generation::Generation;
+pub use crate::requires;
 pub use input::{Arbitrary, Generator};
 pub use model::ModelFailure;
 pub(super) use recording::Observed;
 pub use recording::{Failure, ReplayError};
 pub use report::{Execution, Interruption, Report, Shrink, Status};
+use required::Conditions;
+#[doc(hidden)]
+pub use required::{Argument as __Argument, guided as __guided};
 
 use super::{
     harness::choices::Rng,
@@ -142,6 +180,7 @@ pub struct Config {
     /// keep their supplied order and multiplicity.
     pub cases: usize,
     /// Maximum input attempts, including duplicates and precondition rejects.
+    /// [`Batch::probes`] and [`Self::shrink`] are separate bounds.
     pub attempts: usize,
     /// Per-input schedule budgets.
     pub limits: Limits,
@@ -187,29 +226,31 @@ impl Config {
 }
 
 type Draw<'a, C> = Box<dyn Fn(&mut Generator) -> C + 'a>;
-type Requires<'a, C> = Box<dyn Fn(&C) -> bool + 'a>;
 
 enum Inputs<'a, C> {
     Fixed(Vec<C>),
     Generated(Draw<'a, C>, Option<usize>),
 }
 
-/// Build a reusable batch with [`Cases::fixed`], [`Cases::any`] or
-/// [`Cases::generate`]. Call [`Cases::prepare`] once to share inputs.
+/// Build a reusable batch with [`Cases::fixed`], [`Cases::any`],
+/// [`Cases::generate`] or [`requires!`]. Call [`Cases::prepare`] once
+/// to share inputs.
 #[must_use]
 pub struct Cases<'a, C> {
     inputs: Inputs<'a, C>,
-    requires: Requires<'a, C>,
+    conditions: Conditions<'a, C>,
     config: Config,
 }
 
 impl<'a> Cases<'a, ()> {
-    /// Generate common unsigned integers, booleans and tuples of up to
-    /// four fields. Nested tuples work too.
+    /// Generate signed and unsigned integers through 128 bits, booleans,
+    /// vectors and tuples of up to eight fields. Each vector holds at
+    /// most 300 elements, with at most 2400 across one input including
+    /// nested vectors.
     pub fn any<C: Arbitrary + 'a>() -> Cases<'a, C> {
         Cases {
             inputs: Inputs::Generated(Box::new(C::generate), C::SIZE),
-            requires: Box::new(|_| true),
+            conditions: Conditions::new(),
             config: Config::default(),
         }
     }
@@ -226,7 +267,7 @@ impl<'a, C> Cases<'a, C> {
         };
         Self {
             inputs: Inputs::Fixed(inputs),
-            requires: Box::new(|_| true),
+            conditions: Conditions::new(),
             config,
         }
     }
@@ -236,16 +277,40 @@ impl<'a, C> Cases<'a, C> {
     pub fn generate(draw: impl Fn(&mut Generator) -> C + 'a) -> Self {
         Self {
             inputs: Inputs::Generated(Box::new(draw), None),
-            requires: Box::new(|_| true),
+            conditions: Conditions::new(),
             config: Config::default(),
         }
     }
 
-    /// Keep only inputs admitted by this contract. Apply it to shrink
-    /// candidates too. Calling this again replaces the previous predicate.
+    /// Filter inputs and shrink candidates at runtime. Calling this again
+    /// replaces only this filter. A [`requires!`] condition still applies.
     pub fn requires(mut self, predicate: impl Fn(&C) -> bool + 'a) -> Self {
-        self.requires = Box::new(predicate);
+        self.conditions.filter = Some(Box::new(predicate));
         self
+    }
+
+    /// Check a recorded input against today's precondition and, for fixed
+    /// cases, the supplied list. This never calls a generator or resolves
+    /// a seed. It cannot tell whether a custom generator could have produced
+    /// the input. Use a model identity that changes with the contract.
+    ///
+    /// ```
+    /// use verificable::testing::cases::requires;
+    ///
+    /// let cases = requires!(|a: u64, b: u64| a < b);
+    /// assert_eq!(cases.accepts(&(2, 3)), Ok(true));
+    /// assert_eq!(cases.accepts(&(2, 2)), Ok(false));
+    /// ```
+    pub fn accepts(&self, input: &C) -> Result<bool, String>
+    where
+        C: PartialEq,
+    {
+        if let Inputs::Fixed(values) = &self.inputs
+            && !values.contains(input)
+        {
+            return Ok(false);
+        }
+        self.conditions.admits(input)
     }
 
     /// Replace all settings, including the single-input defaults.
@@ -269,7 +334,7 @@ impl<'a, C> Cases<'a, C> {
         let Self {
             config,
             inputs,
-            requires,
+            conditions,
         } = self;
         let seed = config.seed.resolve();
         let mut batch = Batch {
@@ -278,9 +343,12 @@ impl<'a, C> Cases<'a, C> {
             rejected: 0,
             duplicates: 0,
             exhausted: false,
+            generation: conditions.generation(),
+            probes: 0,
+            error: None,
             entries: Vec::new(),
             draw: None,
-            requires,
+            conditions,
             config,
         };
         match inputs {
@@ -288,13 +356,22 @@ impl<'a, C> Cases<'a, C> {
                 batch.exhausted = inputs.len() > config.attempts;
                 for input in inputs.into_iter().take(config.attempts) {
                     batch.add(input, None);
+                    if batch.error.is_some() {
+                        break;
+                    }
                 }
                 batch.exhausted |= batch.rejected > 0 && batch.entries.is_empty();
             }
             Inputs::Generated(draw, size) => {
                 let goal = config.cases.min(size.unwrap_or(usize::MAX));
                 let mut rng = Rng::new(seed);
-                while batch.entries.len() < goal && batch.attempts < config.attempts {
+                if goal > 0 && config.attempts > 0 {
+                    batch.probe(&*draw);
+                }
+                while batch.error.is_none()
+                    && batch.entries.len() < goal
+                    && batch.attempts < config.attempts
+                {
                     let mut g = Generator::new(batch.attempts, rng.next());
                     let input = draw(&mut g);
                     batch.add(input, Some(g.choices()));
@@ -302,6 +379,10 @@ impl<'a, C> Cases<'a, C> {
                 batch.exhausted = batch.entries.len() < goal;
                 batch.draw = Some(draw);
             }
+        }
+        if batch.error.is_some() {
+            batch.entries.clear();
+            batch.exhausted = false;
         }
         batch
     }
@@ -319,11 +400,18 @@ pub struct Batch<'a, C> {
     pub attempts: usize,
     pub rejected: usize,
     pub duplicates: usize,
+    /// How a precondition guided generation. None without a precondition.
+    pub generation: Option<Generation>,
+    /// Up to six raw, eight signed and two inferred boundary checks,
+    /// outside `attempts`.
+    pub probes: usize,
+    /// No plans are returned after a precondition panics.
+    pub error: Option<String>,
     /// The attempt budget was insufficient or every fixed input was rejected.
     pub exhausted: bool,
     entries: Vec<Entry<C>>,
     draw: Option<Draw<'a, C>>,
-    requires: Requires<'a, C>,
+    conditions: Conditions<'a, C>,
     config: Config,
 }
 
@@ -343,12 +431,13 @@ impl<C> Batch<'_, C> {
         C: Eq,
     {
         self.attempts += 1;
-        if !(self.requires)(&input) {
-            self.rejected += 1;
-        } else if choices.is_some() && self.entries.iter().any(|e| e.input == input) {
-            self.duplicates += 1;
-        } else {
-            self.entries.push(Entry { input, choices });
+        match self.conditions.admits(&input) {
+            Err(message) => self.error = Some(message),
+            Ok(false) => self.rejected += 1,
+            Ok(true) if choices.is_some() && self.entries.iter().any(|e| e.input == input) => {
+                self.duplicates += 1;
+            }
+            Ok(true) => self.entries.push(Entry { input, choices }),
         }
     }
 

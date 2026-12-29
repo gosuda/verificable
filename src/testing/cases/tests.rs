@@ -2,6 +2,8 @@ use super::*;
 use crate::testing::schedule::{Mismatch, Model};
 use std::cell::Cell;
 
+mod required;
+
 #[derive(Debug)]
 struct Bits {
     input: u64,
