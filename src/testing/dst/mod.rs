@@ -11,6 +11,11 @@
 //! convention. Keep a current lockfile and cached dependencies for the CLI.
 //! A CLI `--seed` overrides each scenario's seed, and `--cases` changes the
 //! requested generated count. It leaves fixed input lists intact.
+//! With [`crate::requires!`], `dst.probes` counts independent precondition
+//! checks separately from `dst.attempts`. Probes never count as model paths.
+//! JSON summaries with `seed_scope` set to `default` retain the project seed.
+//! Read `targets[].dst.seed` for each scenario. A single replay reports its
+//! original seed at every level.
 //!
 //! Only use trusted projects, including their build scripts, dependencies and
 //! test code. Compilation and test execution are not sandboxed. The CLI uses
@@ -153,6 +158,7 @@ fn result<F>(report: &Report<F>, failure: Option<Value>) -> Value {
     };
     json!({
         "status": status, "seed": report.seed, "inputs": report.inputs,
+        "generation": report.generation.map(|mode| mode.as_str()), "probes": report.probes,
         "attempts": report.attempts, "rejected": report.rejected, "duplicates": report.duplicates,
         "exhausted": report.exhausted, "paths": report.paths, "samples": report.samples,
         "steps": report.steps, "interrupted": report.interrupted, "failures": report.failures,
@@ -161,9 +167,10 @@ fn result<F>(report: &Report<F>, failure: Option<Value>) -> Value {
     })
 }
 
-fn reproduced(seed: u64, steps: usize, failure: Value) -> Value {
+fn reproduced<C>(batch: &Batch<'_, C>, steps: usize, failure: Value) -> Value {
     json!({
-        "status":"failed", "seed":seed, "inputs":1, "attempts":1,
+        "status":"failed", "seed":batch.seed, "inputs":1, "attempts":1,
+        "generation":batch.generation.map(|mode| mode.as_str()), "probes":0,
         "rejected":0, "duplicates":0, "exhausted":false, "paths":1, "samples":0,
         "steps":steps, "interruption":null, "interrupted":false, "failures":1, "failure":failure, "error":null,
     })

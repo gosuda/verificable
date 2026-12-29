@@ -53,7 +53,7 @@ where
             reason: format!("{kind:?}"),
         }
         .record(ctx, plan.input, batch.seed)?;
-        return Ok(reproduced(batch.seed, ranks.len(), failure));
+        return Ok(reproduced(&batch, ranks.len(), failure));
     }
 
     let report = batch.check(ctx.name, start, observe);

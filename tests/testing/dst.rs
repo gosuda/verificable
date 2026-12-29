@@ -129,6 +129,7 @@ fn cargo_and_project_execute_the_same_batch_paths_and_independent_tests() {
     let lock = fs::read(root.join("Cargo.lock")).unwrap();
 
     let project = app.project(&[], 6);
+    assert_eq!(project["seed_scope"], "default");
     agree(&bare, &project, 2);
     assert_eq!(app.log("network"), network);
     assert_eq!(app.log("threads"), threads);
@@ -136,6 +137,8 @@ fn cargo_and_project_execute_the_same_batch_paths_and_independent_tests() {
     let tested = target(dst(&project), "delivery");
     assert_eq!(dst(&project)["seed"], 42);
     assert_eq!(tested["requires"], true);
+    assert_eq!(tested["generation"], "filter");
+    assert_eq!(tested["dst"]["probes"], 0);
     assert_eq!(tested["dst"]["seed"], 42);
     assert!(tested["dst"]["rejected"].as_u64().unwrap() > 0);
     assert!(tested["dst"]["duplicates"].as_u64().unwrap() > 0);
@@ -145,7 +148,13 @@ fn cargo_and_project_execute_the_same_batch_paths_and_independent_tests() {
     // No new registration, even after adding another model. A regular
     // integration test which would fail must not be selected by the CLI.
     app.write(&format!(
-        "{SETUP}\nverificable::dst_test!(more, model, Cases::fixed([7u8]), start, observe);"
+        r#"{SETUP}
+verificable::dst_test!(more, model, Cases::fixed([7u8]), start, observe);
+verificable::dst_test!(guided, threads,
+    verificable::requires!(|n: u64, a: u64| n > 0 && n < 200 && a == 200 - n),
+    include_str!("fixtures/withdraw.rs"),
+    |&(initial, a)| threads::Input {{ initial, amounts: vec![a, a] }}, check);
+"#
     ));
     fs::write(
         root.join("tests/unrelated.rs"),
@@ -153,13 +162,24 @@ fn cargo_and_project_execute_the_same_batch_paths_and_independent_tests() {
     )
     .unwrap();
     let extra = app.project(&["--prove", "--cases", "8", "--seed", "23"], 6);
+    assert_eq!(extra["seed"], 23);
+    assert!(extra.get("seed_scope").is_none());
     let suite = dst(&extra);
-    assert_eq!(suite["targets"].as_array().unwrap().len(), 3);
-    for name in ["delivery", "withdraw", "more"] {
+    assert_eq!(suite["targets"].as_array().unwrap().len(), 4);
+    for name in ["delivery", "withdraw", "more", "guided"] {
         let run = &target(suite, name)["dst"];
         assert_eq!(run["seed"], 23);
         assert_eq!(run["inputs"], if name == "more" { 1 } else { 8 });
     }
+    let guided = target(suite, "guided");
+    assert_eq!(guided["generation"], "direct");
+    assert_eq!(guided["dst"]["generation"], "direct");
+    assert_eq!(guided["dst"]["probes"], 6);
+    assert_eq!(guided["methods"][0]["guided"], guided["dst"]["attempts"]);
+    assert_eq!(
+        guided["methods"][0]["attempts"].as_u64().unwrap(),
+        guided["dst"]["attempts"].as_u64().unwrap() + 6
+    );
     assert!(!app.dir.path().join("ordinary").exists());
     assert_eq!(app.project(&["src/lib.rs"], 6)["scope"], "file");
     assert!(!root.join("target").exists());
@@ -186,6 +206,9 @@ fn both_failures_offer_the_same_exact_replay_and_reject_changes() {
         let token = item["failure"]["replay"].as_str().unwrap();
         assert!(bare.contains(&format!("cargo verificable test --dst-replay {token}")));
         let again = app.project(&["--dst-replay", token], 7);
+        assert_eq!(again["seed"], item["dst"]["seed"]);
+        assert_eq!(dst(&again)["seed"], item["dst"]["seed"]);
+        assert!(again.get("seed_scope").is_none());
         assert_eq!(again["files"].as_array().unwrap().len(), 1);
         assert_eq!(dst(&again)["targets"].as_array().unwrap().len(), 1);
         let run = &target(dst(&again), name)["dst"];
@@ -242,16 +265,52 @@ verificable::dst_test!(missing, model, Cases::fixed([1]), vanish, observe);
 verificable::dst_test!(unsupported, threads, Cases::fixed([1]), "fn main() {}",
     |_: &u8| verificable::testing::threads::Input {initial: 1, amounts: vec![1]},
     |_, _| Ok(()));
+verificable::dst_test!(invalid_condition, model,
+    verificable::requires!(|n: u8| n.checked_add(1).unwrap() > 0), start, observe);
+
+struct Threshold(u64);
+impl Model for Threshold {
+    type Id = u8;
+    type Failure = ();
+    fn runnable(&self) -> Option<Vec<u8>> { (self.0 > 20).then(|| vec![0]) }
+    fn step(&mut self, _: u8) -> Result<(), ()> { Err(()) }
+}
+verificable::dst_test!(shrink_error, model,
+    verificable::requires!(|n: u64| (20..=60).contains(&n) && {
+        assert_ne!(n, 21);
+        true
+    }).with(Config { cases: 2, attempts: 2, ..Config::default() }),
+    |&n| Threshold(n), |t| t.0);
 "#;
     app.write(&format!("{interrupted}\n{never_returns}"));
     let broken = app.project(&[], 3);
     let file = dst(&broken);
-    for name in ["missing", "unsupported"] {
+    for name in [
+        "missing",
+        "unsupported",
+        "invalid_condition",
+        "shrink_error",
+    ] {
         let t = target(file, name);
         assert_eq!(t["status"], "incomplete");
         assert_eq!(t["missing"][0], "dst");
         assert!(t["reason"].is_string());
     }
+    let panic = &target(file, "invalid_condition")["dst"];
+    assert_eq!(panic["status"], "error");
+    assert_eq!(panic["paths"], 0);
+    assert_eq!(panic["inputs"], 0);
+    assert!(panic["probes"].as_u64().unwrap() > 0);
+    let shrink = target(file, "shrink_error");
+    assert_eq!(shrink["dst"]["status"], "error");
+    assert_eq!(shrink["dst"]["failure"]["input"], 60);
+    assert!(shrink["failure"]["replay"].is_string());
+    assert!(
+        panic["error"]
+            .as_str()
+            .unwrap()
+            .contains("precondition panicked")
+    );
     let timeout = app.project(&["--timeout", "1"], 124);
     if !timeout["files"].as_array().unwrap().is_empty() {
         assert_eq!(dst(&timeout)["status"], "timeout");
@@ -416,7 +475,10 @@ v::dst_test!(bob, threads, rejected().seed(3), include_str!("fixtures/withdraw.r
     assert_eq!(suite["path"], format!("user project/{SUITE}"));
     assert_eq!(suite["edition"], "2018");
     assert_eq!(suite["status"], "tested");
-    assert!(suite["seed"].is_null());
+    for summary in [&report, suite] {
+        assert_eq!(summary["seed"], 0);
+        assert_eq!(summary["seed_scope"], "default");
+    }
     assert_eq!(target(suite, "alice")["dst"]["seed"], 2);
     assert_eq!(target(suite, "bob")["dst"]["seed"], 3);
     assert_eq!(fs::read(&lock).unwrap(), before);

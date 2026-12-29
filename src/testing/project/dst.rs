@@ -242,7 +242,10 @@ impl Suite {
         if let Err(error) = run() {
             report.error = Some(error);
         }
-        if let Some(seed) = report.targets.iter().find_map(TestTarget::dst_seed) {
+        let mut seeds = report.targets.iter().filter_map(TestTarget::dst_seed);
+        if let Some(seed) = seeds.next()
+            && seeds.all(|other| other == seed)
+        {
             report.seed = seed;
         }
         if start.elapsed() >= tester.verifier.timeout && report.exit_code() != 124 {

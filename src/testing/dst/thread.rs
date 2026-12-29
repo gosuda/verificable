@@ -63,7 +63,7 @@ pub fn threads<C: Eq + Serialize + DeserializeOwned>(
         let reason = violation(&input, &path, &check).ok_or_else(replay::changed)?;
         let bad = failure(&input, &path, record.schedule_seed, reason)
             .record(ctx, plan.input, batch.seed)?;
-        return Ok(reproduced(batch.seed, trace.len(), bad));
+        return Ok(reproduced(&batch, trace.len(), bad));
     }
     let plans: Vec<_> = batch
         .plans()
