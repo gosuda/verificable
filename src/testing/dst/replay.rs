@@ -30,17 +30,40 @@ pub(super) fn serialize<C: Serialize>(input: &C) -> Result<String, Error> {
     serde_json::to_string(input).map_err(|_| Error::Input("cannot encode DST input as JSON".into()))
 }
 
+// Value rounds integers outside i64/u64 to f64. Include the endpoints
+// because e.g. i64::MIN - 1 rounds to i64::MIN as a float.
+fn needs_text(value: &Value) -> bool {
+    match value {
+        Value::Array(items) => items.iter().any(needs_text),
+        Value::Object(fields) => fields.values().any(needs_text),
+        Value::Number(n) if !n.is_i64() && !n.is_u64() => n
+            .as_f64()
+            .is_some_and(|x| x <= i64::MIN as f64 || x >= u64::MAX as f64),
+        _ => false,
+    }
+}
+
 impl Replay {
+    fn displayed_input(&self) -> Result<(Value, Option<Value>), Error> {
+        let input = serde_json::from_str(&self.input).map_err(|_| changed())?;
+        if needs_text(&input) {
+            Ok((Value::String(self.input.clone()), Some(json!("json-text"))))
+        } else {
+            Ok((input, None))
+        }
+    }
+
     /// Cross-check the human-readable result against the concrete replay.
     pub(in crate::testing) fn matches(&self, failure: &Value) -> bool {
         let fields = ["trace", "states", "reason"].map(|key| failure[key].as_str());
         if fields.iter().any(Option::is_none) {
             return false;
         }
-        let Ok(input) = serde_json::from_str::<Value>(&self.input) else {
+        let Ok((input, encoding)) = self.displayed_input() else {
             return false;
         };
         failure.get("input") == Some(&input)
+            && failure.get("input_encoding") == encoding.as_ref()
             && failure["schedule_seed"] == self.schedule_seed
             && failure.get("path_seed") == Some(&json!(self.path_seed))
             && sha256(json!(fields).to_string().as_bytes()) == self.digest
@@ -152,11 +175,16 @@ impl Failure {
         {
             return Err(changed());
         }
-        Ok(json!({
-            "input": serde_json::from_str::<Value>(&replay.input).map_err(|_| changed())?,
+        let (input, encoding) = replay.displayed_input()?;
+        let mut failure = json!({
+            "input": input,
             "schedule_seed": replay.schedule_seed, "path_seed": replay.path_seed,
             "trace": self.trace, "states": self.states, "reason": self.reason,
             "replay": token, "reproduced": ctx.replay.is_some(),
-        }))
+        });
+        if let Some(encoding) = encoding {
+            failure["input_encoding"] = encoding;
+        }
+        Ok(failure)
     }
 }

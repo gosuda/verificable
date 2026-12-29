@@ -208,11 +208,16 @@ impl Suite {
         {
             return Err(missing());
         }
+        let case = if bad.get("input_encoding").is_some() {
+            bad["input"].as_str().ok_or_else(missing)?.to_owned()
+        } else {
+            bad["input"].to_string()
+        };
         Ok(Failure {
             kind: Kind::InvariantViolated,
             method: Method::Dst,
             message: bad["reason"].as_str().ok_or_else(missing)?.into(),
-            input: vec![("case".into(), bad["input"].to_string())],
+            input: vec![("case".into(), case)],
             result: None,
             order: vec![],
             replay: token.into(),
