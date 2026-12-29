@@ -16,6 +16,10 @@
 //! JSON summaries with `seed_scope` set to `default` retain the project seed.
 //! Read `targets[].dst.seed` for each scenario. A single replay reports its
 //! original seed at every level.
+//! If a number could lose integer precision outside the `i64`/`u64` range,
+//! `dst.failure.input` holds the entire original JSON text and
+//! `dst.failure.input_encoding` is `"json-text"`. The project's
+//! `failure.input.case` contains that same text without extra quotes.
 //!
 //! Only use trusted projects, including their build scripts, dependencies and
 //! test code. Compilation and test execution are not sandboxed. The CLI uses

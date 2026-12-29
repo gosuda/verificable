@@ -42,9 +42,8 @@ fn observe(c: &Choice) -> bool {
     c.done
 }
 
-#[test]
-fn replay_consumes_one_saved_input_without_generating_or_resampling() {
-    let mut ctx = Context {
+fn context() -> Context<'static> {
+    Context {
         package: "sample",
         root: Path::new("."),
         name: "interior",
@@ -53,7 +52,42 @@ fn replay_consumes_one_saved_input_without_generating_or_resampling() {
         count: None,
         replay: None,
         edition: None,
-    };
+    }
+}
+
+#[test]
+fn wide_inputs_keep_their_digits_and_their_encoding_is_checked() {
+    fn failure<C: Clone + Eq + Serialize + DeserializeOwned>(input: C) -> (Replay, Value) {
+        let mut event = model(&context(), Cases::fixed([input]), |_| start(&1), observe).unwrap();
+        let bad = event["failure"].take();
+        let record = Replay::decode(bad["replay"].as_str().unwrap()).unwrap();
+        assert!(record.matches(&bad));
+        (record, bad)
+    }
+
+    let input = ([u128::MAX, u128::MAX - 1], [i128::MIN, i128::MIN + 1]);
+    let (record, mut bad) = failure(input);
+    let text = serde_json::to_string(&input).unwrap();
+    assert_eq!(bad["input"], text);
+    assert_eq!(bad["input_encoding"], "json-text");
+    bad["input"] = json!(text.replace(&u128::MAX.to_string(), &(u128::MAX - 1).to_string()));
+    assert!(!record.matches(&bad));
+    bad["input"] = json!(text);
+    bad.as_object_mut().unwrap().remove("input_encoding");
+    assert!(!record.matches(&bad));
+
+    for input in [json!(text), json!([i64::MIN, u64::MAX, 0.5])] {
+        let (record, mut bad) = failure(input.clone());
+        assert_eq!(bad["input"], input);
+        assert!(bad.get("input_encoding").is_none());
+        bad["input_encoding"] = json!("json-text");
+        assert!(!record.matches(&bad));
+    }
+}
+
+#[test]
+fn replay_consumes_one_saved_input_without_generating_or_resampling() {
+    let mut ctx = context();
     let cases = Cases::fixed([0, 9]).with(Config {
         limits: Limits {
             paths: 0,

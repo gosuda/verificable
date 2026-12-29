@@ -195,12 +195,22 @@ verificable::dst_test!(guided, threads,
 #[test]
 fn both_failures_offer_the_same_exact_replay_and_reject_changes() {
     let app = Consumer::new();
-    app.write(&SETUP.replace("if self.arrivals == 0 {", "{"));
+    let broken = SETUP.replace("if self.arrivals == 0 {", "{");
+    app.write(&format!(
+        r#"{broken}
+verificable::dst_test!(wide, model, Cases::fixed([(u128::MAX, i128::MIN)]),
+    |_| start(&1), observe);
+"#
+    ));
     fs::write(app.root.join("tests/fixtures/withdraw.rs"), RACY).unwrap();
     let bare = app.cargo(&["test"], false);
     let failed = app.project(&["--prove"], 7);
-    agree(&bare, &failed, 2);
-    for name in ["delivery", "withdraw"] {
+    agree(&bare, &failed, 3);
+    let wide = target(dst(&failed), "wide");
+    let text = format!("[{},{}]", u128::MAX, i128::MIN);
+    assert_eq!(wide["dst"]["failure"]["input"], text);
+    assert_eq!(wide["failure"]["input"]["case"], text);
+    for name in ["delivery", "withdraw", "wide"] {
         let item = target(dst(&failed), name);
         assert_eq!(item["status"], "failed");
         let token = item["failure"]["replay"].as_str().unwrap();
