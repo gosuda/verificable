@@ -190,6 +190,12 @@ pub fn difference_suffix(n: u64, paid: u64, returned: u64) { for _ in 0..1 {} }
 #[hax_lib::requires(check(a) && a < u64::MAX)]
 pub fn effect(a: u64) { for _ in 0..1 {} }
 fn check(a: u64) -> bool { assert!(a != u64::MAX); true }
+struct u128;
+impl u128 {
+    fn from(a: u64) -> u64 { assert!(a != u64::MAX); a }
+}
+#[hax_lib::requires(u128::from(a) == 9 && a < 1000)]
+pub fn shadow(a: u64) { for _ in 0..1 {} }
 ";
     let value = json(&mut command(&["--cases", "1"]), source);
     assert_eq!(value["exit_code"], 7, "{value}");
@@ -202,6 +208,7 @@ fn check(a: u64) -> bool { assert!(a != u64::MAX); true }
         ("signed_suffix", "partial"),
         ("difference_suffix", "partial"),
         ("effect", "filter"),
+        ("shadow", "filter"),
     ] {
         let t = target(&value, name);
         assert_eq!(t["generation"], mode, "{t}");
@@ -263,12 +270,22 @@ pub fn rare(x: u64) { for _ in 0..1 { assert!(x != 271828); } }
 pub fn middle(x: u64) { for _ in 0..1 { assert!(x != 1_500_000); } }
 #[hax_lib::requires(a > 0 && b > 0 && a < 10_000 && b < 10_000 && a + b == 10_000)]
 pub fn right(a: u64, b: u64) { for _ in 0..1 { assert!(b != 3141); } }
+#[hax_lib::requires(a > 0 && b > 0 && a <= u64::MAX - b && a + b == balance)]
+pub fn upper(a: u64, b: u64, balance: u64) {
+    for _ in 0..1 { assert!(b < u64::MAX - 1); }
+}
 ";
     let value = json(&mut command(&["--cases", "32", "--seed", "0"]), source);
     for (name, input) in [
         ("rare", object!({"x": "271828"})),
         ("middle", object!({"x": "1500000"})),
         ("right", object!({"a": "6859", "b": "3141"})),
+        (
+            "upper",
+            object!({
+                "a": "1", "b": (u64::MAX - 1).to_string(), "balance": u64::MAX.to_string()
+            }),
+        ),
     ] {
         let failure = &target(&value, name)["failure"];
         assert_eq!(failure["kind"], "function_panicked", "{value}");

@@ -166,3 +166,55 @@ echo 'test result: ok. 0 passed; 0 failed'
     assert_eq!(read(root, "log"), "metadata\ntest\n");
     assert_eq!(read(root, "tests/check.rs"), GOOD);
 }
+
+#[test]
+fn changed_build_inputs_in_the_validation_copy_prevent_installation() {
+    let dir = package();
+    let root = dir.path();
+    let manifest = read(root, "Cargo.toml");
+    put(root, "tests/cap.rs", GOOD);
+    put(
+        root,
+        "build.rs",
+        r#"fn main() {
+    use std::io::Write;
+    std::fs::OpenOptions::new().append(true).open("Cargo.toml").unwrap()
+        .write_all(b"\n# changed while validating\n").unwrap();
+}"#,
+    );
+    let error = generalize(root, &["--all-tests", "--write"], 3);
+    assert!(
+        error.contains("Cargo.toml") && error.contains("changed during generalization"),
+        "{error}"
+    );
+    assert_eq!(read(root, "Cargo.toml"), manifest);
+    assert_eq!(read(root, "tests/cap.rs"), GOOD);
+    assert!(!root.join("Cargo.lock").exists());
+}
+
+#[test]
+fn edits_made_in_the_original_project_during_validation_survive() {
+    let dir = package();
+    let root = dir.path();
+    put(root, "tests/cap.rs", GOOD);
+    put(root, "tests/sibling.rs", GOOD);
+    put(
+        root,
+        "build.rs",
+        r#"fn main() {
+    let test = std::env::var_os("ORIGINAL_TEST").unwrap();
+    std::fs::write(test, "// concurrent edit\n").unwrap();
+}"#,
+    );
+    let error = result(
+        cli(root)
+            .args(["generalize", "--all-tests", "--replace"])
+            .env("ORIGINAL_TEST", root.join("tests/sibling.rs"))
+            .output()
+            .unwrap(),
+        3,
+    );
+    assert!(error.contains("changed during generalization"), "{error}");
+    assert_eq!(read(root, "tests/sibling.rs"), "// concurrent edit\n");
+    assert_eq!(read(root, "tests/cap.rs"), GOOD);
+}

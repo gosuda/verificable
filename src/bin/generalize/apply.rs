@@ -8,22 +8,20 @@ use super::{
 use std::{
     fs,
     io::{self, Write},
-    path::{Path, PathBuf},
+    path::Path,
 };
 use tempfile::NamedTempFile;
 
 fn snapshot(project: &Project, plan: &Plan<'_>, scratch: &Path) -> io::Result<()> {
     let mut pending = vec![project.root.clone()];
     while let Some(dir) = pending.pop() {
-        for entry in fs::read_dir(dir)? {
+        for entry in fs::read_dir(&dir)? {
             let entry = entry?;
             let path = entry.path();
             if path == project.build
                 || path == scratch
-                || matches!(
-                    entry.file_name().to_str(),
-                    Some(".git" | ".hg" | ".svn" | "target")
-                )
+                || (dir == project.root && entry.file_name() == "target")
+                || matches!(entry.file_name().to_str(), Some(".git" | ".hg" | ".svn"))
             {
                 continue;
             }
@@ -115,7 +113,16 @@ fn unchanged(path: &Path, expected: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn stage(path: &Path, contents: &str) -> io::Result<NamedTempFile> {
+struct Pending<'a> {
+    path: &'a Path,
+    before: &'a str,
+    after: &'a str,
+    backup: NamedTempFile,
+    replacement: NamedTempFile,
+}
+
+fn stage<'a>(path: &'a Path, before: &'a str, after: &'a str) -> io::Result<Pending<'a>> {
+    unchanged(path, before)?;
     let meta = fs::symlink_metadata(path)?;
     if meta.permissions().readonly() {
         return Err(io::Error::other(format!("{} is read-only", path.display())));
@@ -130,31 +137,43 @@ fn stage(path: &Path, contents: &str) -> io::Result<NamedTempFile> {
             )));
         }
     }
-    let mut file = NamedTempFile::new_in(path.parent().unwrap())?;
-    file.write_all(contents.as_bytes())?;
-    file.as_file().set_permissions(meta.permissions())?;
-    Ok(file)
+    let copy = |contents: &str| -> io::Result<_> {
+        let mut file = NamedTempFile::new_in(path.parent().unwrap())?;
+        file.write_all(contents.as_bytes())?;
+        file.as_file().set_permissions(meta.permissions())?;
+        Ok(file)
+    };
+    Ok(Pending {
+        path,
+        before,
+        after,
+        backup: copy(before)?,
+        replacement: copy(after)?,
+    })
 }
 
-fn commit(project: &Project, plan: &Plan<'_>) -> io::Result<()> {
-    let mut pending = Vec::new();
-    for (path, new) in &plan.changes {
-        let original = &project.files[path].text;
-        unchanged(path, original)?;
-        pending.push((path, stage(path, original)?, stage(path, new)?));
-    }
-    let mut installed: Vec<(&PathBuf, NamedTempFile)> = Vec::new();
-    for (path, backup, new) in pending {
-        let result = unchanged(path, &project.files[path].text)
-            .and_then(|()| new.persist(path).map(|_| ()).map_err(|e| e.error));
+fn commit(pending: Vec<Pending<'_>>) -> io::Result<()> {
+    let mut installed: Vec<(&Path, &str, NamedTempFile)> = Vec::new();
+    for Pending {
+        path,
+        before,
+        after,
+        backup,
+        replacement,
+    } in pending
+    {
+        let result = unchanged(path, before)
+            .and_then(|()| replacement.persist(path).map(|_| ()).map_err(|e| e.error));
         if let Err(error) = result {
             let mut message = format!("cannot install {}: {error}", path.display());
-            for (file, backup) in installed.into_iter().rev() {
-                if let Err(e) = unchanged(file, &plan.changes[file])
-                    .and_then(|()| fs::rename(backup.path(), file))
+            for (file, written, mut backup) in installed.into_iter().rev() {
+                // On Windows persist also clears FILE_ATTRIBUTE_TEMPORARY.
+                // Retain the original even if restoring it fails.
+                backup.disable_cleanup(true);
+                let saved = backup.path().to_owned();
+                if let Err(e) = unchanged(file, written)
+                    .and_then(|()| backup.persist(file).map_err(|err| err.error))
                 {
-                    let saved = backup.path().to_owned();
-                    let _ = backup.keep();
                     message.push_str(&format!(
                         ". Cannot restore {}: {e}. Original at {}",
                         file.display(),
@@ -164,7 +183,7 @@ fn commit(project: &Project, plan: &Plan<'_>) -> io::Result<()> {
             }
             return Err(io::Error::other(message));
         }
-        installed.push((path, backup));
+        installed.push((path, after, backup));
     }
     Ok(())
 }
@@ -186,17 +205,76 @@ pub(super) fn install(project: &Project, plan: &Plan<'_>) -> Result<(), String> 
         .map_or_else(|| builder.tempdir(), Ok)
         .map_err(io_error)?;
     let dir = scratch.path().canonicalize().map_err(io_error)?;
+    let lock = project.root.join("Cargo.lock");
+    let locked = lock.try_exists().map_err(io_error)?;
+    let mut controls = project.manifests.clone();
+    let workspace = project.root.join("Cargo.toml");
+    controls
+        .entry(workspace.clone())
+        .or_insert(fs::read_to_string(&workspace).map_err(io_error)?);
+    if locked {
+        controls.insert(lock.clone(), fs::read_to_string(&lock).map_err(io_error)?);
+    }
     snapshot(project, plan, &dir).map_err(io_error)?;
     for check in &plan.checks {
         verify(&dir, check)?;
     }
-    for (path, source) in &project.files {
+    if !locked && lock.try_exists().map_err(io_error)? {
+        return Err("Cargo.lock appeared during validation. Check it and retry".into());
+    }
+    let files = project
+        .files
+        .iter()
+        .map(|(path, source)| (path, &source.text));
+    for (path, original) in files.chain(&controls) {
         let relative = path
             .strip_prefix(&project.root)
             .map_err(|_| "source outside workspace")?;
-        let expected = plan.changes.get(path).unwrap_or(&source.text);
+        let expected = plan.changes.get(path).unwrap_or(original);
         unchanged(&dir.join(relative), expected).map_err(io_error)?;
-        unchanged(path, &source.text).map_err(io_error)?;
+        unchanged(path, original).map_err(io_error)?;
     }
-    commit(project, plan).map_err(io_error)
+    let pending = plan
+        .changes
+        .iter()
+        .map(|(path, updated)| stage(path, &project.files[path].text, updated))
+        .collect::<io::Result<_>>()
+        .map_err(io_error)?;
+    commit(pending).map_err(io_error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_late_edit_rolls_back_earlier_writes_and_preserves_the_edit() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().canonicalize().unwrap();
+        let first = root.join("first.rs");
+        let last = root.join("last.rs");
+        let original = "\u{feff}// first\r\n// 보존\r\n";
+        fs::write(&first, original).unwrap();
+        fs::write(&last, "last").unwrap();
+        let pending = vec![
+            stage(&first, original, "changed first").unwrap(),
+            stage(&last, "last", "changed last").unwrap(),
+        ];
+        fs::write(&last, "new user edit").unwrap();
+        let error = commit(pending).unwrap_err().to_string();
+        assert!(
+            error.contains("last.rs") && error.contains("changed"),
+            "{error}"
+        );
+        assert_eq!(fs::read_to_string(&first).unwrap(), original);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            const FILE_ATTRIBUTE_TEMPORARY: u32 = 0x100;
+            let attrs = first.metadata().unwrap().file_attributes();
+            assert_eq!(attrs & FILE_ATTRIBUTE_TEMPORARY, 0);
+        }
+        assert_eq!(fs::read_to_string(last).unwrap(), "new user edit");
+        assert_eq!(fs::read_dir(root).unwrap().count(), 2);
+    }
 }

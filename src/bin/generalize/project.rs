@@ -13,6 +13,7 @@ use syn::{Attribute, Expr, Item, Lit, Meta};
 pub(super) struct Project {
     pub root: PathBuf,
     pub build: PathBuf,
+    pub manifests: BTreeMap<PathBuf, String>,
     pub files: BTreeMap<PathBuf, Source>,
     pub packages: Vec<Package>,
 }
@@ -317,9 +318,13 @@ pub(super) fn discover(filter: Option<&str>) -> Result<Project, String> {
     let root = PathBuf::from(field(&data, "workspace_root")?)
         .canonicalize()
         .map_err(|e| e.to_string())?;
+    // Cargo paths may lack the verbatim prefix returned by canonicalize
+    // on Windows. Compare existing paths in the same representation.
+    let build = PathBuf::from(field(&data, "target_directory")?);
     let mut project = Project {
         root,
-        build: field(&data, "target_directory")?.into(),
+        build: build.canonicalize().unwrap_or(build),
+        manifests: BTreeMap::new(),
         files: BTreeMap::new(),
         packages: Vec::new(),
     };
@@ -341,10 +346,11 @@ pub(super) fn discover(filter: Option<&str>) -> Result<Project, String> {
             .ok_or("missing package directory")?
             .canonicalize()
             .map_err(|e| e.to_string())?;
-        let doc: toml::Table = fs::read_to_string(manifest)
-            .map_err(|e| e.to_string())?
+        let contents = fs::read_to_string(manifest).map_err(|e| e.to_string())?;
+        let doc: toml::Table = contents
             .parse()
             .map_err(|e| format!("invalid Cargo.toml: {e}"))?;
+        project.manifests.insert(root.join("Cargo.toml"), contents);
         let mut found = Package {
             name: field(package, "name")?.into(),
             targets: Vec::new(),
@@ -376,7 +382,7 @@ pub(super) fn discover(filter: Option<&str>) -> Result<Project, String> {
                 kind,
                 extern_prelude: matches!(t["edition"].as_str(), Some("2018" | "2021" | "2024")),
                 name: name.into(),
-                path: path.clone(),
+                path: path.canonicalize().unwrap_or_else(|_| path.clone()),
                 selected,
                 hold: target_guard(&doc, t, kind, name),
                 modules: Vec::new(),
