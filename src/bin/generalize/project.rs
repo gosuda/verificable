@@ -50,6 +50,7 @@ pub(super) struct Target {
 pub(super) struct Module {
     pub path: PathBuf,
     pub name: String,
+    pub test_only: bool,
     pub items: Vec<Item>,
     pub hold: Option<String>,
 }
@@ -164,6 +165,7 @@ impl Search<'_> {
         name: String,
         dir: Directory,
         hold: Option<String>,
+        test_only: bool,
     ) -> Result<(), String> {
         let real = path.canonicalize().map_err(|e| e.to_string())?;
         if !real.starts_with(self.root) {
@@ -207,6 +209,7 @@ impl Search<'_> {
         let module = Module {
             path: real.clone(),
             name,
+            test_only: test_only || file.attrs.iter().any(cfg_test),
             items: file.items,
             hold: hold.or_else(|| module_guard(&file.attrs)),
         };
@@ -233,6 +236,7 @@ impl Search<'_> {
                 format!("{}::{plain}", module.name)
             };
             let hold = module.hold.clone().or_else(|| module_guard(&child.attrs));
+            let test_only = module.test_only || child.attrs.iter().any(cfg_test);
             let result = explicit_path(&child.attrs).and_then(|path| {
                 let path = path.map(|p| dir.explicit.join(p));
                 if let Some((_, items)) = child.content.take() {
@@ -241,6 +245,7 @@ impl Search<'_> {
                         Module {
                             path: module.path.clone(),
                             name,
+                            test_only,
                             items,
                             hold,
                         },
@@ -252,7 +257,7 @@ impl Search<'_> {
                     Ok(())
                 } else {
                     let (file, child_dir) = dir.child(plain, path)?;
-                    self.file(&file, name, child_dir, hold)
+                    self.file(&file, name, child_dir, hold, test_only)
                 }
             });
             if let Err(reason) = result {
@@ -394,7 +399,7 @@ pub(super) fn discover(filter: Option<&str>) -> Result<Project, String> {
                 active: BTreeSet::new(),
                 target: &mut target,
             };
-            if let Err(reason) = search.file(&path, String::new(), dir, None) {
+            if let Err(reason) = search.file(&path, String::new(), dir, None, false) {
                 target
                     .exclusions
                     .push(format!("{}: {reason}", path.display()));
