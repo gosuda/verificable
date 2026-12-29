@@ -27,7 +27,7 @@ cargo test --locked --test reference
 cargo verificable --keep good src/lib.rs | tee result.txt
 cmp original.rs good/src/lib.rs
 grep '^replayed 2 theorem(s)' result.txt
-grep -Fx 'replaying VerificableProof' good/replay.log
+python3 -B "$GITHUB_WORKSPACE/ci/results.py" logs good read replace
 (
     cd good/proofs/lean
     cat > ReferenceChecks.lean <<'LEAN'
@@ -60,5 +60,5 @@ for trial in state result; do
         cmp "good/proofs/lean/Subject/Extraction/$file.lean" "$trial/proofs/lean/Subject/Extraction/$file.lean"
     done
     grep -Fx 'DIAGNOSTICS OPEN' "$trial/prove.log"
-    test ! -e "$trial/replay.log"
+    python3 -B "$GITHUB_WORKSPACE/ci/results.py" open "$trial"
 done

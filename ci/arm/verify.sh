@@ -2,6 +2,7 @@
 set -euo pipefail
 # shellcheck source=ci/official_cargo.sh
 source "$GITHUB_WORKSPACE/ci/official_cargo.sh"
+python3 -B "$GITHUB_WORKSPACE/ci/test_results.py"
 cd "$RUNNER_TEMP/consumer"
 test "$(command -v cargo-verificable)" = "$RUNNER_TEMP/install/bin/cargo-verificable"
 cargo verificable --version | grep -Fx 'verificable 0.3.1'
@@ -10,13 +11,14 @@ grep -Fx 'Local prerequisites only. No proof was run.' doctor.txt
 grep -F "Host $(rustc -vV | awk '/^host:/ {print $2}')." doctor.txt
 grep -F 'Local checks passed' doctor.txt
 cargo verificable --verbose --keep good packet.rs | tee verified.txt
-grep -F 'verified subject.increment.spec.proof goals=4 ' verified.txt
-grep -F 'verified subject.valid_length.spec.proof goals=3 ' verified.txt
+grep -E '^verified subject\.increment\.spec\.proof goals=4 .* correspondence=proved closed_by=vrml mode=contracts$' verified.txt
+grep -E '^verified subject\.valid_length\.spec\.proof goals=3 .* correspondence=proved closed_by=vrml mode=contracts$' verified.txt
 grep -Fx 'replayed 2 theorem(s) vrml=grind,grind,grind,grind,grind,grind,grind' verified.txt
 test "$(grep -c ' mode=contracts$' verified.txt)" -eq 2
 test -s good/proofs/lean/llbc/subject.llbc
 cat good/audit.log
-grep -Fx 'replaying VerificableProof' good/replay.log
+grep -Fx 'VERIFICABLE RELATED subject.increment.pre' good/correspondence.log
+python3 -B "$GITHUB_WORKSPACE/ci/results.py" logs good increment valid_length
 
 # Use the README, skill and CLI-generated tests in the same consumer.
 cargo run --locked | tee library.txt
@@ -42,7 +44,7 @@ cargo verificable --verbose --keep bad bad.rs || status=$?
 test "$status" -eq 1
 grep -Fx 'DIAGNOSTICS OPEN' bad/prove.log
 grep -F 'length < 4096#u32' bad/prove.log
-test ! -e bad/replay.log
+python3 -B "$GITHUB_WORKSPACE/ci/results.py" open bad
 cmp good/proofs/lean/Subject/Extraction/Specs.lean bad/proofs/lean/Subject/Extraction/Specs.lean
 mv bad.rs packet.rs
 status=0

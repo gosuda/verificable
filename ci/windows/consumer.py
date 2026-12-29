@@ -106,9 +106,10 @@ check(not out and "WSL" in err and "cargo verificable doctor" in err,
       "native proof must fail with WSL instructions and no evidence")
 out, _ = cargo("verificable", "--json", "packet.rs", expected=3)
 report = json.loads(out)
-check(report["exit_code"] == 3 and report["status"] == "tool_error"
+check(report["version"] == version and report["exit_code"] == 3 and report["status"] == "tool_error"
       and report["verified"] is False and report["file_verified"] is False
-      and report["replayed"] == 0 and report["theorems"] == [],
+      and type(report["replayed"]) is int and report["replayed"] == 0
+      and report["theorems"] == [] and report["rungs"] == [],
       "a native Windows attempt must not claim a proof in JSON")
 out, err = cargo("run", "--locked", expected=1)
 check(not out and "WSL" in err and "Evidence" in err,

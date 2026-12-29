@@ -36,6 +36,16 @@ with tarfile.open(archive, "r:gz") as package:
         check(member.mode & 0o111 == 0,
               f"{member.name} has executable bits that Windows packages cannot preserve")
     names = [m.name[len(prefix):] for m in members]
+    # An inventory derived only from HEAD cannot catch a module missing from
+    # both the commit and the crate. Keep these proof inputs mandatory.
+    correspondence = {
+        "lean/Source.lean", "lean/SpecAudit.lean", "lean/CorrespondenceAudit.lean",
+        "src/correspondence.rs", "src/correspondence/eval.rs", "src/correspondence/types.rs",
+        "src/correspondence/state.rs", "src/correspondence/state/layout.rs",
+        "src/correspondence/state/tests.rs", "src/selection/semantics.rs",
+    }
+    missing = correspondence - {m.name[len(prefix):] for m in members if m.size}
+    check(not missing, f"missing or empty source correspondence modules: {sorted(missing)}")
     expected = tracked + [".cargo_vcs_info.json", "Cargo.toml.orig", "Cargo.toml"]
     check(sorted(names) == sorted(expected), f"archive inventory mismatch: {set(names) ^ set(expected)}")
 

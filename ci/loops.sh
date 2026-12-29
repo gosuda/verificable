@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Rust is extracted, never run: one control deliberately makes no progress.
 set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
 mkdir "$1"
 cd "$1"
 
@@ -37,7 +38,7 @@ for name in count climb descend advance; do
   grep -F "verified subject.$name.spec.proof " report.txt
 done
 grep -F 'replayed 4 theorem(s)' report.txt
-grep -Fx 'replaying VerificableProof' good/replay.log
+python3 -B "$here/results.py" logs good count climb descend advance
 
 # Check that the audit rejects an incorrect account of the actual extraction.
 cat > Mismatches.lean <<'LEAN'
@@ -75,4 +76,4 @@ for name in wrong skip stalled; do
   grep -F "VERIFICABLE GOALS $name " bad/prove.log
 done
 if grep -F 'VERIFICABLE CLOSED ' bad/prove.log; then exit 1; fi
-test ! -e bad/replay.log
+python3 -B "$here/results.py" open bad

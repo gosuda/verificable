@@ -7,13 +7,12 @@ sed 's/length < 4097/length < 4096/' "$good/src/lib.rs" > "$bad.rs"
 status=0
 cargo verificable --json --verbose --keep "$bad" "$bad.rs" > "$bad.json" || status=$?
 test "$status" -eq 1
-python3 ci/results.py boundary "$bad.json"
-test ! -e "$bad/replay.log"
+python3 -B ci/results.py boundary "$bad.json"
+python3 -B ci/results.py open "$bad"
 grep -q 'vrml: no ladder rung closed the goal' "$bad/prove.log"
 grep -q '⊢ .*length < 4096#u32.*length ≤ 4096#u32' "$bad/prove.log"
 grep -q '^VERIFICABLE GOALS valid_length 3$' "$bad/prove.log"
 grep -q '^DIAGNOSTICS OPEN$' "$bad/prove.log"
-test ! -e "$bad/audit.log"
 for shared in packages build/lib/lean/Vermilion/Obligations.olean; do
   test "$good/proofs/lean/.lake/$shared" -ef "$bad/proofs/lean/.lake/$shared"
 done

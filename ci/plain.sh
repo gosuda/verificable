@@ -11,7 +11,7 @@ grep -Eq '^verified subject.bump.spec.proof goals=[1-9][0-9]* .* mode=panic-free
 grep -q '^replayed 1 theorem(s) vrml=' "$work/result"
 cat "$work/good"/{prove,audit,replay}.log
 grep -q '^\[vrml.ladder\] discharged by ' "$work/good/prove.log"
-grep -Fxq 'replaying VerificableProof' "$work/good/replay.log"
+python3 -B ci/results.py logs "$work/good" bump
 cmp cases/plain.rs "$work/safe.rs"
 
 status=0
@@ -23,7 +23,7 @@ RUSTFLAGS=-Coverflow-checks=no CARGO_ENCODED_RUSTFLAGS=-Coverflow-checks=no \
 cargo verificable --verbose --keep "$work/bad" "$work/overflow.rs" || status=$?
 test "$status" -eq 1
 grep -Fxq 'DIAGNOSTICS OPEN' "$work/bad/prove.log"
-test ! -e "$work/bad/replay.log"
+python3 -B ci/results.py open "$work/bad"
 for pair in 'good safe' 'bad overflow'; do
   read -r dir src <<< "$pair"
   copy="$work/$dir/src/lib.rs"

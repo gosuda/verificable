@@ -38,7 +38,7 @@ expect 6 mixed --prove --keep mixed mixed.rs
 grep -q '^verified cap ' mixed.txt
 grep -q '^tested spaces ' mixed.txt
 grep -Fq 'scope=file: 1 proved, 1 tested.' mixed.txt
-grep -Fxq 'replaying VerificableProof' mixed/proof/replay.log
+python3 -B "$GITHUB_WORKSPACE/ci/results.py" logs mixed/proof cap
 if grep -Fq spaces mixed/proof/src/lib.rs; then
   echo 'The proof run contains the tested function' >&2
   exit 1

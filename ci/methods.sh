@@ -27,7 +27,7 @@ grep '^replayed 3 theorem(s)' owners.txt
 for method in Reading.get Meter.get Meter.smaller; do
   test "$(grep '^VERIFICABLE METHOD ' owners/audit.log | grep -Fc " subject.$method")" = 1
 done
-grep -Fx 'replaying VerificableProof' owners/replay.log
+python3 -B "$GITHUB_WORKSPACE/ci/results.py" logs owners Reading::get Meter::get Meter::smaller
 
 # rustc derives PartialEq for an enum with intrinsics of its own. The second is
 # only needed when every variant has fields. The getters must stay verified.
@@ -48,7 +48,7 @@ grep '^replayed 2 theorem(s)' enums.txt
 for method in Entry.size Lease.bottom; do
   test "$(grep '^VERIFICABLE METHOD ' enums/audit.log | grep -Fc " subject.$method")" = 1
 done
-grep -Fx 'replaying VerificableProof' enums/replay.log
+python3 -B "$GITHUB_WORKSPACE/ci/results.py" logs enums Entry::size Lease::bottom
 # Confirm that the extraction contains both derived comparisons.
 for name in discriminant_value unreachable; do
   grep -Fq "\"$name\"" enums/proofs/lean/llbc/subject.llbc
@@ -67,7 +67,7 @@ for method in Account.impl.balance Account.set Account.increment; do
   test "$(grep '^VERIFICABLE METHOD ' account/audit.log | grep -Fc " subject.$method")" = 1
 done
 test "$(grep -c '^VERIFICABLE CHECKED ' account/audit.log)" = 3
-grep -Fx 'replaying VerificableProof' account/replay.log
+python3 -B "$GITHUB_WORKSPACE/ci/results.py" logs account Account::balance Account::set Account::increment
 cat account/proofs/lean/Subject/Extraction/{Funs,Specs}.lean
 cat account/{prove,audit,replay}.log
 cmp account.rs "$GITHUB_WORKSPACE/cases/account.rs"
@@ -80,7 +80,7 @@ for trial in stored preserved returned; do
   cargo verificable --function Account::set --keep "$trial" "$trial.rs" || code=$?
   test "$code" = 1
   grep -Fx 'DIAGNOSTICS OPEN' "$trial/prove.log"
-  test ! -e "$trial/replay.log"
+  python3 -B "$GITHUB_WORKSPACE/ci/results.py" open "$trial"
   if cmp -s "$trial.rs" account.rs; then exit 1; fi
 done
 

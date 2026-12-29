@@ -17,7 +17,7 @@ for target in choose forward; do
   grep -F "verified subject.$target.spec.proof " report.txt
 done
 grep -F 'replayed 2 theorem(s)' report.txt
-grep -Fx 'replaying VerificableProof' good/replay.log
+python3 -B "$GITHUB_WORKSPACE/ci/results.py" logs good choose forward
 
 sed 's/else { a }/else { b }/' original.rs > helper.rs
 sed 's/choose(y, x)/choose(x, y)/' original.rs > order.rs
@@ -26,7 +26,7 @@ for change in helper order; do
   cargo verificable --keep "$change" "$change.rs" || code=$?
   test "$code" = 1
   grep -Fx 'DIAGNOSTICS OPEN' "$change/prove.log"
-  test ! -e "$change/replay.log"
+  python3 -B "$GITHUB_WORKSPACE/ci/results.py" open "$change"
   cmp good/proofs/lean/Subject/Extraction/Specs.lean "$change/proofs/lean/Subject/Extraction/Specs.lean"
 done
 

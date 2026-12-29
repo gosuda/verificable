@@ -4,6 +4,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from results import check_logs, check_open
+
 
 root = Path(sys.argv[1])
 tx = (root / "tx.rs").read_bytes()
@@ -41,10 +43,11 @@ for case, contract in [("correct", post), ("false", post.replace(b"locktime > 0"
         for line in result.stdout.splitlines():
             if line.startswith(("verified ", "replayed ")):
                 print(line)
-        assert (work / "replay.log").read_text().strip() == "replaying VerificableProof"
+        check_logs(work, ["create_tx_sequence"])
     else:
         assert result.returncode == 1 and "DIAGNOSTICS OPEN" in (work / "prove.log").read_text()
-        assert not (work / "replay.log").exists() and "replayed " not in result.stdout
+        check_open(work)
+        assert "replayed " not in result.stdout
 
 # A false condition needs an independent witness. Check both expressions
 # and their emitted forms on every branch, with no hax or Lean in this run.
