@@ -190,12 +190,6 @@ duration does not measure execution speed.
 
 The **minimum supported Rust version (MSRV)** for the CLI and library
 is [Rust 1.89.0](https://github.com/gosuda/verificable/blob/main/Cargo.toml).
-[CI](https://github.com/gosuda/verificable/blob/main/.github/workflows/verify.yml)
-runs the full test suite with the official Cargo and rustc 1.89.0. It builds
-and installs the CLI with rustc 1.100.1 and a pinned release of the
-[huacnlee/cargo](https://github.com/huacnlee/cargo) fork. You do not need the
-fork to install or use Verificable. Checks of the published crate
-use the official Cargo 1.100.1.
 For proofs, hax also needs `nightly-2026-11-25` to extract Rust code.
 
 **Start with the source.** Install the CLI and run `cargo verificable scan --json FILE.rs`
@@ -219,14 +213,66 @@ On native Windows, `doctor` and proof commands exit 3 with WSL setup
 instructions. Install the same CLI and proof tools inside WSL and rerun
 your check or `cargo test` there. No source is automatically forwarded.
 
-For a fresh Linux environment with [rustup](https://rustup.rs/) and
-[elan](https://github.com/leanprover/elan) on `PATH`, Ubuntu needs `git`,
-`build-essential` and `curl`. On macOS use the Xcode Command Line Tools,
-curl, rustup and elan.
+### Install the CLI
+
+On Ubuntu, install `git`, `build-essential` and `curl`. On macOS, use the
+Xcode Command Line Tools and curl. On Windows, use the MSVC build tools.
+With [rustup](https://rustup.rs/) on `PATH`, install the Rust toolchain
+used in both examples.
 
 ```sh
 rustup toolchain install 1.100.1 --profile minimal
+```
+
+Choose **one** way to install Verificable from
+[crates.io](https://crates.io/crates/verificable).
+
+**Official Cargo (default).** Use the Cargo that comes with Rust.
+
+```sh
 cargo +1.100.1 install --locked --version '=0.1.2' verificable
+```
+
+**[huacnlee/cargo](https://huacnlee.github.io/cargo/) fork (optional).**
+The installer replaces rustup's `cargo` proxy and saves the original as
+`cargo.rustup` (`cargo.rustup.exe` on Windows). It disables rustup's automatic
+self-updates. On macOS and Linux it can also install a service that restores
+the fork if rustup replaces it.
+
+If you already use the fork, skip the installer. On macOS or Linux,
+install the fork with this command.
+
+```sh
+curl -fsSL https://huacnlee.github.io/cargo/install.sh | sh
+```
+
+In Windows PowerShell, use this command instead.
+
+```powershell
+irm https://huacnlee.github.io/cargo/install.ps1 | iex
+```
+
+Then use the fork to install the same Verificable release.
+
+```sh
+cargo +1.100.1 install --locked --version '=0.1.2' verificable
+```
+
+**Check the installation.** With either Cargo, `cargo verificable --version`
+should print `verificable 0.1.2`.
+
+[CI](https://github.com/gosuda/verificable/blob/main/.github/workflows/verify.yml)
+runs the full test suite with the official Cargo and rustc 1.89.0. It builds
+and installs the CLI with rustc 1.100.1 and a pinned release of the
+[huacnlee/cargo](https://github.com/huacnlee/cargo) fork. Checks of the
+published crate use the official Cargo 1.100.1.
+
+### Set up hax and Lean
+
+For proofs on Linux (including WSL) or macOS, put
+[elan](https://github.com/leanprover/elan) on `PATH` and run these commands.
+
+```sh
 rustup toolchain install nightly-2026-11-25 --profile minimal --component rustc-dev,rust-src,llvm-tools,miri
 elan toolchain install leanprover/lean4:v4.36.0
 cargo +1.100.1 install --locked --version '=0.5.1' cargo-hax
