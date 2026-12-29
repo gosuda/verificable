@@ -16,9 +16,11 @@ Two buyers each requested ₩7,000 from a seller with ₩10,000.
 All three implementations left **₩3,000** in the account, but one approved
 **₩14,000** in refunds.
 
-An LLM drafts the [Rust contract](https://github.com/gosuda/verificable/blob/v0.3.0/demo/seller-balance/policy.rs).
-You review it against the rule that each approved refund must debit the
-account exactly once.
+Review the LLM's [Rust contract](https://github.com/gosuda/verificable/blob/v0.3.0/demo/seller-balance/policy.rs)
+for one debit per approval. `hax_lib::requires` defines valid inputs.
+`hax_lib::ensures` constrains results. hax automatically translates
+supported Rust functions and contracts into Lean for proof. Verificable
+tests other supported contracts with generated inputs.
 
 - **Lean 4** proves the contract for the pure `next_balance` calculation.
   In a separate [two-buyer model](https://github.com/gosuda/verificable/blob/v0.3.0/examples/lean_schedule/Proofs.lean),
@@ -30,9 +32,13 @@ account exactly once.
   reads and writes approved both refunds in **4/6** schedules. CAS did so
   in **0/6** and a mutex in **0/2**.
 
-**Verificable 0.3.0** connects PBT and DST. The library and examples
-generate each input once, then vary thread schedules or simulate lost
-replies. Replay a failure with its input and exact sequence of events.
+In the **Verificable 0.3.0** refund example, PBT draws one balance and two
+amounts per case. DST explores schedules for those same inputs.
+A separately written Lean model lists possible transitions. Rust's
+scheduler [sends Lean only the chosen order](https://github.com/gosuda/verificable/blob/v0.3.0/examples/lean_schedule/batch.rs#L150-L165).
+Lean recomputes balances and approvals. [Rust compares them at every step](https://github.com/gosuda/verificable/blob/v0.3.0/examples/refund_schedule/compare.rs#L43-L76).
+A separate virtual network simulates lost replies. Replay failures with
+their inputs and events.
 
 <details>
 <summary>Replay the double refund locally (24 seconds)</summary>
