@@ -13,6 +13,7 @@ use syn::{Attribute, Expr, Item, Lit, Meta};
 pub(super) struct Project {
     pub root: PathBuf,
     pub build: PathBuf,
+    pub manifests: BTreeMap<PathBuf, String>,
     pub files: BTreeMap<PathBuf, Source>,
     pub packages: Vec<Package>,
 }
@@ -320,6 +321,7 @@ pub(super) fn discover(filter: Option<&str>) -> Result<Project, String> {
     let mut project = Project {
         root,
         build: field(&data, "target_directory")?.into(),
+        manifests: BTreeMap::new(),
         files: BTreeMap::new(),
         packages: Vec::new(),
     };
@@ -341,10 +343,11 @@ pub(super) fn discover(filter: Option<&str>) -> Result<Project, String> {
             .ok_or("missing package directory")?
             .canonicalize()
             .map_err(|e| e.to_string())?;
-        let doc: toml::Table = fs::read_to_string(manifest)
-            .map_err(|e| e.to_string())?
+        let contents = fs::read_to_string(manifest).map_err(|e| e.to_string())?;
+        let doc: toml::Table = contents
             .parse()
             .map_err(|e| format!("invalid Cargo.toml: {e}"))?;
+        project.manifests.insert(root.join("Cargo.toml"), contents);
         let mut found = Package {
             name: field(package, "name")?.into(),
             targets: Vec::new(),
