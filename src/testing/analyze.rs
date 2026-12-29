@@ -5,7 +5,7 @@ use super::{
     Class,
     asynchronous::Overlap,
     contract::{self, Contracts},
-    generation,
+    generation, generic,
     listing::{self, GENERATED, Generators, MODULE, Search},
     mentions::{self, Import, Mentions},
     names,
@@ -38,6 +38,8 @@ pub(super) struct Function {
 }
 
 pub(super) struct Plan {
+    /// Concrete type and const names visible to the contract.
+    pub bindings: String,
     pub classes: Vec<Class>,
     pub params: Vec<Param>,
     pub owner: Option<String>,
@@ -313,6 +315,7 @@ impl Reached {
 }
 
 struct Site<'a> {
+    call: Option<&'a generic::Call>,
     item: usize,
     /// The position among the parts of an impl.
     part: Option<usize>,
@@ -322,6 +325,7 @@ struct Site<'a> {
 }
 
 struct Analysis<'a> {
+    requested: Option<&'a generic::Call>,
     original: &'a str,
     /// The original text without contracts.
     text: &'a str,
@@ -467,14 +471,13 @@ impl Analysis<'_> {
         if sig.variadic.is_some() {
             return Err("variadic functions have no input generator".into());
         }
-        if sig.generics.type_params().next().is_some()
-            || sig.generics.const_params().next().is_some()
-        {
-            return Err("generic functions need a concrete type, which cannot be guessed".into());
-        }
+        let bindings = generic::Bindings::new(sig, site.call, self.types)?;
         let contracts = contract::parse(site.attrs, self.original)?;
         // Contracts run too, so what they reach needs the same tests.
         let mut own = contracts.mentions();
+        if let Some(call) = site.call {
+            own.join(&Mentions::new(call.name.parse().unwrap_or_default()));
+        }
         let mut reached = self.reach(Some(site), &own);
         if let Some(node) = &self.nodes[site.item] {
             own.join(site.part.map_or(&node.frame, |part| &node.parts[part].code));
@@ -528,7 +531,9 @@ impl Analysis<'_> {
                     Pat::Ident(id) if id.by_ref.is_none() && id.subpat.is_none() => {
                         let name = id.ident.to_string();
                         let owner = site.owner.as_deref();
-                        let mut param = self.types.param(&name, &arg.ty, owner)?;
+                        let input = bindings.input(&arg.ty)?;
+                        let ty = input.as_ref().unwrap_or(&arg.ty);
+                        let mut param = self.types.param(&name, ty, owner)?;
                         if asynchronous && param.counted {
                             param.pass = Pass::Counted;
                         }
@@ -600,6 +605,9 @@ impl Analysis<'_> {
             classes.push(Class::Other);
         }
         let mut notes = Vec::new();
+        if site.call.is_some() {
+            notes.push("coverage is limited to this concrete instantiation".into());
+        }
         let mut note = |applies: bool, text: &str| notes.extend(applies.then(|| text.to_owned()));
         note(
             contracts.ensures.is_some() && !contracts.checks_result(&params),
@@ -626,6 +634,7 @@ impl Analysis<'_> {
         let destructor = contracts.requires.is_none() && code.names.contains("Drop");
         self.keep_traits(&mut reached, tasks);
         Ok(Plan {
+            bindings: bindings.declarations,
             classes,
             params,
             owner: site.owner.clone(),
@@ -776,14 +785,17 @@ impl Listing<'_> {
         let inside = |path: &str| Search::new(makes, path, path.is_empty()).below(item);
         let (kind, ident) = match item {
             Item::Fn(f) => {
+                let call = analysis.requested.filter(|c| f.sig.ident == c.function);
                 let site = Site {
+                    call,
                     item: index,
                     part: None,
                     owner: None,
                     attrs: &f.attrs,
                     sig: &f.sig,
                 };
-                let (name, plan) = (f.sig.ident.to_string(), analysis.plan(&site));
+                let name = call.map_or_else(|| f.sig.ident.to_string(), |c| c.name.clone());
+                let plan = analysis.plan(&site);
                 let search = inside(&name);
                 return self.function(name, span, plan, analysis.uses(&site), search);
             }
@@ -870,6 +882,7 @@ impl Listing<'_> {
             };
             let part = parts.next();
             let site = Site {
+                call: None,
                 item: index,
                 part,
                 owner: Some(shown.clone()),
@@ -899,10 +912,17 @@ impl Listing<'_> {
 
 /// Every function in the file, in source order.
 pub(super) fn analyze(source: &str) -> Result<File, Error> {
+    selected(source, None)
+}
+
+pub(super) fn selected(source: &str, requested: Option<&generic::Call>) -> Result<File, Error> {
     let scan = crate::scan(source, None)?;
     let original = source.strip_prefix('\u{feff}').unwrap_or(source);
     let offset = source.len() - original.len();
     let file = syn::parse_file(original)?;
+    if let Some(call) = requested {
+        call.check(&file.items)?;
+    }
     if file.shebang.is_some() {
         return Err(Error::Input(
             "a script with a shebang cannot be tested".into(),
@@ -952,6 +972,7 @@ pub(super) fn analyze(source: &str) -> Result<File, Error> {
         .map(|item| (!crate::input::test_module(item)).then(|| reader.node(item)))
         .collect();
     let analysis = Analysis {
+        requested,
         original,
         text: &text,
         items: &file.items,

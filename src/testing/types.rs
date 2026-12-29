@@ -1,6 +1,7 @@
 //! Which argument types the generator can build, decided before any build.
 use super::{
     generation::Kind,
+    listing::quote,
     mentions::{self, Import},
     names,
 };
@@ -239,7 +240,7 @@ impl Types {
             Type::Slice(s) if pass != Pass::Value => {
                 self.buildable(&s.elem, owner, &mut Vec::new())
                     .map_err(unsupported)?;
-                (format!("::std::vec::Vec<{}>", self.source(&s.elem)), "[..]")
+                (format!("::std::vec::Vec<{}>", quote(&s.elem)), "[..]")
             }
             Type::Path(p) if pass != Pass::Value && p.path.is_ident("str") => {
                 ("::std::string::String".into(), "[..]")
@@ -247,7 +248,7 @@ impl Types {
             _ => {
                 self.buildable(inner, owner, &mut Vec::new())
                     .map_err(unsupported)?;
-                (self.source(inner), "")
+                (quote(inner), "")
             }
         };
         let storage = match owner {
@@ -300,7 +301,7 @@ impl Types {
         owner: Option<&str>,
         seen: &mut Vec<String>,
     ) -> Result<(), String> {
-        let unknown = || Err(format!("no input generator for `{}`", self.source(ty)));
+        let unknown = || Err(format!("no input generator for `{}`", quote(ty)));
         let path = match ty {
             Type::Paren(p) => return self.buildable(&p.elem, owner, seen),
             Type::Array(a) => return self.buildable(&a.elem, owner, seen),

@@ -47,7 +47,15 @@ fn parse(args: Vec<OsString>) -> Option<Request> {
             Some("--prove") => tester.prove = true,
             Some("--no-cache") => tester.verifier.reuse_dependencies = false,
             Some("--verbose") => tester.verifier.verbose = true,
-            Some("--function") => function = Some(function_name(args.next())?),
+            Some("--function") => {
+                let name = args.next()?;
+                function = Some(if name.to_str()?.contains('<') {
+                    // Tester validates and canonicalizes concrete calls.
+                    name.into_string().ok()?
+                } else {
+                    function_name(Some(name))?
+                });
+            }
             Some("--cases") => {
                 let cases = number(args.next()).filter(|n| (1..=10_000_000).contains(n))?;
                 tester.cases = cases as usize;
