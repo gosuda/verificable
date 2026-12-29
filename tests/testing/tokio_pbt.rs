@@ -265,6 +265,15 @@ pub async fn toggle(x: &mut bool) -> bool {
     *x = !*x;
     *x
 }
+
+// A wildcard does not move the result. Its guard still has to be gone by
+// the time the checker reads the completed state.
+#[hax_lib::ensures(|_| x.try_lock().is_ok())]
+#[cfg_attr(any(), verificable::cancel_invariant(x.try_lock().is_ok()))]
+pub async fn returning(x: &tokio::sync::Mutex<bool>) -> tokio::sync::MutexGuard<'_, bool> {
+    sleep(Duration::ZERO).await;
+    x.lock().await
+}
 "#;
     let value = json(&mut command(&["--prove"]), source);
     assert_eq!(value["exit_code"], 7, "{value}");
@@ -285,13 +294,15 @@ pub async fn toggle(x: &mut bool) -> bool {
         assert!(f["message"].as_str().unwrap().contains(message), "{t}");
         assert_eq!(f["reproduced"], true, "{t}");
     }
-    let completed = target(&value, "toggle");
-    assert_eq!(completed["status"], "tested", "{completed}");
-    assert!(
-        completed["notes"]
-            .to_string()
-            .contains("only after a completed call")
-    );
+    for name in ["toggle", "returning"] {
+        let completed = target(&value, name);
+        assert_eq!(completed["status"], "tested", "{completed}");
+        assert!(
+            completed["notes"]
+                .to_string()
+                .contains("only after a completed call")
+        );
+    }
 }
 
 #[test]
