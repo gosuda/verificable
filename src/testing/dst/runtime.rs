@@ -29,6 +29,23 @@ impl Property for Result<(), String> {
     }
 }
 
+// Rust 2024 can infer `!` for an async block that always panics. On
+// Rust 1.89 we can name this type through a function's return type.
+#[doc(hidden)]
+pub trait ReturnType {
+    type Output;
+}
+
+impl<T> ReturnType for fn() -> T {
+    type Output = T;
+}
+
+impl Property for <fn() -> ! as ReturnType>::Output {
+    fn check(self) -> Result<(), String> {
+        self
+    }
+}
+
 #[doc(hidden)]
 pub fn sim<C, F>(
     ctx: &Context<'_>,
