@@ -128,6 +128,22 @@ fn rust_enforces_the_actual_trait_bound() {
 }
 
 #[test]
+fn a_borrowed_str_uses_the_local_trait_in_the_body_and_contract() {
+    let source = r"
+        trait Width { fn width(&self) -> usize; }
+        impl Width for str { fn width(&self) -> usize { self.len() } }
+        #[hax_lib::ensures(|r| r == T::width(x))]
+        fn width_of<T: ?Sized + Width>(x: &T) -> usize { x.width() }
+    ";
+    let name = "width_of::<str>";
+    let value = json(&mut command(&["--function", name, "--cases", "16"]), source);
+    assert_eq!(value["exit_code"], 6, "{value}");
+    let row = target(&value, name);
+    assert_eq!(row["methods"][0]["inputs"], 16);
+    assert_eq!(row["property"], "contracts");
+}
+
+#[test]
 fn a_file_checks_explicit_calls_once_and_only_the_failing_type_replays() {
     let source = r"
         #[hax_lib::ensures(|r| r == x)]
@@ -317,4 +333,15 @@ fn one_supported_call_cannot_hide_an_unsupported_explicit_call() {
     assert_eq!(unresolved["status"], "unsupported");
     assert!(unresolved["reason"].as_str().unwrap().contains("line 5"));
     assert_eq!(target(&value, "text")["property"], "panic_freedom");
+}
+
+#[test]
+fn the_instantiated_input_respects_the_same_parser_limit_as_the_source() {
+    let nested = |ty: &str| format!("{}{ty}{}", "Option<".repeat(14), ">".repeat(14));
+    let source = format!("fn use_it<T>(x: {}) {{}}", nested("T"));
+    let selector = format!("use_it::<{}>", nested("u8"));
+    let plan = Tester::default().plan(&source, Some(&selector)).unwrap();
+    let row = &plan.targets[0];
+    assert_eq!(row.status, Status::Unsupported);
+    assert!(row.reason.as_ref().unwrap().contains("parser limit"));
 }
