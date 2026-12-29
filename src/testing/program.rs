@@ -320,6 +320,12 @@ fn checker(index: usize, name: &str, plan: &Plan) -> Result<String, String> {
     if tokio {
         call = format!("verificable_runtime.block_on({call})");
     }
+    if plan.contracts.invariant.is_some() {
+        // The controlled checker drops the return value before it checks
+        // the invariant. Do the same even when an ensures pattern such as
+        // `_` leaves the value (and possibly a lock guard) in place.
+        out.push_str("{\n");
+    }
     let _ = write!(
         out,
         "{}let verificable_result = match crate::rt::guard(|| {call}) {{\n\
@@ -366,9 +372,7 @@ fn checker(index: usize, name: &str, plan: &Plan) -> Result<String, String> {
         };
         let old = bind("verificable_old");
         let condition = contract::rewrite_invariant(invariant.clone(), &plan.params, owner, &old)?;
-        if plan.contracts.ensures.is_none() {
-            out.push_str("::std::mem::drop(verificable_result);\n");
-        }
+        out.push_str("}\n");
         let _ = write!(
             out,
             "match crate::rt::guard(|| -> bool {{\n\
