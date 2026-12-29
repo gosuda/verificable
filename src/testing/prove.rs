@@ -20,14 +20,33 @@ fn projection(source: &str, file: &File, function: Option<&str>) -> Result<Strin
         analyze::blank(&mut bytes, excluded.range.clone());
     }
     let text = String::from_utf8(bytes).map_err(|e| e.to_string())?;
+    check_projection(source, &text, file, function)?;
+    Ok(text)
+}
+
+fn check_projection(
+    original: &str,
+    text: &str,
+    file: &File,
+    function: Option<&str>,
+) -> Result<(), String> {
     let targets = |scan: &Scan| scan.json()["targets"].clone();
-    let whole = crate::scan(&text, None).map_err(|e| e.to_string())?;
+    let whole = crate::scan(text, None).map_err(|e| e.to_string())?;
     if targets(&whole) != targets(&file.scan) {
         return Err("another function in this file affects its meaning".into());
     }
-    let scan = crate::scan(&text, function).map_err(|e| e.to_string())?;
+    // A replacement of the same byte length can preserve every scan field.
+    for t in &whole.targets {
+        if !matches!(
+            (original.get(t.start..t.end), text.get(t.start..t.end)),
+            (Some(a), Some(b)) if a == b
+        ) {
+            return Err(format!("projection changed the source of {}", t.name));
+        }
+    }
+    let scan = crate::scan(text, function).map_err(|e| e.to_string())?;
     match scan.blockers.is_empty() {
-        true => Ok(text),
+        true => Ok(()),
         false => Err(scan.blockers.join("; ")),
     }
 }
@@ -50,8 +69,8 @@ impl Tester {
                 report.targets[i].reason = reason.clone();
             }
         };
-        let source = match projection(source, file, function) {
-            Ok(source) => source,
+        let projected = match projection(source, file, function) {
+            Ok(projected) => projected,
             Err(reason) => {
                 let reason = format!("Lean cannot check it in this file: {reason}");
                 return conclude(report, Status::ProofRequired, Some(reason));
@@ -79,7 +98,7 @@ impl Tester {
             },
             ..self.verifier.clone()
         };
-        match verifier.verify_selected(&source, function) {
+        match verifier.verify_projection(source, &projected, function) {
             Ok(proof) => {
                 let proved = |name: &str| proof.scan.targets.iter().any(|t| t.name == name);
                 for &i in provable {
@@ -102,6 +121,35 @@ impl Tester {
                 };
                 conclude(report, status, Some(reason.into()));
                 report.error = Some(error);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scan_cannot_distinguish_a_same_length_change_to_the_proof_target() {
+        let original = "#[hax_lib::ensures(|r| r == x)] fn take(x: u8, y: u8) -> u8 { x }
+            #[hax_lib::ensures(|r| r > 0)] fn tested(x: i32) -> i32 { x }";
+        let file = analyze::analyze(original).unwrap();
+        for function in [None, Some("take")] {
+            let projected = projection(original, &file, function).unwrap();
+            assert!(!projected.contains("tested"));
+            for changed in [
+                projected.replace("{ x }", "{ y }"),
+                projected.replace("r == x", "r == y"),
+            ] {
+                assert_eq!(
+                    crate::scan(&changed, None).unwrap().json(),
+                    crate::scan(&projected, None).unwrap().json()
+                );
+                assert_eq!(
+                    check_projection(original, &changed, &file, function).unwrap_err(),
+                    "projection changed the source of take"
+                );
             }
         }
     }

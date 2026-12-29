@@ -647,7 +647,19 @@ impl Verifier {
         source: &str,
         function: Option<&str>,
     ) -> Result<SelectionReport, Error> {
-        self.selection(source, function, Scan::validate)
+        self.verify_projection(source, source, function)
+    }
+
+    /// Mixed test files can omit test-only functions from the selection.
+    /// Use the untouched input for all source semantics, including receiver
+    /// declarations and contracts outside the span of the function body.
+    pub(crate) fn verify_projection(
+        &self,
+        original: &str,
+        projection: &str,
+        function: Option<&str>,
+    ) -> Result<SelectionReport, Error> {
+        self.selection(original, projection, function, Scan::validate)
     }
 
     /// Verify a registered plan with these run controls.
@@ -657,7 +669,9 @@ impl Verifier {
         function: Option<&str>,
         expected: &[(&str, Mode)],
     ) -> Result<SelectionReport, Error> {
-        self.selection(source, function, |scan| scan.validate_pins(expected))
+        self.selection(source, source, function, |scan| {
+            scan.validate_pins(expected)
+        })
     }
 
     /// Check a [scoped registration](verify_pinned_scope) with these run controls.
@@ -669,21 +683,22 @@ impl Verifier {
         scope: Scope,
         conditional: &[&str],
     ) -> Result<SelectionReport, Error> {
-        self.selection(source, function, |scan| {
+        self.selection(source, source, function, |scan| {
             scan.validate_pinned_scope(expected, scope, conditional)
         })
     }
 
     fn selection(
         &self,
-        source: &str,
+        original: &str,
+        projection: &str,
         function: Option<&str>,
         validate: impl FnOnce(&Scan) -> Result<(), Error>,
     ) -> Result<SelectionReport, Error> {
         let start = Instant::now();
-        let Selection { scan, input } = select(source, function)?;
+        let Selection { scan, input } = select(projection, function)?;
         validate(&scan)?;
-        let report = self.run(start, source, &input, Some(&scan))?;
+        let report = self.run(start, original, &input, Some(&scan))?;
         Ok(SelectionReport { report, scan })
     }
 }
