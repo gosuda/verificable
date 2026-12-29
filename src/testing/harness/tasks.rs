@@ -2,7 +2,7 @@
 //! the number of calls, where calls are dropped and which call runs next, so
 //! one token repeats all of it.
 use crate::{
-    choices::Source,
+    choices::{Order, Source},
     flavor,
     rt::{self, Failure, Input, Observed, Verdict},
 };
@@ -45,6 +45,15 @@ enum Method {
     Drop,
 }
 
+/// Where a call is dropped.
+#[derive(Clone, Copy)]
+struct Stop {
+    /// Position of this choice among all choices.
+    place: usize,
+    /// The number of the wait, or 0 if the call runs to its end.
+    wait: u64,
+}
+
 impl Method {
     fn draw(s: &mut Source) -> Self {
         match s.draw(2, |_, rng| rng.up_to(2)) {
@@ -56,8 +65,7 @@ impl Method {
 
     /// Draw the arguments of one to three calls. Each call has a flag first,
     /// so that removing its choices removes the call and leaves the others.
-    /// The number is the wait at which the call is dropped, or 0.
-    fn calls<O>(self, s: &mut Source, own: impl Fn(&mut Source) -> O) -> Vec<(u64, O)> {
+    fn calls<O>(self, s: &mut Source, own: impl Fn(&mut Source) -> O) -> Vec<(Stop, O)> {
         let (least, most) = match self {
             Self::Single => (1, 1),
             Self::Overlap => (2, 3),
@@ -72,16 +80,13 @@ impl Method {
                     break;
                 }
             }
-            let drop_at = match self {
-                Self::Drop => s.draw(15, |_, rng| match rng.up_to(9) {
-                    // Without a dropped call, the run tests nothing new.
-                    0 | 1 if optional => 0,
-                    0..=8 => 1 + rng.up_to(2),
-                    _ => 1 + rng.up_to(14),
-                }),
+            let place = s.position();
+            let wait = match self {
+                // Only a run to the end shows how often a call waits.
+                Self::Drop => s.draw(u64::MAX, |_, _| 0),
                 _ => 0,
             };
-            calls.push((drop_at, own(s)));
+            calls.push((Stop { place, wait }, own(s)));
         }
         calls
     }
@@ -95,11 +100,14 @@ struct Run {
     /// A call whose future is not Send. Real calls would share one thread,
     /// so no other call can run until it reaches an await.
     pinned: Option<usize>,
+    /// Decides which call continues, once the calls started.
+    next: Option<Order>,
     order: Vec<usize>,
-    streak: usize,
     begun: Vec<usize>,
     ended: Vec<usize>,
     dropped: usize,
+    /// How often each call waited, with the place of its [`Stop`].
+    waits: Vec<(usize, u64)>,
     /// Another call held a lock that `ensures` reads, so nobody knows
     /// whether it holds.
     unchecked: bool,
@@ -127,9 +135,6 @@ fn contract<T>(check: impl FnOnce() -> T) -> Result<T, String> {
     result
 }
 
-/// A spin loop never waits, so other calls must get a turn at some point.
-const STREAK: usize = 1_000;
-
 /// Choose which of the `ready` tasks continues. Task 0 is the test itself.
 /// None means that no call can continue.
 pub fn pick(ready: &[usize], current: Option<usize>) -> Option<usize> {
@@ -142,26 +147,19 @@ pub fn pick(ready: &[usize], current: Option<usize>) -> Option<usize> {
         if let Some(call) = run.pinned {
             return at(call);
         }
-        // The current call comes first, so the simplest choice keeps it.
-        let mut calls: Vec<_> = here.into_iter().filter(|at| ready[*at] != 0).collect();
-        let stays = !calls.is_empty();
-        calls.extend((0..ready.len()).filter(|at| ready[*at] != 0 && Some(*at) != here));
-        let chosen = match calls.len() {
-            0 => return at(0),
-            1 => 0,
-            n => match run.source.draw(n as u64 - 1, |_, _| 0) as usize {
-                0 if stays && run.streak > STREAK => 1,
-                chosen => chosen,
-            },
-        };
-        let chosen = calls[chosen];
-        if run.order.last() == Some(&ready[chosen]) {
-            run.streak += 1;
-        } else {
-            run.streak = 0;
-            run.order.push(ready[chosen]);
+        let id = |at: usize| Some(ready[at]).filter(|id| *id != 0);
+        let here = here.and_then(id);
+        let others: Vec<_> = (0..ready.len()).filter_map(id).collect();
+        let others: Vec<_> = others.into_iter().filter(|id| Some(*id) != here).collect();
+        if here.is_none() && others.is_empty() {
+            return at(0);
         }
-        Some(chosen)
+        let order = run.next.as_mut().expect("calls that started");
+        let next = order.next(&mut run.source, here, &others);
+        if run.order.last() != Some(&next) {
+            run.order.push(next);
+        }
+        at(next)
     })
 }
 
@@ -251,12 +249,15 @@ struct Task {
     /// one skips `requires`, which already held for it.
     begin: Box<dyn Fn(bool) -> bool>,
     waits: u64,
-    drop_at: u64,
+    stop: Stop,
 }
 
 impl Task {
     fn end(&mut self) -> Poll<()> {
-        with(|run| run.ended.push(self.id));
+        with(|run| {
+            run.ended.push(self.id);
+            run.waits.push((self.stop.place, self.waits));
+        });
         if let Some(inner) = self.inner.take()
             && let Err(message) = rt::guard(|| drop(inner))
         {
@@ -285,7 +286,7 @@ impl Future for Task {
         if with(|run| run.failure.is_some()) {
             return self.end();
         }
-        if self.drop_at > 0 && self.waits == self.drop_at {
+        if self.stop.wait > 0 && self.waits == self.stop.wait {
             with(|run| run.dropped += 1);
             return self.end();
         }
@@ -296,7 +297,7 @@ impl Future for Task {
         match polled {
             Ok(Poll::Pending) => {
                 self.waits += 1;
-                if self.waits == self.drop_at {
+                if self.waits == self.stop.wait {
                     // Others can run before the drop, as with a real timeout.
                     cx.waker().wake_by_ref();
                 }
@@ -318,15 +319,15 @@ pub fn input<S, V, M, B>(s: &mut Source, f: &Function<S, V, M, B>) -> Input {
     let mut calls = method.calls(s, f.own);
     let mut input = (f.show_shared)(&mut shared);
     let several = calls.len() > 1;
-    for (i, (drop_at, own)) in calls.iter_mut().enumerate() {
+    for (i, (stop, own)) in calls.iter_mut().enumerate() {
         let label = |name: &str| match several {
             true => format!("call {}: {name}", i + 1),
             false => name.to_owned(),
         };
         let shown = (f.show_own)(own);
         input.extend(shown.into_iter().map(|(name, value)| (label(&name), value)));
-        if *drop_at > 0 {
-            input.push((label("dropped"), format!("at wait {drop_at}")));
+        if stop.wait > 0 {
+            input.push((label("dropped"), format!("at wait {}", stop.wait)));
         }
     }
     // The user's Drop could use a lock, which only works during a run.
@@ -342,11 +343,12 @@ pub fn run<S: 'static, V: 'static, M: 'static, B: 'static>(
         source: Source::replay(Vec::new()),
         quiet: true,
         pinned: None,
+        next: None,
         order: Vec::new(),
-        streak: 0,
         begun: Vec::new(),
         ended: Vec::new(),
         dropped: 0,
+        waits: Vec::new(),
         unchecked: false,
         local: false,
         failure: None,
@@ -405,7 +407,7 @@ fn calls<S: 'static, V: 'static, M: 'static, B: 'static>(
     };
 
     let mut started = Vec::new();
-    for (i, (drop_at, (range, (value, mutable)))) in calls.into_iter().enumerate() {
+    for (i, (stop, (range, (value, mutable)))) in calls.into_iter().enumerate() {
         let source = again(range);
         let again: Rc<dyn Fn() -> (V, M)> = Rc::new(move || (f.own)(&mut source()));
         if let Some(requires) = f.requires {
@@ -418,7 +420,7 @@ fn calls<S: 'static, V: 'static, M: 'static, B: 'static>(
                 }
             }
         }
-        started.push((i + 1, drop_at, again, value, mutable));
+        started.push((i + 1, stop, again, value, mutable));
     }
     if started.len() < if method == Method::Overlap { 2 } else { 1 } {
         return Verdict::Filtered;
@@ -431,7 +433,7 @@ fn calls<S: 'static, V: 'static, M: 'static, B: 'static>(
     let live: &'static S = unsafe { &*shared };
     let mut kept = Vec::new();
     let mut tasks: Vec<Running> = Vec::new();
-    for (id, drop_at, again, value, mutable) in started {
+    for (id, stop, again, value, mutable) in started {
         let mutable = Box::into_raw(Box::new(mutable));
         let before = Rc::new(Cell::new(None));
         let call = Call {
@@ -464,10 +466,14 @@ fn calls<S: 'static, V: 'static, M: 'static, B: 'static>(
                 true
             }),
             waits: 0,
-            drop_at,
+            stop,
         }));
     }
-    with(|run| std::mem::swap(&mut run.source, s));
+    let order = Order::new(s);
+    with(|run| {
+        run.next = Some(order);
+        std::mem::swap(&mut run.source, s);
+    });
     flavor::drive(tasks);
     quiet(true);
     with(|run| std::mem::swap(&mut run.source, s));
@@ -505,6 +511,10 @@ fn calls<S: 'static, V: 'static, M: 'static, B: 'static>(
             cancelled: run.dropped > 0,
             order: overlapped.then(|| run.order.clone()),
             local: run.local,
+            waits: match method == Method::Drop && run.dropped == 0 {
+                true => std::mem::take(&mut run.waits),
+                false => Vec::new(),
+            },
         })
     })
 }

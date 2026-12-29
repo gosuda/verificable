@@ -6,6 +6,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashSet,
     fs::File,
+    hash::{DefaultHasher, Hash, Hasher},
     io::Write,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
@@ -463,6 +464,9 @@ pub struct Observed {
     pub order: Option<Vec<usize>>,
     /// The future is not Send, so calls never overlap between awaits.
     pub local: bool,
+    /// For calls that ran to their end and should be dropped: the position
+    /// of the choice that drops each one, and how often it waited.
+    pub waits: Vec<(usize, u64)>,
 }
 
 pub enum Verdict {
@@ -601,6 +605,27 @@ fn watch(limit: Duration) {
     });
 }
 
+/// Choose a wait for at least one of the calls. Each entry of `waits` is the
+/// position of the choice for one call and the number of its waits.
+fn drops(choices: &[u64], waits: &[(usize, u64)], rng: &mut choices::Rng) -> Option<Vec<u64>> {
+    let waits: Vec<_> = waits.iter().filter(|(_, count)| *count > 0).collect();
+    let certain = rng.up_to(waits.len().checked_sub(1)? as u64) as usize;
+    let mut choices = choices.to_vec();
+    for (i, (place, count)) in waits.into_iter().enumerate() {
+        if i == certain || rng.up_to(2) == 0 {
+            choices[*place] = match rng.up_to(3) {
+                0 => *count,
+                1 => 1 + rng.up_to((*count).min(3) - 1),
+                _ => 1 + rng.up_to(count - 1),
+            };
+        }
+    }
+    Some(choices)
+}
+
+/// How long to look for a simpler input. The printed one always fails.
+const SIMPLIFY: Duration = Duration::from_secs(20);
+
 struct Program {
     target: Target,
     hints: Hints,
@@ -608,16 +633,17 @@ struct Program {
 }
 
 impl Program {
-    fn run(&self, choices: &[u64]) -> (Verdict, Vec<u64>) {
+    /// The second value has the choices of this run one by one.
+    fn run(&self, choices: &[u64]) -> (Verdict, Source) {
         let mut source = Source::replay(choices.to_vec());
         begin(choices);
         let verdict = (self.target.run)(&mut source);
         end();
-        (verdict, source.choices())
+        (verdict, source)
     }
 
-    /// `fixed` starts every input. With `scheduled`, the choices after the
-    /// arguments decide which call runs next.
+    /// `fixed` starts every input. With `scheduled`, one choice after the
+    /// arguments decides which call runs next.
     fn explore(&self, cases: usize, limit: usize, fixed: &[u64], scheduled: bool) {
         let all = choices::enumerate(fixed, limit, |s| drop((self.target.input)(s)));
         let finite = all.is_some();
@@ -625,7 +651,7 @@ impl Program {
         let mut rng = choices::Rng::new(self.seed);
         let mut seen = HashSet::new();
         let mut orders = HashSet::new();
-        let (mut cancelled, mut idle, mut local) = (0u64, 0u64, false);
+        let (mut cancelled, mut idle, mut local, mut steps) = (0u64, 0u64, false, 0);
         let mut pending = all.map(|all| all.inputs.into_iter());
         for attempt in 0.. {
             let choices = match &mut pending {
@@ -643,7 +669,8 @@ impl Program {
                     drop((self.target.input)(&mut source));
                     let mut choices = source.choices();
                     if scheduled {
-                        choices.extend(choices::schedule(&mut rng));
+                        let few = rng.up_to(7) < 3;
+                        choices.push(choices::order(&mut rng, steps, few));
                     }
                     choices
                 }
@@ -651,10 +678,23 @@ impl Program {
             if !finite && !seen.insert(choices.clone()) {
                 continue;
             }
-            match self.run(&choices) {
-                (Verdict::Pass(run), _) => {
+            let mut result = self.run(&choices);
+            // Now the number of waits is known. Repeat the same order and
+            // drop at least one call at one of them.
+            if let (Verdict::Pass(run), _) = &result
+                && let Some(dropped) = drops(&choices, &run.waits, &mut rng)
+            {
+                result = self.run(&dropped);
+            }
+            match result {
+                (Verdict::Pass(run), source) => {
                     local |= run.local;
-                    orders.extend(run.order);
+                    steps = source.steps;
+                    if let Some(order) = run.order {
+                        let mut hasher = DefaultHasher::new();
+                        order.hash(&mut hasher);
+                        orders.insert(hasher.finish());
+                    }
                     if run.unchecked {
                         UNCHECKED.fetch_add(1, Ordering::Relaxed);
                     } else if run.idle {
@@ -665,9 +705,9 @@ impl Program {
                     }
                 }
                 (Verdict::Filtered, _) => drop(FILTERED.fetch_add(1, Ordering::Relaxed)),
-                (Verdict::Fail(first), choices) => {
+                (Verdict::Fail(first), source) => {
                     INPUTS.fetch_add(1, Ordering::Relaxed);
-                    self.simplify(choices, first, 20_000);
+                    self.simplify(source, first, 20_000);
                     return;
                 }
             }
@@ -681,39 +721,65 @@ impl Program {
         ));
     }
 
-    fn simplify(&self, choices: Vec<u64>, first: Failure, attempts: usize) {
+    fn simplify(&self, source: Source, first: Failure, attempts: usize) {
         // Every deadlock leaks the stacks of the calls that never end.
         let attempts = match first.kind {
             "deadlock" => attempts.min(2_000),
             _ => attempts,
         };
-        let same = |candidate: &[u64]| matches!(self.run(candidate).0, Verdict::Fail(f) if f.kind == first.kind);
-        let (mut choices, mut shrunk) = match attempts {
-            0 => (choices, false),
-            _ => choices::shrink(choices, attempts, &same),
+        // A large input can need seconds for each attempt.
+        let limit = Instant::now() + SIMPLIFY;
+        let late = || Instant::now() > limit;
+        let run = |candidate: &[u64]| match self.run(candidate) {
+            (Verdict::Fail(f), source) if f.kind == first.kind => Some(source),
+            _ => None,
         };
-        // Fewer calls or smaller arguments can need another order to fail.
+        // A shifted choice can stand for another random order, which is not
+        // simpler.
+        let same =
+            |candidate: &[u64]| !late() && run(candidate).is_some_and(|source| !source.expanded);
+        let shrink = |choices: Vec<u64>| match attempts {
+            0 => (choices, false),
+            // One choice before the stretches says that they are recorded.
+            _ => choices::shrink(
+                choices.clone(),
+                self.arguments(&choices).len() + 1,
+                attempts,
+                &same,
+            ),
+        };
         let mut rng = choices::Rng::new(self.seed);
         let mut left = attempts / 4;
-        'again: while shrunk && choices.first() > Some(&0) {
-            for simpler in choices::simpler(&self.arguments(&choices)) {
-                let arguments = self.arguments(&simpler);
-                for _ in 0..20 {
-                    if left == 0 {
-                        break 'again;
-                    }
-                    left -= 1;
-                    let mut candidate = arguments.clone();
-                    candidate.extend(choices::schedule(&mut rng));
-                    if same(&candidate) {
-                        (choices, shrunk) = choices::shrink(candidate, attempts, &same);
-                        continue 'again;
-                    }
+        // Look for an order of these calls that fails with few switches.
+        let mut few = |arguments: &[u64], tries: usize| {
+            (0..tries).find_map(|_| {
+                if left == 0 || late() {
+                    return None;
                 }
-            }
-            break;
+                left -= 1;
+                let mut candidate = arguments.to_vec();
+                candidate.push(choices::order(&mut rng, source.steps, true));
+                run(&candidate).map(|source| source.choices())
+            })
+        };
+        let several = source.choices().first() > Some(&0) && source.steps > 0;
+        let start = several.then(|| few(&self.arguments(&source.choices()), 200));
+        let start = start.flatten().unwrap_or_else(|| source.choices());
+        let (mut choices, mut shrunk) = shrink(start);
+        // Fewer calls or smaller arguments can need another order to fail.
+        while shrunk && several {
+            let arguments = self.arguments(&choices);
+            // Missing choices count as 0, so a shorter list can stand for the
+            // same arguments.
+            let simpler = choices::simpler(&arguments).map(|next| self.arguments(&next));
+            let mut simpler =
+                simpler.filter(|next| (next.len(), next) < (arguments.len(), &arguments));
+            let Some(next) = simpler.find_map(|next| few(&next, 20)) else {
+                break;
+            };
+            (choices, shrunk) = shrink(next);
         }
-        self.report(&choices, first, shrunk);
+        self.report(&choices, first, shrunk && !late());
     }
 
     /// The choices without the ones that only decide the order.
@@ -743,7 +809,7 @@ impl Program {
             Verdict::Fail(again) => (again, true),
             _ => (first, false),
         };
-        let (_, token) = self.input(&used);
+        let (_, token) = self.input(&used.choices());
         event(&format!(
             "{{\"event\":\"fail\",\"kind\":{},\"message\":{},\"input\":{},\"result\":{},\
              \"order\":{:?},\"replay\":{},\"shrunk\":{shrunk},\"reproduced\":{reproduced},{}}}",
@@ -809,8 +875,8 @@ pub fn main(targets: &[Target], hints: Hints, lines: u32) {
         // Run recorded inputs and simplify the first one that fails.
         ("run", [attempts, tokens @ ..]) => {
             for token in tokens {
-                let choices = decode(token);
-                match program.run(&choices).0 {
+                let (verdict, source) = program.run(&decode(token));
+                match verdict {
                     // Miri looks for undefined behavior, not at contracts.
                     Verdict::Pass(run) if run.unchecked && !cfg!(miri) => {
                         UNCHECKED.fetch_add(1, Ordering::Relaxed)
@@ -819,7 +885,7 @@ pub fn main(targets: &[Target], hints: Hints, lines: u32) {
                     Verdict::Filtered => FILTERED.fetch_add(1, Ordering::Relaxed),
                     Verdict::Fail(first) => {
                         INPUTS.fetch_add(1, Ordering::Relaxed);
-                        program.simplify(choices, first, number(attempts) as usize);
+                        program.simplify(source, first, number(attempts) as usize);
                         return;
                     }
                 };

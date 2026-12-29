@@ -47,6 +47,10 @@ pub struct Source {
     pub shape: Shape,
     /// A collection reached [`MAX_LENGTH`], so longer ones were left out.
     pub capped: bool,
+    /// One choice stood for a random order. The recorded ones replace it.
+    pub expanded: bool,
+    /// The most steps of one call at which another one could continue.
+    pub steps: u64,
 }
 
 /// How the numbers in one collection relate. Independent values almost never
@@ -67,6 +71,8 @@ impl Source {
             hints,
             shape: Shape::Independent,
             capped: false,
+            expanded: false,
+            steps: 0,
         }
     }
 
@@ -87,6 +93,8 @@ impl Source {
             hints: Hints::default(),
             shape: Shape::Independent,
             capped: false,
+            expanded: false,
+            steps: 0,
         }
     }
 
@@ -122,6 +130,16 @@ impl Source {
     /// How many choices were made so far.
     pub fn position(&self) -> usize {
         self.used.len()
+    }
+
+    /// Replace the last choice with 0 and forget what followed it, so that
+    /// new choices take its place.
+    fn expand(&mut self) {
+        if let Some((value, _)) = self.used.last_mut() {
+            *value = 0;
+        }
+        self.prefix.truncate(self.used.len());
+        self.expanded = true;
     }
 
     pub fn number(&mut self, max: u64) -> u64 {
@@ -257,20 +275,139 @@ pub fn enumerate(
     }
 }
 
-/// Random choices for a schedule, where 0 keeps the current call running.
-/// Some schedules switch at every chance and others once or twice, because
-/// some defects need a call to run far ahead of the others.
-pub fn schedule(rng: &mut Rng) -> Vec<u64> {
-    let gap = [0, 1, 3, 7, 15, 31][rng.up_to(5) as usize];
-    let length = if rng.up_to(3) == 0 { 512 } else { 48 };
-    let mut choices: Vec<u64> = (0..length)
-        .map(|_| match rng.up_to(gap) {
-            0 => 1 + rng.up_to(1),
-            _ => 0,
-        })
-        .collect();
-    trim(&mut choices, 0);
-    choices
+/// A call can spin until another one acts, and it never waits. Interrupt it
+/// after so many steps, even if no recorded choice does.
+const STREAK: u64 = 1_000;
+
+/// How far ahead a random order plans. A spinning call has no last step.
+const FARTHEST: u64 = 20_000;
+
+/// One number for a complete random order of the calls. `steps` says how
+/// long a call runs, as far as earlier runs showed it. Odd numbers stand for
+/// an order with few switches.
+pub fn order(rng: &mut Rng, steps: u64, few: bool) -> u64 {
+    let random = 1 + rng.up_to(u64::from(u32::MAX >> 1) - 1);
+    steps.min(FARTHEST) << 32 | random << 1 | u64::from(few)
+}
+
+/// How often the calls of one random run switch. Some defects need a switch
+/// at every chance. Others need a call to run far ahead of the others and
+/// then stop at one exact step.
+enum Pace {
+    Recorded,
+    /// Each stretch has at most this number of steps, later ones more.
+    Often(u64),
+    /// Only this many switches, during so many steps.
+    Rarely(u64, u64),
+}
+
+/// Decides which call continues at each step. The choices hold one number for
+/// each stretch, so a late switch needs no more of them than an early one.
+pub struct Order {
+    pace: Pace,
+    /// Steps until the current call is interrupted, or 0 for never.
+    left: Option<u64>,
+    stretches: u32,
+    streak: u64,
+    current: Option<usize>,
+    /// Steps of each call at which another one could have continued.
+    steps: Vec<u64>,
+}
+
+impl Order {
+    /// Start the part of the choices that decides the order. Its first value
+    /// is 0 if the others follow one by one. Any other value stands for all
+    /// of them, because their number is only known after the run. The source
+    /// then records the single ones instead.
+    pub fn new(source: &mut Source) -> Self {
+        let mut pace = Pace::Recorded;
+        let number = source.draw(u64::MAX, |_, _| 0);
+        if number > 0 {
+            source.expand();
+            let mut rng = Rng::new(number);
+            pace = match number & 1 {
+                0 => Pace::Often([1, 2, 4, 8, 16, 32][rng.up_to(5) as usize]),
+                _ => Pace::Rarely(1 + rng.up_to(2), (number >> 32).max(32)),
+            };
+            source.rng = Some(rng);
+        }
+        Self {
+            pace,
+            left: None,
+            stretches: 0,
+            streak: 0,
+            current: None,
+            steps: Vec::new(),
+        }
+    }
+
+    /// Choose the call that continues. `current` is the one that ran last, if
+    /// it can continue. `others` are the other ones that can, in order.
+    pub fn next(&mut self, source: &mut Source, current: Option<usize>, others: &[usize]) -> usize {
+        let any = |source: &mut Source| match others.len() as u64 {
+            1 => others[0],
+            n => others[source.draw(n - 1, |_, rng| rng.up_to(n - 1)) as usize],
+        };
+        let next = match current {
+            Some(call) if others.is_empty() => call,
+            Some(call) => match self.stays(source, call) {
+                Some(true) => call,
+                Some(false) => any(source),
+                // Take turns, so that every other call gets one.
+                None => *others.iter().find(|id| **id > call).unwrap_or(&others[0]),
+            },
+            None => any(source),
+        };
+        if self.current == Some(next) {
+            self.streak += 1;
+        } else {
+            self.current = Some(next);
+            self.left = None;
+            self.streak = 0;
+        }
+        next
+    }
+
+    /// Whether this call continues although another one could. None if it ran
+    /// for too long.
+    fn stays(&mut self, source: &mut Source, call: usize) -> Option<bool> {
+        if self.steps.len() <= call {
+            self.steps.resize(call + 1, 0);
+        }
+        self.steps[call] += 1;
+        source.steps = source.steps.max(self.steps[call]);
+        let left = match self.left {
+            Some(left) => left,
+            None => source.draw(u64::MAX, |_, rng| self.stretch(rng)),
+        };
+        self.left = Some(left.saturating_sub(1));
+        match left {
+            0 => (self.streak < STREAK).then_some(true),
+            1 => {
+                if let Pace::Rarely(switches, _) = &mut self.pace {
+                    *switches = switches.saturating_sub(1);
+                }
+                Some(false)
+            }
+            _ => Some(true),
+        }
+    }
+
+    /// The length of the next stretch of a random order.
+    fn stretch(&mut self, rng: &mut Rng) -> u64 {
+        self.stretches += 1;
+        match self.pace {
+            Pace::Recorded | Pace::Rarely(0, _) => 0,
+            // Never stop switching, but keep the number of choices small.
+            Pace::Often(most) => 1 + rng.up_to((most << (self.stretches / 256).min(32)) - 1),
+            Pace::Rarely(_, steps) => match rng.up_to(3) {
+                0 => 1 + rng.up_to(3),
+                // Many calls change shared state just before they return.
+                1 => steps - rng.up_to(7),
+                _ => 1 + rng.up_to(steps),
+            },
+        }
+    }
 }
 
 /// Draws past the end give 0, so zeros at the end change nothing. Keep the
@@ -308,20 +445,35 @@ pub fn simpler(choices: &[u64]) -> impl Iterator<Item = Vec<u64>> + '_ {
     shorter.chain(smaller)
 }
 
+/// Variants with one switch less. The choices from `start` on are stretches
+/// of the calls, so let one run for the steps of the next one but one too.
+fn joined(choices: &[u64], start: usize) -> impl Iterator<Item = Vec<u64>> + '_ {
+    (start..choices.len().saturating_sub(2)).map(move |at| {
+        let mut joined = choices.to_vec();
+        joined.drain(at + 1..at + 3);
+        joined[at] = joined[at].saturating_add(choices[at + 2]);
+        joined
+    })
+}
+
 /// Repeat the first simpler variant that still fails until none does or
-/// `attempts` run out. The flag is false when they ran out.
+/// `attempts` run out. The flag is false when they ran out. `order` is the
+/// position of the first stretch.
 pub fn shrink(
     mut current: Vec<u64>,
+    order: usize,
     mut attempts: usize,
     mut fails: impl FnMut(&[u64]) -> bool,
 ) -> (Vec<u64>, bool) {
     loop {
         let mut stopped = false;
-        let next = simpler(&current).find(|candidate| {
+        let mut variants = joined(&current, order).chain(simpler(&current));
+        let next = variants.find(|candidate| {
             stopped = attempts == 0;
             attempts = attempts.saturating_sub(1);
             stopped || fails(candidate)
         });
+        drop(variants);
         match next {
             Some(candidate) if !stopped => current = candidate,
             Some(_) => return (current, false),

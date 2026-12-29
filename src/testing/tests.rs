@@ -2,7 +2,7 @@
 use super::{
     analyze,
     harness::{
-        choices::{self, Hints, Shape, Source},
+        choices::{self, Hints, Order, Shape, Source},
         rt::Arb,
     },
     program::{self, Flavor},
@@ -17,6 +17,50 @@ use std::{
     },
     time::Instant,
 };
+
+/// Calls that never wait still get a turn each, and one number stands for a
+/// late switch.
+#[test]
+fn an_order_never_leaves_a_call_out() {
+    let run = |choices: Vec<u64>, steps: usize| {
+        let mut source = Source::replay(choices);
+        let mut order = Order::new(&mut source);
+        let mut current = None;
+        let mut calls = Vec::new();
+        for _ in 0..steps {
+            let others: Vec<_> = (1..=3).filter(|id| Some(*id) != current).collect();
+            let next = order.next(&mut source, current, &others);
+            current = Some(next);
+            calls.push(next);
+        }
+        (calls, source)
+    };
+    let count = |calls: &[usize], id| calls.iter().filter(|call| **call == id).count();
+    // No recorded choice is left.
+    let (calls, source) = run(vec![], 9_000);
+    assert!((1..=3).all(|id| count(&calls, id) > 2_000), "{calls:?}");
+    assert!(!source.expanded);
+    // The third call starts, and the first one continues after 2,500 steps.
+    let (calls, _) = run(vec![0, 2, 2_500, 0], 2_600);
+    assert_eq!((count(&calls, 3), count(&calls, 1)), (2_500, 100));
+
+    let mut rng = choices::Rng::new(1);
+    for few in [false, true] {
+        for _ in 0..50 {
+            let number = choices::order(&mut rng, 5_000, few);
+            let (calls, source) = run(vec![number], 30_000);
+            assert!((1..=3).all(|id| count(&calls, id) > 0), "{number}");
+            // Its own choices repeat it, and there are not many of them.
+            let choices = source.choices();
+            assert!(
+                source.expanded && choices.len() < 4_000,
+                "{}",
+                choices.len()
+            );
+            assert_eq!(run(choices, 30_000).0, calls);
+        }
+    }
+}
 
 const HINTS: Hints = Hints {
     numbers: &[0, 16, 1000, u64::MAX],
@@ -94,7 +138,7 @@ proptest! {
     fn a_single_bound_shrinks_to_the_bound(bound: u32, seed: u64) {
         let fails = |c: &[u64]| u32::arb(&mut Source::replay(c.to_vec())) >= bound;
         let start = vec![u64::from(bound) + (seed % (u64::from(u32::MAX - bound) + 1))];
-        prop_assert_eq!(choices::shrink(start, 20_000, fails), (vec![u64::from(bound)], true));
+        prop_assert_eq!(choices::shrink(start, usize::MAX, 20_000, fails), (vec![u64::from(bound)], true));
     }
 
     #[test]
@@ -139,7 +183,7 @@ fn a_vector_shrinks_to_the_failing_element() {
         let value = Vec::<u8>::arb(&mut source);
         if value.iter().any(|b| *b >= 100) {
             let fails = |c: &[u64]| build(c).iter().any(|b| *b >= 100);
-            let (choices, done) = choices::shrink(source.choices(), 20_000, fails);
+            let (choices, done) = choices::shrink(source.choices(), usize::MAX, 20_000, fails);
             assert!(done);
             assert_eq!(build(&choices), [100]);
             found += 1;
@@ -150,7 +194,7 @@ fn a_vector_shrinks_to_the_failing_element() {
 
 #[test]
 fn shrinking_stops_at_the_attempt_limit() {
-    let (choices, done) = choices::shrink(vec![1000], 3, |c| c.first() > Some(&10));
+    let (choices, done) = choices::shrink(vec![1000], usize::MAX, 3, |c| c.first() > Some(&10));
     assert!(!done && choices[0] < 1000);
 }
 

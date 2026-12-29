@@ -714,6 +714,54 @@ pub async fn raise(n: &AtomicU32) -> u32 { n.fetch_add(1, SeqCst) + 1 }
     assert_eq!(method(raise, "schedules")["unchecked"], 0, "{raise}");
 }
 
+/// Any wait can be the one that a caller gives up at, and calls keep
+/// switching for as long as they run.
+#[test]
+fn long_calls_are_dropped_and_switched_until_their_end() {
+    const LONG: &str = r"
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use tokio::task::yield_now;
+
+fn sum(p: &(u32, u32)) -> u64 { u64::from(p.0) + u64::from(p.1) }
+
+#[hax_lib::requires(pair.0 > 0 && pair.1 < 1000)]
+#[cfg_attr(any(), verificable::cancel_invariant(sum(pair) == old(sum(pair))))]
+pub async fn late_drop(pair: &mut (u32, u32)) {
+    for _ in 0..100 { yield_now().await; }
+    pair.0 -= 1;
+    yield_now().await;
+    pair.1 += 1;
+}
+
+/// Another call can only see the flag right after a call set it.
+#[hax_lib::requires(!busy.load(SeqCst))]
+#[hax_lib::ensures(|first| first)]
+#[cfg_attr(any(), verificable::cancel_invariant(!busy.load(SeqCst)))]
+pub async fn late_race(busy: &AtomicBool) -> bool {
+    for _ in 0..1_500 { busy.load(SeqCst); }
+    if busy.swap(true, SeqCst) { return false; }
+    busy.store(false, SeqCst);
+    true
+}
+";
+    let value = json(&mut command(&[]), LONG);
+    let drop = &target(&value, "late_drop")["failure"];
+    assert_eq!(
+        (&drop["kind"], &drop["input"]["dropped"]),
+        (&"invariant_violated".into(), &"at wait 101".into()),
+        "{value}"
+    );
+    let race = &target(&value, "late_race")["failure"];
+    assert_eq!(
+        (&race["kind"], &race["method"]),
+        (&"ensures_violated".into(), &"schedules".into()),
+        "{value}"
+    );
+    // One number for each stretch, not one for each step.
+    let token = race["replay"].as_str().unwrap();
+    assert!(token.len() < 60, "{token}");
+}
+
 /// Nothing asks the user to add the scheduler to a project.
 #[test]
 fn the_crate_does_not_depend_on_the_scheduler() {
