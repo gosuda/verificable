@@ -5,6 +5,13 @@
 //! `first_failure` is absent. Empty, exhausted, interrupted and erroneous
 //! executions do not pass.
 //!
+//! For [`Status::Interrupted`], check [`Report::interruption`]. Zero path or
+//! step capacity leaves an input without a plan ([`Interruption::Budget`]).
+//! An unfinished path can have runnable work left at the step limit
+//! ([`Interruption::StepLimit`]) or all tasks waiting ([`Interruption::Blocked`]).
+//! A completed prefix without the requested sampling coverage is
+//! [`Interruption::PathLimit`]. A batch with no requested inputs is empty.
+//!
 //! # Fixed and generated inputs
 //!
 //! This reader expects a published value. Reading before publication
@@ -117,7 +124,7 @@ mod tests;
 pub use input::{Arbitrary, Generator};
 pub use model::ModelFailure;
 pub use recording::{Failure, ReplayError};
-pub use report::{Execution, Report, Shrink, Status};
+pub use report::{Execution, Interruption, Report, Shrink, Status};
 
 use super::{
     harness::choices::Rng,

@@ -229,6 +229,7 @@ fn an_external_failure_or_tool_error_is_not_a_passing_prefix() {
         steps: 8,
         exhaustive: true,
         interrupted: false,
+        interruption: None,
         failures: 0,
         first_failure: None,
     };
@@ -270,6 +271,7 @@ fn an_external_failure_or_tool_error_is_not_a_passing_prefix() {
         })
     });
     assert_eq!(interrupted.status, Status::Interrupted);
+    assert_eq!(interrupted.interruption, Some(Interruption::External));
     let sampled = |paths, samples| {
         batch.run(|_| {
             Ok(Execution {
@@ -582,4 +584,67 @@ fn a_graph_executor_and_a_rust_model_receive_the_same_inputs_and_budgets() {
         (rust.status, rust.paths, rust.steps),
         (graphs.status, graphs.paths, graphs.steps)
     );
+}
+
+#[test]
+fn equal_counters_do_not_hide_why_an_order_stopped() {
+    struct Job {
+        wait: bool,
+        steps: usize,
+    }
+    impl Model for Job {
+        type Id = u8;
+        type Failure = ();
+        fn runnable(&self) -> Option<Vec<u8>> {
+            match self.steps {
+                0 => Some(vec![1]),
+                1 if self.wait => Some(vec![]),
+                1 => Some(vec![2]),
+                _ => None,
+            }
+        }
+        fn step(&mut self, _: u8) -> Result<(), ()> {
+            self.steps += 1;
+            Ok(())
+        }
+    }
+    let check = |wait, steps| {
+        let limits = Limits {
+            paths: 1,
+            samples: 0,
+            steps,
+        };
+        Cases::fixed([7])
+            .with(Config {
+                limits,
+                ..Config::default()
+            })
+            .check("job", |_| Job { wait, steps: 0 }, |m| m.steps)
+    };
+    let waiting = check(true, 1);
+    let overlong = check(false, 1);
+    for report in [&waiting, &overlong] {
+        assert!(report.interrupted);
+        assert_eq!(report.status, Status::Interrupted);
+        assert_eq!((report.inputs, report.paths, report.steps), (1, 1, 1));
+    }
+    assert_ne!(waiting, overlong);
+    assert_eq!(waiting.interruption, Some(Interruption::Blocked));
+    assert_eq!(overlong.interruption, Some(Interruption::StepLimit));
+    let no_steps = check(true, 0);
+    assert_eq!(no_steps.interruption, Some(Interruption::Budget));
+    assert_eq!(no_steps.paths, 0);
+    let done = check(false, 2);
+    assert_eq!((done.status, done.interruption), (Status::Passed, None));
+    let prefix = Cases::fixed([7])
+        .with(Config {
+            limits: Limits {
+                paths: 1,
+                samples: 0,
+                steps: 2,
+            },
+            ..Config::default()
+        })
+        .check("bits", Bits::new, Bits::snapshot);
+    assert_eq!(prefix.interruption, Some(Interruption::PathLimit));
 }
