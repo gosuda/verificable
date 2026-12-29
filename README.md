@@ -215,10 +215,28 @@ your check or `cargo test` there. No source is automatically forwarded.
 
 ### Install the CLI
 
-On Ubuntu, install `git`, `build-essential` and `curl`. On macOS, use the
-Xcode Command Line Tools and curl. On Windows, use the MSVC build tools.
-With [rustup](https://rustup.rs/) on `PATH`, install the Rust toolchain
-used in both examples.
+On Ubuntu, including Ubuntu in WSL, install Git, the build tools and curl.
+
+```sh
+sudo apt update
+sudo apt install -y git build-essential curl
+```
+
+On macOS, use the Xcode Command Line Tools and curl. On native Windows,
+use the MSVC build tools.
+
+If [rustup](https://rustup.rs/) is already on `PATH`, skip its installer.
+On macOS or Linux (including WSL), run this command and follow the prompts.
+
+```sh
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+```
+
+On native Windows x86-64, download and run
+[`rustup-init.exe`](https://win.rustup.rs/x86_64) and follow the prompts.
+
+After installing rustup, open a new terminal so `rustup` and `cargo` are
+on `PATH`. Install the Rust toolchain used in both examples.
 
 ```sh
 rustup toolchain install 1.100.1 --profile minimal
