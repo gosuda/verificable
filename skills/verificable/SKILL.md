@@ -18,11 +18,15 @@ to settle ambiguities before coding. In the [refund demo](https://github.com/gos
 three items cost 10,000 won after a coupon. Which return gets the last won?
 What happens on zero or excess requests?
 
-Once the merchant decides, write independent Rust `#[test]` cases.
+Once the merchant confirms cumulative rounding, write independent Rust
+`#[test]` cases before writing the contracts or implementation. Each payout
+brings the total to `floor(paid × returned / purchased)`.
 Expect `[1,1,1]` to pay `[3333,3333,3334]`, `[2,1]` to pay `[6666,3334]`
-and `[1,2]` to pay `[3333,6667]`. Check that rejection preserves every field
-and the next payout. Generalize the rule into contracts before implementing
-it. Each payout brings the total to `floor(paid × returned / purchased)`.
+and `[1,2]` to pay `[3333,6667]`. A cap of 10,000 alone would allow a
+final payout of 3,333 in the first case. Check that rejection preserves
+every field and the next payout. After all three items are returned,
+another `refund(1)` must return `None` and leave `(paid, purchased, returned)`
+at `(10000, 3, 3)`. Generalize the rule into contracts, then implement it.
 
 From the Verificable checkout or unpacked crate, run
 `cargo test --locked --test refund` (8 passed). With the CLI and proof
@@ -30,26 +34,40 @@ tools, `cargo verificable test --prove demo/refund/refund.rs`
 reports `verified` for `cumulative` and `OrderLine::record_return`, and
 `tested` for `OrderLine::refund` (1,000 inputs, exit 6).
 
-## Check what the contract promises
+## Check the contract against the requirements
 
-Derive expected behavior from requirements, docs, callers and existing
-tests before comparing it with the implementation. Cite the source of
-each rule. Flag conflicting policies and label assumptions. If evidence
-is missing, report the uncertainty instead of adding a precondition.
-Ask only when an ambiguity affects the outcome and blocks the work.
+Use a **heuristic soundness check** to find missing or misstated
+requirements. This LLM review cannot certify the verifier's formal
+soundness or completeness. Start with the user's request, docs, callers
+and existing tests. Cite each rule's source. Flag conflicts and label
+assumptions. Ask only when an ambiguity affects the outcome and blocks
+the work. Never turn uncertainty into a new precondition.
 
-- Reserve `requires` for obligations callers must meet. Keep boundary values
-  and requests the function must safely reject in scope.
-- Derive `ensures` from expected outcomes. Check success and rejection,
-  including return values, changed and preserved fields, and retries.
-  Copying the implementation's guard can reproduce its bug.
-- Pick concrete inputs, initial states, expected returns and final states
-  independently of the code and contract. In the [Quota example](https://github.com/gosuda/verificable/blob/main/demo/quota/quota.rs),
-  `try_reserve(1)` from `(5, 0, 0)` must return `true` and leave `(4, 1, 1)`.
-  This case catches `amount > 1` even when both code and contract use it,
-  the five existing tests pass and Lean replays the proof. Run
-  [`python3 ci/intent.py`](https://github.com/gosuda/verificable/blob/main/ci/intent.py)
-  from the Verificable repository root to reproduce the Rust checks.
+Before reading guards or contracts, pick cases that would expose a mistake
+shared by the code and contract. Record the inputs, initial state, expected
+return and final state. Compare each prediction with the implementation and
+[test the conditions independently](#test-the-conditions-independently).
+
+- Does `requires` exclude a valid boundary or a request the function must
+  reject safely? Reserve it for caller obligations.
+- Derive `ensures` from the expected outcomes for success and rejection.
+  Would it accept a wrong return, a missed update or a change to a field
+  that must stay fixed? Could a retry pay twice? Try these outcomes even
+  if the implementation never produces them.
+
+In the [Quota example](https://github.com/gosuda/verificable/blob/main/demo/quota/quota.rs),
+`try_reserve(1)` from `(5, 0, 0)` must return `true` and leave `(4, 1, 1)`.
+This case catches `amount > 1` even when both code and contract use it,
+the five existing tests pass and Lean replays the proof. Run
+[`python3 ci/intent.py`](https://github.com/gosuda/verificable/blob/main/ci/intent.py)
+from the Verificable repository root to reproduce the Rust checks.
+
+Treat LLM judgments as hypotheses. Confirm each mismatch by tracing the
+clauses or running a test. `open_goals` only means the proof is incomplete.
+Check any proposed counterexample independently.
+Lean checks the contract, and [source correspondence](#check-source-correspondence)
+checks its translation. Neither proof establishes that the contract
+captures the user's intent.
 
 For a check-only request, report gaps without editing the project or
 installing tools. For setup or repository fixes, write and run regression
@@ -102,11 +120,12 @@ is 1. Also check the reverse direction on required outcomes so an
 overly strict condition cannot reject a valid result such as `254 → 255`.
 For mutable state, try a correct return with an incorrect final field.
 
-As positive controls, replace the first body with `x < 255` and the
-second with `!(candidate > x && candidate == x + 1) || candidate == x + 1`
-in the probes only. Each should replay one theorem. These probes check
-the stated implications. Keep independent Rust regression cases and
-verify the original function against the reviewed requirements too.
+As positive controls, change only the probe bodies. Use `x <= 254` in
+the first and `!(candidate > x && candidate <= x + 1) || candidate == x + 1`
+in the second. The two bounds leave exactly one possible byte, `x + 1`.
+Each probe should replay one theorem about the stated implication.
+Keep the independent Rust tests and verify the original function against
+the reviewed requirements too.
 
 ## Bootstrap Verificable itself
 
@@ -941,8 +960,9 @@ independent review even after a successful recheck. Local approval and
 
 ## Interpret and report
 
-Report separately how the contract matches the requirements, what tests
-observed and what Lean proved. Include uncertainties, exclusions and blockers.
+Report each rule and its source separately from what the contract permits,
+what the code did and what Lean proved. Distinguish confirmed counterexamples
+from untested hypotheses. Include uncertainties, exclusions and blockers.
 Give the path, command, status, mode, theorem names, goal counts, axioms
 and replay result. The following codes apply to direct file checks. Scan, doctor,
 registration, version, help and skill export never verify code. Cargo reports failures
