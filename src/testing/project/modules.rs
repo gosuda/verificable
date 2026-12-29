@@ -1,6 +1,6 @@
 //! Follow file declarations only. Keep the original text for both the tests
 //! and the proof scanner, including the names that module declarations bind.
-use super::super::{Edition, analyze, asynchronous, listing};
+use super::super::{Class, Edition, analyze, asynchronous, listing};
 use crate::{Error, guard, workspace::canonical};
 use std::{
     collections::{HashMap, HashSet},
@@ -47,7 +47,12 @@ impl Modules {
                         "Cargo binds `tokio` to a different package or source than the isolated Tokio checker".into(),
                     ));
                 } else if plan.kept.keys().any(|i| self.module_items.contains(i)) {
-                    function.plan = Err("depends on a module outside the test program".into());
+                    let reason = "depends on a module outside the test program".into();
+                    function.plan = Err(if plan.classes.contains(&Class::Async) {
+                        asynchronous::advise(reason)
+                    } else {
+                        reason
+                    });
                 }
             }
             true

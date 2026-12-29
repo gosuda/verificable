@@ -2,6 +2,7 @@
 use super::{
     Failure, Generation, Kind, MethodRun, MethodStatus, Status, TestReport, TestTarget, Tester,
     analyze::{File, Function},
+    asynchronous,
     program::{self, Flavor, Program},
     report::Method,
     run::Executable,
@@ -48,24 +49,34 @@ impl Tester {
         }
         if !tokio.is_empty() {
             let program = generate(&tokio, Flavor::Tokio)?;
+            let mut unavailable = |reason: String| {
+                let reason = asynchronous::advise(reason);
+                for &i in &tokio {
+                    for run in &mut report.targets[i].methods {
+                        if run.method == Method::Pbt && pending(run) {
+                            run.reason = Some(reason.clone());
+                        }
+                    }
+                }
+            };
             match program.prepare(runner)? {
                 Ok(()) => {
-                    let native = self.executable(runner, &program, program.compile(runner)?);
+                    // A build error can come from any of the functions in
+                    // this program. Preserve the tool error and keep its
+                    // private output out of the machine-readable reason.
+                    let compiled = program.compile(runner).inspect_err(|error| {
+                        if matches!(error, Error::Tool { .. }) {
+                            unavailable("the isolated Tokio test program did not compile. Check the build diagnostics for the source and contracts".into());
+                        }
+                    })?;
+                    let native = self.executable(runner, &program, compiled);
                     for (index, &i) in tokio.iter().enumerate() {
                         self.check(&mut report.targets[i], index, &native, &native)?;
                     }
                 }
-                Err(reason) => {
-                    for &i in &tokio {
-                        for run in &mut report.targets[i].methods {
-                            if run.method == Method::Pbt && pending(run) {
-                                run.reason = Some(format!(
-                                    "the pinned Tokio 1.55.1 runtime could not be prepared: {reason}"
-                                ));
-                            }
-                        }
-                    }
-                }
+                Err(reason) => unavailable(format!(
+                    "the pinned Tokio 1.55.1 runtime could not be prepared: {reason}"
+                )),
             }
         }
         if tasks.is_empty() {

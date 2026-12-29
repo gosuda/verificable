@@ -78,7 +78,20 @@ use tokio as runtime;
 #[hax_lib::ensures(|r| r == x)]
 pub async fn echo(x: bool) -> bool { runtime::spawn(async move { x }).await.unwrap() }
 ";
-    write(root, "ordinary/src/lib.rs", echo);
+    write(
+        root,
+        "ordinary/src/helper.rs",
+        "pub const VALUE: bool = true;",
+    );
+    write(
+        root,
+        "ordinary/src/lib.rs",
+        format!(
+            "{echo}
+mod helper;
+pub async fn outside() -> bool {{ tokio::spawn(async {{ helper::VALUE }}).await.unwrap() }}"
+        ),
+    );
     write(root, "shadow/src/lib.rs", "pub mod calls;");
     write(
         root,
@@ -93,6 +106,13 @@ pub async fn modeled() {{ tokio::task::yield_now().await; }}"
     let normal = target(file(&report, "ordinary/src/lib.rs"), "echo");
     assert_eq!(normal["status"], "tested", "{normal}");
     assert_eq!(normal["methods"][0]["inputs"], 2);
+    let outside = target(file(&report, "ordinary/src/lib.rs"), "outside");
+    assert_eq!(outside["status"], "unsupported", "{outside}");
+    let reason = outside["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("module outside") && reason.contains("dst_test!"),
+        "{outside}"
+    );
     let shadow = file(&report, "shadow/src/calls.rs");
     assert_eq!(target(shadow, "plain")["status"], "tested", "{shadow}");
     for name in ["modeled", "echo"] {
