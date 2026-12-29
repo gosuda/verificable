@@ -137,7 +137,8 @@
 //!
 //! [`requires!`] checks six raw boundary inputs. In tuples each signed
 //! integer also takes a turn at its minimum while the others are at
-//! their maxima. Partial generation checks both inferred endpoints.
+//! their maxima. For three or more parameters this also covers unsigned
+//! integers and lengths. Partial generation checks both inferred endpoints.
 //! At most 16 such checks count toward [`Batch::probes`] and none start
 //! a path. A zero case or attempt budget skips these checks.
 //! A precondition panic that unwinds yields [`Status::Error`]. Probes
@@ -402,7 +403,7 @@ pub struct Batch<'a, C> {
     pub duplicates: usize,
     /// How a precondition guided generation. None without a precondition.
     pub generation: Option<Generation>,
-    /// Up to six raw, eight signed and two inferred boundary checks,
+    /// Up to six raw, eight mixed and two inferred boundary checks,
     /// outside `attempts`.
     pub probes: usize,
     /// No plans are returned after a precondition panics.

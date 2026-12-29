@@ -87,7 +87,7 @@ struct Relation<'a, C> {
     mode: Generation,
     test: Predicate<'a, C>,
     build: Build<C>,
-    signed_minima: Vec<(usize, u128)>,
+    minima: Vec<(usize, u128)>,
 }
 
 pub(super) struct Conditions<'a, C> {
@@ -140,10 +140,10 @@ impl<C> Batch<'_, C> {
         };
         let raw = (0..6)
             .map(|edge| (relation.build)(&mut Generator::new(edge, 0), Vec::new().into_iter()));
-        // For signed differences, a <= b does not prevent b - a from
-        // overflowing. Put one argument at MIN and all others at MAX,
-        // even when the two operands are not adjacent in the tuple.
-        let signed = relation.signed_minima.iter().map(|&(i, minimum)| {
+        // Alternating zero and MAX misses operands two positions apart.
+        // It also misses MIN for signed arguments, where even a <= b
+        // does not prevent b - a from overflowing.
+        let mixed = relation.minima.iter().map(|&(i, minimum)| {
             let mut values = vec![None; i + 1];
             values[i] = Some(minimum);
             (relation.build)(&mut Generator::new(1, 0), values.into_iter())
@@ -156,7 +156,7 @@ impl<C> Batch<'_, C> {
             0
         };
         let endpoints = (0..guided).map(|edge| draw(&mut Generator::new(edge, 0)));
-        for input in raw.chain(signed).chain(endpoints) {
+        for input in raw.chain(mixed).chain(endpoints) {
             self.probes += 1;
             if let Err(message) = self.conditions.admits(&input) {
                 self.error = Some(format!("boundary probe {}: {message}", self.probes));
@@ -196,12 +196,16 @@ pub fn guided<'a, C: Arbitrary + 'a>(
         mode,
         test: Box::new(test),
         build,
-        signed_minima: params
+        minima: params
             .iter()
             .enumerate()
-            .filter_map(|(i, &(_, kind))| match kind {
-                Kind::Signed(bits) if params.len() > 1 => Some((i, 1u128 << (bits - 1))),
-                _ => None,
+            .filter_map(|(i, &(_, kind))| {
+                let probe = match kind {
+                    Kind::Other => false,
+                    Kind::Signed(_) => params.len() > 1,
+                    Kind::Unsigned(_) | Kind::Length => params.len() > 2,
+                };
+                probe.then(|| (i, kind.bounds().lo.1))
             })
             .collect(),
     });
