@@ -5,10 +5,10 @@ mod scalar;
 
 use super::project::{Module, Package, Project, Target, cfg_test};
 use proc_macro2::{TokenStream, TokenTree};
-use scalar::{Function, binding, fixed, plain, variables};
+use scalar::{Function, fixed, plain, variables};
 use std::collections::{BTreeMap, BTreeSet};
 use syn::{
-    BinOp, Expr, ItemFn, Lit, Macro, Pat, ReturnType, Stmt, Token, punctuated::Punctuated,
+    BinOp, Expr, ItemFn, Lit, Macro, ReturnType, Stmt, Token, punctuated::Punctuated,
     spanned::Spanned,
 };
 
@@ -158,7 +158,17 @@ impl Call<'_> {
 #[derive(Default)]
 struct Example<'a> {
     fixed: BTreeSet<String>,
+    derived: BTreeMap<String, Expr>,
     results: BTreeMap<String, Call<'a>>,
+}
+
+impl Example<'_> {
+    fn expand(&self, expr: Expr) -> Expr {
+        ident(&expr)
+            .and_then(|name| self.derived.get(&name))
+            .cloned()
+            .unwrap_or(expr)
+    }
 }
 
 fn assertion(mac: &Macro) -> Option<(Expr, &'static str, Option<Expr>)> {
@@ -242,26 +252,26 @@ impl<'a> Context<'a> {
         let code = self.code();
         for stmt in &test.block.stmts {
             let mac = match stmt {
-                Stmt::Local(local)
-                    if local.attrs.is_empty() && local.modifiers.require_empty().is_ok() =>
-                {
-                    let pat = match &local.pat {
-                        Pat::Type(p) if scalar::ty(&p.ty).is_some() => &*p.pat,
-                        p => p,
-                    };
-                    let name = binding(pat)?;
-                    let init = local.init.as_ref()?;
-                    if init.diverge.is_some()
-                        || example.fixed.contains(&name)
+                Stmt::Local(local) => {
+                    let (name, init) = scalar::local(local)?;
+                    if example.fixed.contains(&name)
+                        || example.derived.contains_key(&name)
                         || example.results.contains_key(&name)
                     {
                         return None;
                     }
-                    if fixed(&init.expr) {
+                    if fixed(init) {
                         example.fixed.insert(name);
-                    } else {
-                        let call = self.call(&init.expr, &example)?;
+                    } else if let Some(call) = self.call(init, &example) {
                         example.results.insert(name, call);
+                    } else {
+                        // Preserve the expression from a named expected value
+                        // only when it depends exclusively on fixed bindings.
+                        let used = variables(init)?;
+                        if used.is_empty() || !used.is_subset(&example.fixed) {
+                            return None;
+                        }
+                        example.derived.insert(name, init.clone());
                     }
                     continue;
                 }
@@ -273,6 +283,8 @@ impl<'a> Context<'a> {
                 return None;
             }
             let (left, op, right) = assertion(mac)?;
+            let left = example.expand(left);
+            let right = right.map(|expr| example.expand(expr));
             let mut operands = Vec::new();
             for expr in std::iter::once(&left).chain(&right) {
                 let call = self.call(expr, &example);
