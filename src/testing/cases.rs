@@ -135,12 +135,12 @@
 //! choices and schedule indices. It preserves the failure kind but does
 //! not guarantee a minimum. Fixed input values are never changed.
 //!
-//! [`requires!`] checks six raw boundary inputs. In tuples each signed
-//! integer also takes a turn at its minimum while the others are at
-//! their maxima. For three or more parameters this also covers unsigned
-//! integers and lengths. Partial generation checks both inferred endpoints.
-//! At most 16 such checks count toward [`Batch::probes`] and none start
-//! a path. A zero case or attempt budget skips these checks.
+//! [`requires!`] checks the raw boundaries of the arguments, including
+//! opposing limits for each pair. Partial generation repeats these checks
+//! inside the supported prefix. These checks are counted in [`Batch::probes`]
+//! and never start a path. For one, two, three to four or five to eight
+//! arguments there are 4, 6, 8 or 10 checks per set, at most 20 in total.
+//! A zero case or attempt budget skips these checks.
 //! A precondition panic that unwinds yields [`Status::Error`]. Probes
 //! cannot catch every bad input.
 //!
@@ -367,7 +367,7 @@ impl<'a, C> Cases<'a, C> {
                 let goal = config.cases.min(size.unwrap_or(usize::MAX));
                 let mut rng = Rng::new(seed);
                 if goal > 0 && config.attempts > 0 {
-                    batch.probe(&*draw);
+                    batch.probe();
                 }
                 while batch.error.is_none()
                     && batch.entries.len() < goal
@@ -403,8 +403,7 @@ pub struct Batch<'a, C> {
     pub duplicates: usize,
     /// How a precondition guided generation. None without a precondition.
     pub generation: Option<Generation>,
-    /// Up to six raw, eight mixed and two inferred boundary checks,
-    /// outside `attempts`.
+    /// Up to ten raw and ten inferred boundary checks, outside `attempts`.
     pub probes: usize,
     /// No plans are returned after a precondition panics.
     pub error: Option<String>,

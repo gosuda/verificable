@@ -221,14 +221,16 @@ fn independent_probes_and_real_admissions_surface_panics_and_discard_prefixes() 
         ..Config::default()
     })
     .prepare();
-    assert_eq!((upper.probes, upper.attempts), (8, 0));
+    assert_eq!((upper.probes, upper.attempts), (6, 0));
     assert!(upper.error.is_some());
+    let control = requires!(|n: u64| (20..=60).contains(&n)).prepare();
+    let interior = *control.inputs().nth(4).unwrap();
     let late = requires!(|n: u64| (20..=60).contains(&n) && {
-        assert_ne!(n, 21);
+        assert_ne!(n, interior);
         true
     })
     .prepare();
-    assert_eq!((late.probes, late.attempts), (8, 3));
+    assert_eq!((late.probes, late.attempts), (8, 5));
     assert_eq!((late.inputs().len(), late.plans().len()), (0, 0));
     assert_eq!(
         late.check("bits", Bits::new, Bits::snapshot).status,
@@ -278,11 +280,48 @@ fn signed_extremes_expose_unsafe_differences_in_any_argument_order() {
     )
     .prepare();
     assert_eq!(safe.generation, Some(Generation::Direct));
-    assert_eq!(safe.probes, 9);
+    assert_eq!(safe.probes, 8);
     assert_eq!(safe.inputs().len(), 32);
     assert!(
         safe.inputs()
             .all(|&(b, c, a)| a <= b && i128::from(c) <= i128::from(b) - i128::from(a))
+    );
+}
+
+#[test]
+fn a_guard_cannot_hide_opposing_boundaries_in_a_partial_condition() {
+    let config = Config {
+        cases: 1,
+        attempts: 1,
+        ..Config::default()
+    };
+    let signed =
+        requires!(|a: i64, b: i64| a == 500 && b.checked_sub(a).expect("signed underflow") != 0)
+            .with(config)
+            .prepare();
+    let unsigned = requires!(|n: u64, paid: u64, returned: u64| n == 123
+        && paid.checked_sub(returned).expect("unsigned underflow") == 0)
+    .with(config)
+    .prepare();
+    for report in [
+        signed.run::<()>(|_| unreachable!()),
+        unsigned.run::<()>(|_| unreachable!()),
+    ] {
+        assert_eq!(report.generation, Some(Generation::Partial));
+        assert_eq!(
+            (report.status, report.attempts, report.paths),
+            (Status::Error, 0, 0)
+        );
+        assert!(report.error.unwrap().contains("underflow"));
+    }
+    let maximum = requires!(
+        |a: u8, b: u8, _c: u8, _d: u8, _e: u8, _f: u8, _g: u8, _h: u8| a == 5 && b.count_ones() < 8
+    )
+    .with(config)
+    .prepare();
+    assert_eq!(
+        (maximum.probes, maximum.attempts, maximum.inputs().len()),
+        (20, 1, 1)
     );
 }
 
@@ -363,20 +402,21 @@ fn validating_a_record_reuses_predicates_without_running_generators() {
 
 #[test]
 fn panicking_on_a_shrink_candidate_keeps_the_original_and_reports_an_error() {
-    let report = requires!(|n: u64| (20..=60).contains(&n) && {
-        assert_ne!(n, 21);
-        true
-    })
-    .with(Config {
-        cases: 2,
-        attempts: 2,
-        ..Config::default()
-    })
-    .check(
-        "bits",
-        |n| if *n == 20 { Bits::new(n) } else { Bits::bad(n) },
-        Bits::snapshot,
-    );
+    let report = Cases::generate(|g| 20 + g.number(40))
+        .requires(|&n| {
+            assert_ne!(n, 21);
+            true
+        })
+        .with(Config {
+            cases: 2,
+            attempts: 2,
+            ..Config::default()
+        })
+        .check(
+            "bits",
+            |n| if *n == 20 { Bits::new(n) } else { Bits::bad(n) },
+            Bits::snapshot,
+        );
     assert_eq!(report.status, Status::Error);
     assert!(report.error.unwrap().contains("precondition panicked"));
     assert_eq!(report.first_failure.unwrap().input(), &60);
