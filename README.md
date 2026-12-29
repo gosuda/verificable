@@ -2,6 +2,12 @@
 
 **Lean + Property Based Testing + Deterministic Simulation Testing == Verificable**
 
+<p align="center">
+  <a href="https://github.com/gosuda/verificable/actions/workflows/verify.yml"><img src="https://github.com/gosuda/verificable/actions/workflows/verify.yml/badge.svg" alt="Verify"></a>&nbsp;
+  <a href="https://crates.io/crates/verificable"><img src="https://img.shields.io/crates/v/verificable.svg" alt="crates.io"></a><br>
+  <a href="https://depot.dev?utm_source=gosuda"><img src="https://depot.dev/badges/built-with-depot.svg" alt="Built with Depot"></a>
+</p>
+
 Two buyers each requested ₩7,000 from a seller with ₩10,000.
 All three implementations left **₩3,000** in the account, but one approved
 **₩14,000** in refunds.
@@ -71,19 +77,8 @@ Those checks run separately from this simulation.
 [Read the trace and reproduce it](https://github.com/gosuda/verificable/blob/v0.3.0/demo/asciinema/refunds/README.md)
 · [Install the proof tools](#install-the-proof-tools)
 
-<p align="center">
-  <a href="https://github.com/gosuda/verificable/actions/workflows/verify.yml"><img src="https://github.com/gosuda/verificable/actions/workflows/verify.yml/badge.svg" alt="Verify"></a>&nbsp;
-  <a href="https://crates.io/crates/verificable"><img src="https://img.shields.io/crates/v/verificable.svg" alt="crates.io"></a><br>
-  <a href="https://depot.dev?utm_source=gosuda"><img src="https://depot.dev/badges/built-with-depot.svg" alt="Built with Depot"></a>
-</p>
-
-**Write contracts in Rust. Check the proofs with Lean 4.**
-
-Give your agent a Rust project or file. The agent scans individual files,
-selects supported functions and methods, and checks panic freedom or the
-contracts you write. Verificable reports the selected scope, Lean theorems,
-goals, axioms and kernel replay results. Standalone checks need no handwritten
-Lean or project settings.
+Give your agent a Rust project or file. The [Agent Skill](#agent-skill)
+helps it report what it proved, what it tested and what it skipped.
 
 <details>
 <summary>Watch a stale cancellation release someone else's reservation (32 seconds)</summary>
@@ -94,37 +89,67 @@ Lean or project settings.
 
 ## Why Verificable?
 
-[`cargo hax into lean`](https://pereq.dev/hax/manual/lean/tutorial/panic-freedom/)
-extracts Rust and its contracts into a Lean project with proof obligations.
-You still need to prove them by hand or with automation.
-Use hax directly for complex crates or custom proofs.
+A correct subtraction can still lead to a double refund. In the
+[failing schedule](https://github.com/gosuda/verificable/blob/v0.3.0/demo/asciinema/refunds/README.md#read-the-first-failing-schedule),
+both buyers read ₩10,000 before either wrote ₩3,000. The second approval
+left the balance unchanged.
+
+You can prove the calculation without writing Lean or changing your
+project. From a checkout with the [proof tools](#install-the-proof-tools)
+installed, run this command.
+
+```sh
+cargo verificable --json demo/seller-balance/policy.rs
+```
+
+The [report](#read-the-result) names one function, `next_balance`.
+Verificable reports `verified` after it closes 21 goals and Lean replays
+one theorem. With no precondition, the proof covers the calculation
+for every `u64` balance and amount.
+
+The property tests for `locked` and `cas` report `tested`, the seed and
+the number of inputs. Each call ran alone. The two-buyer simulation
+lets you replay the failed update one read or write at a time.
+
+An open proof goal tells you where to investigate. In the
+[reservation demo](#when-a-stale-cancellation-releases-a-new-reservation),
+Verificable leaves a goal open for `cancel`. A Rust test confirms the bug.
+Retrying an old cancellation returns `false` but releases another
+customer's three reserved units.
+
+If your package depends on Verificable, use [`cargo verificable init`](#run-with-cargo-test)
+to register proofs or [`cargo verificable init --test`](#combine-tests-and-proofs)
+to register proofs and property tests together.
+Commit the generated test so your team and CI run it with `cargo test`.
+
+<details>
+<summary>How Verificable checks Lean proofs and selects tactics for three contracts</summary>
 
 For a [supported file](#scope-and-trust), `cargo verificable packet.rs`
-runs hax and Vermilion's `vrml`, audits the expected theorems and their
-axioms, and reports success only after Lean's kernel replays the proofs.
-Distinct exit codes let an agent tell open goals from invalid input, tool
-failures and timeouts.
+checks for panics or proves the contracts you write.
 
-**Heuristic-based tactic selection.** Verificable chooses a tactic for
-each proof goal. It usually tries `grind` first, but can prioritize
-`nlinarith` for products and inequalities. If a tactic fails, it restores
-the goal and tries other combinations, such as `simp_all` followed by
-`grind`. Lean checks the resulting proof.
+[`cargo hax into lean`](https://pereq.dev/hax/manual/lean/tutorial/panic-freedom/)
+translates the Rust code and its contracts into Lean proof goals.
+Verificable runs Vermilion's `vrml` to solve those goals, audits the
+expected theorems and their axioms, then asks Lean's kernel to replay
+the proofs. [Exit codes](#read-the-result) distinguish open goals, invalid
+input, tool failures and timeouts. Use hax directly for complex crates
+or custom proofs.
 
+Verificable usually tries `grind` first. For some inequalities with
+products, it tries `nlinarith` first. If a tactic fails, Verificable
+restores the goal and can try `simp_all` followed by `grind` or `nlinarith`.
 In [three comparisons on identical goals](#where-tactic-selection-helps),
-the extra combinations closed two contracts that the fixed order left
-open. Both columns use the same pinned Vermilion revision without SMT.
+these combinations proved two contracts that the fixed order left open.
+Both versions used the same pinned Vermilion revision without SMT.
 
-| Rust contract | Goals | Vermilion, fixed order | Verificable, heuristic selection |
+| Rust contract | Goals | Vermilion, fixed order | Verificable, tactic chosen per goal |
 | --- | ---: | --- | --- |
 | [Grid expansion](https://github.com/gosuda/verificable/blob/main/demo/grid/grid.rs) (`added_cells`) | 8 | 1 open | Verified with `simp_grind` on the cell count |
 | Lower unit price for the larger order (`savings`) | 15 | 2 open | Verified with `simp_nlinarith` and `simp_grind` |
 | Threshold discount (`bulk_savings`) | 41 | Verified | Verified with `nlinarith` on goal 33 |
 
-Run [`cargo verificable init`](#run-with-cargo-test) once in a package that
-declares Verificable. Commit the generated test so your team and CI check
-the registered targets with every `cargo test`. The remote [Agent Skill](#agent-skill)
-guides AI agents through setup, stronger contracts and fixes for failing checks.
+</details>
 
 ## Agent Skill
 
