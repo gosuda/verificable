@@ -287,6 +287,7 @@ pub(super) fn plan(project: &Project, mode: Mode) -> Result<Plan<'_>, String> {
                     module,
                 };
                 let source = &project.files[&module.path];
+                let possible_include = project.possible_include(package, &module.path);
                 let pins = registrations.get(&module.path);
                 let is_registration = registration::generated(source.code());
                 let mut prior_additions = Vec::new();
@@ -345,6 +346,10 @@ pub(super) fn plan(project: &Project, mode: Mode) -> Result<Plan<'_>, String> {
                         }
                         Decision::Convert(rules) => rules,
                     };
+                    if let Some(reason) = possible_include {
+                        report(&location, "hold", "review possible sharing", reason);
+                        continue;
+                    }
                     let template = Template::new(source, test, &properties);
                     let sibling = module.items.iter().find_map(|i| match i {
                         Item::Fn(f)
