@@ -44,7 +44,7 @@ mod tests;
 mod tests_runtime;
 
 /// The Tokio runtime used by registered property tests. A project can
-/// also use its own Tokio 1.x dependency with additional features.
+/// enable additional features on a compatible Tokio 1.x dependency.
 #[cfg(feature = "tokio")]
 pub use ::tokio;
 pub use model::model;
@@ -141,11 +141,17 @@ use std::{env, fs::File, path::Path};
 /// `tests/verificable_dst.rs`. The CLI compares them to the compiled tests.
 /// `cargo test` fails for incomplete searches and violations. The CLI reports
 /// exit 6 for tested scenarios, 7 for violations and 8 for incomplete searches.
-/// Both print the same `cargo verificable test --dst-replay TOKEN` for a
-/// violation. Replay checks the current admission rules. Real Tokio retries
-/// only the input. It cannot reproduce scheduling, I/O or clock decisions.
-/// A different failure still fails. A retry that passes leaves the recorded
-/// failure unconfirmed (exit 8).
+/// When a replay token is available, both print the same
+/// `cargo verificable test --dst-replay TOKEN`. Replay checks the current
+/// admission rules. The `sim` engine also checks the declared seed and
+/// restores the effective seed, including an original CLI override.
+///
+/// Real Tokio retries only the input. It cannot reproduce scheduling,
+/// I/O or clock decisions. A retry compares the observed failure kind and
+/// message. Non-text panic payloads share one marker. The JSON field
+/// `dst.replay_outcome` is `same_failure` or `different_failure` when the
+/// retry fails (exit 7). A passing retry reports `passed` and leaves the
+/// recorded failure unconfirmed (exit 8).
 #[macro_export]
 macro_rules! dst_test {
     ($name:ident, $engine:ident, $($arg:expr),+ $(,)?) => {

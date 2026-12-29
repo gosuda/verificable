@@ -1,6 +1,6 @@
 //! A concrete async call needs both the selected type in the contract
 //! and a runtime in which the original body can spawn its task.
-use super::{command, json, target, unsafe_code::method};
+use super::{Method, Tester, command, json, target, unsafe_code::method};
 
 const ID: &str = r"
 #[hax_lib::ensures(|r| T::eq(&r, &x))]
@@ -9,6 +9,37 @@ pub async fn id<T: Copy + Eq + Send + 'static>(x: T) -> T {
 }
 ";
 const CALL: &str = "id::<u8>";
+
+#[test]
+fn a_concrete_call_changes_only_the_checks_of_functions_that_reach_it() {
+    let source = r"
+use tokio::{sync::Mutex, task::yield_now};
+
+async fn read<T: Copy>(slot: &Mutex<T>) -> T {
+    yield_now().await;
+    *slot.lock().await
+}
+
+async fn wrapper(slot: &Mutex<u8>) -> u8 { read::<u8>(slot).await }
+
+#[cfg_attr(any(), verificable::cancel_invariant(slot.try_lock().is_ok()))]
+async fn ordinary(slot: &Mutex<u8>) -> u8 {
+    yield_now().await;
+    *slot.lock().await
+}
+";
+    let plan = Tester::default().plan(source, None).unwrap();
+    let required = |name: &str| {
+        let target = plan.targets.iter().find(|t| t.name == name).unwrap();
+        target.required()
+    };
+    assert_eq!(required("read::<u8>"), [Method::Pbt]);
+    assert_eq!(required("wrapper"), [Method::Pbt]);
+    assert_eq!(
+        required("ordinary"),
+        [Method::Pbt, Method::Schedules, Method::Cancellation]
+    );
+}
 
 #[test]
 fn prove_still_tests_the_concrete_async_call_on_real_tokio() {

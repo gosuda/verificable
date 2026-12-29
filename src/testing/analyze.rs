@@ -51,6 +51,8 @@ pub(super) struct Plan {
     pub destructor: bool,
     /// Set for an `async fn`, and for others that use a replaced type.
     pub overlap: Option<Overlap>,
+    /// A path in the subject depends on the package bound to `tokio`.
+    pub uses_tokio: bool,
     /// Limits of the result that a reader must know.
     pub notes: Vec<String>,
     /// Top-level items this function needs, including its own, and which of
@@ -517,6 +519,11 @@ impl Analysis<'_> {
             return Err("depends on a function from another language".into());
         }
         let code = &reached.code;
+        let uses_tokio = code.roots.contains("tokio")
+            || reached
+                .imports
+                .iter()
+                .any(|import| import.path[0] == "tokio");
         let real_tokio = names::refuse(code, &reached.imports, self.macros, self.types, tasks)
             .map_err(advise)?;
         if !asynchronous && let Some(operation) = &real_tokio {
@@ -683,6 +690,7 @@ impl Analysis<'_> {
             unsafe_call,
             destructor,
             overlap,
+            uses_tokio,
             notes,
             kept: reached.kept,
         })

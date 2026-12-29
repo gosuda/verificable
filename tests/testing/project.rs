@@ -49,6 +49,63 @@ fn file<'a>(result: &'a Value, path: &str) -> &'a Value {
 }
 
 #[test]
+fn tokio_must_mean_the_registry_crate_in_the_package_that_calls_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(
+        root,
+        "Cargo.toml",
+        "[workspace]\nmembers=['ordinary', 'shadow']\nexclude=['other']\nresolver='3'",
+    );
+    write(
+        root,
+        "other/src/lib.rs",
+        "compile_error!(\"must never build\");",
+    );
+    package(&root.join("other"), "other", "edition='2024'");
+    package(
+        &root.join("ordinary"),
+        "ordinary",
+        "edition='2024'\n[dependencies]\ntokio={version='1', features=['rt']}",
+    );
+    package(
+        &root.join("shadow"),
+        "shadow",
+        "edition='2024'\n[dependencies]\ntokio={package='other', path='../other'}",
+    );
+    let echo = r"
+use tokio as runtime;
+#[hax_lib::ensures(|r| r == x)]
+pub async fn echo(x: bool) -> bool { runtime::spawn(async move { x }).await.unwrap() }
+";
+    write(root, "ordinary/src/lib.rs", echo);
+    write(root, "shadow/src/lib.rs", "pub mod calls;");
+    write(
+        root,
+        "shadow/src/calls.rs",
+        format!(
+            "{echo}
+pub async fn plain(tokio: bool) -> bool {{ tokio }}
+pub async fn modeled() {{ tokio::task::yield_now().await; }}"
+        ),
+    );
+    let report = results(root, &["--prove"], 8);
+    let normal = target(file(&report, "ordinary/src/lib.rs"), "echo");
+    assert_eq!(normal["status"], "tested", "{normal}");
+    assert_eq!(normal["methods"][0]["inputs"], 2);
+    let shadow = file(&report, "shadow/src/calls.rs");
+    assert_eq!(target(shadow, "plain")["status"], "tested", "{shadow}");
+    for name in ["modeled", "echo"] {
+        let call = target(shadow, name);
+        assert_eq!(call["status"], "unsupported", "{call}");
+        let reason = call["reason"].as_str().unwrap();
+        assert!(reason.contains("Cargo binds `tokio`") && reason.contains("dst_test!"));
+    }
+    assert!(!root.join("Cargo.lock").exists());
+    assert!(!root.join("target").exists());
+}
+
+#[test]
 fn crate_roots_share_a_module_and_skip_unrelated_files() {
     let dir = project(
         "pub mod part;\n#[cfg(test)] mod checks;\n#[cfg(test)] mod unit { fn bad() { panic!() } }",
