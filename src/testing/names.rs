@@ -331,6 +331,17 @@ impl Check<'_> {
                         .into(),
                 );
             }
+            let named = |names: &[&str]| names.contains(&name.as_str());
+            if named(&["env", "option_env"]) {
+                return Err(format!(
+                    "calls {name}!, whose variable the build of the test program does not get"
+                ));
+            }
+            if named(&["include", "include_str", "include_bytes"]) {
+                return Err(format!(
+                    "calls {name}!, whose file is not in the test program"
+                ));
+            }
             let shown = targets.last().map_or(name.clone(), |path| path.join("::"));
             return Err(format!(
                 "calls {shown}!, which cannot be expanded here and could hide unsafe code, a thread, an .await or a lock"

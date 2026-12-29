@@ -274,7 +274,14 @@ fn names_are_followed_to_the_real_item() {
             "static N",
         ),
         // Code that is not in the file, or that only the compiler can see.
-        ("pub fn f(x: u8) { include!(\"other.rs\"); }", "include!"),
+        (
+            "pub fn f(x: u8) { include!(\"other.rs\"); }",
+            "include!, whose file is not in the test program",
+        ),
+        (
+            "pub fn f(x: u8) { option_env!(\"PATH\"); }",
+            "option_env!, whose variable",
+        ),
         ("pub fn f(x: u8) { vector![1]; }", "vector!"),
         (
             "extern crate std as other; pub fn f(x: u8) { other::thread::spawn(|| {}); }",

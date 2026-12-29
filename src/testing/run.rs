@@ -222,7 +222,9 @@ impl Executable<'_> {
                     None => {
                         // An earlier input can have panicked and passed.
                         let mut lines = diagnostic.lines().rev();
-                        let detail = lines.find(|l| !l.trim().is_empty() && !l.starts_with(PANIC));
+                        let own =
+                            |l: &&str| l.starts_with(PANIC) || l.starts_with("note: run with");
+                        let detail = lines.find(|l| !l.trim().is_empty() && !own(l));
                         let detail: String = detail.unwrap_or_default().chars().take(300).collect();
                         (Kind::Crashed, format!("{status}. {detail}"))
                     }

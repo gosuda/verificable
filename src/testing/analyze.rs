@@ -44,6 +44,8 @@ pub(super) struct Plan {
     pub unsafe_call: bool,
     /// Set for an `async fn`, and for others that use a replaced type.
     pub overlap: Option<Overlap>,
+    /// Limits of the result that a reader must know.
+    pub notes: Vec<String>,
     /// Top-level items this function needs, including its own, and which of
     /// their parts.
     pub kept: BTreeMap<usize, BTreeSet<usize>>,
@@ -502,6 +504,30 @@ impl Analysis<'_> {
         if classes.is_empty() {
             classes.push(Class::Other);
         }
+        let mut notes = Vec::new();
+        let mut note = |applies: bool, text: &str| notes.extend(applies.then(|| text.to_owned()));
+        note(
+            contracts.ensures.is_some() && !contracts.checks_result(&params),
+            "ensures uses neither the result nor an argument, so it checks nothing",
+        );
+        let threads = |p: &Param| {
+            let shared = p.pass == Pass::Shared || self.types.shares(&p.storage);
+            shared && self.types.synchronized(&p.storage)
+        };
+        note(
+            !asynchronous && params.iter().any(threads),
+            "only one call of a synchronous function runs at a time, so races between threads were not tested",
+        );
+        // Miri also makes it fail for no reason.
+        note(
+            code.called.contains("compare_exchange_weak") && !classes.contains(&Class::Unsafe),
+            "compare_exchange_weak only failed when the value differed",
+        );
+        note(
+            tasks && code.names.contains("Condvar") && code.called.contains("wait"),
+            "Condvar::wait only returned after a notification",
+        );
+        notes.extend(overlap.iter().flat_map(|overlap| overlap.notes.clone()));
         self.keep_traits(&mut reached, tasks);
         Ok(Plan {
             classes,
@@ -510,6 +536,7 @@ impl Analysis<'_> {
             contracts,
             unsafe_call,
             overlap,
+            notes,
             kept: reached.kept,
         })
     }

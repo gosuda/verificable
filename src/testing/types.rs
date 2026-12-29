@@ -354,6 +354,12 @@ impl Types {
         syn::parse_str(source).is_ok_and(|ty| self.reaches(&ty, &grows))
     }
 
+    /// Whether threads can share the state in it. Cells stay on one thread.
+    pub fn synchronized(&self, source: &str) -> bool {
+        let cell = |path: &[&str]| matches!(path, ["std", "cell", _]);
+        self.changes(source) && !syn::parse_str(source).is_ok_and(|ty| self.reaches(&ty, &cell))
+    }
+
     pub fn tokio_lock(&self, source: &str) -> bool {
         let lock = |path: &[&str]| path == ["tokio", "sync", "Mutex"];
         syn::parse_str(source).is_ok_and(|ty| self.reaches(&ty, &lock))

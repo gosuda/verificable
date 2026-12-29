@@ -535,13 +535,18 @@ impl Program {
             .collect();
         let own: Vec<_> = own.iter().map(String::as_str).collect();
         let mut library =
-            "#![allow(warnings)]\npub mod choices;\n#[macro_use]\npub mod rt;\n".to_owned();
+            "#![allow(warnings)]\npub mod choices;\nmod memory;\n#[macro_use]\npub mod rt;\n"
+                .to_owned();
         let mut files: Vec<(&str, String)> = vec![
             ("Cargo.lock", lock.into()),
             ("Cargo.toml", manifest(NAME, self.edition, &own) + PROFILE),
             (
                 "verificable-runtime/src/choices.rs",
                 include_str!("harness/choices.rs").into(),
+            ),
+            (
+                "verificable-runtime/src/memory.rs",
+                include_str!("harness/memory.rs").into(),
             ),
             (
                 "verificable-runtime/src/rt.rs",

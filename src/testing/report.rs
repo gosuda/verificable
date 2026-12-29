@@ -262,7 +262,8 @@ pub struct TestTarget {
     /// Empty when the function belongs to the proof language.
     pub classes: Vec<Class>,
     /// `contracts` when an `ensures` or `cancel_invariant` was checked,
-    /// otherwise `panic_freedom`.
+    /// otherwise `panic_freedom`. An `ensures` without the result or an
+    /// argument does not count.
     pub property: &'static str,
     /// True when `requires` limited the inputs.
     pub requires: bool,
@@ -578,14 +579,14 @@ pub(super) fn target(function: &Function, file: &analyze::File) -> TestTarget {
     let grows = |p: &Param| file.types.grows(&p.storage);
     target.max_length = plan.params.iter().any(grows).then_some(MAX_LENGTH);
     target.property =
-        contracts(plan.contracts.ensures.is_some() || plan.contracts.invariant.is_some());
+        contracts(plan.contracts.checks_result(&plan.params) || plan.contracts.invariant.is_some());
     for method in plan.classes.iter().flat_map(|class| class.methods()) {
         if target.methods.iter().all(|run| run.method != *method) {
             target.methods.push(MethodRun::new(*method));
         }
     }
+    target.notes = plan.notes.clone();
     if let Some(overlap) = &plan.overlap {
-        target.notes = overlap.notes.clone();
         for (method, status, reason) in &overlap.skipped {
             for run in target.methods.iter_mut().filter(|m| m.method == *method) {
                 run.status = *status;

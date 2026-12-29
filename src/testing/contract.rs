@@ -30,6 +30,17 @@ impl Contracts {
         all
     }
 
+    /// Whether `ensures` says something about the call. A condition such as
+    /// `true` holds for every function.
+    pub fn checks_result(&self, params: &[Param]) -> bool {
+        self.ensures.as_ref().is_some_and(|(result, condition)| {
+            let used = Mentions::new(condition.clone()).names;
+            let result = Mentions::new(result.clone()).names;
+            let mut names = result.iter().chain(params.iter().map(|p| &p.name));
+            names.any(|name| used.contains(name))
+        })
+    }
+
     /// The value from before the call belongs to a copy. It has another
     /// address and other owners, so a contract must not compare those.
     pub fn comparable(&self, params: &[Param]) -> Result<(), String> {
