@@ -18,6 +18,7 @@ mod project;
 mod prove;
 mod report;
 mod run;
+pub mod schedule;
 mod types;
 
 #[cfg(test)]
