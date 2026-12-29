@@ -269,15 +269,19 @@ pub fn object_value<T: Arb>(s: &mut Source, index: usize) -> T {
     s.objects.push(Object {
         index,
         value: start..s.position(),
+        selector: None,
         uses: Vec::new(),
         keep: None,
     });
     value
 }
 
-pub fn select_object(s: &mut Source, objects: &[usize]) -> usize {
+pub fn select_object(s: &mut Source, objects: &'static [usize]) -> usize {
     let at = s.position();
     let selected = select(s, objects.len());
+    if let Some(own) = s.objects.iter_mut().find(|o| o.index == objects[0]) {
+        own.selector = Some((at, objects));
+    }
     // A replay of just one call's own arguments has no shared objects.
     if let Some(object) = s.objects.iter_mut().find(|o| o.index == objects[selected]) {
         object.uses.push(at);

@@ -283,6 +283,40 @@ fn enumeration_covers_small_types_completely() {
 }
 
 #[test]
+fn one_recording_per_call_covers_the_same_values_sharing_and_clones() {
+    use super::harness::rt::{keep, object_value, select_object};
+
+    // Two interleaved groups, with variable-size values and caller clones.
+    let build = |s: &mut Source| {
+        object_value::<bool>(s, 0);
+        object_value::<Option<bool>>(s, 1);
+        object_value::<bool>(s, 2);
+        object_value::<Option<bool>>(s, 3);
+        object_value::<bool>(s, 4);
+        select_object(s, &[0, 2, 4]);
+        select_object(s, &[1, 3]);
+        select_object(s, &[2, 0, 4]);
+        select_object(s, &[3, 1]);
+        select_object(s, &[4, 0, 2]);
+        keep(s, 1);
+        keep(s, 3);
+    };
+    let all = choices::enumerate(&[], 65_536, build).unwrap();
+    let mut expected: HashSet<_> = all.inputs.into_iter().map(|c| c.key.unwrap()).collect();
+    let count = (2 + 3 * 4 + 8) * (6 + 36);
+    assert_eq!(expected.len(), count);
+    assert!(choices::enumerate(&[], count - 1, build).is_none());
+    let smaller = choices::enumerate(&[], count, build).unwrap();
+    assert_eq!(smaller.inputs.len(), count);
+    for input in smaller.inputs {
+        let mut s = Source::replay(input.choices);
+        build(&mut s);
+        assert!(expected.remove(&s.candidate().key.unwrap()));
+    }
+    assert!(expected.is_empty());
+}
+
+#[test]
 fn constant_tags_have_a_separate_storage_limit() {
     let enumerate = |tags| {
         choices::enumerate(&[0], 2, |s| {

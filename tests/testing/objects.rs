@@ -131,6 +131,25 @@ pub fn one(a: &Cell<bool>, b: &Cell<bool>) {}
 }
 
 #[test]
+fn the_exhaustive_limit_counts_calls_even_when_they_have_many_recordings() {
+    let source = r"
+use std::cell::Cell;
+
+pub fn within(a: &Cell<bool>, b: &Cell<bool>, mask: [bool; 13]) {}
+pub fn larger(a: &Cell<bool>, b: &Cell<bool>, mask: [bool; 14]) {}
+";
+    let value = json(&mut command(&["--cases", "1"]), source);
+    assert_eq!(value["exit_code"], 6, "{value}");
+    // 16 recordings for the two cells describe just six possible calls.
+    let within = &target(&value, "within")["methods"][0];
+    assert_eq!(within["exhaustive"], true, "{within}");
+    assert_eq!(within["inputs"], 6 * (1 << 13));
+    let larger = &target(&value, "larger")["methods"][0];
+    assert_eq!(larger["exhaustive"], false, "{larger}");
+    assert_eq!(larger["inputs"], 1);
+}
+
+#[test]
 fn a_v1_replay_keeps_the_unused_object_and_the_original_selection() {
     let source = r"
 use std::cell::Cell;
