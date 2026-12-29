@@ -1019,6 +1019,11 @@ harness and declare the `verificable_dst` target explicitly if automatic
 discovery is off. Project mode builds it with `--frozen`, so prepare the
 lockfile and dependencies first. A file argument skips the scenarios.
 
+If Verificable detects `huacnlee/cargo`, it uses the official Cargo installed
+with the active Rust toolchain for this build only. Version `0.103.0-6` of
+the fork can ignore `--target-dir`, and Verificable rejects test binaries
+outside the run's private target directory.
+
 <details>
 <summary>Try a duplicate delivery and two withdrawals with seed 42</summary>
 
