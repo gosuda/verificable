@@ -297,27 +297,29 @@ pub fn valid_length(length: u32) -> bool {
 
 ### Check source correspondence
 
-For a direct proof, inspect each `theorems[].correspondence`. Expect proof
-names for `body`, `post` and `spec`, plus `pre` for an explicit `requires`
-and `layout` for a method. Otherwise those last two fields are `null`.
-Direct text output shows `correspondence=proved`. Count one replayed
-contract theorem per target.
+For a direct proof, inspect each `theorems[].correspondence`. Expect
+theorem names for `body`, `post` and `spec`. The `pre` field is `null`
+without `requires`, and `layout` is `null` for free functions. Otherwise
+check their theorem names too. Direct text output shows
+`correspondence=proved`. Count one replayed contract theorem per target.
 
 Verificable reads the selected items and types from the original Rust
 with `syn` and generates a model separately from the temporary hax input.
 Lean proves that the extracted body and predicates match that model as
-`RustM` functions on **all inputs**, including panics, return values and
-final state. Postconditions must agree for every candidate output.
+`RustM` functions on **all inputs**. This covers checked arithmetic, control
+flow, possible panics, return values and final state. Postconditions must
+agree for every candidate output.
 The audit checks structure and argument order. Lean also proves that the
 actual `.spec` requires a successful body and a true postcondition whenever
 the precondition holds. At 255, both models of `increment` panic. The
 contract promises success only for 0 through 254.
 
 Keep these claims separate from sampled tests. Report unsupported forms
-and failed equalities as unproved. A failure alone cannot diagnose a hax
-bug. The proof relies on selection, parsing, the source interpreter,
-scalar and Aeneas models, toolchain, imports, audit and Lean kernel.
-It covers neither arbitrary Rust nor compiled binaries.
+and failed equalities as unproved. An exit 3 at `correspondence` calls for
+checking `correspondence.log`. It cannot by itself diagnose a hax bug.
+The proof relies on selection, parsing, the source interpreter, scalar
+and Aeneas models, toolchain, imports, audit and Lean kernel. It covers
+neither arbitrary Rust nor compiled binaries.
 
 ## Test code that Lean cannot check
 
@@ -947,17 +949,19 @@ registration, version, help and skill export never verify code. Cargo reports fa
 through its own test harness.
 
 - **0** requires one `subject.<name>.spec.proof` per expected target
-  with the matching `replayed` count. In text output, `goals=0` with `closed_by=hax_mvcgen`
-  means normalization closed a real audited proof. `vrml=unused` means
-  no residual goals remained across the selection. Otherwise check one
-  successful `vrml` step per residual goal. Vermilion can prioritize
+  with the matching `replayed` count. In text output, `goals=0` with
+  `closed_by=hax_mvcgen` means normalization closed an audited proof.
+  `vrml=unused` means no residual goals remained across the selection.
+  Otherwise check one successful `vrml` step per residual goal.
+  Vermilion can prioritize
   `nlinarith` for product comparisons and combine simplification with
   `grind` or `nlinarith`. Report the tactics recorded in `rungs`.
   Missing evidence is inconclusive.
   The example has four goals for `increment`, three for `valid_length` and
   `replayed 2 theorem(s)`. Only `propext`, `Classical.choice` and `Quot.sound`
-  are allowed. The result covers panic freedom and the extracted contracts
-  under their preconditions. Report which inputs the contract excludes.
+  are allowed. Report [source correspondence](#check-source-correspondence)
+  separately from panic freedom and contract guarantees under the
+  preconditions. State which inputs the contract excludes.
 - **1** means Vermilion left a goal open. A failed search alone proves no
   counterexample. Reproduce any claimed witness independently in Rust.
   For example, changing only `length < 4097` to `length < 4096` in a scratch
@@ -979,10 +983,10 @@ Check `correspondence.log` for `VERIFICABLE RELATED`, `prove.log` for goals
 and `audit.log` for `CHECKED`, `SPEC` and `CORRESPONDENCE`. Verify all three
 kernel replays in `correspondence-replay.log` (`Correspondence`),
 `spec-replay.log` (`Check`) and `replay.log` (`VerificableProof`).
-Keep logs private. If ancestor Cargo or
-toolchain settings block extraction, use a clean `TMPDIR` or a fresh
-`--keep` path outside the project. If exit 3 names a directory that other
-users can change, choose a path whose parents only the user can write to.
+Keep logs private. If ancestor Cargo or toolchain settings block extraction,
+use a clean `TMPDIR` or a fresh `--keep` path outside the project.
+If exit 3 names a directory that other users can change, choose a path
+whose parents only the user can write to.
 Never change permissions to get past this check without the user's approval.
 Commands receive only [listed variables](https://github.com/gosuda/verificable#what-a-run-takes-from-your-setup)
 and none of the user's Cargo settings. A failed command names the variables it
@@ -990,8 +994,9 @@ did not receive. If exit 3 names a Cargo setting, prefer a `TMPDIR` outside the
 home directory over editing the user's file. If it names a crate archive or an
 extraction tool that differs from the official one, report it. With approval,
 delete exactly what the message names and rerun.
-The shared cache reuses dependencies only. Each run extracts the source and checks fresh proofs. Damaged shared
-tactic objects trigger a private rebuild that leaves the cache intact.
+The shared cache reuses dependencies only. Each run generates a fresh
+extraction, source model and proofs. Damaged shared tactic objects trigger
+a private rebuild that leaves the cache intact.
 For cache errors retry with a new absolute `XDG_CACHE_HOME` or `--no-cache`.
 After an interruption, leave the lock file in place and check that earlier
 builds have stopped. Use `--timeout SECONDS`

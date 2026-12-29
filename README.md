@@ -146,9 +146,10 @@ installed, run this command.
 cargo verificable --json demo/seller-balance/policy.rs
 ```
 
-The [report](#read-the-result) names one function, `next_balance`.
-It counts one contract theorem and 21 goals. With no precondition, the
-proof covers every `u64` balance and amount for both deposits and refunds.
+The [report](#read-the-result) says `verified` for `next_balance` after
+Verificable closes 21 goals and Lean replays one contract theorem.
+With no precondition, the proof covers every `u64` balance and amount
+for both deposits and refunds.
 Lean also [checks the translation](#how-lean-checks-the-translation) of
 the calculation and its contract against the original Rust.
 
@@ -177,9 +178,9 @@ checks for panics or proves the contracts you write.
 translates the Rust code and its contracts into Lean proof goals.
 Verificable checks the translation, runs Vermilion's `vrml` on residual
 goals, audits the expected theorems and their axioms, then asks Lean's
-kernel to replay the proofs. [Exit codes](#read-the-result) distinguish open goals, invalid
-input, tool failures and timeouts. Use hax directly for complex crates
-or custom proofs.
+kernel to replay the proofs. [Exit codes](#read-the-result) distinguish
+open goals, invalid input, tool failures and timeouts. Use hax directly
+for complex crates or custom proofs.
 
 Verificable usually tries `grind` first. For some inequalities with
 products, it tries `nlinarith` first. If a tactic fails, Verificable
@@ -937,8 +938,8 @@ and the command exits 3.
 
 ### Generate inputs from `requires`
 
-Since 0.3.0, `cargo verificable test` can generate related arguments from
-your existing `#[hax_lib::requires(...)]` clauses. For example, it can
+`cargo verificable test` can generate related arguments from
+`#[hax_lib::requires(...)]` clauses (since 0.3.0). For example, it can
 choose a nonempty slice and then pick a valid index into it. Rust still
 evaluates the full predicate in source order for every candidate.
 
@@ -1040,10 +1041,11 @@ registers one file per package.
 
 ### Register deterministic simulations
 
-Add Verificable 0.3.1 as a direct dev-dependency in a trusted package. Put one
-unconditional `verificable::dst_test!` per scenario at the top level of
-`tests/verificable_dst.rs`. Give each a unique name. The macro registers
-an ordinary Cargo test. Both commands discover it without `init`.
+For this example, add Verificable 0.3.1 as a direct dev-dependency in a
+trusted package. Put one unconditional `verificable::dst_test!` per scenario
+at the top level of `tests/verificable_dst.rs`. Give each a unique name.
+The macro registers an ordinary Cargo test. Both commands discover it
+without `init`.
 
 ```sh
 cargo test
@@ -1292,12 +1294,12 @@ and a file path. With `--prove`
 a file can mix contracts that Lean checks with contracts that it cannot.
 `cargo verificable FILE.rs` refuses such a file.
 
-For a mixed file, Verificable can blank functions covered only by tests
-when selecting proof targets. It checks that the targets and their source
-bytes are unchanged and builds the [source model](#how-lean-checks-the-translation)
-from the original file. `test --prove --json` reports each target's status.
-For theorem names, use a [direct proof](#inspect-the-proof-evidence) where
-the file permits it. With `test --prove --keep NEW_DIR FILE.rs`, look in
+When selecting proof targets in a mixed file, Verificable can omit
+functions covered only by tests. It checks that the targets and their
+source bytes are unchanged and builds the [source model](#how-lean-checks-the-translation)
+from the original file. `test --prove --json` reports per-target statuses
+without the [direct proof's theorem list](#inspect-the-proof-evidence).
+With `test --prove --keep NEW_DIR FILE.rs`, look for proof files in
 `NEW_DIR/proof/` if file tests ran first, otherwise in `NEW_DIR/`.
 
 `cargo verificable init --test` registers `tests/verificable_tested.rs`. That test
@@ -1633,18 +1635,23 @@ cargo verificable --version
 cargo verificable --json --keep "$HOME/account-proof" cases/account.rs
 ```
 
-Expect `verificable 0.3.1` and three contract theorems for `Account`.
-Each `theorems[].correspondence` names the proofs for `body`, `pre`, `post`,
-`spec` and `layout`. Only `increment` has a `pre` proof. An absent precondition
-or a non-method gives `null` for `pre` or `layout`, respectively. Direct text
-output shows `correspondence=proved`. The `replayed` count tracks target
-theorems, regardless of the number of supporting proofs or modules.
+Expect `verificable 0.3.1` and `"replayed": 3` for the three `Account`
+methods. This count tracks contract theorems. Match each Rust name in
+`theorems[].target` to `targets[].name` to find its `extracted` wrapper.
+
+Direct proofs, including `--function` and `--strict`, print
+`correspondence=proved` in text mode. In JSON, `theorems[].correspondence`
+names the supporting proofs for `body`, `pre`, `post`, `spec` and `layout`.
+Only `Account::increment` has a precondition, so the other two methods
+have `"pre": null`. Free functions have `"layout": null`.
 
 In `$HOME/account-proof/`, compare `selection.json` and the prepared
-`src/lib.rs` with the original `cases/account.rs`. Under `proofs/lean/`,
-open `Subject/Extraction/Funs.lean` and `Subject/Extraction/Specs.lean`
-beside `Correspondence.lean`, which contains the source model and equalities.
-The logs are at the root of the kept directory.
+`src/lib.rs` with the original `cases/account.rs`. Strict runs omit
+`selection.json`. Open `proofs/lean/Correspondence.lean` for the source
+model and equalities. In that same Lean directory, see
+`Subject/Extraction/Funs.lean` and `Subject/Extraction/Specs.lean` for
+the extracted definitions, `VerificableProof.lean` for the contracts
+and `Check.lean` for the audits. The logs are at the kept directory's root.
 
 | Log | What to look for |
 | --- | --- |
@@ -1854,10 +1861,18 @@ the download cache. They can read the compiled dependencies from `main`, but
 they never save any. Contract review and published-crate checks use neither
 cache.
 
-Even after a hit, Verify starts with an empty Verificable build cache and
-tests both reuse and recovery from a damaged copy. Each verification starts
-from the current Rust source. CI never reuses compiled Verificable code,
-extracted code, proofs, audits or replay results across runs.
+On pull requests, Verify runs the Rust suites and proof regressions on
+separate runners. Pushes and manual runs use one runner for both. The
+integration job requires all scheduled checks to pass.
+
+Even after a cache hit, Verify starts with an empty Verificable cache.
+After checking cold and warm builds and recovery from damage, it copies
+only the checked Lake packages and Vermilion build outputs to a second
+local cache. Separate locks let two checks run in parallel. Both caches
+stay on that runner. Each verification starts from the current Rust,
+generates its own extraction, source model, proofs and audit, and repeats
+the kernel checks. CI never reuses compiled Verificable code or verification
+results across runs.
 
 ## Scope and trust
 
@@ -1896,17 +1911,17 @@ extracted code, proofs, audits or replay results across runs.
 
 ### How Lean checks the translation
 
-**Which Rust does Lean check?** The **cargo hax → Charon → Aeneas → Lean**
-pipeline translates a temporary Rust crate. It can contain a generated method
-wrapper or a rewritten postcondition. Verificable also parses the original
-input with `syn`. A [separate interpreter](https://github.com/gosuda/verificable/blob/v0.3.1/src/correspondence.rs)
+The **cargo hax → Charon → Aeneas → Lean** pipeline translates a temporary
+Rust crate. It can contain a generated method wrapper or a rewritten
+postcondition. Verificable also parses the original Rust with `syn`. A
+[separate interpreter](https://github.com/gosuda/verificable/blob/v0.3.1/src/correspondence.rs)
 reads the selected functions, contracts and relevant type declarations
-directly from that input and generates a second Lean model.
+from that original source and generates a second Lean model.
 
 - **Structure.** The [audit](https://github.com/gosuda/verificable/blob/v0.3.1/lean/Audit.lean)
   checks target names, definitions, call arguments, wrapper construction
-  and field order. For methods Lean also proves that projecting fields
-  from the constructor recovers the original values.
+  and field order. For methods Lean also proves that reading the fields
+  of a newly constructed receiver recovers the original values.
 - **Correspondence.** Lean proves equality of the actual extracted
   `RustM` functions and the source model for the body, any `requires`
   and the postcondition (always true in panic-freedom mode). Equality
@@ -1916,32 +1931,60 @@ directly from that input and generates a second Lean model.
   and the final borrowed value or receiver fields. Postconditions must
   agree on every candidate result and final state.
 - **Contract.** Verificable checks how the actual `.spec` applies those
-  definitions in argument order. Lean [proves its meaning](https://github.com/gosuda/verificable/blob/v0.3.1/lean/SpecAudit.lean)
-  for every input. If the precondition is absent or returns `true`, the
-  body must succeed and the postcondition must return `true` on its output.
-  For [`increment`](#verify-a-specific-rule) the two bodies agree even on
-  the overflow at 255. The contract guarantees success only through 254.
+  definitions in argument order. Lean [proves](https://github.com/gosuda/verificable/blob/v0.3.1/lean/SpecAudit.lean)
+  that `.spec` is equivalent to the following rule for every input.
+  If the precondition is absent or returns `true`, the body must succeed
+  and the postcondition must return `true` on its output.
 
-**Why check both sides?** In 0.3.0, structural checks and kernel replay
-could accept a proof about a changed extraction. The `return-and-contract`
-control for [issue #3](https://github.com/gosuda/verificable/issues/3)
-keeps [`Account::set`](https://github.com/gosuda/verificable/blob/v0.3.1/cases/account.rs)
-and the temporary Rust unchanged. It edits copies of the extracted body
-and postcondition to return and require the ID in place of the old balance.
-Starting from `(balance, id) = (3, 9)`, `set(7)` now returns 9 instead of 3.
-Both leave `(7, 9)`. This deliberately injected error passed the 0.3.0
-audit and replay. In 0.3.1 both equalities fail before the contract proof
-starts (exit 3, `error.stage = "correspondence"`, `replayed = 0`).
-The example tests the verifier. It makes no claim of a hax defect.
+For [`increment` in `packet.rs`](#verify-a-specific-rule),
+`Verificable.Source.increment.body_eq` covers even the overflow at 255.
+`subject.increment.spec.correspondence` establishes what the contract
+means. `subject.increment.spec.proof` guarantees success only through 254.
+
+**Why check the translation?** For an [`Account`](https://github.com/gosuda/verificable/blob/v0.3.1/cases/account.rs)
+with `(balance, id) = (3, 9)`, `account.set(7)` returns 3 and leaves
+`(7, 9)`. The [`return-and-contract` regression test](https://github.com/gosuda/verificable/blob/v0.3.1/ci/translation.py)
+keeps the original and temporary Rust fixed and edits copies of the
+extracted body and postcondition. Both now use the ID, 9, as the result.
+The final fields stay correct. The test deliberately injects this error
+for [issue #3](https://github.com/gosuda/verificable/issues/3). It gives
+no evidence of a hax defect.
+
+The 0.3.0 verifier proved, audited and replayed the altered contract.
+In 0.3.1 both equalities fail before contract proof search. The CLI
+exits 3 with `error.stage = "correspondence"`, `verified = false` and
+`replayed = 0`. A separate `spec-arguments` test swaps the inputs to
+both the body and postcondition inside `.spec`. The audit rejects that
+change even though the individual functions still match.
+
+<details>
+<summary>Reproduce the translation checks</summary>
+
+Run from the 0.3.1 Git checkout with Python 3.9 or later, Rust 1.100.1,
+the [proof tools](#set-up-hax-and-lean) and CI's official hax archive.
+Check `cargo verificable --version` before each run. Use a fresh private
+directory for each version, outside any project with Cargo overrides.
+
+| CLI on `PATH` | Command |
+| --- | --- |
+| 0.3.1 | `python3 -B ci/translation.py --quick --fresh "$HOME/translation-031"` |
+| [0.3.0 baseline](https://github.com/gosuda/verificable/tree/675f1034a9953bf02838c3407250b7b63a3a020d) | `python3 -B ci/translation.py --baseline --fresh "$HOME/translation-030"` |
+
+`--quick` runs both edits above through the CLI and checks the other
+edits directly in Lean. Omit it to repeat extraction for every edit.
+The controls cover free functions, methods, scalar borrows and calls.
+
+</details>
 
 ### What the proof assumes
 
 The proof depends on source selection, the Rust parser and interpreter,
 the scalar and [hax models](https://pereq.dev/hax/manual/faq/trust/),
 Aeneas's `RustM` and loop semantics, the toolchain, imported libraries,
-the audit code and Lean's kernel. The checks apply to this translation
-of the supported subset. They leave general compiler correctness,
-compiled binaries and arbitrary Rust outside their scope. Sampled Rust
+the audit code and Lean's kernel. Verification requires all the proofs.
+A failed equality can mean the checker could not establish a match.
+The checks leave general compiler correctness, compiled binaries and
+arbitrary Rust outside their scope. Sampled Rust
 tests and schedule comparisons cover only the cases observed. Check the
 contract against the intended behavior separately.
 
