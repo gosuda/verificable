@@ -87,10 +87,11 @@ pub(super) fn roots(dir: &Path, runner: &Runner<'_>) -> Result<Project, Error> {
         if let Some(suite) = Suite::discover(package, edition)? {
             suites.push(suite);
         }
-        for target in package["targets"].as_array().ok_or_else(missing)? {
+        for target in edition::test_targets(package).ok_or_else(missing)? {
             match target["kind"][0].as_str() {
                 Some("lib" | "rlib" | "dylib" | "cdylib" | "staticlib" | "proc-macro" | "bin") => {}
-                Some("test" | "example" | "bench" | "custom-build") => continue,
+                // Suite::discover checks the registered integration test separately.
+                Some("test") => continue,
                 _ => return Err(missing()),
             }
             let path = target["src_path"].as_str().ok_or_else(missing)?;

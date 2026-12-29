@@ -101,6 +101,30 @@ fn crate_roots_share_a_module_and_skip_unrelated_files() {
 }
 
 #[test]
+fn registered_tests_and_project_discovery_agree_on_target_editions() {
+    use verificable::testing::Edition;
+
+    let dir = project(GOOD);
+    let root = dir.path();
+    write(root, "examples/demo.rs", format!("{BAD}\nfn main() {{}}"));
+    for year in ["2024", "2018"] {
+        let settings = format!("edition='2024'\n[[example]]\nname='demo'\nedition='{year}'");
+        package(root, "sample", &settings);
+        let result = results(root, &["--cases", "4"], 6);
+        assert_eq!(result["files"].as_array().unwrap().len(), 1, "{result}");
+        assert_eq!(file(&result, "src/lib.rs")["edition"], "2024");
+        assert_eq!(Edition::of_package(root).unwrap(), Edition::Rust2024);
+    }
+
+    // Unlike the example, the library is a source the project actually tests.
+    package(root, "sample", "edition='2024'\n[lib]\nedition='2018'");
+    let result = results(root, &[], 2);
+    assert_eq!(result["status"], "input_error");
+    let error = Edition::of_package(root).unwrap_err().to_string();
+    assert!(error.contains("its targets use 2018 and 2024"), "{error}");
+}
+
+#[test]
 fn files_follow_rust_module_directories_and_explicit_paths() {
     let dir = project("mod outer; mod r#type; #[path=\"alias.rs\"] mod different;");
     let root = dir.path();
@@ -481,6 +505,66 @@ fn a_tool_error_takes_priority_over_bad_input_and_a_failing_test() {
     assert_eq!(file(&result, "src/bad.rs")["exit_code"], 7);
     assert_eq!(file(&result, "src/broken.rs")["exit_code"], 2);
     assert_eq!(file(&result, "src/compile.rs")["exit_code"], 3);
+}
+
+#[test]
+fn a_single_file_replay_runs_as_printed() {
+    use std::env;
+
+    let dir = tempfile::tempdir().unwrap();
+    let name = "--sample's $value [1].rs";
+    write(dir.path(), name, BAD);
+    let output = command(&["--cases", "4", "--", name])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(7), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    let replay = text
+        .lines()
+        .find_map(|line| line.strip_prefix("    replay: "))
+        .unwrap();
+    let quoted = if cfg!(windows) {
+        "'--sample''s $value [1].rs'"
+    } else {
+        r"'--sample'\''s $value [1].rs'"
+    };
+    assert_eq!(
+        replay,
+        format!("cargo verificable test --function size --replay v1-00 -- {quoted}")
+    );
+
+    // Run the printed command with this build of cargo-verificable.
+    let bin = Path::new(env!("CARGO_BIN_EXE_cargo-verificable"))
+        .parent()
+        .unwrap();
+    let path = env::var_os("PATH").unwrap();
+    let dirs = std::iter::once(bin.to_owned()).chain(env::split_paths(&path));
+    let mut shell = if cfg!(windows) {
+        let mut shell = Command::new("powershell.exe");
+        shell
+            .args(["-NoProfile", "-NonInteractive", "-Command"])
+            .arg(format!("{replay}\nexit $LASTEXITCODE"));
+        shell
+    } else {
+        let mut shell = Command::new("sh");
+        shell.args(["-c", replay]);
+        shell
+    };
+    let again = shell
+        .env("PATH", env::join_paths(dirs).unwrap())
+        .env("CARGO_HOME", dir.path().join("home"))
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(again.status.code(), Some(7), "{again:?}");
+    let repeated = String::from_utf8(again.stdout).unwrap();
+    for part in ["failure function_panicked", "data = []", replay] {
+        assert!(
+            text.contains(part) && repeated.contains(part),
+            "{text}\n{repeated}"
+        );
+    }
 }
 
 #[test]

@@ -562,8 +562,8 @@ impl TestReport {
         value
     }
 
-    /// Readable results. `file` only appears in the commands that replay a
-    /// failure.
+    /// Readable results. Pass the original file name. Replay commands quote
+    /// it for PowerShell on Windows and for a POSIX shell elsewhere.
     pub fn text(&self, file: &str) -> String {
         self.text_with_edition(file, self.edition != Edition::default())
     }
@@ -572,6 +572,7 @@ impl TestReport {
     #[doc(hidden)]
     pub fn text_with_edition(&self, file: &str, explicit: bool) -> String {
         let mut out = String::new();
+        let file = replay_path(file);
         let edition = match explicit {
             true => format!(" --edition {}", self.edition),
             false => String::new(),
@@ -636,6 +637,19 @@ impl TestReport {
             124 => format!("{} timed out", count(Status::TimedOut)),
             _ => "a tool failed, so the results are incomplete".into(),
         }
+    }
+}
+
+fn replay_path(path: &str) -> String {
+    if path
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"/_-.+:".contains(&b))
+    {
+        path.into()
+    } else if cfg!(windows) {
+        format!("'{}'", path.replace('\'', "''"))
+    } else {
+        format!("'{}'", path.replace('\'', "'\\''"))
     }
 }
 

@@ -60,19 +60,6 @@ fn path_text(path: &Path) -> String {
     }
 }
 
-fn replay_path(path: &str) -> String {
-    if path
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b"/_-.+:".contains(&b))
-    {
-        path.into()
-    } else if cfg!(windows) {
-        format!("'{}'", path.replace('\'', "''"))
-    } else {
-        format!("'{}'", path.replace('\'', "'\\''"))
-    }
-}
-
 fn input_diagnostic(error: &Error) -> Value {
     let mut value = output::diagnostic(error);
     if let Error::Input(reason) = error {
@@ -104,7 +91,7 @@ fn print_file(path: &str, report: &TestReport) {
             None => println!("edition={} no functions", report.edition),
         }
     } else {
-        print!("{}", report.text_with_edition(&replay_path(path), true));
+        print!("{}", report.text_with_edition(path, true));
         if let Some(error) = &report.error {
             eprintln!("verificable: {path}: {error}");
         }
