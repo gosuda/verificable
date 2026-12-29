@@ -167,15 +167,13 @@ before implementing the rule. Each row starts with a fresh order.
 | 1, 0, 3, 2 | 3,333 → rejected → rejected → 6,667 | 10,000 |
 
 The LLM translates the conversation into Rust. Verificable checks the
-Rust contracts. With dependencies cached, the first command runs the
-scenarios locally without a BDD framework, service or API key.
-For the remaining commands, [set up the proof tools](#install-the-proof-tools)
-and build this checkout's CLI so it includes `test`.
+Rust contracts. Run these commands from the checkout or unpacked crate.
+With dependencies cached, the first runs the scenarios locally without
+a BDD framework, service or API key. For the second,
+[install the CLI and proof tools](#install-the-proof-tools).
 
 ```sh
 cargo test --locked --test refund -- --nocapture
-cargo build --locked --bin cargo-verificable
-export PATH="$PWD/target/debug:$PATH"
 cargo verificable test --prove demo/refund/refund.rs
 ```
 
@@ -256,7 +254,7 @@ name to keep the sources and logs.
 | [Grid](https://github.com/gosuda/verificable/tree/main/demo/grid) | Growing a 2 × 3 grid to 3 × 4 adds **6** cells. Counting only the old side lengths gives 5 and misses the new corner. | `bash demo/grid/reproduce.sh` |
 | [Packet](https://github.com/gosuda/verificable/tree/main/demo/packet) | Five tests pass, including 4095 and 4097. The [length check](#verify-a-specific-rule) rejects **4096**, the largest valid packet. | `bash demo/packet/reproduce.sh` |
 | [Quota](https://github.com/gosuda/verificable/tree/main/demo/quota) | A stale cancellation returns `false` and preserves the total, yet releases **another reservation**. | `bash demo/quota/reproduce.sh` |
-| [Partial refunds](https://github.com/gosuda/verificable/tree/main/demo/refund) | Rounding the unit price first refunds **9,999 won** on a 10,000 won order. Use [this checkout's CLI](#turn-a-refund-policy-into-rust-tests). | `bash demo/refund/reproduce.sh` |
+| [Partial refunds](https://github.com/gosuda/verificable/tree/main/demo/refund) | Rounding the unit price first refunds **9,999 won** on a 10,000 won order. See the [refund policy and tests](#turn-a-refund-policy-into-rust-tests). | `bash demo/refund/reproduce.sh` |
 
 ### When the balance looks right after two refunds
 
@@ -428,8 +426,8 @@ See [shell startup files](#keep-the-tools-on-path) to keep these settings.
 `cargo install` installs the CLI. To use the simulation APIs in your own
 tests, run `cargo add --dev 'verificable@=0.3.0'` from your package root.
 Run the bundled `cargo run --example` commands from a Verificable 0.3.0
-Git checkout or an unpacked source crate. The recordings and their
-regeneration scripts are available in the Git checkout.
+Git checkout or an unpacked source crate. The Git checkout also contains
+the double-refund recording and the script that regenerates it.
 
 [CI](https://github.com/gosuda/verificable/blob/main/.github/workflows/verify.yml)
 runs the full test suite with the official Cargo and rustc 1.89.0. It builds

@@ -24,8 +24,9 @@ and `[1,2]` to pay `[3333,6667]`. Check that rejection preserves every field
 and the next payout. Generalize the rule into contracts before implementing
 it. Each payout brings the total to `floor(paid × returned / purchased)`.
 
-Run `cargo test --locked --test refund` (8 passed). With this checkout's
-CLI and proof tools, `cargo verificable test --prove demo/refund/refund.rs`
+From the Verificable checkout or unpacked crate, run
+`cargo test --locked --test refund` (8 passed). With the CLI and proof
+tools, `cargo verificable test --prove demo/refund/refund.rs`
 reports `verified` for `cumulative` and `OrderLine::record_return`, and
 `tested` for `OrderLine::refund` (1,000 inputs, exit 6).
 
@@ -513,7 +514,8 @@ about OS scheduling, weak memory, real networks or progress.
 `cargo install` provides the CLI. Run these examples from a Verificable
 0.3.0 Git checkout or an unpacked source crate. The network example needs
 Rust. The Lean example also needs Lean 4.36.0 and Lake. Choose a new file
-for the recording. The GIFs and casts are available in the Git checkout.
+for the recording. The Git checkout also includes the double-refund
+GIF and asciicast.
 
 ```sh
 cargo run --locked --example network
