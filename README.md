@@ -229,8 +229,13 @@ URL with a reviewed commit SHA.
 Open your project and confirm that your agent lists `verificable`. Adjust
 the `$verificable` invocation below to match your agent's syntax.
 
-Lean checks the contract you give it. An independent example can catch a
-mistake shared by the contract and the code. In the [quota demo](#when-a-stale-cancellation-releases-a-new-reservation),
+Ask the LLM to **check the contract against your requirements**. This
+heuristic soundness check looks for cases where the code and contract
+agree but both violate your policy. Lean checks the stated contract.
+The [correspondence proofs](#how-lean-checks-the-translation) check the
+translation. Neither establishes that the contract says what you meant.
+
+In the [quota demo](#when-a-stale-cancellation-releases-a-new-reservation),
 reserving one unit from `(5, 0, 0)` should return `true` and leave `(4, 1, 1)`.
 With `amount > 1` in both the guard and `ensures`, the five existing tests
 pass and Lean replays the proof. The [one-unit test](https://github.com/gosuda/verificable/blob/main/ci/intent.rs)
@@ -244,10 +249,20 @@ Give your LLM a requirement like this one.
 ```text
 $verificable A shopper paid 10,000 won after a coupon for three identical
 items. Let them return the items in separate batches. Ask me how to handle
-rounding and invalid requests before coding. Once I confirm the policy,
-write ordinary Rust #[test] scenarios with independent expected results
-and generalize the rules into contracts. Then implement the refunds, run
-the checks and tell me what was proved and what was only tested.
+rounding and invalid requests before coding.
+
+Once I confirm the policy, predict each payout and the resulting order
+state. Include the last won and a retry after a full refund. Write
+ordinary Rust #[test] cases from those predictions so they can catch a
+mistake shared by the code and contract. Then generalize the rules into
+contracts and implement the refunds.
+
+For a heuristic soundness check, compare each prediction with the code
+and contract separately. Could a requires clause exclude the last valid
+return or a request we must reject safely? Could an ensures clause allow
+a wrong amount, an incorrect final state or a duplicate payout? Run the
+tests and proofs. Report the policy, confirmed counterexamples, test
+results, proved claims and remaining uncertainties separately.
 ```
 
 **Agent** — Three refunds of 3,333 won leave one won unpaid. Which
@@ -270,8 +285,13 @@ before implementing the rule. Each row starts with a fresh order.
 | 1, 2 | 3,333 → 6,667 | 10,000 |
 | 1, 0, 3, 2 | 3,333 → rejected → rejected → 6,667 | 10,000 |
 
-The LLM translates the conversation into Rust. Verificable checks the
-Rust contracts. Run these commands from the checkout or unpacked crate.
+Requiring `units > 0` would hide the zero-item request in the last row.
+Capping the total at 10,000 won alone would allow three payments of
+3,333, leaving the shopper one won short. The first scenario requires
+`Some(3334)` on the last return. After a full refund, another `refund(1)`
+must return `None` and leave every field unchanged.
+
+Run these commands from the checkout or unpacked crate.
 With dependencies cached, the first runs the scenarios locally without
 a BDD framework, service or API key. For the second,
 [install the CLI and proof tools](#install-the-proof-tools).
@@ -293,11 +313,12 @@ the new total `T` against `T × purchased ≤ paid × k < (T + 1) × purchased`.
 
 ```text
 $verificable Check packet.rs with --json. Do not edit files or install tools.
-Use requirements, docs, callers and tests to predict boundary results before
-reading the implementation's conditions. Compare the contracts with those
-expectations. For registration warnings, preview with cargo verificable
-update-reduced only. Report gaps and uncertainties separately from test
-results and each theorem's goals, axioms and replay status.
+Predict boundary results from requirements, docs, callers and tests first.
+Compare each with the code and contract separately. Flag a required input
+the contract excludes or a wrong result it allows. For registration warnings,
+preview with cargo verificable update-reduced only. Report gaps and
+uncertainties separately from test results and each theorem's goals,
+axioms and replay status.
 ```
 
 ### Set up verification and fix failing tests
@@ -305,26 +326,33 @@ results and each theorem's goals, axioms and replay status.
 ```text
 $verificable Set up Verificable and run cargo test. Check prerequisites, add
 the dev-dependency if missing and register a supported file without overwriting
-tests. Where requirements and callers establish the rule, write and run
-independent tests for normal inputs, boundaries and safe rejection. Check
-state after retries where relevant. Fix root causes and keep assertions and
-contracts intact. Preview registration changes with cargo verificable
-update-reduced. Only use --apply with my explicit approval. Rerun the full
-suite and report uncertain rules, tests, replayed proofs and blockers.
+tests. Derive regression tests from requirements and callers so they can
+catch a bug shared by the code and contract. Write and run them for normal
+inputs, boundaries, safe rejection and retries. Check the resulting state
+where relevant. Fix root causes and keep assertions and contracts intact.
+Preview changes with cargo verificable update-reduced. Only use --apply
+with my explicit approval. Rerun the full suite and report uncertain
+rules, tests, replayed proofs and blockers.
 ```
 
 ### Review the repository and strengthen contracts
 
 ```text
-$verificable Review the entire repository for missing invariants. Derive cases
-from requirements, docs, callers and tests, independently of the code's guards.
-Flag conflicts. Write regression tests and strengthen contracts on supported
-functions. Reserve requires for caller obligations. Cover success, rejection,
-boundaries and retries in ensures, including returns and fields that change or
-stay unchanged. Run cargo test and fix root causes without weakening checks
-or narrowing inputs. Preview changes with cargo verificable update-reduced.
-Only use --apply with my explicit approval. Rerun the suite and report
-evidence for each rule, tests, proofs and gaps separately.
+$verificable Review the entire repository for missing invariants. Cite the
+requirement, caller, doc or test behind each rule. Flag conflicts. Before
+reading guards or contracts, predict returns and final states for normal
+inputs, boundaries, rejections and retries.
+
+Check each prediction against the code and contracts separately. Can a
+requires clause hide an input the function must handle? Can an ensures
+clause admit a wrong return, a lost update or a duplicate payment? Give
+concrete inputs and states for each gap. Reserve requires for caller
+obligations. Write regression tests and strengthen contracts on supported
+functions. Run cargo test and fix root causes without weakening checks or
+narrowing inputs. Preview changes with cargo verificable update-reduced.
+Only use --apply with my explicit approval. Rerun the suite. Report rules,
+confirmed counterexamples, tests, proofs and open questions separately.
+Treat open_goals as unproved and check any suspected bug independently.
 ```
 
 <details>
@@ -1968,7 +1996,7 @@ directory for each version, outside any project with Cargo overrides.
 | CLI on `PATH` | Command |
 | --- | --- |
 | 0.3.1 | `python3 -B ci/translation.py --quick --fresh "$HOME/translation-031"` |
-| [0.3.0 baseline](https://github.com/gosuda/verificable/tree/675f1034a9953bf02838c3407250b7b63a3a020d) | `python3 -B ci/translation.py --baseline --fresh "$HOME/translation-030"` |
+| [0.3.0 baseline](https://github.com/gosuda/verificable/tree/v0.3.0) | `python3 -B ci/translation.py --baseline --fresh "$HOME/translation-030"` |
 
 `--quick` runs both edits above through the CLI and checks the other
 edits directly in Lean. Omit it to repeat extraction for every edit.
