@@ -302,7 +302,8 @@ impl<'a> Eval<'a> {
                 return Ok(Value::new(Ty::Bool, format!("(decide ({a} {cmp} {b}))")));
             }
         };
-        let term = self.effect(frame, format!("Verificable.Source.{op} {a} {b}"));
+        let op = self.types.operation(ty, op)?;
+        let term = self.effect(frame, format!("{op} {a} {b}"));
         Ok(Value::new(ty, term))
     }
 

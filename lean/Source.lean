@@ -52,6 +52,58 @@ theorem remainder_eq (x y : UScalar w) : remainder x y = x % y := by
   simp only [remainder, UScalar.rem, bne_iff_ne, ne_eq, ite_not]
   split <;> rfl
 
+-- Signatures in the scalar fragment are unsigned or Boolean. A local
+-- expression consisting of literals can nevertheless use a signed suffix
+-- or default to i32. Rust division truncates toward zero. Both division
+-- and remainder panic on MIN with -1 as well as on a zero divisor.
+namespace Signed
+
+variable {w : IScalarTy}
+
+def checked (w : IScalarTy) (n : Int) : RustM (IScalar w) :=
+  if h : -2^(w.numBits - 1) ≤ n ∧ n < 2^(w.numBits - 1) then
+    .ok (IScalar.ofIntCore n h)
+  else .fail .panic
+
+def add (x y : IScalar w) := checked w (x.val + y.val)
+def sub (x y : IScalar w) := checked w (x.val - y.val)
+def mul (x y : IScalar w) := checked w (x.val * y.val)
+
+def divide (f : Int → Int → Int) (x y : IScalar w) : RustM (IScalar w) :=
+  if y.val = 0 then .fail .panic else
+    if x.val = IScalar.min w ∧ y.val = -1 then .fail .panic else
+      .ok ⟨BitVec.ofInt w.numBits (f x.val y.val)⟩
+
+def quotient (x y : IScalar w) := divide Int.tdiv x y
+def remainder (x y : IScalar w) := divide Int.tmod x y
+
+theorem checked_eq (w : IScalarTy) (n : Int) : checked w n = IScalar.tryMk w n := by
+  simp only [checked, IScalar.tryMk, IScalar.tryMkOpt, IScalar.check_bounds_eq_inBounds,
+    IScalar.inBounds]
+  split <;> rfl
+
+theorem add_eq (x y : IScalar w) : add x y = x + y := checked_eq w _
+theorem sub_eq (x y : IScalar w) : sub x y = x - y := checked_eq w _
+theorem mul_eq (x y : IScalar w) : mul x y = x * y := checked_eq w _
+
+theorem quotient_eq (x y : IScalar w) : quotient x y = x / y := by
+  change quotient x y = IScalar.div x y
+  have h : BitVec.ofInt w.numBits (x.val.tdiv y.val) = x.bv.sdiv y.bv := by
+    apply BitVec.eq_of_toInt_eq
+    rw [BitVec.toInt_ofInt, BitVec.toInt_sdiv]
+    rfl
+  simp only [quotient, divide, IScalar.div, bne_iff_ne, ne_eq, ite_not,
+    Bool.and_eq_true, decide_eq_true_eq, h]
+
+theorem remainder_eq (x y : IScalar w) : remainder x y = x % y := by
+  change remainder x y = IScalar.rem x y
+  have h : BitVec.ofInt w.numBits (x.val.tmod y.val) = x.bv.srem y.bv := by
+    rw [IScalar.val, IScalar.val, ← BitVec.toInt_srem, BitVec.ofInt_toInt]
+  simp only [remainder, divide, IScalar.rem, bne_iff_ne, ne_eq, ite_not,
+    Bool.and_eq_true, decide_eq_true_eq, h]
+
+end Signed
+
 -- Different placements of a continuation around a conditional give the
 -- same left-to-right evaluation, even when an arm panics or diverges.
 theorem bind_if {α β : Type} (p : Prop) [Decidable p] (x y : RustM α) (k : α → RustM β) :
@@ -73,7 +125,8 @@ open Lean Elab Tactic
 elab "relate_source " label:str " [" decls:ident,* "]" : tactic => do
   let names := decls.getElems
   evalTactic (← `(tactic| simp only [$[$names:ident],*, add_eq, sub_eq, mul_eq,
-    quotient_eq, remainder_eq, Aeneas.Std.bind_tc_eq, Aeneas.Std.bind_assoc,
+    quotient_eq, remainder_eq, Signed.add_eq, Signed.sub_eq, Signed.mul_eq,
+    Signed.quotient_eq, Signed.remainder_eq, Aeneas.Std.bind_tc_eq, Aeneas.Std.bind_assoc,
     Aeneas.Std.bind_ok, Aeneas.Std.bind_pure, bind_if, Aeneas.Std.uncurry_apply_pair,
     prop_equality, decide_eq_true_eq, Bool.decide_coe, decide_not, Bool.not_true, Bool.not_false,
     Bool.false_eq_true, eq_self, ite_true, ite_false]))

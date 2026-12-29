@@ -2,6 +2,8 @@
 //! Both scan and verification use this same analysis of the same input bytes.
 mod calls;
 mod context;
+#[cfg(test)]
+mod semantics;
 
 use crate::{
     Error, Mode, Report, Verifier,

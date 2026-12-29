@@ -30,6 +30,7 @@ pub(super) struct Types {
     // start out unknown in this language.
     widths: Vec<Ty>,
     literals: Vec<(Ty, u128)>,
+    operations: Vec<(Ty, &'static str)>,
 }
 
 impl Types {
@@ -65,7 +66,8 @@ impl Types {
             ty
         } else {
             let suffix = [
-                "u8", "u16", "u32", "u64", "u128", "i8", "i16", "i32", "i64", "i128",
+                "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128",
+                "isize",
             ]
             .into_iter()
             .find(|s| *s == n.suffix())
@@ -78,16 +80,47 @@ impl Types {
         Ok((ty, name))
     }
 
+    fn suffix(&self, ty: Ty) -> Result<&'static str, String> {
+        match self.resolve(ty) {
+            Ty::Integer(s) => Ok(s),
+            Ty::Inferred(_) => Ok("i32"), // Rust's integer fallback
+            _ => Err("non-integer operand in source arithmetic".into()),
+        }
+    }
+
+    fn operator(&self, ty: Ty, op: &str) -> Result<String, String> {
+        let ns = if self.suffix(ty)?.starts_with('i') {
+            "Signed."
+        } else {
+            ""
+        };
+        Ok(format!("Verificable.Source.{ns}{op}"))
+    }
+
+    // In `let y = 1 + 2; x == y` the lhs of the comparison determines
+    // which checked operation to use. Delay this choice just like literals.
+    pub(super) fn operation(&mut self, ty: Ty, op: &'static str) -> Result<String, String> {
+        if let Ty::Inferred(_) = self.resolve(ty) {
+            let name = format!("op{}", self.operations.len());
+            self.operations.push((ty, op));
+            Ok(name)
+        } else {
+            self.operator(ty, op)
+        }
+    }
+
     pub(super) fn declarations(&self) -> Result<String, String> {
         use std::fmt::Write;
         let mut out = String::new();
         for (i, &(ty, n)) in self.literals.iter().enumerate() {
-            let suffix = match self.resolve(ty) {
-                Ty::Integer(s) => s,
-                Ty::Inferred(_) => "i32", // Rust's integer fallback
-                _ => return Err("non-integer source literal".into()),
-            };
+            let suffix = self.suffix(ty)?;
             writeln!(out, "  let n{i} := {n}#{suffix}").unwrap();
+        }
+        for (i, &(ty, op)) in self.operations.iter().enumerate() {
+            let mut width = self.suffix(ty)?.to_owned();
+            width[..1].make_ascii_uppercase();
+            let function = self.operator(ty, op)?;
+            writeln!(out, "  let op{i} := {function} (w := .{width})").unwrap();
         }
         Ok(out)
     }
