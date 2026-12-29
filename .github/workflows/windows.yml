@@ -70,6 +70,11 @@ jobs:
           cargo test --locked --no-fail-fast -- --show-output | Tee-Object -FilePath "$env:RUNNER_TEMP\stable.log"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python ci/repository.py "$env:RUNNER_TEMP\stable.log"
+      - name: Test Tokio properties and replay the refund simulation
+        run: |
+          cargo test --locked --features tokio --lib -- testing::sim:: testing::dst::
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo run --locked --features tokio --example tokio_refund
       - name: Package the candidate
         run: cargo package --locked
       - name: Compare archive contents with the Git tree

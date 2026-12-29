@@ -23,7 +23,7 @@ release = "0.3.1"
 prefix = f"verificable-{release}/"
 tracked = git("ls-tree", "-r", "--name-only", "HEAD", "--", "src", "tests", "lean",
               "cases", "examples/network.rs", "examples/lean_schedule",
-              "examples/refund_schedule", "skills/verificable",
+              "examples/refund_schedule", "examples/tokio_refund.rs", "skills/verificable",
               "demo/quota/quota.rs", "demo/quota/reproduce.sh",
               "demo/check.sh", "demo/grid", "demo/packet", "demo/refund", "demo/seller-balance",
               "README.md", "Cargo.lock", "LICENSE", "NOTICE").decode().splitlines()
@@ -44,8 +44,16 @@ with tarfile.open(archive, "r:gz") as package:
         "src/correspondence/state.rs", "src/correspondence/state/layout.rs",
         "src/correspondence/state/tests.rs", "src/selection/semantics.rs",
     }
-    missing = correspondence - {m.name[len(prefix):] for m in members if m.size}
+    nonempty = {m.name[len(prefix):] for m in members if m.size}
+    missing = correspondence - nonempty
     check(not missing, f"missing or empty source correspondence modules: {sorted(missing)}")
+    testing = {
+        "src/testing/harness/shuttle.lock", "src/testing/harness/tokio.rs",
+        "src/testing/harness/tokio.lock", "src/testing/harness/tokio_pbt.rs",
+        "src/testing/dst/runtime.rs", "src/testing/sim/mod.rs", "src/testing/sim/select.rs",
+        "examples/tokio_refund.rs",
+    }
+    check(testing <= nonempty, f"missing or empty testing files: {sorted(testing - nonempty)}")
     expected = tracked + [".cargo_vcs_info.json", "Cargo.toml.orig", "Cargo.toml"]
     check(sorted(names) == sorted(expected), f"archive inventory mismatch: {set(names) ^ set(expected)}")
 
@@ -82,8 +90,16 @@ with tarfile.open(archive, "r:gz") as package:
           and examples.get("refund_schedule") == "examples/refund_schedule/main.rs"
           and all(path in names for path in examples.values()),
           "missing network, Lean or refund example or packaged example source")
+    check(any(e["name"] == "tokio_refund" and e["path"] == "examples/tokio_refund.rs"
+              and e.get("required-features") == ["tokio"] for e in manifest["example"]),
+          "expected the Tokio refund example behind the tokio feature")
     check(manifest["dependencies"]["hax-lib"]["version"] == "=0.5.1",
           "the evidence contracts require the pinned hax-lib dependency")
+    features = manifest.get("features", {})
+    tokio = manifest["dependencies"].get("tokio", {})
+    check(features.get("tokio") == ["dep:tokio"] and "tokio" not in features.get("default", [])
+          and tokio.get("optional") is True and tokio.get("version") == "1",
+          "expected Tokio 1.x as an opt-in dependency")
     check("proptest" not in manifest["dependencies"]
           and manifest["dev-dependencies"]["proptest"]["default-features"] is False
           and manifest["dev-dependencies"]["proptest"]["features"] == ["std"],
