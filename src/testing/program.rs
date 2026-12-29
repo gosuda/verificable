@@ -4,6 +4,7 @@ use super::{
     Class, Edition,
     analyze::{self, File, Function, Piece, Plan},
     asynchronous, contract, names,
+    objects::Objects,
     types::{Param, Pass},
 };
 use crate::{
@@ -136,14 +137,45 @@ fn literals(stream: TokenStream, numbers: &mut BTreeSet<u64>, texts: &mut BTreeS
     }
 }
 
-/// How a call or a contract refers to argument `i` of the stored tuple.
-fn place(param: &Param, tuple: &str, i: usize) -> String {
-    let borrow = match param.pass {
-        Pass::Value | Pass::Counted => "",
-        Pass::Shared => "&",
-        Pass::Mutable => "&mut ",
-    };
-    format!("{borrow}{tuple}.{i}{}", param.view)
+/// The objects in a stored tuple, and the selection behind the last of them.
+struct Stored<'a> {
+    params: &'a [Param],
+    objects: &'a Objects,
+    tuple: &'static str,
+}
+
+impl Stored<'_> {
+    fn selection(&self) -> String {
+        format!("{}.{}", self.tuple, self.params.len())
+    }
+
+    /// The object of argument `i`, as a call or a contract sees it.
+    fn place(&self, i: usize) -> String {
+        let object = |i: usize| format!("{}.{i}", self.tuple);
+        let place = self.objects.place(i, &self.selection(), &object);
+        format!("{place}{}", self.params[i].view)
+    }
+
+    /// Statements that turn the stored `Arc` arguments into the ones of a
+    /// call. Only the clones that the caller keeps are left.
+    fn clones(&self) -> String {
+        let all = 0..self.params.len();
+        let kept = all.filter_map(|i| Some((i, self.objects.keeps(i, &self.selection())?)));
+        let kept: Vec<_> = kept.collect();
+        let mut out = String::new();
+        for (i, _) in &kept {
+            let place = self.place(*i);
+            let _ = writeln!(out, "let verificable_arc_{i} = {place}.clone();");
+        }
+        for (i, kept) in &kept {
+            let tuple = self.tuple;
+            let _ = writeln!(
+                out,
+                "let verificable_kept_{i} = {kept}.then_some({tuple}.{i});"
+            );
+        }
+        out
+    }
 }
 
 fn local(param: &Param) -> String {
@@ -156,24 +188,27 @@ fn local(param: &Param) -> String {
 /// Bind the contract's names. They refer to the initial state, rebuilt from
 /// the same choices. A shared argument that cannot change is the object that
 /// the function saw, so its address can be compared with the result.
-fn bindings(params: &[Param], post: bool) -> String {
+fn bindings(params: &[Param], objects: &Objects, post: bool) -> String {
+    let stored = |tuple| Stored {
+        params,
+        objects,
+        tuple,
+    };
+    let (old, live) = (stored("verificable_old"), stored("verificable_live"));
     let mut out = String::from("let verificable_old = verificable_again();\n");
+    out.push_str(&old.clones());
     for (i, param) in params.iter().enumerate() {
         let name = local(param);
         let value = match param.pass {
+            Pass::Value if param.counted => format!("verificable_arc_{i}"),
             Pass::Value => format!("verificable_old.{i}"),
-            Pass::Shared if post && !param.changes => {
-                format!("&verificable_live.{i}{}", param.view)
-            }
-            _ => format!("&verificable_old.{i}{}", param.view),
+            Pass::Shared if post && !param.changes => format!("&{}", live.place(i)),
+            _ => format!("&{}", old.place(i)),
         };
         let _ = writeln!(out, "let {name} = {value};");
         if post && param.settles() {
-            let _ = writeln!(
-                out,
-                "let verificable_final_{} = &verificable_live.{i}{};",
-                param.name, param.view
-            );
+            let place = live.place(i);
+            let _ = writeln!(out, "let verificable_final_{} = &{place};", param.name);
         }
     }
     out
@@ -184,12 +219,15 @@ fn checker(index: usize, name: &str, plan: &Plan) -> Result<String, String> {
         return asynchronous::checker(index, name, plan);
     }
     let owner = plan.owner.as_deref();
-    let types: String = plan
-        .params
-        .iter()
-        .map(|p| format!("{}, ", p.storage))
-        .collect();
-    let build = "crate::rt::Arb::arb(s), ".repeat(plan.params.len());
+    let objects = Objects::new(&plan.params, true);
+    let live = Stored {
+        params: &plan.params,
+        objects: &objects,
+        tuple: "verificable_live",
+    };
+    let types = plan.params.iter().map(|p| format!("{}, ", p.storage));
+    let types = types.collect::<String>() + &objects.kind();
+    let build = "crate::rt::Arb::arb(s), ".repeat(plan.params.len()) + &objects.build();
     let shown: String = plan
         .params
         .iter()
@@ -205,7 +243,14 @@ fn checker(index: usize, name: &str, plan: &Plan) -> Result<String, String> {
         "type Args{index} = ({types});\n\
          fn make_{index}(s: &mut crate::choices::Source) -> Args{index} {{ ({build}) }}\n\
          pub fn input_{index}(s: &mut crate::choices::Source) -> crate::rt::Input {{\n\
-         let mut verificable_args = make_{index}(s);\n::std::vec![{shown}]\n}}\n"
+         let mut verificable_args = make_{index}(s);\nlet mut verificable_input = ::std::vec![{shown}];\n\
+         {}verificable_input\n}}\n",
+        objects.show(
+            name,
+            &plan.params,
+            &format!("verificable_args.{}", plan.params.len()),
+            "verificable_input"
+        ),
     );
     let fail = |kind: &str, message: &str, result: &str| {
         format!(
@@ -230,7 +275,7 @@ fn checker(index: usize, name: &str, plan: &Plan) -> Result<String, String> {
              ::std::result::Result::Ok(true) => {{}}\n\
              ::std::result::Result::Ok(false) => return crate::rt::Verdict::Filtered,\n\
              ::std::result::Result::Err(e) => {},\n}}\n",
-            bindings(&plan.params, false),
+            bindings(&plan.params, &objects, false),
             fail("requires_panicked", "e", "::std::option::Option::None"),
         );
     }
@@ -238,7 +283,12 @@ fn checker(index: usize, name: &str, plan: &Plan) -> Result<String, String> {
         .params
         .iter()
         .enumerate()
-        .map(|(i, p)| place(p, "verificable_live", i))
+        .map(|(i, param)| match param.pass {
+            Pass::Value if param.counted => format!("verificable_arc_{i}"),
+            Pass::Value | Pass::Counted => live.place(i),
+            Pass::Shared => format!("&{}", live.place(i)),
+            Pass::Mutable => format!("&mut {}", live.place(i)),
+        })
         .collect();
     let mut call = format!("super::{name}({})", arguments.join(", "));
     if plan.unsafe_call {
@@ -246,9 +296,10 @@ fn checker(index: usize, name: &str, plan: &Plan) -> Result<String, String> {
     }
     let _ = write!(
         out,
-        "let verificable_result = match crate::rt::guard(|| {call}) {{\n\
+        "{}let verificable_result = match crate::rt::guard(|| {call}) {{\n\
          ::std::result::Result::Ok(value) => value,\n\
          ::std::result::Result::Err(e) => {},\n}};\n",
+        live.clones(),
         fail("function_panicked", "e", "::std::option::Option::None"),
     );
     if let Some((pattern, body)) = &plan.contracts.ensures {
@@ -262,7 +313,7 @@ fn checker(index: usize, name: &str, plan: &Plan) -> Result<String, String> {
              ::std::result::Result::Ok(true) => {{}}\n\
              ::std::result::Result::Ok(false) => {},\n\
              {none}(e) => {},\n}}\n",
-            bindings(&plan.params, true),
+            bindings(&plan.params, &objects, true),
             fail(
                 "ensures_violated",
                 "::std::string::String::new()",

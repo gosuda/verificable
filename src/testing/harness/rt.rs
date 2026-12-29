@@ -230,6 +230,17 @@ impl<T: Arb> Arb for Vec<T> {
     }
 }
 
+/// Which of `count` objects of the same type an argument is, counted from its
+/// own one. Usually it has its own.
+pub fn select(s: &mut Source, count: usize) -> usize {
+    let last = count as u64 - 1;
+    let pick = |_: &mut Source, rng: &mut choices::Rng| match rng.up_to(3) {
+        0 => 1 + rng.up_to(last - 1),
+        _ => 0,
+    };
+    s.draw(last, pick) as usize
+}
+
 fn list<'a, T: Arb + 'a>(items: impl Iterator<Item = &'a mut T>) -> String {
     let items: Vec<_> = items.map(Arb::show).collect();
     match items.first() {

@@ -28,12 +28,13 @@ pub struct Function<S: 'static, V: 'static, M: 'static, B: 'static> {
     pub requires: Option<fn(&S, (V, M)) -> bool>,
     pub call: fn(Call<(V, M), B>, &'static S, V, &'static mut M) -> Running,
     pub invariant: Option<fn(&S, &M, &S, (V, M)) -> bool>,
-    /// None if a call holds one of the locks.
-    pub before: fn(&S) -> Option<B>,
+    /// None if a call holds one of the locks. The values of a call say which
+    /// of the shared objects it got for each argument.
+    pub before: fn(&S, &(V, M)) -> Option<B>,
     /// Whether the locks that `requires` reads, and the ones that `ensures`
     /// reads inside `future(...)`, are free.
-    pub before_free: fn(&S) -> bool,
-    pub after_free: fn(&S) -> bool,
+    pub before_free: fn(&S, &(V, M)) -> bool,
+    pub after_free: fn(&S, &(V, M)) -> bool,
 }
 
 /// The first choice of an input: make one call, make calls that overlap, or
@@ -436,11 +437,12 @@ fn calls<S: 'static, V: 'static, M: 'static, B: 'static>(
     for (id, stop, again, value, mutable) in started {
         let mutable = Box::into_raw(Box::new(mutable));
         let before = Rc::new(Cell::new(None));
+        let own = again.clone();
         let call = Call {
             id,
             again: again.clone(),
             before: before.clone(),
-            after_free: Box::new(|| (f.after_free)(live)),
+            after_free: Box::new(move || (f.after_free)(live, &own())),
         };
         let inner = (f.call)(call, live, value, unsafe { &mut *mutable });
         kept.push((again.clone(), mutable));
@@ -455,14 +457,14 @@ fn calls<S: 'static, V: 'static, M: 'static, B: 'static>(
                         Err(message) => {
                             // Without the lock, nobody knows whether the
                             // caller could make this call now.
-                            if contract(|| (f.before_free)(live)) == Ok(true) {
+                            if contract(|| (f.before_free)(live, &again())) == Ok(true) {
                                 fail("requires_panicked", message, None);
                             }
                             return false;
                         }
                     }
                 }
-                before.set(contract(|| (f.before)(live)).ok().flatten());
+                before.set(contract(|| (f.before)(live, &again())).ok().flatten());
                 true
             }),
             waits: 0,

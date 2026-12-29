@@ -12,6 +12,7 @@ mod execute;
 mod listing;
 mod mentions;
 mod names;
+mod objects;
 mod program;
 mod prove;
 mod report;

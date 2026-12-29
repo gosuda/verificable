@@ -5,6 +5,7 @@ use super::{
     analyze::Plan,
     contract::{self, Contracts},
     mentions::Mentions,
+    objects::Objects,
     types::{Param, Pass, Types},
 };
 use std::{collections::HashSet, fmt::Write as _};
@@ -126,19 +127,42 @@ fn local(param: &Param) -> &str {
     }
 }
 
+/// The arguments in the generated tuples. The selection of the objects is the
+/// last value of each call.
+struct Stored<'a> {
+    params: &'a [Param],
+    objects: Objects,
+}
+
+impl Stored<'_> {
+    /// Where the values of one call keep their selection.
+    fn selection(&self, values: &str) -> String {
+        let by_value = self.params.iter().filter(|p| p.pass == Pass::Value);
+        format!("{values}.{}", by_value.count())
+    }
+
+    /// The object of the shared argument `at` in a tuple of all objects.
+    fn place(&self, at: usize, tuple: &str, values: &str) -> String {
+        let places = places(self.params);
+        let object = |at: usize| format!("{tuple}.{}", places[at].1);
+        self.objects.place(at, &self.selection(values), &object)
+    }
+}
+
 /// Bind the names in a contract. As in hax, an argument stands for the state
 /// before the call. For shared state that changes, that is the state when
 /// this call started. `copies` holds it in `ensures`.
-fn bindings(params: &[Param], copies: Option<&[usize]>) -> String {
+fn bindings(stored: &Stored<'_>, copies: Option<&[usize]>) -> String {
     let mut out = String::new();
-    for (at, (group, i, param)) in places(params).into_iter().enumerate() {
+    let live = |at| stored.place(at, "verificable_shared", "verificable_own.0");
+    for (at, (group, i, param)) in places(stored.params).into_iter().enumerate() {
         let view = param.view;
         let copy = copies.and_then(|copies| copies.iter().position(|copy| *copy == at));
         let value = match (group, param.pass, copy) {
             (_, Pass::Counted, Some(i)) => format!("verificable_before.{i}.clone()"),
-            (_, Pass::Counted, None) => format!("verificable_shared.{i}.clone()"),
+            (_, Pass::Counted, None) => format!("{}.clone()", live(at)),
             ('s', _, Some(i)) => format!("&verificable_before.{i}{view}"),
-            ('s', _, None) => format!("&verificable_shared.{i}{view}"),
+            ('s', _, None) => format!("&{}{view}", live(at)),
             ('v', ..) => format!("verificable_own.0.{i}"),
             _ => format!("&verificable_own.1.{i}{view}"),
         };
@@ -148,12 +172,12 @@ fn bindings(params: &[Param], copies: Option<&[usize]>) -> String {
         }
         if copies.is_some() && param.settles() {
             let place = match group {
-                's' => "verificable_shared",
-                _ => "verificable_mutable",
+                's' => live(at),
+                _ => format!("verificable_mutable.{i}"),
             };
             let _ = writeln!(
                 out,
-                "let verificable_final_{} = &{place}.{i}{view};",
+                "let verificable_final_{} = &{place}{view};",
                 param.name
             );
         }
@@ -163,16 +187,19 @@ fn bindings(params: &[Param], copies: Option<&[usize]>) -> String {
 
 /// In an invariant, names stand for the final state. `old(...)` evaluates
 /// its argument on the state before the calls.
-fn invariant_bindings(params: &[Param], old: bool) -> String {
+fn invariant_bindings(stored: &Stored<'_>, old: bool) -> String {
     let mut out = String::new();
     let (shared, mutable) = match old {
         true => ("verificable_before", "verificable_own.1"),
         false => ("verificable_shared", "verificable_mutable"),
     };
-    for (group, i, param) in places(params) {
-        let place = if group == 's' { shared } else { mutable };
+    for (at, (group, i, param)) in places(stored.params).into_iter().enumerate() {
+        let place = match group {
+            's' => stored.place(at, shared, "verificable_own.0"),
+            _ => format!("{mutable}.{i}"),
+        };
         if group != 'v' {
-            let _ = writeln!(out, "let {} = &{place}.{i}{};", local(param), param.view);
+            let _ = writeln!(out, "let {} = &{place}{};", local(param), param.view);
         }
     }
     out
@@ -180,6 +207,11 @@ fn invariant_bindings(params: &[Param], old: bool) -> String {
 
 pub(super) fn checker(index: usize, name: &str, plan: &Plan) -> Result<String, String> {
     let owner = plan.owner.as_deref();
+    let stored = Stored {
+        params: &plan.params,
+        objects: Objects::new(&plan.params, false),
+    };
+    let objects = &stored.objects;
     let places = places(&plan.params);
     let list = |wanted: char, item: &dyn Fn(usize, usize, &Param) -> String| -> String {
         let all = places.iter().enumerate();
@@ -205,26 +237,37 @@ pub(super) fn checker(index: usize, name: &str, plan: &Plan) -> Result<String, S
         .map(|(at, _)| format!("let verificable_{at} = crate::rt::Arb::arb(s); "))
         .collect();
     let mut out = format!(
-        "type Shared{index} = ({});\ntype Value{index} = ({});\ntype Mutable{index} = ({});\n\
+        "type Shared{index} = ({});\ntype Value{index} = ({}{});\ntype Mutable{index} = ({});\n\
          fn shared_{index}(s: &mut crate::choices::Source) -> Shared{index} {{ ({}) }}\n\
-         fn own_{index}(s: &mut crate::choices::Source) -> (Value{index}, Mutable{index}) {{ {own}(({}), ({})) }}\n\
+         fn own_{index}(s: &mut crate::choices::Source) -> (Value{index}, Mutable{index}) {{ {own}(({}{}), ({})) }}\n\
          fn show_shared_{index}(verificable_args: &mut Shared{index}) -> crate::rt::Input {{ ::std::vec![{}] }}\n\
-         fn show_own_{index}(verificable_args: &mut (Value{index}, Mutable{index})) -> crate::rt::Input {{ ::std::vec![{}{}] }}\n",
+         fn show_own_{index}(verificable_args: &mut (Value{index}, Mutable{index})) -> crate::rt::Input {{\n\
+         let mut verificable_input = ::std::vec![{}{}];\n{}verificable_input }}\n",
         list('s', &storage),
         list('v', &storage),
+        objects.kind(),
         list('m', &storage),
         list('s', &build),
         list('v', &built),
+        objects.build(),
         list('m', &built),
         show("verificable_args", 's'),
         show("verificable_args.0", 'v'),
         show("verificable_args.1", 'm'),
+        objects.show(
+            name,
+            &plan.params,
+            &stored.selection("verificable_args.0"),
+            "verificable_input"
+        ),
     );
+    let live = |at| stored.place(at, "verificable_shared", "verificable_value");
     let arguments: Vec<_> = places
         .iter()
-        .map(|(group, i, param)| match (group, param.pass) {
-            (_, Pass::Counted) => format!("verificable_shared.{i}.clone()"),
-            ('s', _) => format!("&verificable_shared.{i}{}", param.view),
+        .enumerate()
+        .map(|(at, (group, i, param))| match (group, param.pass) {
+            (_, Pass::Counted) => format!("{}.clone()", live(at)),
+            ('s', _) => format!("&{}{}", live(at), param.view),
             ('v', _) => format!("verificable_value.{i}"),
             _ => format!("&mut verificable_mutable.{i}{}", param.view),
         })
@@ -244,18 +287,13 @@ pub(super) fn checker(index: usize, name: &str, plan: &Plan) -> Result<String, S
             .collect()
     };
     let copy = |at: &usize| {
-        format!(
-            "crate::rt::Arb::copy(&verificable_shared.{})?, ",
-            places[*at].1
-        )
+        let place = stored.place(*at, "verificable_shared", "verificable_own.0");
+        format!("crate::rt::Arb::copy(&{place})")
     };
     let free = |all: Vec<usize>| -> String {
-        let one = |at: &usize| {
-            let i = places[*at].1;
-            format!(" && crate::rt::Arb::copy(&verificable_shared.{i}).is_some()")
-        };
+        let one = |at: &usize| format!(" && {}.is_some()", copy(at));
         let all: String = all.iter().map(one).collect();
-        format!("|verificable_shared| true{all}")
+        format!("|verificable_shared, verificable_own| true{all}")
     };
     let (mut before, mut after) = (Vec::new(), Vec::new());
     let mut check = String::new();
@@ -269,18 +307,18 @@ pub(super) fn checker(index: usize, name: &str, plan: &Plan) -> Result<String, S
              .unwrap_or(::std::option::Option::None);\n\
              let verificable_own = verificable_call.again();\n\
              verificable_call.ensures(verificable_shown, |verificable_before| -> bool {{\n{}let {pattern} = verificable_result;\n{condition}\n}});\n",
-            bindings(&plan.params, Some(&before)),
+            bindings(&stored, Some(&before)),
         );
     }
     let kinds: String = before
         .iter()
         .map(|at| places[*at].2.storage.clone() + ", ")
         .collect();
-    let copies: String = before.iter().map(copy).collect();
+    let copies: String = before.iter().map(|at| copy(at) + "?, ").collect();
     let _ = write!(
         out,
         "type Before{index} = ({kinds});\n\
-         fn before_{index}(verificable_shared: &Shared{index}) -> ::std::option::Option<Before{index}> {{ ::std::option::Option::Some(({copies})) }}\n\
+         fn before_{index}(verificable_shared: &Shared{index}, verificable_own: &(Value{index}, Mutable{index})) -> ::std::option::Option<Before{index}> {{ ::std::option::Option::Some(({copies})) }}\n\
          fn call_{index}(verificable_call: crate::tasks::Call<(Value{index}, Mutable{index}), Before{index}>, verificable_shared: &'static Shared{index}, \
          verificable_value: Value{index}, verificable_mutable: &'static mut Mutable{index}) -> crate::tasks::Running {{\n\
          ::std::boxed::Box::pin(async move {{\n\
@@ -297,19 +335,19 @@ pub(super) fn checker(index: usize, name: &str, plan: &Plan) -> Result<String, S
         let _ = write!(
             out,
             "fn requires_{index}(verificable_shared: &Shared{index}, verificable_own: (Value{index}, Mutable{index})) -> bool {{\n{}{condition}\n}}\n",
-            bindings(&plan.params, None),
+            bindings(&stored, None),
         );
         requires = format!("::std::option::Option::Some(requires_{index})");
     }
     let mut invariant = "::std::option::Option::None".to_owned();
     if let Some(body) = &plan.contracts.invariant {
-        let old = invariant_bindings(&plan.params, true);
+        let old = invariant_bindings(&stored, true);
         let condition = contract::rewrite_invariant(body.clone(), &plan.params, owner, &old)?;
         let _ = write!(
             out,
             "fn invariant_{index}(verificable_shared: &Shared{index}, verificable_mutable: &Mutable{index}, \
              verificable_before: &Shared{index}, verificable_own: (Value{index}, Mutable{index})) -> bool {{\n{}{condition}\n}}\n",
-            invariant_bindings(&plan.params, false),
+            invariant_bindings(&stored, false),
         );
         invariant = format!("::std::option::Option::Some(invariant_{index})");
     }

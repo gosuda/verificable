@@ -25,6 +25,8 @@ pub(super) struct Param {
     pub view: &'static str,
     /// The call can change it through a shared reference.
     pub changes: bool,
+    /// The argument is an `Arc`, by value.
+    pub counted: bool,
 }
 
 impl Param {
@@ -191,6 +193,7 @@ impl Types {
             storage: owner.into(),
             view: "",
             changes: self.changes(owner),
+            counted: false,
         })
     }
 
@@ -230,6 +233,7 @@ impl Types {
             changes: self.changes(&storage),
             storage,
             view,
+            counted: self.counted(ty),
         })
     }
 

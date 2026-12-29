@@ -456,7 +456,7 @@ impl Analysis<'_> {
                         let name = id.ident.to_string();
                         let owner = site.owner.as_deref();
                         let mut param = self.types.param(&name, &arg.ty, owner)?;
-                        if asynchronous && self.types.counted(&arg.ty) {
+                        if asynchronous && param.counted {
                             param.pass = Pass::Counted;
                         }
                         param

@@ -11,6 +11,7 @@ use verificable::testing::{Method, MethodStatus, Pin, Status, Tester};
 
 mod asynchronous;
 mod edition;
+mod objects;
 mod refusals;
 mod unsafe_code;
 
