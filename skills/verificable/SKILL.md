@@ -1,6 +1,6 @@
 ---
 name: verificable
-description: Check Rust functions and methods for panic freedom or hax_lib contracts with Verificable, test loops, unsafe code and async functions with generated inputs, register cargo tests, and diagnose open goals and tool failures.
+description: Turn requirements into Rust tests and contracts. Check Rust functions and methods for panic freedom or hax_lib contracts with Verificable, test loops, unsafe code and async functions with generated inputs, register cargo tests, and diagnose open goals and tool failures.
 ---
 
 # Check Rust with Verificable 0.1.2
@@ -10,6 +10,24 @@ functions and methods in place. Report exclusions and avoid claiming whole-proje
 coverage. Keep the implementation and contracts intact for the first run.
 Never weaken a postcondition, strengthen a precondition, drop a target or
 edit generated Lean to get a pass.
+
+## Turn a request into Rust scenarios
+
+You translate prose into Rust. Verificable checks the Rust. Ask the user
+to settle ambiguities before coding. In the [refund demo](https://github.com/gosuda/verificable/blob/main/demo/refund/refund.rs)
+three items cost 10,000 won after a coupon. Which return gets the last won?
+What happens on zero or excess requests?
+
+Once the merchant decides, write independent Rust `#[test]` cases.
+Expect `[1,1,1]` to pay `[3333,3333,3334]`, `[2,1]` to pay `[6666,3334]`
+and `[1,2]` to pay `[3333,6667]`. Check that rejection preserves every field
+and the next payout. Generalize the rule into contracts before implementing
+it. Each payout brings the total to `floor(paid × returned / purchased)`.
+
+Run `cargo test --locked --test refund` (8 passed). With this checkout's
+CLI and proof tools, `cargo verificable test --prove demo/refund/refund.rs`
+reports `verified` for `cumulative` and `OrderLine::record_return`, and
+`tested` for `OrderLine::refund` (1,000 inputs, exit 6).
 
 ## Check what the contract promises
 

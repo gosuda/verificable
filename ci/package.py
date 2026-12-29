@@ -22,7 +22,7 @@ archive = Path(sys.argv[1])
 prefix = "verificable-0.1.2/"
 tracked = git("ls-tree", "-r", "--name-only", "HEAD", "--", "src", "tests", "lean",
               "cases", "skills/verificable", "demo/quota/quota.rs", "demo/quota/reproduce.sh",
-              "demo/check.sh", "demo/grid", "demo/packet",
+              "demo/check.sh", "demo/grid", "demo/packet", "demo/refund",
               "README.md", "Cargo.lock", "LICENSE", "NOTICE").decode().splitlines()
 with tarfile.open(archive, "r:gz") as package:
     members = package.getmembers()
@@ -68,7 +68,7 @@ with tarfile.open(archive, "r:gz") as package:
         check(readme.count(f"]({viewer}{file})") == 1 and readme.count(file) == 1,
               f"expected one pinned GitHub file link for {file}")
     check("## Agent Skill" in readme and "## Why Verificable?" in readme
-          and readme.count("```text\n$verificable ") == 3,
+          and readme.count("```text\n$verificable ") == 4,
           "missing skill prompts or README anchors")
     # tests/documentation.rs runs the examples for loops and async functions.
     plain, reading, sample, _loop, tested, consumer = re.findall(
@@ -84,6 +84,8 @@ with tarfile.open(archive, "r:gz") as package:
         release = metadata["version"]
         check(f"--version '={release}' verificable" in doc and f"verificable@={release}" in doc,
               "install commands must target the packaged release")
+        check("demo/refund/refund.rs" in doc and "cargo test --locked --test refund" in doc,
+              "missing refund scenarios or their Cargo command")
     check("Rust project or file" in skill and "scan individual source files" in skill,
           "missing skill guidance on file-by-file project scope")
     verified, invariant = re.findall(r"^```rust\n(.*?)^```$", skill, flags=re.S | re.M)

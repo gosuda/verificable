@@ -90,6 +90,60 @@ pass and Lean replays the proof. The [one-unit test](https://github.com/gosuda/v
 still fails. Run `python3 ci/intent.py` in a checkout with the CLI installed
 to reproduce the Rust checks.
 
+### Turn a refund policy into Rust tests
+
+Give your LLM a requirement like this one.
+
+```text
+$verificable A shopper paid 10,000 won after a coupon for three identical
+items. Let them return the items in separate batches. Ask me how to handle
+rounding and invalid requests before coding. Once I confirm the policy,
+write ordinary Rust #[test] scenarios with independent expected results
+and generalize the rules into contracts. Then implement the refunds, run
+the checks and tell me what was proved and what was only tested.
+```
+
+**Agent** — Three refunds of 3,333 won leave one won unpaid. Which
+return gets it? What if someone requests zero items or too many?
+
+**Merchant** — Round down the **cumulative** refund after each return.
+For `k` items returned so far, it is `floor(paid × k / purchased)`.
+Pay the difference from the previous total. The last return must bring
+the total to exactly what the shopper paid. Reject invalid requests
+without changing the order.
+
+The agent writes these expected payouts directly into
+[Rust scenarios](https://github.com/gosuda/verificable/blob/main/demo/refund/refund.rs)
+before implementing the rule. Each row starts with a fresh order.
+
+| Items in each request | Refunds in won, in order | Total refunded |
+| --- | --- | ---: |
+| 1, 1, 1 | 3,333 → 3,333 → 3,334 | 10,000 |
+| 2, 1 | 6,666 → 3,334 | 10,000 |
+| 1, 2 | 3,333 → 6,667 | 10,000 |
+| 1, 0, 3, 2 | 3,333 → rejected → rejected → 6,667 | 10,000 |
+
+The LLM translates the conversation into Rust. Verificable checks the
+Rust contracts. With dependencies cached, the first command runs the
+scenarios locally without a BDD framework, service or API key.
+For the remaining commands, [set up the proof tools](#install-the-proof-tools)
+and build this checkout's CLI so it includes `test`.
+
+```sh
+cargo test --locked --test refund -- --nocapture
+cargo build --locked --bin cargo-verificable
+export PATH="$PWD/target/debug:$PATH"
+cargo verificable test --prove demo/refund/refund.rs
+```
+
+Expect **8 passed**, then **2 proved, 1 tested** (exit 6). Lean verifies
+`cumulative` when `paid` and `returned` fit in `u32`, and
+`OrderLine::record_return` for all inputs. Calling both helpers and returning
+an `Option` puts `OrderLine::refund` outside the proof subset. On 1,000 inputs
+its property test checks the order state and, for accepted returns, checks
+the new total `T` against `T × purchased ≤ paid × k < (T + 1) × purchased`.
+[Run the demo](#demos) to see the unit-price bug lose one won.
+
 ### Check [one file](#verify-a-specific-rule)
 
 ```text
@@ -158,6 +212,7 @@ name to keep the sources and logs.
 | [Grid](https://github.com/gosuda/verificable/tree/main/demo/grid) | Growing a 2 × 3 grid to 3 × 4 adds **6** cells. Counting only the old side lengths gives 5 and misses the new corner. | `bash demo/grid/reproduce.sh` |
 | [Packet](https://github.com/gosuda/verificable/tree/main/demo/packet) | Five tests pass, including 4095 and 4097. The [length check](#verify-a-specific-rule) rejects **4096**, the largest valid packet. | `bash demo/packet/reproduce.sh` |
 | [Quota](https://github.com/gosuda/verificable/tree/main/demo/quota) | A stale cancellation returns `false` and preserves the total, yet releases **another reservation**. | `bash demo/quota/reproduce.sh` |
+| [Partial refunds](https://github.com/gosuda/verificable/tree/main/demo/refund) | Rounding the unit price first refunds **9,999 won** on a 10,000 won order. Use [this checkout's CLI](#turn-a-refund-policy-into-rust-tests). | `bash demo/refund/reproduce.sh` |
 
 ### When a stale cancellation releases a new reservation
 
