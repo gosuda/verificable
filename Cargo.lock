@@ -614,6 +614,7 @@ dependencies = [
  "proptest",
  "rustix",
  "semver",
+ "serde_core",
  "serde_json",
  "sha2",
  "syn 3.0.12",
