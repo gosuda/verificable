@@ -73,14 +73,24 @@ with tarfile.open(archive, "r:gz") as package:
           and manifest["dev-dependencies"]["proptest"]["features"] == ["std"],
           "expected proptest only as a minimal development dependency")
     readme = read("README.md").decode()
-    intro = readme.partition("## Why Verificable?")[0]
+    intro, _, rest = readme.partition("## Why Verificable?")
     formula = "Lean + Property Based Testing + Deterministic Simulation Testing == Verificable"
-    check(readme.startswith(f"# Verificable\n\n**{formula}**\n")
-          and f"**Verificable {release}**" in intro and "experimental branch" not in intro
+    title, _, badges = intro.partition('<p align="center">')
+    rows = badges.partition("</p>")[0].split("<br>")
+    check(title.strip() == f"# Verificable\n\n**{formula}**"
+          and [re.findall(r'alt="([^"]+)"', row) for row in rows]
+          == [["Verify", "crates.io"], ["Built with Depot"]],
+          "expected the Verificable equation, Verify and crates.io, then Built with Depot")
+    check(f"**Verificable {release}**" in intro and "experimental branch" not in intro
           and all(token in intro for token in ("₩7,000", "₩10,000", "₩3,000", "₩14,000",
                                                "4/6", "0/6", "0/2"))
           and "Give your agent a Rust project or file." in intro,
           "missing refund introduction or project/file guidance")
+    why = rest.partition("## Agent Skill")[0]
+    check("cargo verificable --json demo/seller-balance/policy.rs" in why
+          and any(all(name in panel for name in ("`added_cells`", "`savings`", "`bulk_savings`"))
+                  for panel in re.findall(r"<details>(.*?)</details>", why, re.S)),
+          "missing seller balance proof or collapsed tactic comparison")
     # The packaged README must work without a checkout. Keep the recordings in Git.
     refunds = "demo/asciinema/refunds/"
     repo = "https://github.com/gosuda/verificable"
