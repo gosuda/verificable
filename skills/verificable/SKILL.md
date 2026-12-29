@@ -489,11 +489,12 @@ and check both the return values and state after each step.
   Pass a versioned model ID, a constructor and an observer to `Batch::check`.
   Include every relevant field in the observation. Report the input count,
   rejected inputs, paths, samples and status. `Passed` covers the admitted
-  fixed inputs. `Sampled` covers only the inputs and orders tried. Neither
-  a missing failure record nor an exhausted budget establishes success.
-  Keep `first_failure` and any `shrunk` example separately. Use
-  `Failure::replay_for` to check the expected input, decisions, observations
-  and failure kind against the same model.
+  fixed inputs. `Sampled` covers only the inputs and orders tried. Check
+  `report.interruption` even if an earlier failure took priority. Distinguish
+  `Budget` (an input could not start), `PathLimit` (incomplete coverage),
+  `StepLimit` (work still runnable), `Blocked` (all waiting), `Diverged`
+  (changed choices) and `External` (no cause from the runner). An empty
+  batch, too few valid inputs, an interruption or a tool error cannot pass.
 - For a supported Rust scenario, pass its source to `testing::threads::compile`.
   It accepts one scoped thread group calling the same worker on one
   `AtomicU64` with `SeqCst` operations or one `Mutex<u64>`. Use
@@ -504,24 +505,106 @@ and check both the return values and state after each step.
   `Simulation` for each path. Test virtual timers, loss, delay and duplicate
   delivery. Keep the request ID on retry and check that it debits only once.
 
-Keep the input, seed, limits, runnable sets, decisions, outcome and observed
-states. Replay the decisions with `schedule::replay` on a fresh model or
-`replay_input` on the compiled scenario. A raw trace checks the choices and
-runnable sets. Compare the input and observations separately. Report any
-divergence. The results cover modeled steps only. They establish nothing
-about OS scheduling, weak memory, real networks or progress.
+### Reproduce a failure in a consumer project
+
+In a new Rust package, run `cargo add --dev 'verificable@=0.3.0'`. Save
+this test as `tests/retry.rs` and run `cargo test --test retry`. The first
+debit has already happened. If the timeout wins the race with the reply,
+this deliberately broken model pays again. The test passes when it
+reproduces that defect on both the original and reduced amounts.
+
+```rust
+use verificable::testing::{
+    cases::{Cases, Failure, ReplayError, Status},
+    schedule::Model,
+};
+
+struct Retry {
+    amount: u32,
+    paid: u64,
+    waiting: bool,
+}
+
+impl Model for Retry {
+    type Id = bool;
+    type Failure = String;
+
+    fn runnable(&self) -> Option<Vec<bool>> {
+        self.waiting.then(|| vec![false, true]) // reply or timeout
+    }
+
+    fn step(&mut self, timeout: bool) -> Result<(), String> {
+        self.waiting = false;
+        if timeout {
+            self.paid += u64::from(self.amount);
+        }
+        if self.paid > u64::from(self.amount) {
+            return Err("duplicate debit".into());
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn replay_duplicate_debit() {
+    let start = |&amount: &u32| Retry {
+        amount,
+        paid: amount.into(),
+        waiting: true,
+    };
+    let observe = |r: &Retry| (r.paid, r.waiting);
+    let zero = Cases::fixed([0]).check("retry-v1", start, observe);
+    assert_eq!((zero.status, zero.paths), (Status::Passed, 2));
+    let report = Cases::any::<u32>().check("retry-v1", start, observe);
+    assert_eq!(report.status, Status::Failed);
+    let first = report.first_failure.unwrap();
+    let smaller = report.shrunk.unwrap();
+    type Saved = Failure<u32, bool, String, (u64, bool)>;
+    for (record, amount) in [(&first, u32::MAX), (&smaller, 1)] {
+        let saved = Saved::decode(&record.encode().unwrap()).unwrap();
+        let end = saved
+            .replay_for("retry-v1", &amount, start, observe)
+            .unwrap();
+        assert_eq!(end.paid, 2 * u64::from(amount));
+    }
+    assert!(matches!(
+        first.replay_for("retry-v1", smaller.input(), start, observe),
+        Err(ReplayError::Input)
+    ));
+}
+```
+
+Keep `first_failure` and any `shrunk` record separately. Shrinking need
+not find a minimum. A `cases::Failure` stores the model ID, input, seeds,
+decisions, observed states and failure kind. `replay_for` requires the
+expected input and reproduces the violation without drawing a new seed.
+Save limits separately. A raw `schedule::replay` or thread `replay_input`
+checks only the runnable sets and choices. Compare the input, outcome
+and states yourself. A matching interruption remains incomplete.
+
+### Run the packaged simulations
 
 `cargo install` provides the CLI. Run these examples from a Verificable
 0.3.0 Git checkout or an unpacked source crate. The network example needs
-Rust. The Lean example also needs Lean 4.36.0 and Lake. Choose a new file
-for the recording. The Git checkout also includes the double-refund
-GIF and asciicast.
+Rust. The Lean and combined examples also need Lean 4.36.0 and Lake.
+Choose a new file for each recording. Only the Git checkout includes
+the double-refund GIF and asciicast.
 
 ```sh
 cargo run --locked --example network
 cargo run --locked --example lean_schedule -- record first.json
 cargo run --locked --example lean_schedule -- replay first.json
+cargo run --locked --quiet --example refund_schedule -- record refunds.json
+cargo run --locked --quiet --example refund_schedule -- replay refunds.json
 ```
+
+The combined example checks the saved limits too. Replay covers only
+the saved paths. Expect the split update to approve ₩14,000 against
+₩10,000 and the reduced failure to approve ₩2 against ₩1. A separate
+CAS retry correctly approves ₩7,000 and ₩3,000, leaving ₩0. The virtual
+network charges each ID once despite a lost reply. Reject a changed
+record or outcome. These checks do not cover OS scheduling, weak memory,
+real sockets or progress.
 
 With GNU `timeout`, run `bash examples/lean_schedule/check.sh` to check
 the two-buyer model's proofs and compare model steps with Rust. Report

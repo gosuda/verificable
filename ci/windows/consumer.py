@@ -85,7 +85,7 @@ if registry == "true":
 else:
     check("source" not in entry, "expected the unpacked local dependency")
 
-Path("tests").mkdir()
+# ci/package.py also staged the skill's library test in this directory.
 Path("tests/scan.rs").write_text("""#[test]
 fn scan_contracts_on_windows() {
     assert!(cfg!(all(windows, target_arch = "x86_64", target_env = "msvc")));
@@ -97,7 +97,8 @@ fn scan_contracts_on_windows() {
     ]);
 }
 """)
-cargo("test", "--locked", "--test", "scan")
+out, _ = cargo("test", "--locked", "--test", "scan", "--test", "retry")
+check("test replay_duplicate_debit ... ok" in out, "the skill must replay both failing inputs")
 out, err = cargo("verificable", "packet.rs", expected=3)
 check(not out and "WSL" in err and "cargo verificable doctor" in err,
       "native proof must fail with WSL instructions and no evidence")

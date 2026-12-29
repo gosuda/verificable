@@ -85,9 +85,10 @@ same seed and limits for a given input, with up to 8 depth-first paths,
 order. This run covered every modeled order for each tested input, with
 zero sampled schedules and zero interruptions.
 
-The 120 split failures are expected. The example then checks 64 smaller
-inputs, reducing one failure to `(1, 1, 1)`. Both ₩1 refunds succeed
-against a balance of ₩1.
+The 120 split failures are expected. In the first generated failure,
+the balance and both requests equal `u64::MAX`. The example checks 64
+smaller inputs and keeps the original failure alongside `(1, 1, 1)`.
+In that smaller case, both ₩1 refunds succeed against a balance of ₩1.
 
 ### A wrong rejection can still balance the books
 
@@ -113,13 +114,20 @@ leaves the balance at ₩3,000 and total approvals at ₩7,000.
 
 ### What replay checks
 
-A raw [thread trace](../../../src/testing/threads.rs) records which steps
-were runnable and which one ran. The [recording](../../../examples/refund_schedule/record.rs)
-also saves the inputs, seeds, limits, observations, approval totals and
-virtual network events. `record` runs the batch and keeps one path per
-model for the two positive fixed cases, the original generated failure
+Replaying a raw [thread trace](../../../src/testing/threads.rs) checks
+which steps were runnable and which one ran. The library's
+[`cases::Failure`](../../../src/testing/cases/recording.rs) also stores the
+model ID, input, seeds, observed states and failure kind. Its `replay_for`
+checks the expected input and requires the same observations and failure.
+
+The [combined example](../../../examples/refund_schedule/record.rs) also
+checks the saved limits, approval totals and virtual network events.
+`record` runs the batch and keeps one path per model for the two
+positive fixed cases, the original generated failure
 and its smaller version. `replay` checks those paths against the saved
 observations without generating inputs or searching for new schedules.
+It exits successfully when both the split defect and the successful CAS
+retry recur as recorded. A changed outcome or budget makes replay fail.
 
 The thread examples start both calls ready and model sequentially
 consistent atomics or a single lock. Network faults occur in virtual time.

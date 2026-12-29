@@ -145,13 +145,18 @@ with tarfile.open(archive, "r:gz") as package:
           "missing skill guidance on file-by-file project scope")
     check("cargo run --locked --example network" in skill
           and "cargo run --locked --example lean_schedule -- replay" in skill
+          and all(f"{command} -- {op} refunds.json" in skill for op in ("record", "replay"))
           and "testing::threads::compile" in skill and "schedule::replay" in skill,
           "missing library simulation or replay guidance in the skill")
-    verified, invariant = re.findall(r"^```rust\n(.*?)^```$", skill, flags=re.S | re.M)
+    verified, invariant, retry = re.findall(r"^```rust\n(.*?)^```$", skill, flags=re.S | re.M)
     check(verified == sample and invariant in bank, "Agent Skill example drifted from tested source")
+    check("#[test]\nfn replay_duplicate_debit()" in retry and "cargo test --test retry" in skill,
+          "missing standalone consumer test for case replay")
     if len(sys.argv) > 2:
         dest = Path(sys.argv[2])
         (dest / "src").mkdir(parents=True)
+        (dest / "tests").mkdir()
+        (dest / "tests/retry.rs").write_text(retry)
         (dest / "packet.rs").write_text(sample)
         (dest / "plain.rs").write_text(plain)
         (dest / "insert.rs").write_text(insert)

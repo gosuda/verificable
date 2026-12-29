@@ -113,13 +113,14 @@ jobs:
           RUSTUP_TOOLCHAIN=1.100.1 bash ci/bootstrap.sh | tee "$RUNNER_TEMP/stable.log"
           python3 ci/repository.py "$RUNNER_TEMP/stable.log"
           echo "$RUNNER_TEMP/install/bin" >> "$GITHUB_PATH"
-      - name: Replay the packaged virtual network and Lean schedules
+      - name: Replay the packaged schedules and reject mismatched refund records
         run: |
           source ci/official_cargo.sh
           export RUSTUP_TOOLCHAIN=1.100.1
           cd target/package/verificable-0.3.0
           cargo run --locked --example network
           bash examples/lean_schedule/check.sh
+          cargo test --locked --example refund_schedule -- --include-ignored --test-threads=1
       - name: Check local proof prerequisites with the installed CLI
         run: |
           RUSTUP_TOOLCHAIN=1.100.1 cargo verificable doctor | tee "$RUNNER_TEMP/doctor.txt"
@@ -185,7 +186,7 @@ jobs:
           elan run leanprover/lean4:v4.36.0 lean --version
           cargo verificable --json packet.rs | tee skill.json
           python3 "$GITHUB_WORKSPACE/ci/results.py" packet skill.json
-      - name: Run the README library example from an independent Cargo project
+      - name: Run the README and skill examples from an independent Cargo project
         working-directory: ${{ runner.temp }}/consumer
         run: |
           cat > Cargo.toml <<EOF
@@ -202,6 +203,7 @@ jobs:
             echo "verificable = { path = \"$GITHUB_WORKSPACE/target/package/verificable-0.3.0\" }" >> Cargo.toml
           fi
           cargo +1.100.1 run | tee consumer.out
+          cargo +1.100.1 test --locked --test retry | grep -F 'test replay_duplicate_debit ... ok'
           cargo +1.100.1 tree --depth 1
           if [[ $REGISTRY == true ]]; then
             grep -A3 '^name = "verificable"$' Cargo.lock | tee registry.txt
