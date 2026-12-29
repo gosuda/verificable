@@ -44,6 +44,7 @@ mod prove;
 mod report;
 mod run;
 pub mod schedule;
+pub mod sim;
 pub mod threads;
 mod types;
 
