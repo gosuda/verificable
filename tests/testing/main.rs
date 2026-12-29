@@ -10,6 +10,7 @@ use std::{
 use verificable::testing::{Method, MethodStatus, Pin, Status, Tester};
 
 mod asynchronous;
+mod edition;
 mod refusals;
 mod unsafe_code;
 
@@ -263,7 +264,7 @@ fn text_output_shows_the_input_the_seed_and_a_replay_command() {
         "  failure function_panicked method=pbt\n    data = [",
         "    message: attempt to add with overflow (line 14)\n",
         "    replay: cargo verificable test --function sum --replay v1-",
-        "seed=0 scope=function: 1 with a failing input\n",
+        "seed=0 edition=2024 scope=function: 1 with a failing input\n",
     ] {
         assert!(text.contains(part), "{part:?} is missing in\n{text}");
     }

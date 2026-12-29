@@ -8,9 +8,9 @@ use std::{
     io::{self, Read},
     time::Duration,
 };
-use verificable::testing::Tester;
+use verificable::testing::{Edition, Tester};
 
-const USAGE: &str = "usage: cargo verificable test [--json] [--prove] [--function NAME] [--cases N] [--miri-cases N] [--seed N] [--replay TOKEN] [--timeout SECONDS] [--keep NEW_DIR] [--no-cache] [--verbose] [--] FILE.rs";
+const USAGE: &str = "usage: cargo verificable test [--json] [--prove] [--function NAME] [--cases N] [--miri-cases N] [--seed N] [--edition YEAR] [--replay TOKEN] [--timeout SECONDS] [--keep NEW_DIR] [--no-cache] [--verbose] [--] FILE.rs";
 
 struct Request {
     tester: Tester,
@@ -51,6 +51,7 @@ fn parse(args: Vec<OsString>) -> Option<Request> {
                 let cases = number(args.next()).filter(|n| (1..=1_000_000).contains(n))?;
                 tester.miri_cases = cases as usize;
             }
+            Some("--edition") => tester.edition = Edition::named(args.next()?.to_str()?)?,
             Some("--seed") => tester.seed = number(args.next())?,
             Some("--replay") => tester.replay = Some(args.next()?.into_string().ok()?),
             Some("--keep") => tester.verifier.keep = Some(args.next()?.into()),
@@ -128,7 +129,7 @@ pub(super) fn run(args: Vec<OsString>) -> Result<(), (u8, String)> {
 fn invalid(kind: &str, message: &str) -> Value {
     json!({
         "status": "input_error", "exit_code": 2, "verified": false, "file_verified": false,
-        "version": env!("CARGO_PKG_VERSION"), "scope": null, "seed": null, "targets": [],
+        "version": env!("CARGO_PKG_VERSION"), "scope": null, "seed": null, "edition": null, "targets": [],
         "error": {"kind": kind, "stage": null, "message": message},
     })
 }

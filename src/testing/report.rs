@@ -53,6 +53,21 @@ names! {
     }
 }
 
+names! {
+    /// The Rust edition that a test program uses for your code. Proofs always
+    /// use 2024.
+    #[derive(Default)]
+    Edition {
+        /// Has `async`, but not the prelude and the captures of 2021.
+        Rust2018 = "2018",
+        /// A temporary value in a condition lives through the `else` branch.
+        Rust2021 = "2021",
+        /// The default.
+        #[default]
+        Rust2024 = "2024",
+    }
+}
+
 impl Class {
     /// Every method that a function of this class must pass, unless it does
     /// not apply. A function in several classes needs all of them.
@@ -388,6 +403,8 @@ pub struct TestReport {
     pub scope: Scope,
     /// The seed for inputs. The same source and seed give the same inputs.
     pub seed: u64,
+    /// The edition that the test programs used for the source.
+    pub edition: Edition,
     /// In source order.
     pub targets: Vec<TestTarget>,
     /// A tool failure or timeout that stopped the run. Earlier results stay.
@@ -446,7 +463,7 @@ impl TestReport {
             "status": self.status(), "exit_code": code, "verified": code == 0,
             "file_verified": code == 0 && self.file_verified,
             "version": env!("CARGO_PKG_VERSION"), "scope": self.scope.to_string(),
-            "seed": self.seed, "error": null,
+            "seed": self.seed, "edition": self.edition.as_str(), "error": null,
             "targets": self.targets.iter().map(TestTarget::json).collect::<Vec<_>>(),
         })
     }
@@ -455,18 +472,23 @@ impl TestReport {
     /// failure.
     pub fn text(&self, file: &str) -> String {
         let mut out = String::new();
+        let edition = match self.edition == Edition::default() {
+            true => String::new(),
+            false => format!(" --edition {}", self.edition),
+        };
         for target in &self.targets {
             out.push_str(&format!("{target}\n"));
             if let Some(failure) = &target.failure {
                 out.push_str(&format!(
-                    "{failure}\n    replay: cargo verificable test --function {} --replay {} -- {file}\n",
+                    "{failure}\n    replay: cargo verificable test{edition} --function {} --replay {} -- {file}\n",
                     target.name, failure.replay
                 ));
             }
         }
         out.push_str(&format!(
-            "seed={} scope={}: {}\n",
+            "seed={} edition={} scope={}: {}\n",
             self.seed,
+            self.edition,
             self.scope,
             self.summary()
         ));

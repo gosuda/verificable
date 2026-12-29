@@ -1,6 +1,6 @@
 //! The generator decides what a passing test means, so check it directly.
 use super::{
-    analyze,
+    Edition, analyze,
     harness::{
         choices::{self, Hints, Order, Shape, Source},
         rt::Arb,
@@ -248,7 +248,8 @@ fn the_compiler_refuses_what_the_analysis_must_not_allow() {
         let functions: Vec<_> = file.functions.iter().take(1).collect();
         let result = Verifier::default().workspace(Instant::now(), |runner| {
             for (code, expected) in codes {
-                let mut program = program::generate(&source, &file, &functions, flavor)?;
+                let mut program =
+                    program::generate(&source, &file, &functions, flavor, Edition::default())?;
                 assert!(program.files[0].1.contains("here(); }"));
                 program.files[0].1 = program.files[0]
                     .1

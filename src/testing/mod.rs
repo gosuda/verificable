@@ -7,6 +7,7 @@
 mod analyze;
 mod asynchronous;
 mod contract;
+mod edition;
 mod execute;
 mod listing;
 mod mentions;
@@ -30,7 +31,7 @@ mod harness {
 }
 
 pub use report::{
-    Class, Failure, Kind, Method, MethodRun, MethodStatus, Status, TestReport, TestTarget,
+    Class, Edition, Failure, Kind, Method, MethodRun, MethodStatus, Status, TestReport, TestTarget,
 };
 
 use crate::{Error, Scope, Verifier};
@@ -48,6 +49,9 @@ pub struct Tester {
     pub miri_cases: usize,
     /// Changes which inputs run. Default 0, so repeated runs are identical.
     pub seed: u64,
+    /// The edition for the source. Default 2024. Use the one of the package
+    /// that contains it, because the same code can behave differently.
+    pub edition: Edition,
     /// Run only this recorded input. Needs exactly one selected function.
     pub replay: Option<String>,
     /// Prove the functions that Lean can check, after the tests pass.
@@ -62,6 +66,7 @@ impl Default for Tester {
             cases: 1000,
             miri_cases: 100,
             seed: 0,
+            edition: Edition::default(),
             replay: None,
             prove: false,
             verifier: Verifier::default(),
@@ -113,6 +118,7 @@ impl Tester {
                 Scope::File
             },
             seed: self.seed,
+            edition: self.edition,
             targets: selected.iter().map(|f| report::target(f, file)).collect(),
             error: None,
             file_verified: function.is_none() && file.scan.scope == Scope::File,

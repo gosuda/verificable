@@ -64,7 +64,7 @@ for name, (verified, targets) in expected.items():
 PYTHON
 
 # A registered test proves and tests, and notices a change on either side.
-cargo new --quiet --vcs none --edition 2024 --lib consumer
+cargo new --quiet --vcs none --edition 2021 --lib consumer
 cp mixed.rs consumer/src/lib.rs
 cd consumer
 cargo add --quiet hax-lib@=0.5.1
@@ -74,6 +74,7 @@ cat tests/verificable_tested.rs
 cargo test --test verificable_tested -- --nocapture 2>&1 | tee ../registered.txt
 grep -q '^verified cap ' ../registered.txt
 grep -q '^tested spaces ' ../registered.txt
+grep -q '^seed=0 edition=2021 ' ../registered.txt
 grep -Fq 'test result: ok. 1 passed' ../registered.txt
 rejected() {
   local name=$1 edit=$2 reason=$3 status=0

@@ -1,7 +1,7 @@
 //! Write the test program: the needed part of the user's file, one checker
 //! per function and the shared runtime.
 use super::{
-    Class,
+    Class, Edition,
     analyze::{self, File, Function, Piece, Plan},
     asynchronous, contract, names,
     types::{Param, Pass},
@@ -61,10 +61,10 @@ panic = \"unwind\"
 debug = 0
 ";
 
-fn manifest(name: &str, dependencies: &[&str]) -> String {
+fn manifest(name: &str, edition: Edition, dependencies: &[&str]) -> String {
     let dependencies: String = dependencies.iter().map(|d| format!("{d}\n")).collect();
     format!(
-        "[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\npublish = false\n\n\
+        "[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"{edition}\"\npublish = false\n\n\
          [dependencies]\n{dependencies}"
     )
 }
@@ -284,6 +284,8 @@ pub(super) fn check(function: &Function) -> Result<&Plan, String> {
 
 pub(super) struct Program {
     flavor: Flavor,
+    /// For the user's file. The runtime around it has its own.
+    edition: Edition,
     /// Path below `src` and contents.
     pub files: Vec<(&'static str, String)>,
     /// Length of the user's file at the start of each module.
@@ -351,6 +353,7 @@ pub(super) fn generate(
     file: &File,
     functions: &[&Function],
     flavor: Flavor,
+    edition: Edition,
 ) -> Result<Program, Error> {
     let all = functions
         .iter()
@@ -402,6 +405,7 @@ pub(super) fn generate(
     files.push(("main.rs", main));
     Ok(Program {
         flavor,
+        edition,
         files,
         lines,
     })
@@ -463,6 +467,7 @@ impl Program {
 
     fn write(&self, root: &Path) -> io::Result<()> {
         let tasks = self.flavor != Flavor::Direct;
+        let own_edition = Edition::Rust2024;
         let (lock, flavor, shuttle) = match self.flavor {
             Flavor::Direct => (DIRECT, "", ""),
             Flavor::Shuttle => (
@@ -482,7 +487,7 @@ impl Program {
             "#![allow(warnings)]\npub mod choices;\n#[macro_use]\npub mod rt;\n".to_owned();
         let mut files: Vec<(&str, String)> = vec![
             ("Cargo.lock", lock.into()),
-            ("Cargo.toml", manifest(NAME, &own) + PROFILE),
+            ("Cargo.toml", manifest(NAME, self.edition, &own) + PROFILE),
             (
                 "verificable-runtime/src/choices.rs",
                 include_str!("harness/choices.rs").into(),
@@ -493,11 +498,11 @@ impl Program {
             ),
             (
                 "verificable-runtime/Cargo.toml",
-                manifest(LOCAL[1], &[shuttle]),
+                manifest(LOCAL[1], own_edition, &[shuttle]),
             ),
             (
                 "verificable-std/Cargo.toml",
-                manifest(LOCAL[2], if tasks { &runtime } else { &[] }),
+                manifest(LOCAL[2], own_edition, if tasks { &runtime } else { &[] }),
             ),
             ("verificable-std/src/lib.rs", names::shim(tasks)),
         ];
@@ -509,7 +514,10 @@ impl Program {
                     include_str!("harness/tasks.rs").into(),
                 ),
                 ("verificable-runtime/src/flavor.rs", flavor.into()),
-                ("verificable-tokio/Cargo.toml", manifest(LOCAL[3], &runtime)),
+                (
+                    "verificable-tokio/Cargo.toml",
+                    manifest(LOCAL[3], own_edition, &runtime),
+                ),
                 (
                     "verificable-tokio/src/lib.rs",
                     include_str!("harness/tokio.rs").into(),

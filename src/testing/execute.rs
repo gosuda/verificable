@@ -33,7 +33,7 @@ impl Tester {
             runnable.iter().partition(|&&i| overlapping(selected[i]));
         let generate = |indices: &[usize], flavor| {
             let functions: Vec<_> = indices.iter().map(|&i| selected[i]).collect();
-            program::generate(source, file, &functions, flavor)
+            program::generate(source, file, &functions, flavor, self.edition)
         };
         if !direct.is_empty() {
             let program = generate(&direct, Flavor::Direct)?;
