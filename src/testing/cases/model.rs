@@ -53,9 +53,7 @@ impl<C: Clone + Eq> Batch<'_, C> {
                     }
                 },
             );
-            let exhaustive = search.exhaustive();
-            let interrupted = search.interrupted.is_some();
-            let first_failure = search.first_failure.map(|path| {
+            Ok(Execution::from_search(search, steps, |path| {
                 let Outcome::Failed(kind) = path.outcome else {
                     unreachable!()
                 };
@@ -70,16 +68,7 @@ impl<C: Clone + Eq> Batch<'_, C> {
                     states: states.expect("visited the first failure"),
                     kind,
                 }
-            });
-            Ok(Execution {
-                paths: search.paths + usize::from(interrupted),
-                steps,
-                samples: search.samples,
-                failures: search.failures,
-                first_failure,
-                exhaustive,
-                interrupted,
-            })
+            }))
         });
         if self.config.shrink > 0 && report.first_failure.is_some() {
             self.shrink(&mut report, start, observe);

@@ -270,6 +270,19 @@ fn an_external_failure_or_tool_error_is_not_a_passing_prefix() {
         })
     });
     assert_eq!(interrupted.status, Status::Interrupted);
+    let sampled = |paths, samples| {
+        batch.run(|_| {
+            Ok(Execution {
+                exhaustive: false,
+                paths,
+                samples,
+                ..normal()
+            })
+        })
+    };
+    assert_eq!(sampled(4, 1).status, Status::Interrupted);
+    assert_eq!(sampled(65, 1).status, Status::Interrupted);
+    assert_eq!(sampled(80, 16).status, Status::Sampled);
     let bad = batch.run(|_| {
         Ok(Execution {
             failures: 1,
@@ -519,4 +532,54 @@ fn sampled_record_carries_root_schedule_and_actual_path_seeds() {
     assert_eq!(path.trace, original.trace());
     let loaded = Saved::decode(&original.encode().unwrap()).unwrap();
     loaded.replay("bits", start, Bits::snapshot).unwrap();
+}
+
+#[test]
+fn a_graph_executor_and_a_rust_model_receive_the_same_inputs_and_budgets() {
+    use crate::testing::schedule::{explore_bounded, lean::Graph};
+    let batch = Cases::any::<u64>().seed(23).prepare();
+    let rust = batch.check(
+        "one-bit",
+        |n| Bits {
+            left: 1,
+            ..Bits::new(n)
+        },
+        Bits::snapshot,
+    );
+    let mut seen = Vec::new();
+    let graphs = batch.run(|plan| {
+        seen.push((*plan.input, plan.seed, plan.limits));
+        let graph = Graph::from_export(
+            b"one bit",
+            &plan.input.to_le_bytes(),
+            r#"[["0","1"],[["start",false,false,["0","1"],[1,2]],
+                ["zero",true,false,[],[null,null]],["one",true,false,[],[null,null]]]]"#,
+        )
+        .map_err(|e| e.to_string())?;
+        let mut steps = 0;
+        let search = explore_bounded(
+            plan.seed,
+            plan.limits,
+            || graph.start(),
+            |_, path| steps += path.trace.len(),
+        );
+        Ok(Execution::from_search(search, steps, |path| {
+            path.trace
+                .iter()
+                .map(|d| d.chosen.to_owned())
+                .collect::<Vec<_>>()
+        }))
+    });
+    assert!(
+        seen.into_iter()
+            .eq(batch.plans().map(|p| (*p.input, p.seed, p.limits)))
+    );
+    assert_eq!(
+        (graphs.status, graphs.paths, graphs.steps),
+        (Status::Sampled, 64, 64)
+    );
+    assert_eq!(
+        (rust.status, rust.paths, rust.steps),
+        (graphs.status, graphs.paths, graphs.steps)
+    );
 }

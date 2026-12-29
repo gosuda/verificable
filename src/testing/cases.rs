@@ -1,5 +1,109 @@
-//! Run a fresh deterministic schedule model for each concrete input.
-//! A passing test describes the paths actually visited, never a proof.
+//! Run a fresh [schedule model](super::schedule::Model) for each input and order.
+//! [`Status::Passed`] covers all orders of the admitted **fixed** inputs.
+//! [`Status::Sampled`] covers the generated inputs or sampled orders tried.
+//! Neither proves a property for every input. Check the status even when
+//! `first_failure` is absent. Empty, exhausted, interrupted and erroneous
+//! executions do not pass.
+//!
+//! # Fixed and generated inputs
+//!
+//! This reader expects a published value. Reading before publication
+//! happens to work for zero. A generated nonzero value exposes the race.
+//!
+//! ```
+//! use verificable::testing::{cases::{Cases, Failure, Status}, schedule::Model};
+//!
+//! struct Publication { value: u64, written: bool, read: Option<u64> }
+//!
+//! impl Model for Publication {
+//!     type Id = u8;
+//!     type Failure = String;
+//!     fn runnable(&self) -> Option<Vec<u8>> {
+//!         match (self.written, self.read.is_some()) {
+//!             (false, false) => Some(vec![0, 1]),
+//!             (false, true) => Some(vec![0]),
+//!             (true, false) => Some(vec![1]),
+//!             (true, true) => None,
+//!         }
+//!     }
+//!     fn step(&mut self, id: u8) -> Result<(), String> {
+//!         if id == 0 {
+//!             self.written = true;
+//!         } else {
+//!             self.read = Some(if self.written { self.value } else { 0 });
+//!             if self.read != Some(self.value) {
+//!                 return Err("stale read".into());
+//!             }
+//!         }
+//!         Ok(())
+//!     }
+//! }
+//!
+//! let start = |&value: &u64| Publication { value, written: false, read: None };
+//! let observe = |m: &Publication| (m.value, m.written, m.read);
+//! let fixed = Cases::fixed([0]).check("publish-v1", start, observe);
+//! assert_eq!((fixed.status, fixed.paths), (Status::Passed, 2));
+//! let report = Cases::any::<u64>().seed(42).check("publish-v1", start, observe);
+//! assert_eq!(report.status, Status::Failed);
+//! let original = report.first_failure.unwrap();
+//! assert_eq!(original.input(), &u64::MAX);
+//! let smaller = report.shrunk.unwrap();
+//! assert_eq!(smaller.input(), &1);
+//!
+//! // Save the original. The reduced example can be saved separately.
+//! let path = std::path::PathBuf::from("publication.case");
+//! # let directory = tempfile::tempdir()?;
+//! # let path = directory.path().join(path);
+//! std::fs::write(&path, original.encode()?)?;
+//! type Saved = Failure<u64, u8, String, (u64, bool, Option<u64>)>;
+//! let loaded = Saved::decode(&std::fs::read_to_string(&path)?)?;
+//! let end = loaded.replay_for("publish-v1", &u64::MAX, start, observe)?;
+//! assert_eq!(end.read, Some(0));
+//! # Ok::<_, Box<dyn std::error::Error>>(())
+//! ```
+//!
+//! # Share one batch across executors
+//!
+//! A custom generator can use earlier draws as inclusive bounds. For
+//! independent values use `Cases::any::<(u64, u64)>()`. Only [`Cases::prepare`]
+//! resolves a random seed. Log [`Batch::seed`] and use that number to
+//! generate the same batch again.
+//!
+//! ```
+//! use verificable::testing::{cases::{Cases, Config}, schedule::Seed};
+//!
+//! let batch = Cases::generate(|g| {
+//!     let size = g.number(u64::MAX);
+//!     (size, g.number(size))
+//! }).requires(|&(size, _)| size > 0)
+//!   .with(Config { cases: 8, seed: Seed::Random, ..Config::default() })
+//!   .prepare();
+//! assert!(!batch.exhausted);
+//! assert_eq!(batch.inputs().len(), 8);
+//! assert_eq!(batch.plans().len(), batch.inputs().len());
+//! for plan in batch.plans() {
+//!     let &(size, offset) = plan.input;
+//!     assert!(offset <= size);
+//!     // Give plan.input, plan.seed and plan.limits to each executor.
+//! }
+//! ```
+//!
+//! Use [`Batch::check`] with different models, [`Batch::run`] with a fallible
+//! external runner, or iterate [`Batch::plans`] directly for each backend.
+//! [`Execution::from_search`] converts the scheduler's search summary
+//! after you count decisions in the visitor.
+//! The same limits apply per sweep. Direct iteration leaves checking
+//! coverage, precondition exhaustion and errors to the caller.
+//!
+//! A single fixed input uses [`Config::single`]. Other batches default to
+//! 1024 attempts including rejects and duplicates, 64 systematic paths
+//! and 16 samples per input, and 256 decisions per path. Generators aim
+//! for 32 distinct inputs. The global limits are 2560 starts and 655360
+//! decisions. Each of up to 100 shrink attempts uses the remaining
+//! global path and step budgets. Shrinking simplifies recorded generator
+//! choices and schedule indices. It preserves the failure kind but does
+//! not guarantee a minimum. Fixed input values are never changed.
+//!
 //! Only run trusted generators, predicates, models and observers. Calls
 //! must be deterministic and return. A step budget cannot interrupt one.
 
