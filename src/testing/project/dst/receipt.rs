@@ -1,8 +1,8 @@
 //! A passing libtest exit alone can mean that the filter selected no tests.
 //! Require a matching completion record and consistent non-empty coverage.
 use super::{
-    Error, Method, MethodStatus, Options, Path, Replay, Runner, SUFFIX, Status, Suite, TestTarget,
-    Value, build, fs, input, missing,
+    Error, MethodStatus, Options, Path, Replay, Runner, SUFFIX, Status, Suite, TestTarget, Value,
+    build, fs, input, missing,
 };
 use crate::testing::{
     Failure, Generation, Kind,
@@ -206,16 +206,22 @@ impl Suite {
         seed: u64,
         bad: &Value,
     ) -> Result<Failure, Error> {
+        let reproduced = bad["reproduced"].as_bool().ok_or_else(missing)?;
         let token = match bad["replay"].as_str() {
             Some(token) => {
                 let replay = Replay::decode(token).map_err(|_| missing())?;
+                if let Some(saved) = &options.replay
+                    && saved != token
+                    && !replay.different_failure(&Replay::decode(saved).map_err(|_| missing())?)
+                {
+                    return Err(missing());
+                }
                 if replay.package != self.package
                     || replay.name != target.name
                     || replay.engine != target.property
                     || replay.seed != seed
                     || !replay.matches(bad)
-                    || options.replay.as_ref().is_some_and(|saved| saved != token)
-                    || bad["reproduced"] != options.replay.is_some()
+                    || reproduced != (options.replay.as_deref() == Some(token))
                 {
                     return Err(missing());
                 }
@@ -245,16 +251,21 @@ impl Suite {
         } else {
             bad["input"].to_string()
         };
+        let message = bad["reason"].as_str().ok_or_else(missing)?;
         Ok(Failure {
-            kind: Kind::InvariantViolated,
-            method: Method::Dst,
-            message: bad["reason"].as_str().ok_or_else(missing)?.into(),
+            kind: if target.property == "tokio" && message.starts_with("panic: ") {
+                Kind::FunctionPanicked
+            } else {
+                Kind::InvariantViolated
+            },
+            method: target.methods[0].method,
+            message: message.into(),
             input: vec![("case".into(), case)],
             result: None,
             order: vec![],
             replay: token.into(),
             shrunk: false,
-            reproduced: options.replay.is_some(),
+            reproduced,
         })
     }
 }

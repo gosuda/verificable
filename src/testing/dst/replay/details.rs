@@ -117,7 +117,24 @@ pub(super) fn summary(digest: &str, fields: [&str; 3]) -> String {
     sha256(&serde_json::to_vec(&(digest, fields)).unwrap())
 }
 
-pub(super) fn matches(bad: &Value, digest: &str, fields: [&str; 3]) -> bool {
+pub(super) fn matches(bad: &Value, digest: &str, input_only: bool) -> bool {
+    let Some(reason) = bad["reason"].as_str() else {
+        return false;
+    };
+    let fields = if input_only {
+        if ["schedule_seed", "trace", "states"]
+            .into_iter()
+            .any(|key| bad.get(key) != Some(&Value::Null))
+        {
+            return false;
+        }
+        ["", "", reason]
+    } else {
+        let (Some(trace), Some(states)) = (bad["trace"].as_str(), bad["states"].as_str()) else {
+            return false;
+        };
+        [trace, states, reason]
+    };
     match bad.get("details_truncated") {
         Some(Value::Bool(true)) => {
             fields.iter().all(|s| s.len() <= LIMIT)

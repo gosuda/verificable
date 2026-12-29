@@ -440,8 +440,8 @@ impl fmt::Display for TestTarget {
     }
 }
 
-impl fmt::Display for Failure {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Failure {
+    fn write_details(&self, f: &mut impl fmt::Write) -> fmt::Result {
         write!(f, "  failure {} method={}", self.kind, self.method)?;
         for (name, value) in &self.input {
             write!(f, "\n    {name} = {value}")?;
@@ -456,6 +456,13 @@ impl fmt::Display for Failure {
         if !self.message.is_empty() {
             write!(f, "\n    message: {}", self.message)?;
         }
+        Ok(())
+    }
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.write_details(f)?;
         if self.method == Method::Dst {
             return Ok(());
         }
@@ -580,15 +587,21 @@ impl TestReport {
         for target in &self.targets {
             out.push_str(&format!("{target}\n"));
             if let Some(failure) = &target.failure {
-                if failure.method == Method::Dst {
-                    out.push_str(&format!("{failure}\n"));
+                if target.dst.is_some() {
+                    failure.write_details(&mut out).unwrap();
+                    out.push('\n');
+                    let action = if target.property == "tokio" {
+                        "retry input only"
+                    } else {
+                        "replay"
+                    };
                     if failure.replay.is_empty() {
-                        out.push_str(
-                            "    replay unavailable (recording exceeds the command limit)\n",
-                        );
+                        out.push_str(&format!(
+                            "    {action} unavailable (recording exceeds the command limit)\n"
+                        ));
                     } else {
                         out.push_str(&format!(
-                            "    replay: cargo verificable test --dst-replay {}\n",
+                            "    {action}: cargo verificable test --dst-replay {}\n",
                             failure.replay
                         ));
                     }
