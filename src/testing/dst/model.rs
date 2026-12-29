@@ -44,14 +44,14 @@ where
         if run.trace.len() != ranks.len() {
             return Err(replay::changed());
         }
-        let failure = Failure {
-            schedule_seed: record.schedule_seed,
-            path_seed: record.path_seed,
-            choices: record.choices.clone(),
-            trace: format!("{:?}", run.trace),
-            states: format!("{:?}", model.states),
-            reason: format!("{kind:?}"),
-        }
+        let failure = Failure::new(
+            record.schedule_seed,
+            record.path_seed,
+            record.choices.clone(),
+            format_args!("{:?}", run.trace),
+            format_args!("{:?}", model.states),
+            format_args!("{kind:?}"),
+        )
         .record(ctx, plan.input, batch.seed)?;
         return Ok(reproduced(&batch, ranks.len(), failure));
     }
@@ -70,14 +70,14 @@ where
                         .expect("recorded choice") as u64
                 })
                 .collect();
-            Failure {
-                schedule_seed: bad.schedule_seed(),
-                path_seed: bad.path_seed(),
-                choices: choices::encode(&ranks),
-                trace: format!("{:?}", bad.trace()),
-                states: format!("{:?}", bad.states()),
-                reason: format!("{:?}", bad.kind()),
-            }
+            Failure::new(
+                bad.schedule_seed(),
+                bad.path_seed(),
+                choices::encode(&ranks),
+                format_args!("{:?}", bad.trace()),
+                format_args!("{:?}", bad.states()),
+                format_args!("{:?}", bad.kind()),
+            )
             .record(ctx, bad.input(), report.seed)
         })
         .transpose()?;

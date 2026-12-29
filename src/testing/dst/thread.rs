@@ -27,14 +27,14 @@ fn failure(
     schedule_seed: u64,
     reason: String,
 ) -> Failure {
-    Failure {
+    Failure::new(
         schedule_seed,
-        path_seed: path.run.seed,
-        choices: threads::encode_trace(&path.run.trace),
-        trace: format!("{:?}", path.run.trace),
-        states: format!("{input:?} {:?} {:?}", path.states, path.run.outcome),
-        reason,
-    }
+        path.run.seed,
+        threads::encode_trace(&path.run.trace),
+        format_args!("{:?}", path.run.trace),
+        format_args!("{input:?} {:?} {:?}", path.states, path.run.outcome),
+        format_args!("{reason}"),
+    )
 }
 
 #[doc(hidden)]
@@ -75,7 +75,7 @@ pub fn threads<C: Eq + Serialize + DeserializeOwned>(
         .collect();
     let searches = program.explore_batch(&plans)?;
     let mut searches = searches.iter();
-    let report = batch.run(|plan| {
+    let mut report = batch.run(|plan| {
         let search = searches.next().ok_or("missing thread exploration")?;
         let input = &search.plan.input;
         let mut run = Execution {
@@ -102,11 +102,7 @@ pub fn threads<C: Eq + Serialize + DeserializeOwned>(
             } else if let Some(reason) = violation(input, path, &check) {
                 run.failures += 1;
                 if run.first_failure.is_none() {
-                    let bad = failure(input, path, plan.seed, reason);
-                    run.first_failure = Some(
-                        bad.record(ctx, plan.input, batch.seed)
-                            .map_err(|e| e.to_string())?,
-                    );
+                    run.first_failure = Some((plan.input, input, path, plan.seed, reason));
                 }
             }
         }
@@ -115,5 +111,13 @@ pub fn threads<C: Eq + Serialize + DeserializeOwned>(
         }
         Ok(run)
     });
-    Ok(result(&report, report.first_failure.clone()))
+    // The first violation is already counted, even when no replay command fits.
+    let bad = report
+        .first_failure
+        .take()
+        .map(|(case, input, path, seed, reason)| {
+            failure(input, path, seed, reason).record(ctx, case, report.seed)
+        })
+        .transpose()?;
+    Ok(result(&report, bad))
 }

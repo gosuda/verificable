@@ -206,18 +206,34 @@ impl Suite {
         seed: u64,
         bad: &Value,
     ) -> Result<Failure, Error> {
-        let token = bad["replay"].as_str().ok_or_else(missing)?;
-        let replay = Replay::decode(token).map_err(|_| missing())?;
-        if replay.package != self.package
-            || replay.name != target.name
-            || replay.engine != target.property
-            || replay.seed != seed
-            || !replay.matches(bad)
-            || options.replay.as_ref().is_some_and(|saved| saved != token)
-            || bad["reproduced"] != options.replay.is_some()
-        {
-            return Err(missing());
-        }
+        let token = match bad["replay"].as_str() {
+            Some(token) => {
+                let replay = Replay::decode(token).map_err(|_| missing())?;
+                if replay.package != self.package
+                    || replay.name != target.name
+                    || replay.engine != target.property
+                    || replay.seed != seed
+                    || !replay.matches(bad)
+                    || options.replay.as_ref().is_some_and(|saved| saved != token)
+                    || bad["reproduced"] != options.replay.is_some()
+                {
+                    return Err(missing());
+                }
+                token
+            }
+            None if options.replay.is_none()
+                && Replay::matches_unavailable(
+                    &self.package,
+                    &target.name,
+                    target.property,
+                    seed,
+                    bad,
+                ) =>
+            {
+                ""
+            }
+            None => return Err(missing()),
+        };
         let case = if bad.get("input_encoding").is_some() {
             bad["input"].as_str().ok_or_else(missing)?.to_owned()
         } else {
