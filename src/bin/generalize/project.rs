@@ -145,16 +145,56 @@ fn conditional_paths(meta: &Meta, paths: &mut BTreeSet<String>) {
     }
 }
 
-fn included_path(mac: &syn::Macro) -> Option<String> {
+fn macro_args<T: syn::parse::Parse>(
+    mac: &syn::Macro,
+) -> Option<syn::punctuated::Punctuated<T, syn::Token![,]>> {
+    mac.parse_body_with(syn::punctuated::Punctuated::parse_terminated)
+        .ok()
+}
+
+// Recognize only complete static strings. Never expand user macros, consult
+// the invoking process's environment or guess the value of a missing piece.
+fn include_string(expr: &Expr, manifest_dir: &Path) -> Option<String> {
+    match expr {
+        Expr::Lit(syn::ExprLit {
+            lit: Lit::Str(s), ..
+        }) => Some(s.value()),
+        Expr::Paren(p) => include_string(&p.expr, manifest_dir),
+        Expr::Group(g) => include_string(&g.expr, manifest_dir),
+        Expr::Macro(call) => {
+            let path = &call.mac.path.segments;
+            let name = match path.len() {
+                1 => &path[0].ident,
+                2 if path[0].ident == "std" || path[0].ident == "core" => &path[1].ident,
+                _ => return None,
+            };
+            if name == "concat" {
+                return macro_args::<Expr>(&call.mac)?
+                    .iter()
+                    .map(|part| include_string(part, manifest_dir))
+                    .collect();
+            }
+            if name == "env" {
+                let args = macro_args::<syn::LitStr>(&call.mac)?;
+                if args.len() == 1 && args[0].value() == "CARGO_MANIFEST_DIR" {
+                    return Some(manifest_dir.to_str()?.to_owned());
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn included_path(mac: &syn::Macro, manifest_dir: &Path) -> Option<String> {
     if mac.path.segments.last()?.ident != "include" {
         return None;
     }
-    let args = mac
-        .parse_body_with(
-            syn::punctuated::Punctuated::<syn::LitStr, syn::Token![,]>::parse_terminated,
-        )
-        .ok()?;
-    (args.len() == 1).then(|| args[0].value())
+    let args = macro_args::<Expr>(mac)?;
+    if args.len() != 1 {
+        return None;
+    }
+    include_string(&args[0], manifest_dir)
 }
 
 // In foo.rs an ordinary mod bar looks in foo/, while a #[path] is
@@ -197,6 +237,7 @@ impl Directory {
 struct Search<'a> {
     workspace: &'a Path,
     root: &'a Path,
+    manifest_dir: &'a Path,
     files: &'a mut BTreeMap<PathBuf, Source>,
     active: BTreeSet<PathBuf>,
     target: &'a mut Target,
@@ -291,7 +332,7 @@ impl Search<'_> {
             // include! is relative to the containing source, even inside
             // inline modules whose ordinary mod declarations use a subdir.
             if let Item::Macro(item) = item
-                && let Some(path) = included_path(&item.mac)
+                && let Some(path) = included_path(&item.mac, self.manifest_dir)
             {
                 self.reference(module.path.with_file_name(path));
             }
@@ -426,11 +467,9 @@ pub(super) fn discover(filter: Option<&str>) -> Result<Project, String> {
             .ok_or("missing workspace package")?;
         let default = defaults.contains(id);
         let manifest = Path::new(field(package, "manifest_path")?);
-        let root = manifest
-            .parent()
-            .ok_or("missing package directory")?
-            .canonicalize()
-            .map_err(|e| e.to_string())?;
+        // Keep Cargo's spelling for env!("CARGO_MANIFEST_DIR") inside concat!.
+        let manifest_dir = manifest.parent().ok_or("missing package directory")?;
+        let root = manifest_dir.canonicalize().map_err(|e| e.to_string())?;
         let contents = fs::read_to_string(manifest).map_err(|e| e.to_string())?;
         let doc: toml::Table = contents
             .parse()
@@ -480,6 +519,7 @@ pub(super) fn discover(filter: Option<&str>) -> Result<Project, String> {
             let mut search = Search {
                 workspace: &project.root,
                 root: &root,
+                manifest_dir,
                 files: &mut project.files,
                 active: BTreeSet::new(),
                 target: &mut target,
