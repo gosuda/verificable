@@ -126,6 +126,17 @@ impl Reader<'_> {
                 };
                 literal(value, Some(kind))
             }
+            // MAX / 2 is a common way of bounding both addends. Do not
+            // turn division by a parameter or by zero into a constraint.
+            Expr::Binary(b) if matches!(b.op, BinOp::Div(_)) => {
+                let Atom(Term::Literal(Number(0, n)), left) = self.atom(&b.left)? else {
+                    return None;
+                };
+                let Atom(Term::Literal(Number(0, d)), right) = self.atom(&b.right)? else {
+                    return None;
+                };
+                literal(Number(0, n.checked_div(d)?), left.or(right))
+            }
             Expr::MethodCall(m) if m.method == "len" && m.args.is_empty() => Some(Atom(
                 self.collection(&m.receiver)?,
                 Some(Kind::Unsigned(usize::BITS)),
@@ -199,6 +210,31 @@ impl Reader<'_> {
         }
     }
 
+    /// The unsigned checked operations have a single necessary and
+    /// sufficient bound. A signed operation can overflow at either end.
+    fn checked(&self, expr: &Expr) -> Option<Rule> {
+        let Expr::MethodCall(call) = inner(expr) else {
+            return None;
+        };
+        if call.args.len() != 1 || call.turbofish.is_some() {
+            return None;
+        }
+        let Atom(a, Some(kind @ Kind::Unsigned(_))) = self.atom(&call.receiver)? else {
+            return None;
+        };
+        let Atom(b, right) = self.atom(&call.args[0])?;
+        if right.is_some_and(|ty| ty != kind) {
+            return None;
+        }
+        if call.method == "checked_add" {
+            Some(Rule(a, b, Op::Le, Term::Literal(kind.bounds().hi)))
+        } else if call.method == "checked_sub" {
+            Some(Rule(a, NOTHING, Op::Ge, b))
+        } else {
+            None
+        }
+    }
+
     fn read(&mut self, expr: &Expr) -> Option<()> {
         if self.plan.rules.len() >= RULES {
             return None;
@@ -221,6 +257,9 @@ impl Reader<'_> {
                 };
                 self.comparison(&bin.left, op, &bin.right)?
             }
+            Expr::MethodCall(m) if m.method == "is_some" && m.args.is_empty() => {
+                self.checked(&m.receiver)?
+            }
             Expr::MethodCall(m) if m.method == "contains" && m.args.len() == 1 => {
                 let Expr::Range(range) = inner(&m.receiver) else {
                     return None;
@@ -232,10 +271,19 @@ impl Reader<'_> {
                     RangeLimits::HalfOpen(_) => Op::Lt,
                     RangeLimits::Closed(_) => Op::Le,
                 };
-                let min = self.comparison(&arg.expr, Op::Ge, range.start.as_deref()?)?;
-                let max = self.comparison(&arg.expr, high, range.end.as_deref()?)?;
-                self.plan.rules.push(min);
-                max
+                match (&range.start, &range.end) {
+                    (Some(lo), None) => self.comparison(&arg.expr, Op::Ge, lo)?,
+                    (None, Some(hi)) => self.comparison(&arg.expr, high, hi)?,
+                    (Some(lo), Some(hi)) if self.plan.rules.len() + 1 < RULES => {
+                        // Read both before adding either. The range itself
+                        // has to be evaluated before it can constrain arg.
+                        let min = self.comparison(&arg.expr, Op::Ge, lo)?;
+                        let max = self.comparison(&arg.expr, high, hi)?;
+                        self.plan.rules.push(min);
+                        max
+                    }
+                    _ => return None,
+                }
             }
             _ => {
                 let (expr, op) = match expr {

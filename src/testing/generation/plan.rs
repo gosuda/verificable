@@ -239,17 +239,11 @@ impl Plan {
         });
         if values.iter().all(Option::is_none) {
             0
-        } else if !self.complete
-            && values
-                .iter()
-                .enumerate()
-                .any(|(i, n)| n.is_none() && self.kinds[i].independent(0, i).is_some())
-        {
+        } else if !self.complete {
             // An opaque suffix might only run for one value of an earlier
-            // argument. Also cross the other arguments' extrema *inside*
-            // that guard. Leave room for all independent probes at cases=1.
-            let raw = probes(self.kinds.len());
-            raw.min(20 - raw)
+            // argument. Cross every pair *inside* that guard, even if
+            // all remaining arguments have a range of their own.
+            probes(self.kinds.len())
         } else if draws > 1 {
             6
         } else {
@@ -293,12 +287,36 @@ impl Plan {
     /// Draw offsets in the remaining intervals. Replaying smaller offsets
     /// recomputes dependent values instead of keeping stale bounds.
     pub fn draw(&self, mut pick: impl FnMut(u64) -> u64) -> Vec<Option<u128>> {
-        self.choose(|_, max| {
+        self.draw_with(None, |max, _| pick(max))
+    }
+
+    /// A pair of arguments needs opposing extremes by argument position.
+    /// Fixed values take no draws and 128-bit offsets can take two, so a
+    /// draw number cannot identify an argument.
+    pub fn draw_with(
+        &self,
+        edge: Option<usize>,
+        mut pick: impl FnMut(u64, Option<u64>) -> u64,
+    ) -> Vec<Option<u128>> {
+        let mut values = self.choose(|i, max| {
+            let preferred = edge.map(|row| boundary(row, i, max));
             let high = (max >> 64) as u64;
-            let upper = if high == 0 { 0 } else { pick(high) };
+            let upper = if high == 0 {
+                0
+            } else {
+                pick(high, preferred.map(|n| (n >> 64) as u64))
+            };
             let lower = if upper == high { max as u64 } else { u64::MAX };
-            u128::from(upper) << 64 | u128::from(pick(lower))
-        })
+            u128::from(upper) << 64 | u128::from(pick(lower, preferred.map(|n| n as u64)))
+        });
+        if let Some(edge) = edge
+            && values.iter().any(Option::is_some)
+        {
+            for (i, value) in values.iter_mut().enumerate() {
+                *value = value.or_else(|| self.kinds[i].independent(edge, i));
+            }
+        }
+        values
     }
 
     pub fn choose(&self, mut pick: impl FnMut(usize, u128) -> u128) -> Vec<Option<u128>> {

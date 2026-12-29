@@ -290,7 +290,9 @@ pub struct TestTarget {
     pub requires: bool,
     /// How the test uses `requires` to propose inputs. None without a
     /// precondition or when no property test applies. An enumeration filters
-    /// the original domain, even when the condition was understood.
+    /// the original domain and a replay filters its recorded arguments,
+    /// even when the condition was understood. [`Tester::plan`](super::Tester::plan)
+    /// reports the strategy available for sampling.
     pub generation: Option<Generation>,
     /// The longest slice, vector or string that a test tries. None if no
     /// argument has one.
@@ -642,7 +644,7 @@ pub(super) fn target(function: &Function, file: &analyze::File) -> TestTarget {
             "requires only filters inputs. For a separate test with a custom input generator, use testing::cases::Cases::generate".into(),
         ),
         Some(Generation::Partial) => target.notes.push(
-            "only a prefix of requires guides generation. For a separate test with a custom input generator, use testing::cases::Cases::generate".into(),
+            "only a prefix of requires can guide generation. For a separate test with a custom input generator, use testing::cases::Cases::generate".into(),
         ),
         _ => {}
     }

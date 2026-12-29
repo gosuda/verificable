@@ -594,6 +594,11 @@ impl Executable<'_> {
                 }
                 failure.replay = text(&event, "replay");
                 match event["event"].as_str() {
+                    Some("done") if event["missed_probes"] == true => {
+                        return finding.missing(
+                            "the attempt budget ended before all requires boundary probes ran. Increase the number of cases".into(),
+                        );
+                    }
                     Some("done") => {
                         finding.run.status = MethodStatus::Passed;
                         return;

@@ -5,10 +5,24 @@
 //!
 //! A Rust `#[hax_lib::requires(...)]` can guide input generation. Integer
 //! comparisons, guarded sums and differences, and indices bounded by a
-//! slice or vector length can be drawn together. A call or possible panic
-//! stops the analysis. The original predicate still runs on every input.
+//! slice or vector length can be drawn together. An unknown call or possible
+//! panic stops the analysis. The original predicate still runs on each
+//! candidate. Independent boundary probes can expose a panic in the
+//! predicate itself, such as unsigned subtraction without a prior guard.
 //! Only a full enumeration of the original argument types can give
 //! [`MethodRun::exhaustive`], even when only one value satisfies a bound.
+//!
+//! ```
+//! use verificable::testing::{Generation, Tester};
+//!
+//! let source = r"
+//! #[hax_lib::requires(!items.is_empty() && i < items.len())]
+//! pub fn element(i: usize, items: &[u8]) -> u8 { items[i] }
+//! ";
+//! let plan = Tester::default().plan(source, None)?;
+//! assert_eq!(plan.targets[0].generation, Some(Generation::Direct));
+//! # Ok::<(), verificable::Error>(())
+//! ```
 //!
 //! Unlike a proof, a test executes the code. Only test sources you trust.
 mod analyze;
@@ -63,6 +77,8 @@ use std::{collections::BTreeSet, time::Instant};
 pub struct Tester {
     /// Different inputs each function must run after `requires`. Default 1000.
     /// A run that finds fewer does not count, unless it tried every input.
+    /// Sampling stops after at most 20 times this many attempts. An
+    /// enumeration or boundary probes can run more than this minimum.
     pub cases: usize,
     /// How many of these inputs Miri repeats for unsafe code. Default 100.
     pub miri_cases: usize,
