@@ -433,6 +433,8 @@ fn ambiguous_rules_and_environment_variables_require_review_before_writing() {
     assert_eq!(read(root, file), original);
     assert!(!root.join("Cargo.lock").exists() && !root.join("target").exists());
     for source in [
+        // A case-insensitive filesystem can resolve this to checks.rs.
+        r#"include!(concat!(env!("OUT_DIR"), "/CHECKS.rs"));"#,
         r#"macro_rules! concat { ($x:expr) => { "own.rs" } } include!(concat!("/other.rs"));"#,
         r#"include!(input!()); macro_rules! input { () => { "own.rs" } }"#,
         r#"macro_rules! input { () => { "own.rs" } } macro_rules! input { () => { "own.rs" } } include!(input!());"#,

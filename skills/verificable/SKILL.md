@@ -1021,10 +1021,12 @@ suggestion. It cannot tell you what other inputs should return.
 item macro, a derive such as `Debug` or a `cfg_attr` can introduce names,
 nearby tests in that module and its children can be held for review.
 Check for files shared with other workspace targets, even outside the
-selection. For item-level `include!`, review paths beyond string literals,
-`concat!` and `env!("CARGO_MANIFEST_DIR")` by hand. Edits that would
-change production exclusions recorded by `init` are also held. Review
-`--write` and `--replace` separately.
+selection. An unresolved item-level `include!` path can hold tests in
+other packages. A known filename narrows the hold to matching files.
+Inspect macros that generate the `include!` item itself. Before running
+either edit mode, isolate any shared test in a file used by one target.
+Edits that would change production exclusions recorded by `init` are
+also held. Review `--write` and `--replace` separately.
 Check which function each import or alias selects. Exit 0 with
 `No changes needed.` gives no evidence that a property ran.
 

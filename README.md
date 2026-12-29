@@ -1612,13 +1612,22 @@ cargo verificable generalize --test refund
   `#[derive(Debug)]` or `cfg_attr` could introduce names, Verificable may
   also hold nearby tests in that module and its children.
 
-Verificable checks for shared files across the workspace, even outside
-the selected targets. For item-level `include!` it follows paths built
-from string literals, `concat!` and `env!("CARGO_MANIFEST_DIR")`.
-Check other include paths for sharing by hand. Verificable holds tests
-in shared files and edits that would change the production exclusions
-pinned by `init`. If `--write` would change those exclusions,
-`--replace` may still preserve them.
+Verificable checks for shared files across all workspace targets. It
+follows item-level `include!` paths built from string literals, `concat!`
+and `env!("CARGO_MANIFEST_DIR")`. A simple `macro_rules!` defined earlier
+in the same module can supply a single literal path without arguments.
+An unresolved `include!` path holds edits in other workspace packages.
+A final literal such as `"/checks.rs"` in `concat!` narrows that hold to
+matching filenames, ignoring ASCII case.
+
+If a macro generates the `include!` item itself, Verificable can miss
+the shared file ([issue #13](https://github.com/gosuda/verificable/issues/13)).
+In that case, move the test into a file used by only one target before
+running `--write` or `--replace`.
+
+Verificable holds tests in shared files and edits that would change the
+production exclusions pinned by `init`. If `--write` would change those
+exclusions, `--replace` may still preserve them.
 
 Both `suggest` and `hold` leave the originals unchanged and unverified.
 `No changes needed.` and exit 0 only tell you the command finished
