@@ -23,7 +23,7 @@ release = "0.3.1"
 prefix = f"verificable-{release}/"
 tracked = git("ls-tree", "-r", "--name-only", "HEAD", "--", "src", "tests", "lean",
               "cases", "examples/network.rs", "examples/lean_schedule",
-              "examples/refund_schedule", "skills/verificable",
+              "examples/refund_schedule", "examples/tokio_refund.rs", "skills/verificable",
               "demo/quota/quota.rs", "demo/quota/reproduce.sh",
               "demo/check.sh", "demo/grid", "demo/packet", "demo/refund", "demo/seller-balance",
               "README.md", "Cargo.lock", "LICENSE", "NOTICE").decode().splitlines()
@@ -84,6 +84,11 @@ with tarfile.open(archive, "r:gz") as package:
           "missing network, Lean or refund example or packaged example source")
     check(manifest["dependencies"]["hax-lib"]["version"] == "=0.5.1",
           "the evidence contracts require the pinned hax-lib dependency")
+    features = manifest.get("features", {})
+    tokio = manifest["dependencies"].get("tokio", {})
+    check(features.get("tokio") == ["dep:tokio"] and "tokio" not in features.get("default", [])
+          and tokio.get("optional") is True and tokio.get("version") == "1",
+          "expected Tokio 1.x as an opt-in dependency")
     check("proptest" not in manifest["dependencies"]
           and manifest["dev-dependencies"]["proptest"]["default-features"] is False
           and manifest["dev-dependencies"]["proptest"]["features"] == ["std"],
