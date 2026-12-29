@@ -287,6 +287,29 @@ fn signed_extremes_expose_unsafe_differences_in_any_argument_order() {
 }
 
 #[test]
+fn nonadjacent_unsigned_operands_and_lengths_are_probed_independently() {
+    let config = Config {
+        cases: 1,
+        attempts: 1,
+        ..Config::default()
+    };
+    let numbers =
+        requires!(|a: u64, _middle: u8, b: u64| a.checked_sub(b).expect("underflow") == 0)
+            .with(config)
+            .prepare();
+    assert_eq!((numbers.attempts, numbers.inputs().len()), (0, 0));
+    assert!(numbers.error.unwrap().contains("underflow"));
+    let slices =
+        requires!(
+            |a: &[u8], _middle: u8, b: &[u8]| a.len().checked_sub(b.len()).expect("length") == 0
+        )
+        .with(config)
+        .prepare();
+    assert_eq!((slices.attempts, slices.inputs().len()), (0, 0));
+    assert!(slices.error.unwrap().contains("length"));
+}
+
+#[test]
 fn shrinking_recomputes_dependent_fields_and_replay_uses_the_saved_input() {
     let cases = || requires!(|x: u64, y: u64| x > 0 && x < 10_000 && y == 10_000 - x);
     let batch = cases().seed(77).prepare();
