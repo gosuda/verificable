@@ -1,6 +1,6 @@
 //! The README, the skill and the program must describe the same behavior.
 use std::process::Command;
-use verificable::testing::{Class, Kind, Status, Tester};
+use verificable::testing::{Class, Kind, Method, MethodStatus, Status, Tester};
 
 const README: &str = include_str!("../README.md");
 const SKILL: &str = include_str!("../skills/verificable/SKILL.md");
@@ -27,6 +27,12 @@ fn block<'a>(text: &'a str, language: &str) -> &'a str {
         .expect(language)
         .1;
     start.split_once("```").unwrap().0
+}
+
+fn rust_example(heading: &str) -> &'static str {
+    let example = section(README).split_once(heading).unwrap().1;
+    let code = example.split_once("~~~rust\n").unwrap().1;
+    code.split_once("~~~").unwrap().0
 }
 
 fn row<'a>(text: &'a str, first: &str) -> &'a str {
@@ -192,11 +198,68 @@ fn both_documents_name_what_async_tests_replace_and_refuse() {
         ("`OnceLock`", "std::sync::OnceLock::<u8>::new();"),
         ("`std::thread`", "std::thread::yield_now();"),
         ("`thread_local!`", "thread_local! { static A: u8 = 0; }"),
-        ("`tokio::select!`", "tokio::select! { _ = g() => {} }"),
     ] {
         assert!(!supported(code), "{names}");
         for text in [section(README), section(SKILL)] {
             assert!(text.contains(names), "{names}");
         }
+    }
+}
+
+#[test]
+fn the_tokio_select_example_checks_both_inputs_without_claiming_a_schedule() {
+    let source = rust_example("### Test a Tokio function");
+    assert!(source.contains("tokio::select!"));
+    let report = Tester::default().test(source, None).unwrap();
+    assert_eq!(report.exit_code(), 6, "{}", report.text("echo.rs"));
+    let target = &report.targets[0];
+    assert_eq!(target.name, "echo");
+    assert_eq!(target.property, "contracts");
+    assert_eq!(target.required(), [Method::Pbt]);
+    let method = |name| target.methods.iter().find(|m| m.method == name).unwrap();
+    let pbt = method(Method::Pbt);
+    assert_eq!(pbt.status, MethodStatus::Passed);
+    assert_eq!(pbt.inputs, 2);
+    assert!(pbt.exhaustive);
+    for name in [Method::Schedules, Method::Cancellation] {
+        let skipped = method(name);
+        assert_eq!(skipped.status, MethodStatus::NotApplicable);
+        assert_eq!(skipped.inputs, 0);
+        assert!(skipped.reason.is_some());
+    }
+
+    // An accepted macro cannot hide an operation excluded from a file test.
+    let reads_file = source.replace(
+        "a = async { x } => a",
+        r#"a = tokio::fs::read("x") => a.is_ok()"#,
+    );
+    let plan = Tester::default().plan(&reads_file, None).unwrap();
+    let rejected = &plan.targets[0];
+    assert_eq!(rejected.status, Status::Unsupported);
+    assert!(rejected.reason.as_ref().unwrap().contains("tokio::fs"));
+    for text in [README, SKILL] {
+        for name in ["`tokio::select!`", "`input_only`", "`controlled_path`"] {
+            assert!(text.contains(name), "{name}");
+        }
+    }
+}
+
+#[test]
+fn the_generic_example_only_tests_the_selected_instantiation() {
+    let source = rust_example("### Test a concrete generic function");
+    let tester = Tester {
+        prove: true,
+        ..Tester::default()
+    };
+    let report = tester.test(source, Some("id::<u8>")).unwrap();
+    assert_eq!(report.exit_code(), 6, "{}", report.text("id.rs"));
+    let target = &report.targets[0];
+    assert_eq!(target.name, "id::<u8>");
+    assert_eq!(target.property, "contracts");
+    assert_eq!(target.required(), [Method::Pbt]);
+    assert_eq!(target.methods[0].inputs, 256);
+    assert!(target.methods[0].exhaustive);
+    for text in [README, SKILL, &printed("--help")] {
+        assert!(text.contains("test --function 'id::<u8>' id.rs"));
     }
 }

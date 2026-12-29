@@ -1,6 +1,6 @@
 ---
 name: verificable
-description: Turn requirements and Rust examples into tests and contracts. Check panic freedom and hax_lib contracts with Lean, generate property-based tests from preconditions, and run or replay registered thread and virtual network simulations with Cargo.
+description: Turn requirements and Rust examples into tests and contracts. Check panic freedom and hax_lib contracts with Lean, test concrete generics and Tokio code, and replay controlled async, thread and network simulations with Cargo.
 ---
 
 # Check Rust with Verificable 0.3.1
@@ -255,7 +255,7 @@ the invariant and termination. Never execute a stalled loop to test it.
 
 External constants or calls, aliases, arbitrary macros, unsafe code, other
 loops and generics fall outside the subset. Use [`cargo verificable test`](#test-code-that-lean-cannot-check)
-for loops, unsafe code and async functions, integration tests for calls and
+for loops, unsafe code, concrete generic calls and async functions, integration tests for calls and
 concurrency tests for threads. A sequential retry
 test should also check post-state. In the [Quota example](https://github.com/gosuda/verificable/blob/main/demo/quota/quota.rs)
 a stale cancellation returns false and preserves the total even when it
@@ -361,7 +361,7 @@ starts at library and binary targets and follows
 `mod part;` to `part.rs` or `part/mod.rs`, including nested declarations and
 literal `#[path]` attributes. It checks these files separately and skips
 `#[cfg(test)]` modules, examples, benchmarks and ordinary Cargo tests.
-Project mode also runs [registered simulations](#register-simulations-with-cargo).
+Project mode also runs [registered scenarios](#register-simulations-with-cargo).
 That step builds a Cargo integration target and can run build scripts,
 macros and test code. Use trusted projects with a current lockfile and
 cached dependencies.
@@ -369,7 +369,7 @@ cached dependencies.
 For `scope` equal to `project`, read every entry of `files`. Report its `path`,
 `edition`, `status`, `targets` and any `error`. An `empty` file is harmless.
 Missing or conditional modules, functions in inline modules and functions
-that need another file, a `crate::` path or another crate can leave the run
+that need another file, a `crate::` path or arbitrary dependencies can leave the run
 `incomplete` (8). If there is nothing to test or prove anywhere, expect exit 2.
 A timeout (124), tool error (3) or input error (2) can take priority over
 a failing input (7). Check all results. One `--timeout` covers the project.
@@ -401,7 +401,10 @@ and inputs that run for more than 10 seconds.
 | `async` | `pbt`, `schedules`, `cancellation` |
 | `other` | `pbt` |
 
-A function in several classes needs all of their methods. `miri` repeats inputs in
+A function in several classes needs every applicable method. For
+[real Tokio](#test-an-async-function), `schedules` and `cancellation`
+can both be `not_applicable`. Report their reasons and claim no coverage
+for them. `miri` repeats inputs in
 Miri to find undefined behavior behind a correct result. Without the pinned
 nightly and its `miri` and `rust-src` components, unsafe code stays `incomplete`
 with `missing: ["miri"]`. Install them only when authorized. Never report unsafe
@@ -428,8 +431,9 @@ Follow the exit code.
 - **6** means at least one function or registered scenario was tested
   and nothing failed.
 - **7** means that a test found a failing input, or one that ran for more than 10
-  seconds. For registered simulations, `failure.reproduced` is false on
-  discovery. Run `--dst-replay` to check the path. For a file test, false
+  seconds. For registered scenarios, `failure.reproduced` is false on
+  discovery. Check [what `--dst-replay` repeats](#register-tokio-scenarios)
+  before reporting a reproduction. For a file test, false
   means the input passed in a new process. Look for state outside the
   arguments. Read `failure.kind`, `failure.input`
   and `failure.message`. Compare the input with the requirements first. Fix
@@ -445,12 +449,14 @@ Follow the exit code.
   Its contract was not checked, even if `outer` is `tested`. Propose moving it to
   the top level.
 - **124** means that the time limit of the whole run ended.
-- **2** and **3** have the same meaning as for proofs. Earlier failures stay in the
-  result.
+- **2** and **3** have the same meaning as for proofs. A file selection
+  containing only `unsupported` functions exits 2. Earlier failures stay
+  in the result.
 
 To repeat a file test, use the reported function, edition and replay token.
-It reuses the concrete input. For an async function it also repeats the
-order of the calls and the dropped calls. Keep tokens private.
+It reuses generator choices and checks `requires` again. Changing argument
+types can change the input. Shuttle repeats call order and dropped calls.
+Real Tokio retries the input only. Keep tokens private.
 
 ```sh
 cargo verificable test --function find --replay v1-0104 src/search.rs
@@ -460,6 +466,17 @@ It exits 7 while the input still fails. When the input passes it exits 8, becaus
 input does not test the function. Run the whole test again after the fix.
 Use another `--seed` to try other inputs, orders and dropped calls. Preserve
 the code, generator, limits and seed to repeat the same draws.
+
+### Test a concrete generic function
+
+For a top-level `fn id<T: Copy + PartialEq>(x: T) -> T` in `id.rs`, use
+`cargo verificable test --function 'id::<u8>' id.rs`. Supply a type and a
+literal const as in `'first::<u16, 4>'` when the function needs both. Use
+the same concrete name with `--replay TOKEN`. Rust checks the bounds.
+Confirm `property=contracts` if checking a postcondition. A pass covers
+only that instantiation, even with `--prove`. Report missing arguments,
+unsupported input types and compiler errors. A concrete wrapper can test
+one call without checking the generic function's own contract.
 
 ### Generate inputs from a precondition
 
@@ -504,7 +521,20 @@ delete the file and register again.
 
 ### Test an async function
 
-`pbt` makes one call per input. `schedules` makes two or three calls on the same
+For self-contained code, run `cargo verificable test --json FILE.rs`
+first. Read the actual `methods`, reasons and `notes` for each target.
+For supported uses of `tokio::select!`, `tokio::spawn`, timers or
+`tokio::sync::mpsc`, `pbt` runs one call per input on real Tokio.
+File tests start with time running on a fresh current-thread runtime.
+Use `tokio::time::pause()` before `advance` and `resume`. Await child
+tasks to propagate their failures. A `cancel_invariant` here checks
+only completed calls.
+Even exhaustive arguments do not cover branch order, task schedules
+or cancellation. Use [registered scenarios](#register-tokio-scenarios)
+to test project dependencies or to control specific choices.
+
+For the Shuttle subset, `pbt` makes one call per input.
+`schedules` makes two or three calls on the same
 `&T` and `Arc<T>` arguments and switches between them at every `.await`, lock and
 atomic operation. `cancellation` drops calls at any of their waits, as a timeout or
 `select!` in the caller does. Read `orders` for the number of different orders
@@ -544,15 +574,16 @@ Derive the invariant from the requirements, not from the code.
 4. If no source says what must hold, report `cancellation` as missing and ask. Do
    not guess an invariant that the code happens to meet.
 
-Do not import shuttle or add it to `Cargo.toml`. Keep the ordinary types. The test
+Do not import Shuttle or add it to `Cargo.toml`. Keep the ordinary types. The Shuttle test
 program replaces `Mutex`, `RwLock`, `Condvar` and `atomic` from `std::sync`,
-`tokio::sync::Mutex` and `tokio::task::yield_now`. The first test downloads a
-pinned shuttle. If that fails, `schedules` and `cancellation` are missing.
+`tokio::sync::Mutex` and `tokio::task::yield_now`. The first such test can
+download a pinned Shuttle. If that fails, `schedules` and `cancellation` are missing.
 
-Other parts of `tokio`, `std::thread`, other `std::sync` types such as `mpsc`,
-`Barrier` and `OnceLock`, waits of a `Condvar` with a time limit, `extern crate` and
-macros such as `tokio::select!` make the function `unsupported`. In any function, so do threads, files, sockets, child
-processes, `thread_local!`, statics that can change and macros of other crates.
+Standalone tests still reject `std::thread`, `thread_local!` and types
+from `std::sync` such as `mpsc`, `Barrier` and `OnceLock`. Shuttle also
+excludes timed `Condvar` waits and `extern crate`. Keep files, sockets,
+child processes, mutable statics and arbitrary external macros out of
+standalone tests.
 Report the reason. Do not replace a type only to make the test run. If such code
 is wrapped around a part that you can move into its own `async fn`, propose
 that and test the part.
@@ -564,7 +595,7 @@ runtime with one thread, a switch between two `.await`s cannot happen there.
 
 ## Explore schedules with the Rust library
 
-File tests sample overlapping async calls. They reject `std::thread` and
+Shuttle file tests sample overlapping async calls. They reject `std::thread` and
 sockets. To model concurrency, use the 0.3.1 library in a Rust test or
 register a scenario below. The CLI never intercepts arbitrary threads
 or network traffic. Define the expected result independently and check
@@ -811,6 +842,37 @@ failure must stop replay. Keep inputs small and losslessly serializable.
 Tokens contain the inputs. Do not publish them or commit them.
 Rerun the full suite after a fix.
 
+### Register Tokio scenarios
+
+Enable the `tokio` feature on the package's direct Verificable 0.3.1
+dev-dependency for these additional `dst_test!` engines. Use the same
+`tests/verificable_dst.rs` registration rules. The property takes an
+owned input and returns `()` or `Result<(), String>`. See the
+[two replies example](https://github.com/gosuda/verificable/blob/v0.3.1/README.md#register-tokio-scenarios).
+
+- With `tokio`, use `verificable::testing::dst::tokio` or the project's
+  Tokio 1.x dependency. Tokio time starts paused in a registered test.
+  Call `tokio::time::resume()` when needed for external I/O. Await tasks
+  whose outcomes matter. Report `pbt`, `dst.replay_mode` of `input_only`,
+  `dst.schedule_controlled=false` and zero controlled paths.
+- With `sim`, call `verificable::testing::sim` operations explicitly.
+  Recreate the state on each path. Keep wakeups inside the model.
+  It controls task polls, aborts, virtual timers and the starting
+  branch of `sim::select!`. Record application state with `sim::observe`.
+  Await children before the root finishes. Blocking calls can defeat
+  the step budget. Use the real runtime for `watch`, real I/O, external
+  wakeups or unsupported operations. Report `dst`, `controlled_path`
+  and the paths, samples and interruptions.
+
+For both engines run `cargo test --test verificable_dst -- --show-output`
+and `cargo verificable test --json`. Use `cargo verificable test --dst-replay TOKEN --json`
+on a failure. A `sim` replay must match the input, decisions, events,
+observations and failure. A mismatch is an input error (2). A `tokio`
+retry runs just the input. Read `dst.replay_outcome`. Both `same_failure`
+and `different_failure` exit 7. Only the former reproduces the failure.
+`passed` means `not_reproduced` and leaves the check incomplete (8).
+Never infer a Tokio schedule from a seed or from the failure recurring.
+
 ### Run the packaged simulations
 
 `cargo install` provides the CLI. Run these examples from a Verificable
@@ -821,11 +883,17 @@ the double-refund GIF and asciicast.
 
 ```sh
 cargo run --locked --example network
+cargo run --locked --features tokio --example tokio_refund
 cargo run --locked --example lean_schedule -- record first.json
 cargo run --locked --example lean_schedule -- replay first.json
 cargo run --locked --quiet --example refund_schedule -- record refunds.json
 cargo run --locked --quiet --example refund_schedule -- replay refunds.json
 ```
+
+The Tokio example races a receipt against a timeout. Without duplicate
+protection a retry pays 200 cents instead of 100. It checks this expected
+failure with library replay and retries the same input on real Tokio
+with duplicate protection. It exits 0 when those checks pass.
 
 The combined example checks the saved limits too. Replay covers only
 the saved paths. Expect the split update to approve ₩14,000 against
