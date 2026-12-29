@@ -61,20 +61,10 @@ where
         .first_failure
         .as_ref()
         .map(|bad| {
-            let ranks: Vec<_> = bad
-                .trace()
-                .iter()
-                .map(|d| {
-                    d.runnable
-                        .binary_search(&d.chosen)
-                        .expect("recorded choice") as u64
-                })
-                .collect();
-            Failure::new(
+            Failure::model(
                 bad.schedule_seed(),
                 bad.path_seed(),
-                choices::encode(&ranks),
-                format_args!("{:?}", bad.trace()),
+                bad.trace(),
                 format_args!("{:?}", bad.states()),
                 format_args!("{:?}", bad.kind()),
             )
