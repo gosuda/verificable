@@ -78,7 +78,8 @@ with tarfile.open(archive, "r:gz") as package:
     intro, _, rest = readme.partition("## Why Verificable?")
     formula = "Lean + Property Based Testing + Deterministic Simulation Testing == Verificable"
     title, _, badges = intro.partition('<p align="center">')
-    rows = badges.partition("</p>")[0].split("<br>")
+    badge_block, _, after_badges = badges.partition("</p>")
+    rows = badge_block.split("<br>")
     check(title.strip() == f"# Verificable\n\n**{formula}**"
           and [re.findall(r'alt="([^"]+)"', row) for row in rows]
           == [["Verify", "crates.io"], ["Built with Depot"]],
@@ -97,23 +98,35 @@ with tarfile.open(archive, "r:gz") as package:
     refunds = "demo/asciinema/refunds/"
     repo = "https://github.com/gosuda/verificable"
     checkout = f"{repo}/tree/v{release}"
-    raw = f"https://raw.githubusercontent.com/gosuda/verificable/v{release}/{refunds}"
+    raw = "https://raw.githubusercontent.com/gosuda/verificable"
+    gif_revision = "c545775c66f3c7c4ef406a907fb951b7f9d8d12f"
+    alt = ("Both buyers read ₩10,000 and write ₩3,000. Four split schedules approve both "
+           "₩7,000 requests. All CAS and mutex schedules approve just one.")
+    image = f'<img src="{raw}/{gif_revision}/{refunds}refunds.gif" alt="{alt}">'
+    check(readme.count("refunds.gif") == 1 and "<details" not in badge_block.lower()
+          and re.match(r'\n+<p align="center">\s*' + re.escape(image)
+                       + r"\s*</p>\n+Two buyers\b", after_badges),
+          "expected one visible, centered refund GIF between the badges and Two buyers")
     panels = re.findall(r"<details>(.*?)</details>", intro, re.S)
-    preview = next((p for p in panels if "24 seconds" in p), "")
-    alt = re.search(r"!\[([^\]\n]+)\]\(" + re.escape(raw + "refunds.gif") + r"\)", preview)
-    check(alt and all(token in alt[1] for token in ("₩10,000", "₩3,000", "₩7,000"))
-          and f"]({raw}refunds.cast)" in preview and "Git checkout only" in preview
-          and f"asciinema play {refunds}refunds.cast" in preview
+    summary = "<summary>Replay the double refund locally (24 seconds)</summary>"
+    replay = next((p for p in panels if p.lstrip().startswith(summary)), "")
+    check(f"]({raw}/v{release}/{refunds}refunds.cast)" in replay and "Git checkout only" in replay
+          and f"asciinema play {refunds}refunds.cast" in replay
           and f"]({repo}/blob/v{release}/{refunds}README.md)" in intro
           and f"]({refunds}" not in intro
           and not any(path.startswith("demo/asciinema/") for path in names),
-          "expected a tag-pinned, Git-only refund recording and text alternative")
+          "expected a tag-pinned, Git-only refund recording and local replay command")
     command = "cargo run --locked --quiet --example refund_schedule"
     check(any(f"]({checkout})" in p and f"]({checkout}/examples/refund_schedule)" in p
               and "3 fixed and 32 generated inputs" in p
               and all(f"{command} -- {op} refunds.json" in p for op in ("record", "replay"))
               for p in panels), "missing tagged checkout or refund replay commands")
-    check(git("show", f"HEAD:{refunds}refunds.gif").startswith(b"GIF89a")
+    # Shallow CI checkouts need only HEAD to compare the GIF with the pinned revision.
+    gif = git("show", f"HEAD:{refunds}refunds.gif")
+    gif_sha256 = "30c3c8667a3b6e0f6afbf9188a946acc2311867ce0efdabba1a536397011f068"
+    check(hashlib.sha256(gif).hexdigest() == gif_sha256,
+          "refund GIF differs from the pinned preview")
+    check(gif.startswith(b"GIF89a")
           and b"refunds.cast" in git("show", f"HEAD:{refunds}README.md"),
           "missing refund GIF or replay guide")
     header, *events = map(json.loads, git("show", f"HEAD:{refunds}refunds.cast").splitlines())
