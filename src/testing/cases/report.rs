@@ -146,6 +146,8 @@ pub struct Report<F> {
 impl<C> Batch<'_, C> {
     /// Execute the reserved plans in order. Stop after the first input
     /// with a violation, interruption, empty execution or tool error.
+    /// The failure can borrow the plan's input from the batch, so the
+    /// executor can count every path before formatting its first failure.
     /// External executors must enforce each [`Plan`]'s limits themselves.
     /// A non-exhaustive run must finish both the systematic prefix and
     /// all requested samples to count as a sampled pass.

@@ -1,6 +1,6 @@
 //! Keep dst1 byte-for-byte when it fits. dst2 carries the same JSON tuple
 //! in one zlib stream. Bound both the command and its expansion.
-use super::sha256;
+use crate::dependencies::sha256;
 use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status};
 use std::fmt::Write;
 

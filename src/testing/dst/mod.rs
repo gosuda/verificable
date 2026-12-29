@@ -16,10 +16,18 @@
 //! JSON summaries with `seed_scope` set to `default` retain the project seed.
 //! Read `targets[].dst.seed` for each scenario. A single replay reports its
 //! original seed at every level.
-//! If a number could lose integer precision outside the `i64`/`u64` range,
-//! `dst.failure.input` holds the entire original JSON text and
-//! `dst.failure.input_encoding` is `"json-text"`. The project's
-//! `failure.input.case` contains that same text without extra quotes.
+//! Replay sorts JSON object keys and preserves integer digits. If a number
+//! could lose precision outside the `i64`/`u64` range, `dst.failure.input`
+//! holds the JSON text and `dst.failure.input_encoding` is `"json-text"`.
+//! The project's `failure.input.case` contains that text without extra quotes.
+//!
+//! A failure counts even when no command fits. `dst.failure.replay_available`
+//! indicates whether `replay` holds a token of at most 24,000 characters.
+//! A missing command leaves `replay` null and records the choices separately.
+//! For inputs or choices over 512 KiB the receipt keeps a prefix, the byte
+//! count and a SHA-256 digest. A partial input has encoding `"json-prefix"`.
+//! `details_truncated` marks previews of long traces, states or reasons.
+//! Each preview fits in 16 KiB. Replay still checks the full observations.
 //!
 //! Only use trusted projects, including their build scripts, dependencies and
 //! test code. Compilation and test execution are not sandboxed. The CLI uses

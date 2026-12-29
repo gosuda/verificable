@@ -10,8 +10,8 @@ use std::{
     io::{self, Write},
 };
 
-// Even if every byte in a preview needs a six-byte JSON escape, the two
-// payloads plus the three clipped Debug fields must fit in the 4 MiB receipt.
+// The JSON input can double in size when quoted. Choices are ASCII, and
+// each of the three Debug previews can expand up to sixfold in the receipt.
 const MAX_FIELD: usize = 512 * 1024;
 const PREFIX: usize = 16 * 1024;
 
@@ -19,7 +19,14 @@ const PREFIX: usize = 16 * 1024;
 pub(super) struct Hash(Sha256);
 
 impl Hash {
-    pub fn finish(self) -> String {
+    pub fn json<T: Serialize>(value: &T) -> String {
+        let mut hash = io::BufWriter::new(Self::default());
+        serde_json::to_writer(&mut hash, value).expect("writing receipt fields to a digest");
+        hash.flush().unwrap();
+        hash.into_parts().0.finish()
+    }
+
+    fn finish(self) -> String {
         let mut text = String::new();
         for byte in self.0.finalize() {
             write!(text, "{byte:02x}").unwrap();
@@ -122,4 +129,21 @@ pub(super) fn ranks<I: Ord>(trace: &[Decision<I>]) -> (String, Option<Omission>)
             .unwrap();
     }
     sink.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rank_chunks_can_split_a_repeated_run() {
+        let decision = Decision {
+            runnable: vec![1, 2],
+            chosen: 2,
+        };
+        let trace = vec![decision; 16 * 1024 + 20];
+        let (text, omitted) = ranks(&trace);
+        assert!(omitted.is_none());
+        assert_eq!(choices::decode(&text).unwrap(), vec![1; trace.len()]);
+    }
 }
