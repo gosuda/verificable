@@ -1184,6 +1184,19 @@ Replay checks the current precondition, choices, observations and failure.
 A match exits 7. Add `--json` to see the saved seed and `reproduced=true`.
 Rerun the full suite after a fix.
 
+For all registered scenarios, use `--dst-replay` only when the report
+includes a token. Verificable keeps `dst1` tokens up to 24,000 characters
+and tries compressed `dst2` for larger recordings. If the recording
+still exceeds the limit, the failure stands (exit 7). Look for
+`replay_available=false`, `replay=null` and
+`replay_unavailable="recording_too_large"` in `dst.failure`. Keep the
+original test and input private. A seed alone cannot replay a path.
+
+`details_truncated=true` means the report shortened the trace, states
+or reason. Replay still checks the full record. For a JSON input or
+encoded choices over 512 KiB, `input_truncated` or `choices_truncated`
+marks a prefix. The report includes the full byte count and digest.
+
 Empty, exhausted or interrupted searches fail the Cargo test and count
 as `incomplete` (CLI exit 8). An engine error can give exit 3.
 `--prove` adds Lean proofs for eligible functions. Simulations remain
@@ -1512,9 +1525,11 @@ overrides the generated count. Fixed lists stay intact.
 
 A function that Lean can check is never tested instead. It is listed as
 `proof_required` and the command exits 8. Add `--prove` to prove these functions
-after the tests in their file pass, or select one function with `--function NAME`
-and a file path. With `--prove`
-a file can mix contracts that Lean checks with contracts that it cannot.
+after the required tests in their file pass, or select one function with
+`--function NAME` and a file path. If a required test is incomplete,
+proofs in that file stay `proof_required`. Read the test's reason first.
+With `--prove` a file can mix contracts that Lean checks with contracts
+that it cannot.
 `cargo verificable FILE.rs` refuses such a file.
 
 When selecting proof targets in a mixed file, Verificable can omit
@@ -1522,8 +1537,8 @@ functions covered only by tests. It checks that the targets and their
 source bytes are unchanged and builds the [source model](#how-lean-checks-the-translation)
 from the original file. `test --prove --json` reports per-target statuses
 without the [direct proof's theorem list](#inspect-the-proof-evidence).
-With `test --prove --keep NEW_DIR FILE.rs`, look for proof files in
-`NEW_DIR/proof/` if file tests ran first, otherwise in `NEW_DIR/`.
+If proof work started with `test --prove --keep NEW_DIR FILE.rs`, look
+in `NEW_DIR/proof/` when file tests ran first, otherwise in `NEW_DIR/`.
 
 `cargo verificable init --test` registers `tests/verificable_tested.rs`. That test
 runs the property-based tests and the proofs together and fails if a contract, a
@@ -1538,6 +1553,8 @@ functions that were only tested, so read its output to see which ones are proved
 `inputs`, `filtered`, `unchecked`, `exhaustive`, `orders`, `waits` and
 `dropped_waits`. A failure's `order` names the call at each step. Each
 file has an `edition`. Only a proof of every selected target sets `verified`.
+`file_verified` also requires the entire file with no excluded production
+items. Selecting one function leaves `file_verified=false`.
 
 For simulations, read `files[].targets[].dst`. When `seed_scope` is
 `default`, the project seed can differ from each scenario's `dst.seed`.
@@ -1595,6 +1612,14 @@ cargo verificable generalize --test refund
   `#[derive(Debug)]` or `cfg_attr` could introduce names, Verificable may
   also hold nearby tests in that module and its children.
 
+Verificable checks for shared files across the workspace, even outside
+the selected targets. For item-level `include!` it follows paths built
+from string literals, `concat!` and `env!("CARGO_MANIFEST_DIR")`.
+Check other include paths for sharing by hand. Verificable holds tests
+in shared files and edits that would change the production exclusions
+pinned by `init`. If `--write` would change those exclusions,
+`--replace` may still preserve them.
+
 Both `suggest` and `hold` leave the originals unchanged and unverified.
 `No changes needed.` and exit 0 only tell you the command finished
 without edits.
@@ -1609,6 +1634,8 @@ updating files. Build scripts, macros and tests can execute code.
 | `cargo verificable generalize --all-tests --replace` | Keeps the name `capped` and runs both original assertions before the generated cases. |
 
 Changes require `--all-tests`. The CLI rejects `--test refund --write`.
+If you already used `--write`, `--replace` can fold the generated test
+back into `capped`. Look for `action=merge proposal=merge into capped`.
 After `--replace`, run `cargo test --test refund -- --exact capped`.
 It checks the original example, every pair from 0 through 15, then
 boundary values and generated pairs with seed 0.
@@ -2027,6 +2054,10 @@ Verificable supports registry mirrors and local registries. It does not support:
   `cargo vendor`, because a directory source has no archives
 - a local registry that an `include`d Cargo file configures
 - a linker other than the `cc` on your `PATH`
+
+On macOS, if `cc` resolves to GCC and a panic aborts a standalone test,
+try Apple's `cc` for that command only with
+`PATH="$HOME/.cargo/bin:/usr/bin:/bin:$PATH" cargo verificable test echo.rs`.
 
 Cargo also reads the settings in the directories above a workspace. Verificable
 refuses `.cargo/config`, `.cargo/config.toml`, `rust-toolchain` and
