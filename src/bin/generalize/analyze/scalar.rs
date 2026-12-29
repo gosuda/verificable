@@ -30,6 +30,19 @@ pub(super) fn binding(pat: &Pat) -> Option<String> {
     .then(|| id.ident.to_string())
 }
 
+pub(super) fn local(local: &syn::Local) -> Option<(String, &Expr)> {
+    let init = local.init.as_ref()?;
+    if !local.attrs.is_empty() || local.modifiers.require_empty().is_err() || init.diverge.is_some()
+    {
+        return None;
+    }
+    let pat = match &local.pat {
+        Pat::Type(p) if p.attrs.is_empty() && ty(&p.ty).is_some() => &*p.pat,
+        p => p,
+    };
+    Some((binding(pat)?, &init.expr))
+}
+
 pub(super) fn fixed(expr: &Expr) -> bool {
     match expr {
         Expr::Lit(l) => l.attrs.is_empty() && matches!(l.lit, Lit::Int(_) | Lit::Bool(_)),
@@ -181,7 +194,10 @@ pub(super) fn function(f: &ItemFn, code: &str) -> Option<Function> {
         if !param.attrs.is_empty() {
             return None;
         }
-        params.push(binding(&param.pat)?);
+        params.push(match param.pat.as_ref() {
+            Pat::Wild(p) if p.attrs.is_empty() => "_".to_owned(),
+            p => binding(p)?,
+        });
         types.push(ty(&param.ty)?);
     }
     let mut requires = None;
@@ -219,9 +235,20 @@ pub(super) fn function(f: &ItemFn, code: &str) -> Option<Function> {
     }
     // Do not start calling arbitrary code with new inputs, even if an
     // assertion or a postcondition happens to be in the supported grammar.
-    let mut body = Scalar::default();
-    body.visit_block(&f.block);
-    if body.unsupported || body.names.iter().any(|n| !params.contains(n)) {
+    let (Stmt::Expr(value, None), setup) = f.block.stmts.split_last()? else {
+        return None;
+    };
+    let mut visible: BTreeSet<_> = params.into_iter().collect();
+    for stmt in setup {
+        let Stmt::Local(binding) = stmt else {
+            return None;
+        };
+        let (name, init) = local(binding)?;
+        if !variables(init)?.is_subset(&visible) || !visible.insert(name) {
+            return None;
+        }
+    }
+    if !variables(value)?.is_subset(&visible) {
         return None;
     }
     Some(Function {

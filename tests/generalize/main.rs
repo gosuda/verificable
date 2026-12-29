@@ -176,10 +176,12 @@ fn default_and_all_preview_every_test_and_test_selects_a_cargo_target() {
     assert_eq!(all, generalize(root, &["--all-tests"], 0));
     let filtered = generalize(root, &["--test", "refund"], 0);
     for output in [&all, &filtered] {
+        let output = output.replace('\\', "/");
         for term in [
             "preview",
             "package=shop",
             "target=refund",
+            "kind=test path=tests/refund.rs",
             "function=capped",
             "tests/refund.rs:5",
             "action=convert",

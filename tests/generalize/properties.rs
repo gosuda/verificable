@@ -195,3 +195,53 @@ fn arbitrary_setup_and_shadowed_assertions_do_not_become_properties() {
     let preview = generalize(root, &[], 0);
     assert!(!preview.contains("action=convert"), "{preview}");
 }
+
+#[test]
+fn a_named_expected_expression_must_refer_to_the_input() {
+    let dir = package();
+    let root = dir.path();
+    put(
+        root,
+        "src/lib.rs",
+        r#"pub fn refund(paid: u8, requested: u8) -> u8 {
+    let amount = if paid < requested { paid } else { requested };
+    amount
+}
+"#,
+    );
+    put(
+        root,
+        "tests/named.rs",
+        r#"use shop::refund;
+#[test] fn computed() {
+    let paid = 10u8;
+    let requested = 12u8;
+    let expected = paid.min(requested);
+    let actual = refund(paid, requested);
+    assert_eq!(actual, expected);
+}
+#[test] fn unrelated() {
+    let paid = 10u8;
+    let request = 12u8;
+    let fee = 5u8;
+    let expected = fee * 2;
+    assert_eq!(refund(paid, request), expected);
+}
+"#,
+    );
+    let report = generalize(root, &["--all-tests", "--write"], 0);
+    assert_eq!(report.matches("action=convert").count(), 1, "{report}");
+    let source = read(root, "tests/named.rs");
+    assert!(source.contains("fn verificable_generalized_computed"));
+    assert!(!source.contains("fn verificable_generalized_unrelated"));
+    put(
+        root,
+        "src/lib.rs",
+        "pub fn refund(paid: u8, _: u8) -> u8 { paid }",
+    );
+    let output = cargo(root, &["--test", "named"], 101);
+    assert!(
+        output.contains("input=(1, 0)") && output.contains("2 passed"),
+        "{output}"
+    );
+}
