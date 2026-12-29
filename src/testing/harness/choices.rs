@@ -384,8 +384,8 @@ pub struct All {
 /// All inputs in order when there are at most `limit`, otherwise None.
 /// `generate` must draw every choice that makes up one input, starting with
 /// the `fixed` ones. Long vectors come early in this order, so also limit
-/// the work to 16 argument draws per input. The fixed method prefix is
-/// needed for replay but never varies during enumeration.
+/// the work to 16 varying draws per input on average. A singleton enum
+/// tag, like the method prefix, is fixed but still needed for replay.
 pub fn enumerate(
     fixed: &[u64],
     limit: usize,
@@ -397,14 +397,19 @@ pub fn enumerate(
     };
     let mut prefix = fixed.to_vec();
     let mut draws = limit.saturating_mul(16);
+    // Bound the space for constant tags separately. An array of singleton
+    // enums can add arbitrarily many words without adding any choices.
+    let mut tags = draws;
     loop {
         let mut source = Source::replay(prefix);
         generate(&mut source);
         if all.inputs.len() == limit {
             return None;
         }
-        let arguments = source.used.len().checked_sub(fixed.len())?;
-        draws = draws.checked_sub(arguments)?;
+        let arguments = source.used.get(fixed.len()..)?;
+        let constant = arguments.iter().filter(|(_, max)| *max == 0).count();
+        tags = tags.checked_sub(constant)?;
+        draws = draws.checked_sub(arguments.len() - constant)?;
         all.inputs.push(source.candidate());
         all.complete &= !source.capped;
         let last = source.used.iter().rposition(|&(value, max)| value < max);

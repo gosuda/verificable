@@ -282,6 +282,23 @@ fn enumeration_covers_small_types_completely() {
     assert_eq!(all::<Vec<u8>>(10_000), None);
 }
 
+#[test]
+fn constant_tags_have_a_separate_storage_limit() {
+    let enumerate = |tags| {
+        choices::enumerate(&[0], 2, |s| {
+            s.number(2); // Fixed method.
+            for _ in 0..tags {
+                s.number(0);
+            }
+            s.number(1);
+        })
+    };
+    let all = enumerate(16).unwrap();
+    assert_eq!(all.inputs.len(), 2);
+    assert_eq!(all.inputs[1].choices, [vec![0; 17], vec![1]].concat());
+    assert!(enumerate(17).is_none());
+}
+
 /// Loops often fail only at a bound, on sorted data or on a long run.
 #[test]
 fn generation_reaches_the_inputs_that_loops_depend_on() {
