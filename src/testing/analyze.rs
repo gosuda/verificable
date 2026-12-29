@@ -3,7 +3,7 @@
 //! cannot be tested is reported with a reason. Nothing is skipped silently.
 use super::{
     Class,
-    asynchronous::Overlap,
+    asynchronous::{self, Overlap},
     contract::{self, Contracts},
     generation,
     listing::{self, GENERATED, Generators, MODULE, Search},
@@ -54,6 +54,27 @@ pub(super) struct Plan {
     /// Top-level items this function needs, including its own, and which of
     /// their parts.
     pub kept: BTreeMap<usize, BTreeSet<usize>>,
+}
+
+impl Plan {
+    pub fn real_tokio(&self) -> bool {
+        self.overlap
+            .as_ref()
+            .is_some_and(|overlap| overlap.real_tokio)
+    }
+}
+
+/// A concrete call may hide synchronization behind a type parameter. Never
+/// report schedule coverage for a monomorphization we have not modeled.
+pub(super) fn requires_real_tokio(
+    items: &[Item],
+    reached: &BTreeMap<usize, BTreeSet<usize>>,
+) -> bool {
+    reached.keys().any(|&i| {
+        let Item::Fn(f) = &items[i] else { return false };
+        let generics = &f.sig.generics;
+        generics.type_params().next().is_some() || generics.const_params().next().is_some()
+    })
 }
 
 pub(super) struct File {
@@ -472,7 +493,11 @@ impl Analysis<'_> {
         {
             return Err("generic functions need a concrete type, which cannot be guessed".into());
         }
-        let contracts = contract::parse(site.attrs, self.original)?;
+        let advise = |reason| match sig.asyncness {
+            Some(_) => asynchronous::advise(reason),
+            None => reason,
+        };
+        let contracts = contract::parse(site.attrs, self.original).map_err(advise)?;
         // Contracts run too, so what they reach needs the same tests.
         let mut own = contracts.mentions();
         let mut reached = self.reach(Some(site), &own);
@@ -480,13 +505,21 @@ impl Analysis<'_> {
             own.join(site.part.map_or(&node.frame, |part| &node.parts[part].code));
         }
         let asynchronous = sig.asyncness.is_some();
-        // Only the program for async functions replaces tokio.
+        // All async harnesses restrict what the subject can import.
         let tasks = asynchronous || reached.code.names.contains("tokio");
         if reached.foreign {
             return Err("depends on a function from another language".into());
         }
         let code = &reached.code;
-        names::refuse(code, &reached.imports, self.macros, self.types, tasks)?;
+        let real_tokio = names::refuse(code, &reached.imports, self.macros, self.types, tasks)
+            .map_err(advise)?;
+        if !asynchronous && let Some(operation) = &real_tokio {
+            return Err(format!("{operation} requires an async fn for Tokio PBT"));
+        }
+        let real_tokio = real_tokio.or_else(|| {
+            (asynchronous && requires_real_tokio(self.items, &reached.kept))
+                .then(|| "a concrete generic call".into())
+        });
 
         // A bare variable named data cannot refer to `mod data;`. Keep
         // the declaration for paths, imports and possible macro references.
@@ -522,31 +555,35 @@ impl Analysis<'_> {
             params.push(match arg {
                 FnArg::Receiver(receiver) => {
                     let owner = site.owner.as_deref().ok_or("a receiver needs an owner")?;
-                    self.types.receiver(receiver, owner)?
+                    self.types.receiver(receiver, owner).map_err(advise)?
                 }
                 FnArg::Typed(arg) => match &*arg.pat {
                     Pat::Ident(id) if id.by_ref.is_none() && id.subpat.is_none() => {
                         let name = id.ident.to_string();
                         let owner = site.owner.as_deref();
-                        let mut param = self.types.param(&name, &arg.ty, owner)?;
+                        let mut param = self.types.param(&name, &arg.ty, owner).map_err(advise)?;
                         if asynchronous && param.counted {
                             param.pass = Pass::Counted;
                         }
                         param
                     }
-                    _ => return Err("arguments need a plain name".into()),
+                    _ => return Err(advise("arguments need a plain name".into())),
                 },
             });
         }
         if let ReturnType::Type(_, ty) = &sig.output {
             if types::opaque(ty) {
-                return Err("a contract cannot use an `impl Trait` result".into());
+                return Err(advise(
+                    "a contract cannot use an `impl Trait` result".into(),
+                ));
             }
             if params.iter().any(Param::mutable) && types::borrows(ty) {
-                return Err("the result may borrow from a mutable argument".into());
+                return Err(advise(
+                    "the result may borrow from a mutable argument".into(),
+                ));
             }
         }
-        contracts.comparable(&params)?;
+        contracts.comparable(&params).map_err(advise)?;
         let generation = if let Some(condition) = &contracts.requires {
             let args: Vec<_> = params
                 .iter()
@@ -583,14 +620,10 @@ impl Analysis<'_> {
         let mut overlap = tasks.then(Overlap::default);
         if asynchronous {
             classes.push(Class::Async);
-            overlap = Some(Overlap::new(
-                code,
-                self.macros,
-                self.types,
-                &params,
-                &contracts,
-                &own,
-            ));
+            overlap = Some(match &real_tokio {
+                Some(operation) => Overlap::tokio(operation, contracts.invariant.is_some()),
+                None => Overlap::new(code, self.macros, self.types, &params, &contracts, &own),
+            });
         } else if code.traits.futures || code.traits.awaits {
             return Err("a synchronous function that runs futures cannot be tested, because their order cannot be controlled".into());
         } else if contracts.invariant.is_some() {
@@ -619,11 +652,15 @@ impl Analysis<'_> {
             "compare_exchange_weak only failed when the value differed",
         );
         note(
-            tasks && code.names.contains("Condvar") && code.called.contains("wait"),
+            tasks
+                && real_tokio.is_none()
+                && code.names.contains("Condvar")
+                && code.called.contains("wait"),
             "Condvar::wait only returned after a notification",
         );
         notes.extend(overlap.iter().flat_map(|overlap| overlap.notes.clone()));
-        let destructor = contracts.requires.is_none() && code.names.contains("Drop");
+        let destructor =
+            (contracts.requires.is_none() || real_tokio.is_some()) && code.names.contains("Drop");
         self.keep_traits(&mut reached, tasks);
         Ok(Plan {
             classes,

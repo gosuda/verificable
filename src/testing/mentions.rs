@@ -18,6 +18,8 @@ pub(super) struct Traits {
     pub weak: bool,
     /// Declares a function, or has a `fn` that a macro completes.
     pub declares: bool,
+    /// A path starting with `tokio` can name a local module instead.
+    pub local_tokio: bool,
 }
 
 /// One name that a `use` declaration brings in.
@@ -130,6 +132,7 @@ impl Mentions {
         self.traits.conditional |= other.traits.conditional;
         self.traits.weak |= other.traits.weak;
         self.traits.declares |= other.traits.declares;
+        self.traits.local_tokio |= other.traits.local_tokio;
     }
 
     /// `arguments` is true inside a call of a macro that is not from std.
@@ -208,6 +211,7 @@ impl Mentions {
                 "for" => self.traits.loops |= !punct(after(1), '<'),
                 "await" => self.traits.awaits = true,
                 "async" => self.traits.futures = true,
+                "mod" => self.traits.local_tokio |= word(after(1)).as_deref() == Some("tokio"),
                 "cfg" => self.traits.conditional |= punct(after(1), '!'),
                 "fn" => {
                     // Without a name, `fn(u8)` is a type.

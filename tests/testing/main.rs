@@ -17,6 +17,7 @@ mod limits;
 mod objects;
 mod project;
 mod refusals;
+mod tokio_pbt;
 mod unsafe_code;
 
 fn command(args: &[&str]) -> Command {

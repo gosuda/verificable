@@ -594,6 +594,7 @@ impl Executable<'_> {
                 }
                 failure.replay = text(&event, "replay");
                 match event["event"].as_str() {
+                    Some("unavailable") => return finding.missing(text(&event, "reason")),
                     Some("done") if event["missed_probes"] == true => {
                         return finding.missing(
                             "the attempt budget ended before all requires boundary probes ran. Increase the number of cases".into(),

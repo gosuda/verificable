@@ -619,6 +619,16 @@ fn event(line: &str) {
     }
 }
 
+/// A failure to start the checker says nothing about its input.
+pub(crate) fn unavailable(reason: &str) -> ! {
+    event(&format!(
+        "{{\"event\":\"unavailable\",\"reason\":{},{}}}",
+        quote(reason),
+        counts()
+    ));
+    std::process::exit(0)
+}
+
 // Record the input before running it. If the program dies, the parent knows
 // which input was running.
 fn begin(choices: &[u64]) {

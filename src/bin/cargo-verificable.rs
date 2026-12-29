@@ -43,8 +43,8 @@ Project mode also runs direct dst_test! scenarios in tests/verificable_dst.rs.
 Only use trusted projects and dependencies. Cargo builds this test with --frozen.
 Use --dst-replay TOKEN alone to repeat a recorded scenario failure.
 For test, --function, --replay, --keep and --edition require a file.
-Async functions also need overlapping calls and calls dropped at an .await.
-The first async test downloads a pinned scheduler.
+Async tests check overlapping calls and cancellation when the model applies.
+Real Tokio PBT replays inputs only. The first run may download pinned crates.
 It executes your code. tested means that no tried input failed. It is not a proof.
 --prove also proves the functions that Lean can check in the same file.
 compare checks contracts and scope against a reviewed file without running proofs.
