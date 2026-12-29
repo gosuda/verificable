@@ -15,16 +15,23 @@ defaults:
     shell: bash
 permissions:
   contents: read
+env:
+  GIT_TERMINAL_PROMPT: "0"
+  REGISTRY: ${{ inputs.registry || false }}
+  # The proof tools include Miri, so the suite must not skip its tests.
+  VERIFICABLE_REQUIRE_MIRI: "1"
+
 jobs:
-  integration:
+  # Only PRs use two runners. Each installs the candidate independently.
+  # A push or dispatch runs both groups here, before either main cache save.
+  suites:
+    name: ${{ github.event_name == 'pull_request' && 'Rust and external projects' || 'Rust, proofs and external projects' }}
     runs-on: depot-ubuntu-24.04-4
     timeout-minutes: 75
-    env:
-      GIT_TERMINAL_PROMPT: "0"
-      REGISTRY: ${{ inputs.registry || false }}
-      # The proof tools include Miri, so the suite must not skip its tests.
-      VERIFICABLE_REQUIRE_MIRI: "1"
-    steps:
+    outputs:
+      rust: ${{ steps.msrv.outcome == 'success' && steps.bootstrap.outcome == 'success' && steps.registrations.outcome == 'success' }}
+      replay: &replayed ${{ steps.cold.outcome == 'success' && steps.spec.outcome == 'success' && steps.source.outcome == 'success' && steps.translation.outcome == 'success' }}
+    steps: &verify
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
@@ -43,8 +50,9 @@ jobs:
             echo "LAKE_CACHE_DIR=$RUNNER_TEMP/lake"
           } >> "$GITHUB_ENV"
       - name: Test the Cargo installer, cache filters and contract review decision
+        if: &rust github.job == 'suites'
         run: |
-          for suite in install_cargo download_cache build_cache contract_review; do
+          for suite in install_cargo download_cache build_cache contract_review verify; do
             python3 -B "ci/test_$suite.py"
           done
       - name: Install the pinned Cargo fork
@@ -59,16 +67,21 @@ jobs:
         if: ${{ !inputs.registry }}
         uses: ./.github/actions/build-cache
       - name: Compare vendored tactic sources to the pinned upstream
+        if: &proof github.event_name != 'pull_request' || github.job == 'proofs'
         run: bash ci/upstream.sh
       - name: Install pinned proof tools
-        run: bash ci/tools.sh
-      - name: Inspect the Cargo archive and install the candidate
         run: |
+          bash ci/tools.sh
           rustup toolchain install 1.100.1 --no-self-update --profile minimal --component clippy,rustfmt
           python3 -B ci/install_cargo.py --check
+      - name: Check formatting, Clippy and the archive inventory
+        if: *rust
+        run: |
           cargo +1.100.1 fmt --all --check
           cargo +1.100.1 clippy --locked --all-targets -- -D warnings
           cargo +1.100.1 package --locked --list
+      - name: Inspect the Cargo archive and install the candidate
+        run: |
           cargo +1.100.1 package --locked
           python3 ci/package.py target/package/verificable-0.3.0.crate "$RUNNER_TEMP/consumer"
           # Releases use the Cargo that ships with Rust. Its archive must match.
@@ -85,21 +98,28 @@ jobs:
             cargo +1.100.1 install --locked --path target/package/verificable-0.3.0 --root "$RUNNER_TEMP/install"
           fi
       - name: Test independent quota expectations against shared mistakes
+        if: *rust
         run: PATH="$RUNNER_TEMP/install/bin:$PATH" python3 ci/intent.py
       - name: Verify twice and compare cold and warm Lake artifacts
+        if: *proof
+        id: cold
         run: |
           export PATH="$RUNNER_TEMP/install/bin:$PATH"
           cargo verificable --version
-          python3 ci/cache.py "$RUNNER_TEMP"
+          python3 -B ci/cache.py "$RUNNER_TEMP" --parallel
           cd "$RUNNER_TEMP/good"
           cat hax.log extract.log
           cat proofs/lean/Subject/Extraction/{Funs,Specs,ProofObligations}.lean
           cat proofs/lean/{VerificableProof,Check}.lean prove.log audit.log replay.log
+          cat correspondence.log correspondence-replay.log spec-replay.log
           grep -q '^VERIFICABLE GOALS increment 4$' prove.log
           grep -q '^VERIFICABLE GOALS valid_length 3$' prove.log
           test "$(grep -c '^\[vrml.ladder\] discharged by grind' prove.log)" -eq 7
-      # These suites run a real proof, so keep them after the cold-cache check.
+      # On a PR the Rust suites have their own empty cache. They never warm
+      # the proof runner or see the installed CLI during bootstrap.
       - name: Run the full suite and replay the repository contract on Rust 1.89
+        if: *rust
+        id: msrv
         run: |
           rustup toolchain install 1.89.0 --no-self-update --profile minimal
           # The fork runs its own Cargo with every toolchain. Take it off PATH
@@ -109,11 +129,15 @@ jobs:
           cargo +1.89.0 test --locked --target-dir "$RUNNER_TEMP/msrv" -- --show-output | tee "$RUNNER_TEMP/msrv.log"
           python3 ci/repository.py "$RUNNER_TEMP/msrv.log"
       - name: Build and test from source before adding the installed CLI to PATH
+        if: *rust
+        id: bootstrap
         run: |
           RUSTUP_TOOLCHAIN=1.100.1 bash ci/bootstrap.sh | tee "$RUNNER_TEMP/stable.log"
           python3 ci/repository.py "$RUNNER_TEMP/stable.log"
-          echo "$RUNNER_TEMP/install/bin" >> "$GITHUB_PATH"
+      - name: Use the installed candidate for the remaining checks
+        run: echo "$RUNNER_TEMP/install/bin" >> "$GITHUB_PATH"
       - name: Replay the packaged schedules and reject mismatched refund records
+        if: *rust
         run: |
           source ci/official_cargo.sh
           export RUSTUP_TOOLCHAIN=1.100.1
@@ -127,39 +151,69 @@ jobs:
           grep -Fx "Local prerequisites only. No proof was run." "$RUNNER_TEMP/doctor.txt"
           grep -F "Host x86_64-unknown-linux-gnu." "$RUNNER_TEMP/doctor.txt"
           grep -F "Local checks passed" "$RUNNER_TEMP/doctor.txt"
-      - name: Replay the reviewed quota contract against changed implementations
-        run: python3 ci/compare_contracts.py
-      - name: Replay a closed function from an unchanged mixed source file
-        run: bash ci/selection.sh "$RUNNER_TEMP/selection"
-      - name: Check Boolean contracts and an independent false condition
-        run: python3 ci/boolean_contracts.py "$RUNNER_TEMP/selection"
-      - name: Check both sides of a scalar call and reject helper and argument edits
-        run: bash ci/calls.sh "$RUNNER_TEMP/calls"
-      - name: Check a borrowed scalar and reject independent result and final value edits
-        run: bash ci/references.sh "$RUNNER_TEMP/references"
+      - name: Check mixed-source selection and replay the reviewed quota contract
+        if: *proof
+        run: |
+          python3 -B ci/parallel.py \
+            bash ci/selection.sh "$RUNNER_TEMP/selection" -- \
+            python3 ci/compare_contracts.py
+      - name: Reject borrowed value regressions and an independent false Boolean condition
+        if: *proof
+        run: |
+          python3 -B ci/parallel.py \
+            bash ci/references.sh "$RUNNER_TEMP/references" -- \
+            python3 ci/boolean_contracts.py "$RUNNER_TEMP/selection"
+      - name: Reject helper and argument edits and reproduce a stale cancellation
+        if: *proof
+        run: |
+          python3 -B ci/parallel.py \
+            bash ci/calls.sh "$RUNNER_TEMP/calls" -- \
+            bash ci/quota.sh "$RUNNER_TEMP/quota"
       - name: Prove unsigned counter loops and reject wrong results, overshoot and stalled steps
+        if: *proof
         run: bash ci/loops.sh "$RUNNER_TEMP/loops"
-      - name: Prove method calls and reject three independent state regressions
-        run: bash ci/methods.sh "$RUNNER_TEMP/methods"
-      - name: Reproduce a stale cancellation and replay both fixed method contracts
-        run: bash ci/quota.sh "$RUNNER_TEMP/quota"
+      - name: Check the specification audit against the extracted loops
+        if: *proof
+        id: spec
+        working-directory: ${{ runner.temp }}/loops/good/proofs/lean
+        run: lake env lean -DwarningAsError=true "$GITHUB_WORKSPACE/ci/SpecAuditTests.lean"
+      - name: Check the source model and its contract rules
+        if: *proof
+        id: source
+        working-directory: ${{ runner.temp }}/loops/good/proofs/lean
+        run: lake env lean -DwarningAsError=true "$GITHUB_WORKSPACE/ci/SourceAuditTests.lean"
+      - name: Reject method state regressions, overflow and replaced contract macros
+        if: *proof
+        run: |
+          python3 -B ci/parallel.py \
+            bash ci/methods.sh "$RUNNER_TEMP/methods" -- \
+            bash ci/overflow.sh "$RUNNER_TEMP/overflow"
+      - name: Check ordinary Rust and reproduce an overflow at 255
+        if: *proof
+        run: bash ci/plain.sh "$RUNNER_TEMP/plain"
+      # Use the five pristine inputs before the tactic controls add modules to good.
+      - name: Check source correspondence against translation mutations
+        if: *proof
+        id: translation
+        run: python3 -B ci/translation.py --quick "$RUNNER_TEMP"
       - name: Reject changed obligations and ambiguous proof errors
+        if: *proof
         working-directory: ${{ runner.temp }}/good/proofs/lean
         run: |
           cp "$GITHUB_WORKSPACE/ci/AuditTests.lean" .
           lake env lean AuditTests.lean
           python3 "$GITHUB_WORKSPACE/ci/diagnostics.py"
-      - name: Compare independent Lean tactics on matching goals and replay each success
-        run: bash ci/controls.sh "$RUNNER_TEMP/good"
+      - name: Replay independent Lean tactics and check combined tests and proofs
+        if: *proof
+        run: |
+          python3 -B ci/parallel.py \
+            bash ci/controls.sh "$RUNNER_TEMP/good" -- \
+            bash ci/tested.sh "$RUNNER_TEMP/tested"
       - name: Re-extract a boundary regression and reproduce it in Rust
+        if: *proof
         run: bash ci/negative.sh "$RUNNER_TEMP/good" "$RUNNER_TEMP/bad"
-      - name: Check ordinary Rust and reproduce an overflow at 255
-        run: bash ci/plain.sh "$RUNNER_TEMP/plain"
-      - name: Reject overflow and a replaced contract macro under changed Cargo settings
-        run: bash ci/overflow.sh "$RUNNER_TEMP/overflow"
-      - name: Test and prove functions of one file together
-        run: bash ci/tested.sh "$RUNNER_TEMP/tested"
       - name: Install the project-local Agent Skill and verify its Rust example
+        if: *rust
         working-directory: ${{ runner.temp }}/consumer
         run: |
           mkdir -p .agents/skills &&
@@ -187,6 +241,7 @@ jobs:
           cargo verificable --json packet.rs | tee skill.json
           python3 "$GITHUB_WORKSPACE/ci/results.py" packet skill.json
       - name: Run the README and skill examples from an independent Cargo project
+        if: *rust
         working-directory: ${{ runner.temp }}/consumer
         run: |
           cat > Cargo.toml <<EOF
@@ -218,6 +273,7 @@ jobs:
           grep -q '^subject.increment.spec.proof: 4 goals' consumer.out
           grep -q '^subject.valid_length.spec.proof: 3 goals' consumer.out
       - name: Check Lean keywords and a parameter shadowing the subject namespace
+        if: *proof
         run: |
           cp cases/names.rs "$RUNNER_TEMP/-names.rs"
           cd "$RUNNER_TEMP"
@@ -229,6 +285,8 @@ jobs:
           grep -q '^replayed 6 theorem(s)' names.out
           bash "$GITHUB_WORKSPACE/ci/maximum.sh" "$RUNNER_TEMP/names"
       - name: Register plain and contracted files in external cargo test suites
+        if: *rust
+        id: registrations
         run: bash ci/cargo-test.sh "$RUNNER_TEMP/registered"
       - name: Save dependency downloads
         if: success() && github.ref == 'refs/heads/main' && github.event_name == 'push' && steps.downloads.outputs.missing-key != ''
@@ -251,3 +309,39 @@ jobs:
               fi
             fi
           done
+
+  proofs:
+    name: Proofs and regression controls
+    if: github.event_name == 'pull_request'
+    runs-on: depot-ubuntu-24.04-4
+    timeout-minutes: 75
+    outputs:
+      replay: *replayed
+    steps: *verify
+
+  integration:
+    needs: [suites, proofs]
+    if: always()
+    runs-on: depot-ubuntu-24.04-4
+    timeout-minutes: 5
+    steps:
+      - name: Require Rust, external projects and proof checks
+        if: always()
+        env:
+          SUITES: ${{ needs.suites.result }}
+          RUST: ${{ needs.suites.outputs.rust }}
+          PROOFS: ${{ needs.proofs.result }}
+          PR_REPLAY: ${{ needs.proofs.outputs.replay }}
+          LOCAL_REPLAY: ${{ needs.suites.outputs.replay }}
+        run: |
+          echo "suites=$SUITES rust=$RUST proofs=$PROOFS"
+          echo "PR replay=$PR_REPLAY combined replay=$LOCAL_REPLAY"
+          test "$SUITES" = success
+          test "$RUST" = true
+          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
+            test "$PROOFS" = success
+            test "$PR_REPLAY" = true
+          else
+            test "$PROOFS" = skipped
+            test "$LOCAL_REPLAY" = true
+          fi
