@@ -179,6 +179,19 @@ with tarfile.open(archive, "r:gz") as package:
     # tests/documentation.rs runs the examples for loops and async functions.
     plain, reading, sample, insert, bank, consumer = re.findall(
         r"^```rust\n(.*?)^```$", readme, flags=re.S | re.M)
+    snippets = re.findall(r"^~~~rust\n(.*?)^~~~$", readme, flags=re.S | re.M)
+    echo, = (s for s in snippets if "pub async fn echo(" in s)
+    identity, = (s for s in snippets if "pub fn id<T" in s)
+    replies, = (s for s in snippets if "live_reply" in s and "sim_reply" in s)
+    refund = "cargo run --locked --features tokio --example tokio_refund"
+    check("tokio::select!" in echo and "cargo verificable test --json echo.rs" in readme
+          and "cargo verificable test --function 'id::<u8>' id.rs" in readme
+          and refund in readme,
+          "missing the Tokio, concrete generic or refund example command")
+    check(any(tomllib.loads(block).get("dev-dependencies", {}).get("verificable")
+              == {"version": f"={release}", "features": ["tokio"]}
+              for block in re.findall(r"^```toml\n(.*?)^```$", readme, flags=re.S | re.M)),
+          "missing opt-in Tokio dev-dependency in README")
     check(plain.encode() == read("cases/plain.rs").split(b"\n#[cfg(test)]")[0],
           "README plain function drifted from tested source")
     check(reading.encode() == read("cases/reading.rs"), "README getter drifted from tested source")
@@ -200,7 +213,7 @@ with tarfile.open(archive, "r:gz") as package:
     check(f"# Check Rust with Verificable {release}\n" in skill
           and "Rust project or file" in skill and "scan individual source files" in skill,
           "missing skill guidance on file-by-file project scope")
-    check("cargo run --locked --example network" in skill
+    check("cargo run --locked --example network" in skill and refund in skill
           and "cargo run --locked --example lean_schedule -- replay" in skill
           and all(f"{command} -- {op} refunds.json" in skill for op in ("record", "replay"))
           and "testing::threads::compile" in skill and "schedule::replay" in skill,
@@ -228,6 +241,9 @@ with tarfile.open(archive, "r:gz") as package:
         (dest / "packet.rs").write_text(sample)
         (dest / "plain.rs").write_text(plain)
         (dest / "insert.rs").write_text(insert)
+        (dest / "echo.rs").write_text(echo)
+        (dest / "id.rs").write_text(identity)
+        (dest / "tokio.rs").write_text(replies)
         (dest / "src/main.rs").write_text(consumer)
 print("verified", len(names), "files at", vcs["git"]["sha1"])
 print("archive sha256", hashlib.sha256(archive.read_bytes()).hexdigest())
