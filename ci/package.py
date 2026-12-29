@@ -21,10 +21,11 @@ def check(condition, reason):
 archive = Path(sys.argv[1])
 prefix = "verificable-0.2.0/"
 tracked = git("ls-tree", "-r", "--name-only", "HEAD", "--", "src", "tests", "lean",
-              "cases", "examples/network.rs", "skills/verificable",
+              "cases", "examples/network.rs", "examples/lean_schedule", "skills/verificable",
               "demo/quota/quota.rs", "demo/quota/reproduce.sh",
               "demo/check.sh", "demo/grid", "demo/packet", "demo/refund", "demo/seller-balance",
               "README.md", "Cargo.lock", "LICENSE", "NOTICE").decode().splitlines()
+tracked = [path for path in tracked if path != "examples/lean_schedule/.gitignore"]
 with tarfile.open(archive, "r:gz") as package:
     members = package.getmembers()
     check(all(m.isfile() and m.name.startswith(prefix) for m in members), "invalid entry")
@@ -59,8 +60,9 @@ with tarfile.open(archive, "r:gz") as package:
           "missing refund or network test or packaged test source")
     examples = {e["name"]: e["path"] for e in manifest.get("example", [])}
     check(examples.get("network") == "examples/network.rs"
+          and examples.get("lean_schedule") == "examples/lean_schedule/main.rs"
           and all(path in names for path in examples.values()),
-          "missing network example or packaged example source")
+          "missing network or Lean example or packaged example source")
     check(manifest["dependencies"]["hax-lib"]["version"] == "=0.5.1",
           "the evidence contracts require the pinned hax-lib dependency")
     check("proptest" not in manifest["dependencies"]

@@ -12,6 +12,9 @@ categories = ["development-tools", "command-line-utilities"]
 include = [
     "/src/**/*.rs", "/src/testing/harness/shuttle.lock", "/tests/**/*.rs", "/cases/*.rs",
     "/examples/network.rs",
+    "/examples/lean_schedule/*.rs", "/examples/lean_schedule/*.lean",
+    "/examples/lean_schedule/lakefile.toml", "/examples/lean_schedule/lake-manifest.json",
+    "/examples/lean_schedule/lean-toolchain", "/examples/lean_schedule/check.sh",
     "/lean/**/*.lean", "/lean/input.toml", "/lean/input.lock",
     "/lean/lake-manifest.json", "/lean/mathlib-modules",
     "/skills/verificable/SKILL.md",
