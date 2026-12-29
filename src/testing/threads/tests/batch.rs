@@ -1,4 +1,5 @@
 use super::*;
+use crate::testing::cases::{Cases, Config};
 use schedule::Limits;
 
 fn plan(initial: u64, a: u64, b: u64) -> Plan {
@@ -10,6 +11,99 @@ fn plan(initial: u64, a: u64, b: u64) -> Plan {
         seed: 6,
         limits: Limits::default(),
     }
+}
+
+#[test]
+fn conserving_money_can_hide_a_wrong_rejection_after_a_stale_cas() {
+    let broken = CAS.replace("return true;", "return true; } else { return false;");
+    let one = broken.replacen("group.spawn(|| withdraw(&available, 7_000));", "", 1);
+    assert_eq!(compile(&one).unwrap().run(6).unwrap().returns, [Some(true)]);
+    let mut reject = compile(&broken).unwrap();
+    let fixed = reject.explore().unwrap();
+    assert!(fixed.exhaustive && fixed.paths == 6);
+    for end in fixed.examples {
+        assert_eq!(end.value, 3_000);
+        assert!(end.returns.contains(&Some(true)) && end.returns.contains(&Some(false)));
+    }
+
+    // Two positive requests spend exactly the available funds. Check both
+    // approvals independently of conservation and of the Lean oracle.
+    let inputs = Cases::generate(|g| {
+        let funds = 2 + g.number(9_998);
+        let a = 1 + g.number(funds - 2);
+        (funds, a, funds - a)
+    })
+    .with(Config {
+        cases: 8,
+        ..Config::default()
+    })
+    .prepare();
+    assert!(!inputs.exhausted);
+    let plans: Vec<_> = inputs
+        .plans()
+        .map(|p| {
+            let &(funds, a, b) = p.input;
+            Plan {
+                seed: p.seed,
+                limits: p.limits,
+                ..plan(funds, a, b)
+            }
+        })
+        .collect();
+    assert_eq!(plans.len(), 8);
+    let healthy = compile(CAS).unwrap().explore_batch(&plans).unwrap();
+    let faulty = reject.explore_batch(&plans).unwrap();
+    for (good, bad) in healthy.iter().zip(&faulty) {
+        assert!(good.exhaustive() && bad.exhaustive());
+        assert_eq!((good.paths, bad.paths), (6, 6));
+        for run in &good.executions {
+            let end = run.states.last().unwrap();
+            assert_eq!(end.returns, [Some(true); 2]);
+            assert_eq!(end.value, 0);
+        }
+        let mut denied = 0;
+        for run in &bad.executions {
+            let end = run.states.last().unwrap();
+            let paid: u64 = bad
+                .plan
+                .input
+                .amounts
+                .iter()
+                .zip(&end.returns)
+                .filter_map(|(&amount, &ok)| (ok == Some(true)).then_some(amount))
+                .sum();
+            assert_eq!(end.value + paid, bad.plan.input.initial);
+            let race = run.run.trace[0].chosen.thread != run.run.trace[1].chosen.thread;
+            assert_eq!(end.returns.contains(&Some(false)), race);
+            denied += usize::from(race);
+        }
+        assert_eq!(denied, 4);
+    }
+    let first = &faulty[0];
+    assert_eq!(first.plan.input, plan(2, 1, 1).input);
+    let race = &first.executions[1];
+    use Operation::{CompareExchange, Load};
+    assert_eq!(
+        race.run
+            .trace
+            .iter()
+            .map(|d| (d.chosen.thread, reject.sites[d.chosen.site].operation))
+            .collect::<Vec<_>>(),
+        [
+            (0, Load),
+            (1, Load),
+            (0, CompareExchange),
+            (1, CompareExchange)
+        ]
+    );
+    assert_eq!(race.states[4].returns, [Some(true), Some(false)]);
+    assert_eq!(race.states[4].value, 1);
+    assert_eq!(
+        reject
+            .replay_input(&first.plan.input, &race.run.trace)
+            .unwrap(),
+        *race
+    );
 }
 
 #[test]

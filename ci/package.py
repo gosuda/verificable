@@ -22,8 +22,8 @@ archive = Path(sys.argv[1])
 release = "0.3.0"
 prefix = f"verificable-{release}/"
 tracked = git("ls-tree", "-r", "--name-only", "HEAD", "--", "src", "tests", "lean",
-              "cases", "examples/network.rs", "examples/lean_schedule", "examples/refund_schedule",
-              "skills/verificable",
+              "cases", "examples/network.rs", "examples/lean_schedule",
+              "examples/refund_schedule", "skills/verificable",
               "demo/quota/quota.rs", "demo/quota/reproduce.sh",
               "demo/check.sh", "demo/grid", "demo/packet", "demo/refund", "demo/seller-balance",
               "README.md", "Cargo.lock", "LICENSE", "NOTICE").decode().splitlines()
@@ -63,8 +63,9 @@ with tarfile.open(archive, "r:gz") as package:
     examples = {e["name"]: e["path"] for e in manifest.get("example", [])}
     check(examples.get("network") == "examples/network.rs"
           and examples.get("lean_schedule") == "examples/lean_schedule/main.rs"
+          and examples.get("refund_schedule") == "examples/refund_schedule/main.rs"
           and all(path in names for path in examples.values()),
-          "missing network or Lean example or packaged example source")
+          "missing network, Lean or refund example or packaged example source")
     check(manifest["dependencies"]["hax-lib"]["version"] == "=0.5.1",
           "the evidence contracts require the pinned hax-lib dependency")
     check("proptest" not in manifest["dependencies"]

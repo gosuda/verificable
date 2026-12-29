@@ -25,10 +25,17 @@ trap 'rm -rf "$tmp"' EXIT
 )
 
 timeout 600 cargo test --locked --lib testing::schedule -- --include-ignored
+timeout 600 cargo test --locked --example lean_schedule -- --include-ignored --test-threads=1
 example=(cargo run --quiet --locked --example lean_schedule)
 timeout 600 "${example[@]}"
 timeout 120 "${example[@]}" -- record "$tmp/first.json" > "$tmp/record"
 timeout 120 "${example[@]}" -- replay "$tmp/first.json"
+max=18446744073709551615
+timeout 120 "${example[@]}" -- split "$max" "$max" "$max" > "$tmp/wide"
+grep -F '36893488147419103230' "$tmp/wide" | grep -F 'FAIL'
+printf '[["split",%s,%s,%s],["cas",0,1,2]]\n' "$max" "$max" "$max" |
+  timeout 120 "${example[@]}" -- batch > "$tmp/paths.json"
+grep -Fq '36893488147419103230' "$tmp/paths.json"
 
 # A stale CAS must change execution AND break the unchanged inductive proof.
 # Work in a fresh package so neither the sources nor the real oleans change.
@@ -43,6 +50,6 @@ timeout 30 lake env lean --run Main.lean cas 10000 7000 7000 \
 status=0
 timeout 120 lake build --wfail Proofs > "$tmp/rejected" 2>&1 || status=$?
 test "$status" -eq 1
-grep -E '^error: Proofs.lean:[0-9]+:[0-9]+: `grind` failed' "$tmp/rejected"
-grep -Fq 'Tactic `decide` proved that the proposition' "$tmp/rejected"
+grep -E "^error: Proofs\.lean:[0-9]+:[0-9]+: \`grind\` failed" "$tmp/rejected"
+grep -Fq "Tactic \`decide\` proved that the proposition" "$tmp/rejected"
 echo 'Negative control passed. The stale CAS caused two approvals and broke the proof.'

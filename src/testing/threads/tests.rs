@@ -2,72 +2,9 @@ use super::*;
 use schedule::{Mismatch, Outcome};
 
 mod batch;
-
-pub(crate) const STORE: &str = r"
-use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
-
-fn refund(seller: &AtomicU64, amount: u64) -> bool {
-    let balance = seller.load(SeqCst);
-    if balance < amount { return false; }
-    seller.store(balance - amount, SeqCst);
-    true
-}
-
-fn main() {
-    let seller = AtomicU64::new(10_000);
-    std::thread::scope(|s| {
-        let a = s.spawn(|| refund(&seller, 7_000));
-        let b = s.spawn(|| refund(&seller, 7_000));
-        (a.join().unwrap(), b.join().unwrap())
-    });
-}
-";
-
-pub(crate) const CAS: &str = r"
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::thread;
-
-fn withdraw(balance: &AtomicU64, amount: u64) -> bool {
-    loop {
-        let seen = balance.load(Ordering::SeqCst);
-        if seen < amount { return false; }
-        if balance.compare_exchange(seen, seen - amount, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
-            return true;
-        }
-    }
-}
-
-fn scenario() {
-    let available = AtomicU64::new(10_000);
-    thread::scope(|group| {
-        group.spawn(|| withdraw(&available, 7_000));
-        group.spawn(|| withdraw(&available, 7_000));
-    });
-}
-";
-
-pub(crate) const MUTEX: &str = r"
-use std::sync::Mutex;
-use std::thread::scope;
-
-fn pay(wallet: &Mutex<u64>, n: u64) -> bool {
-    let mut current = wallet.lock().unwrap();
-    if *current >= n {
-        *current -= n;
-        true
-    } else {
-        false
-    }
-}
-
-fn main() {
-    let budget = Mutex::new(10_000);
-    scope(|s| {
-        s.spawn(|| pay(&budget, 7_000));
-        s.spawn(|| pay(&budget, 7_000));
-    });
-}
-";
+pub(crate) const STORE: &str = include_str!("../../../examples/refund_schedule/split.rs");
+pub(crate) const CAS: &str = include_str!("../../../examples/refund_schedule/cas.rs");
+pub(crate) const MUTEX: &str = include_str!("../../../examples/refund_schedule/mutex.rs");
 
 fn order(program: &Program, example: &Example) -> Vec<(usize, Operation)> {
     example

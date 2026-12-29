@@ -117,8 +117,12 @@ public def observe (m : Method) (p : Position) : Json :=
   step := step c
   done s := finished s.a && finished s.b
   failed s := s.balance + approved c s != c.initial
-  snapshot s := (Json.mkObj [
-    ("balance", toJson s.balance), ("A", observe c.method s.a), ("B", observe c.method s.b),
-    ("retries", toJson s.retries), ("approved", toJson (approved c s))]).compress
+  snapshot s :=
+    -- Two successful requests can exceed a Rust u64. Avoid JSON float rounding.
+    let total := approved c s
+    let exact := if total < UInt64.size then toJson total else toJson (toString total)
+    (Json.mkObj [
+      ("balance", toJson s.balance), ("A", observe c.method s.a), ("B", observe c.method s.b),
+      ("retries", toJson s.retries), ("approved", exact)]).compress
 
 end Refund
