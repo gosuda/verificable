@@ -484,6 +484,16 @@ impl<C> Batch<'_, C> {
 }
 
 impl<'a, C: Eq> Cases<'a, C> {
+    // A real Tokio runtime samples one execution per input. Keep zero
+    // budgets and the global bounds, without requesting scheduled paths.
+    #[cfg(feature = "tokio")]
+    pub(super) fn input_only(mut self) -> Self {
+        let limits = &mut self.config.limits;
+        limits.samples = usize::from(limits.paths > 0 || limits.samples > 0);
+        limits.paths = 0;
+        self
+    }
+
     // Apply only explicit CLI overrides. A replay uses the saved concrete
     // value without drawing again, but still checks the current admission
     // rules and membership of a fixed set.

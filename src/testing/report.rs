@@ -371,13 +371,27 @@ impl fmt::Display for TestTarget {
             write!(f, " class={}", classes.join(","))?;
         }
         if let Some(dst) = &self.dst {
-            write!(f, " dst={}", dst["engine"].as_str().unwrap_or_default())?;
-            if dst["seed"].is_u64() {
+            let engine = dst["engine"].as_str().unwrap_or_default();
+            if engine == "tokio" {
                 write!(
                     f,
-                    " seed={} paths={} samples={} steps={} probes={}",
+                    " runtime=tokio seed={} probes={} schedule_controlled=false",
+                    dst["seed"], dst["probes"]
+                )?;
+            } else if dst["seed"].is_u64() {
+                write!(
+                    f,
+                    " dst={engine} seed={} paths={} samples={} steps={} probes={}",
                     dst["seed"], dst["paths"], dst["samples"], dst["steps"], dst["probes"]
                 )?;
+            } else {
+                write!(f, " dst={engine}")?;
+            }
+            if let Some(mode) = dst["replay_mode"].as_str() {
+                write!(f, " replay_mode={mode}")?;
+            }
+            if let Some(outcome) = dst["replay_outcome"].as_str() {
+                write!(f, " replay_outcome={outcome}")?;
             }
         } else if self.status != Status::Unsupported {
             write!(f, " property={} requires={}", self.property, self.requires)?;

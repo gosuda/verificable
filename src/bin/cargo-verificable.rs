@@ -41,7 +41,7 @@ Without FILE.rs, test follows modules from Cargo library and binary targets.
 It compiles each file separately and can call main. Only test trusted code.
 Project mode also runs direct dst_test! scenarios in tests/verificable_dst.rs.
 Only use trusted projects and dependencies. Cargo builds this test with --frozen.
-Use --dst-replay TOKEN alone to repeat a recorded scenario failure.
+Use --dst-replay TOKEN alone to replay a controlled path or retry a Tokio input.
 For test, --function, --replay, --keep and --edition require a file.
 Async functions also need overlapping calls and calls dropped at an .await.
 The first async test downloads a pinned scheduler.

@@ -115,13 +115,20 @@ fn declarations(package: &Value, manifest: &Path, path: &Path) -> Result<Vec<Tes
             Some(TokenTree::Ident(engine)),
         ) = (tokens.next(), tokens.next(), tokens.next())
         else {
-            return Err(input("expected dst_test!(name, model or threads, ...)"));
+            return Err(input("expected dst_test!(name, engine, ...)"));
         };
         let name = name.to_string();
         let property = match engine.to_string().as_str() {
             "model" => "model",
             "threads" => "threads",
-            _ => return Err(input("expected model or threads")),
+            "tokio" => "tokio",
+            "sim" => "sim",
+            _ => return Err(input("expected model, threads, tokio or sim")),
+        };
+        let (method, scope) = if property == "tokio" {
+            (Method::Pbt, "async property on a real Tokio runtime")
+        } else {
+            (Method::Dst, "explicit deterministic simulation")
         };
         if comma.as_char() != ','
             || name.starts_with("r#")
@@ -146,8 +153,8 @@ fn declarations(package: &Value, manifest: &Path, path: &Path) -> Result<Vec<Tes
             generation: None,
             max_length: None,
             precondition: None,
-            outside_proof: Some("explicit deterministic simulation".into()),
-            methods: vec![MethodRun::new(Method::Dst)],
+            outside_proof: Some(scope.into()),
+            methods: vec![MethodRun::new(method)],
             failure: None,
             reason: None,
             uses: vec![],

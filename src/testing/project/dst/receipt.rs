@@ -28,6 +28,43 @@ struct Counts {
     failures: u64,
 }
 
+// New engines must identify both what was controlled and what a retry
+// observed. The original model and threads receipts predate these fields.
+fn async_receipt(engine: &str, event: &Value, counts: &Counts, retry: bool) -> bool {
+    let real = engine == "tokio";
+    if !real && engine != "sim" {
+        return true;
+    }
+    if real
+        && (counts.paths != 0
+            || counts.samples != 0
+            || counts.steps != 0
+            || counts.failures > counts.inputs.min(1)
+            || event["status"] == "passed")
+    {
+        return false;
+    }
+    let outcome = if retry && event["status"] == "failed" {
+        if real && event["failure"]["reproduced"] == false {
+            json!("different_failure")
+        } else {
+            json!("same_failure")
+        }
+    } else if retry && real && event["status"] == "not_reproduced" {
+        json!("passed")
+    } else {
+        Value::Null
+    };
+    event["schedule_controlled"] == !real
+        && event["replay_mode"]
+            == if real {
+                "input_only"
+            } else {
+                "controlled_path"
+            }
+        && event.get("replay_outcome") == Some(&outcome)
+}
+
 impl Suite {
     pub(super) fn execute(
         &self,
@@ -121,17 +158,20 @@ impl Suite {
             ),
             None => return Err(missing()),
         };
-        if options.seed.is_some_and(|s| s != counts.seed)
+        let real = target.property == "tokio";
+        let retry = options.replay.is_some();
+        if !async_receipt(target.property, &event, &counts, retry)
+            || options.seed.is_some_and(|s| s != counts.seed)
             || options.replay.is_some()
-                && (status != "failed"
+                && (status != "failed" && !(real && status == "not_reproduced")
                     || counts.inputs != 1
-                    || counts.paths != 1
+                    || counts.paths != u64::from(!real)
                     || counts.probes > 0)
             || generation.is_none() && (counts.rejected > 0 || counts.probes > 0)
             || counts.inputs > expected
-            || counts.inputs > counts.paths
+            || !real && counts.inputs > counts.paths
             || counts.samples > counts.paths
-            || counts.failures > counts.paths
+            || !real && counts.failures > counts.paths
             || counts.interrupted != interruption.is_string()
             || !counts.interrupted && !interruption.is_null()
             || !matches!(status, "failed" | "error")
@@ -176,7 +216,7 @@ impl Suite {
             "passed" | "sampled"
                 if counts.inputs == expected
                     && counts.inputs > 0
-                    && counts.steps > 0
+                    && (real || counts.steps > 0)
                     && !counts.interrupted
                     && !counts.exhausted
                     && (status != "passed" || counts.samples == 0) =>
@@ -187,6 +227,11 @@ impl Suite {
             "failed" => {
                 target.status = Status::Failed;
                 run.status = MethodStatus::Failed;
+            }
+            "not_reproduced" if real && retry && !counts.exhausted => {
+                target.reason =
+                    Some("Tokio input passed on retry, recorded failure was not reproduced".into());
+                run.reason = target.reason.clone();
             }
             "empty" | "exhausted" | "interrupted" => {
                 let cause = interruption.as_str().unwrap_or(status);
