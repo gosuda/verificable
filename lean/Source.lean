@@ -120,6 +120,17 @@ theorem prop_equality (p q : Prop) [Decidable p] [Decidable q] [Decidable (p = q
     decide (p = q) = decide (decide p = decide q) := by
   by_cases hp : p <;> by_cases hq : q <;> simp [hp, hq]
 
+-- Boolean equalities are sometimes extracted as nested conditionals.
+-- Move successful branches under ok before proving the resulting Boolean
+-- proposition. This rule cannot discard a failure from either branch.
+theorem ok_if (p : Prop) [Decidable p] (x y : Bool) :
+    (if p then RustM.ok x else RustM.ok y) = RustM.ok (if p then x else y) := by
+  split <;> rfl
+
+theorem decide_bool_true (x y : Bool) :
+    decide (x = y) = true ↔ (x = true ↔ y = true) := by
+  cases x <;> cases y <;> decide
+
 open Lean Elab Tactic
 
 elab "relate_source " label:str " [" decls:ident,* "]" : tactic => do
@@ -134,6 +145,14 @@ elab "relate_source " label:str " [" decls:ident,* "]" : tactic => do
   -- Prove this on the two actual terms, never normalize the source copy.
   unless (← getUnsolvedGoals).isEmpty do
     evalTactic (← `(tactic| try grind only))
+  unless (← getUnsolvedGoals).isEmpty do
+    evalTactic (← `(tactic| try
+      simp only [ok_if]
+      apply congrArg RustM.ok
+      apply Bool.eq_iff_iff.mpr
+      simp only [Bool.ite_eq_true_distrib, decide_bool_true, decide_eq_true_eq,
+        Bool.not_eq_true, Bool.false_eq_true, eq_self]
+      grind only))
   unless (← getUnsolvedGoals).isEmpty do
     throwError "VERIFICABLE MISMATCH {label.getString}\n{← getMainGoal}"
   IO.println s!"VERIFICABLE RELATED {label.getString}"
