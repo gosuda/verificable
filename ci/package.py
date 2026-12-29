@@ -19,9 +19,11 @@ def check(condition, reason):
 
 
 archive = Path(sys.argv[1])
-prefix = "verificable-0.2.0/"
+release = "0.3.0"
+prefix = f"verificable-{release}/"
 tracked = git("ls-tree", "-r", "--name-only", "HEAD", "--", "src", "tests", "lean",
-              "cases", "examples/network.rs", "examples/lean_schedule", "skills/verificable",
+              "cases", "examples/network.rs", "examples/lean_schedule", "examples/refund_schedule",
+              "skills/verificable",
               "demo/quota/quota.rs", "demo/quota/reproduce.sh",
               "demo/check.sh", "demo/grid", "demo/packet", "demo/refund", "demo/seller-balance",
               "README.md", "Cargo.lock", "LICENSE", "NOTICE").decode().splitlines()
@@ -48,8 +50,8 @@ with tarfile.open(archive, "r:gz") as package:
         check(read(path) == git("show", f"HEAD:{original}"), f"unexpected package bytes for {path}")
     manifest = tomllib.loads(read("Cargo.toml").decode())
     metadata = manifest["package"]
-    check(metadata["name"] == "verificable" and metadata["version"] == "0.2.0"
-          and metadata["description"] == "Check panic freedom and Rust contracts on supported functions and methods with Lean 4."
+    check(metadata["name"] == "verificable" and metadata["version"] == release
+          and metadata["description"] == "Prove Rust contracts and panic freedom with Lean 4. Run property-based tests and deterministic simulations."
           and metadata["license"] == "Apache-2.0" and metadata["build"] is False,
           "unexpected package metadata")
     check(manifest["lib"]["path"] == "src/lib.rs" and len(manifest["bin"]) == 1
@@ -120,13 +122,17 @@ with tarfile.open(archive, "r:gz") as package:
           and b"## Benchmark" in read(seller), "missing seller demo or benchmark link")
     skill = read("skills/verificable/SKILL.md").decode()
     for doc in (readme, skill):
-        release = metadata["version"]
         check(f"--version '={release}' verificable" in doc and f"verificable@={release}" in doc,
               "install commands must target the packaged release")
         check("demo/refund/refund.rs" in doc and "cargo test --locked --test refund" in doc,
               "missing refund scenarios or their Cargo command")
-    check("Rust project or file" in skill and "scan individual source files" in skill,
+    check(f"# Check Rust with Verificable {release}\n" in skill
+          and "Rust project or file" in skill and "scan individual source files" in skill,
           "missing skill guidance on file-by-file project scope")
+    check("cargo run --locked --example network" in skill
+          and "cargo run --locked --example lean_schedule -- replay" in skill
+          and "testing::threads::compile" in skill and "schedule::replay" in skill,
+          "missing library simulation or replay guidance in the skill")
     verified, invariant = re.findall(r"^```rust\n(.*?)^```$", skill, flags=re.S | re.M)
     check(verified == sample and invariant in bank, "Agent Skill example drifted from tested source")
     if len(sys.argv) > 2:

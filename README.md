@@ -228,8 +228,9 @@ evidence for each rule, tests, proofs and gaps separately.
 <details>
 <summary>Already have the CLI? Export its bundled skill offline</summary>
 
-The 0.2.0 CLI exports guidance on property-based tests and independent
-checks. Older CLIs export their own snapshots. Get the latest skill from
+The 0.3.0 CLI exports guidance on proofs, property-based tests and
+deterministic simulation with the Rust library. Older CLIs export their
+own snapshots. Get the latest skill from
 [GitHub](https://github.com/gosuda/verificable/tree/main/skills/verificable).
 
 Run this inside a skills directory your agent supports. The `mkdir`
@@ -386,7 +387,7 @@ Choose **one** way to install Verificable from
 **Official Cargo (default).** Use the Cargo that comes with Rust.
 
 ```sh
-cargo +1.100.1 install --locked --version '=0.2.0' verificable
+cargo +1.100.1 install --locked --version '=0.3.0' verificable
 ```
 
 **[huacnlee/cargo](https://huacnlee.github.io/cargo/) fork (optional).**
@@ -413,16 +414,22 @@ before rustup's `bin` on `PATH`. Check that `cargo +1.100.1 --version` names
 `huacnlee/cargo`, then use it to install the same Verificable release.
 
 ```sh
-cargo +1.100.1 install --locked --version '=0.2.0' verificable
+cargo +1.100.1 install --locked --version '=0.3.0' verificable
 ```
 
 **Check the installation.** With either Cargo, `cargo verificable --version`
-should print `verificable 0.2.0`. Cargo installs `cargo-verificable` and
+should print `verificable 0.3.0`. Cargo installs `cargo-verificable` and
 `cargo-hax` in `$CARGO_HOME/bin` (normally `$HOME/.cargo/bin`). The shell
 examples also handle `CARGO_INSTALL_ROOT`. If you use a different
 [installation root](https://doc.rust-lang.org/cargo/commands/cargo-install.html#description)
 with `--root` or `install.root`, add its `bin` directory to `PATH` too.
 See [shell startup files](#keep-the-tools-on-path) to keep these settings.
+
+`cargo install` installs the CLI. To use the simulation APIs in your own
+tests, run `cargo add --dev 'verificable@=0.3.0'` from your package root.
+Run the bundled `cargo run --example` commands from a Verificable 0.3.0
+Git checkout or an unpacked source crate. The recordings and their
+regeneration scripts are available in the Git checkout.
 
 [CI](https://github.com/gosuda/verificable/blob/main/.github/workflows/verify.yml)
 runs the full test suite with the official Cargo and rustc 1.89.0. It builds
@@ -475,7 +482,7 @@ cargo verificable doctor
 ```
 
 On Ubuntu with rustup 1.27.1, run `cargo verificable doctor` as shown.
-Verificable 0.2.0 recognizes the toolchain override that Cargo sets.
+Verificable 0.2.0 added support for the toolchain override that Cargo sets.
 
 Allow several minutes, several GB and network access on first use.
 `cargo-hax` manages Charon and Aeneas for Lean. No separate Charon,
@@ -546,7 +553,7 @@ and, for proofs, `cargo verificable doctor`.
 proof language, `cargo verificable test` runs the code on many inputs.
 A passing test is not a proof.
 
-| Feature | Lean proof | Test in 0.2.0 | Example or limit |
+| Feature | Lean proof | `cargo verificable test` in 0.3.0 | Example or limit |
 | --- | --- | --- | --- |
 | Integer and Boolean expressions | Supported subset | Supported | A proof covers unsigned `u8`, `u16`, `u32`, `u64` and `bool`. [Packet boundaries](https://github.com/gosuda/verificable/blob/main/demo/packet/packet.rs). A test also covers signed and 128-bit integers, floats and shifts. |
 | Branches | Supported subset | Supported | A proof covers comparisons, short-circuit conditions and `if/else`. [Maximum](https://github.com/gosuda/verificable/blob/main/cases/names.rs). A test also covers `match`. |
@@ -559,7 +566,7 @@ A passing test is not a proof.
 | Generics | Unsupported | Unsupported | A proof needs concrete scalar signatures for free functions. A test needs concrete types. |
 | Async Rust | Unsupported | Supported subset | A test makes [overlapping and dropped calls](#test-an-async-function). It controls the locks and atomics of `std::sync`, and `Mutex` and `yield_now` of tokio. It refuses the rest of tokio. A synchronous helper in an async project can be proved separately. |
 | Unsafe Rust | Unsupported | Supported subset | A test also runs in [Miri](#test-code-that-lean-cannot-check) to find undefined behavior. It refuses raw pointer arguments and foreign functions. |
-| Threads, files and sockets | Unsupported | Unsupported | A test cannot control or repeat what they do. |
+| Threads, files and sockets | Unsupported | Unsupported | The separate Rust library can explore a subset of scoped threads and simulate a virtual network. It does not control OS scheduling or real sockets. |
 | Whole modules and crates | Unsupported | File by file | [Test a whole project](#test-a-whole-project) with one command. It follows module declarations and compiles each file separately. |
 
 A file containing both an unannotated async function and an eligible
@@ -706,7 +713,7 @@ and [Lean](https://github.com/gosuda/verificable/blob/main/ci/Witness.lean).
 
 ## Test code that Lean cannot check
 
-In 0.2.0, `cargo verificable test` turns `requires` and `ensures`
+Introduced in 0.2.0, `cargo verificable test` turns `requires` and `ensures`
 into property-based tests for functions outside the proof language, such as
 loops over slices and vectors. It needs Cargo and rustc, but not hax or Lean.
 Save this as `insert.rs`.
@@ -1070,7 +1077,7 @@ Cargo settings cannot replace a package or turn overflow checks off.
 
 From the package root, register `src/lib.rs` once and commit the generated
 test. Use a direct, non-optional dependency named `verificable`. With the
-0.2.0 CLI, proof tests from `init` still work with library version 0.1.2
+0.3.0 CLI, proof tests from `init` still work with library version 0.1.2
 or later. Property-based tests from `init --test` require 0.2.0 or later.
 Installing the CLI or adding the dependency alone leaves your tests unchanged.
 
@@ -1079,7 +1086,7 @@ If your package compiles `#[hax_lib::…]` attributes in a normal build, run
 and standalone files read only as text need no `hax-lib` in your manifest.
 
 ```sh
-cargo add --dev 'verificable@=0.2.0'
+cargo add --dev 'verificable@=0.3.0'
 cargo verificable init
 cargo test --test verificable -- --list
 cargo test
@@ -1105,7 +1112,7 @@ registration. `--function` stays focused on the named target.
 
 ### What guards a contract change?
 
-| Change | With a 0.2.0 proof registration | Independent [CI check](#protect-contracts-in-github-actions) |
+| Change | With a 0.3.0 proof registration | Independent [CI check](#protect-contracts-in-github-actions) |
 | --- | --- | --- |
 | Only the body changes | `cargo test` runs the proof again. | Replay the reviewed contract on the proposed body. |
 | `requires` or `ensures` changes or disappears | The registered test warns and fails before invoking Lean. | Report the changed clause and require review. |
@@ -1147,24 +1154,25 @@ Never refresh a registration just to clear a failure. With changes to apply,
 only the generated test. Keep the backup private until review is complete.
 Both commands refuse to drop targets or contracts, narrow an unconditional
 target with `requires` or add production exclusions to automatic selection.
-Neither command runs a proof. See [upgrade instructions](#upgrade-to-020)
+Neither command runs a proof. See [upgrade instructions](#upgrade-to-030)
 for older tests.
 
 Cargo runs existing unit tests only for files compiled into a test target.
 Pointing `init` at a standalone file reads its text without registering its
 internal tests. CI needs the same proof prerequisites as your workstation.
 
-### Upgrade to 0.2.0
+### Upgrade to 0.3.0
 
-[Install the 0.2.0 CLI](#install-the-cli). Update the direct dependency
-to allow 0.2.0 in its existing manifest section. Run
-`cargo update -p verificable --precise 0.2.0` if needed. Check
+[Install the 0.3.0 CLI](#install-the-cli). Update the direct dependency
+to allow 0.3.0 in its existing manifest section. Run
+`cargo update -p verificable --precise 0.3.0` if needed. Check
 `cargo verificable --version` and `cargo tree --locked -i verificable`.
 If a version range also permits an older release, `init` needs a lockfile
 that selects a compatible version. It never updates the lockfile for you.
 
-Proof registrations from 0.1.2 already pin contract headers. Keep them
-when upgrading to 0.2.0. Tests generated by 0.1.0 still use the original
+Keep existing proof registrations from 0.1.2 or later and property-based
+test registrations from 0.2.0. They already pin contract headers.
+Tests generated by 0.1.0 still use the original
 whole-file APIs, and registrations from 0.1.1 keep their scope checks.
 To add header checks to those older tests, re-register once after review.
 Check the manifest and the test's history first. Leave hand-written tests,
@@ -1227,7 +1235,7 @@ the proposed contracts separately. Neither local approval nor
 
 ## Use the library
 
-Run `cargo add verificable@=0.2.0`, put `packet.rs` in the application root
+Run `cargo add verificable@=0.3.0`, put `packet.rs` in the application root
 and use this `src/main.rs`. The library runs the same external tools.
 
 ```rust
@@ -1625,7 +1633,7 @@ jobs:
           git diff --quiet HEAD FETCH_HEAD -- tests/verificable.rs
           test "$(git ls-tree FETCH_HEAD -- src/lib.rs | cut -f1 -d' ')" = 100644
           git cat-file blob FETCH_HEAD:src/lib.rs > "$RUNNER_TEMP/proposed.rs"
-          cargo install --locked --root "$RUNNER_TEMP/cli" --version '=0.2.0' verificable
+          cargo install --locked --root "$RUNNER_TEMP/cli" --version '=0.3.0' verificable
           "$RUNNER_TEMP/cli/bin/cargo-verificable" compare --json \
             --baseline src/lib.rs "$RUNNER_TEMP/proposed.rs"
 ```

@@ -1,9 +1,9 @@
 ---
 name: verificable
-description: Turn requirements into Rust tests and contracts. Check Rust functions and methods for panic freedom or hax_lib contracts with Verificable, test loops, unsafe code and async functions with generated inputs, register cargo tests, and diagnose open goals and tool failures.
+description: Turn requirements into Rust tests and contracts. Check panic freedom and hax_lib contracts with Lean, run property-based tests, register Cargo tests, and use the Verificable library to explore and replay thread schedules and virtual network events.
 ---
 
-# Check Rust with Verificable 0.2.0
+# Check Rust with Verificable 0.3.0
 
 For a Rust project or file, scan individual source files and select supported
 functions and methods in place. Report exclusions and avoid claiming whole-project
@@ -157,7 +157,7 @@ Never silently install WSL or forward code elsewhere.
 ```sh
 rustup toolchain install 1.100.1 --profile minimal
 cli=$(mktemp -d)
-cargo +1.100.1 install --locked --root "$cli" --version '=0.2.0' verificable
+cargo +1.100.1 install --locked --root "$cli" --version '=0.3.0' verificable
 export PATH="$cli/bin:$PATH"
 rustup toolchain install nightly-2026-11-25 --profile minimal --component rustc-dev,rust-src,llvm-tools,miri
 elan toolchain install leanprover/lean4:v4.36.0
@@ -188,7 +188,7 @@ In Windows PowerShell, set `$env:DISABLE_TELEMETRY = '1'` and run
 `npx.cmd skills add gosuda/verificable --skill verificable --global`.
 Choose compatible agents. Alternatively, save [the skill from GitHub](https://raw.githubusercontent.com/gosuda/verificable/main/skills/verificable/SKILL.md)
 or the output of `cargo verificable --print-skill` as `verificable/SKILL.md`
-in a supported skills directory. The 0.2.0 CLI bundles this guidance.
+in a supported skills directory. The 0.3.0 CLI bundles this guidance.
 Older CLIs export their own snapshots. Use GitHub for the latest
 skill. Preserve existing files. Each Cargo package opts into tests separately.
 
@@ -294,8 +294,8 @@ pub fn valid_length(length: u32) -> bool {
 
 ## Test code that Lean cannot check
 
-In 0.2.0, use `cargo verificable test` for functions that `scan` excludes because
-of loops, unsafe code, `async`, slices or other unsupported features. It runs
+Use `cargo verificable test` (introduced in 0.2.0) for supported functions
+that `scan` excludes because of loops, unsafe code, `async` or slices. It runs
 `requires` and `ensures` as property-based tests without hax or Lean. Only run
 it on trusted code. It can call `fn main()` too.
 
@@ -470,6 +470,61 @@ ran at each step. For `cancellation`, read `dropped`. Check whether the requirem
 allow that order or that drop before you change the code. If the program only uses a
 runtime with one thread, a switch between two `.await`s cannot happen there.
 
+## Explore schedules with the Rust library
+
+`cargo verificable test` samples overlapping async calls. It rejects
+`std::thread` and sockets. For deterministic simulation, use the 0.3.0
+library in a Rust test. Add `verificable@=0.3.0` as a dev-dependency if
+needed. Run only trusted code. Define the expected result independently
+and check both the return values and state after each step.
+
+- For a deterministic model, implement `verificable::testing::schedule::Model`.
+  Give each runnable operation a stable ID and start fresh on every path.
+  Use `schedule::explore_bounded` with explicit path, sample and step limits.
+  A step must return on its own. Report failures and interruptions separately.
+  Claim all paths for an input only when `exhaustive()` returns true.
+- To vary inputs and schedules together, use `testing::cases::Cases::fixed`,
+  `Cases::any` or `Cases::generate`. Call `prepare()` once to share inputs.
+  Pass a versioned model ID, a constructor and an observer to `Batch::check`.
+  Include every relevant field in the observation. Report the input count,
+  rejected inputs, paths, samples and status. `Passed` covers the admitted
+  fixed inputs. `Sampled` covers only the inputs and orders tried. Neither
+  a missing failure record nor an exhausted budget establishes success.
+  Keep `first_failure` and any `shrunk` example separately. Use
+  `Failure::replay_for` to check the expected input, decisions, observations
+  and failure kind against the same model.
+- For a supported Rust scenario, pass its source to `testing::threads::compile`.
+  It accepts one scoped thread group calling the same worker on one
+  `AtomicU64` with `SeqCst` operations or one `Mutex<u64>`. Use
+  `explore_batch` to vary the initial value and per-call amounts. Check
+  approval flags as well as the balance. Two refunds can leave the expected
+  balance even when both were approved.
+- For retries, implement `testing::network::Protocol` and start a fresh
+  `Simulation` for each path. Test virtual timers, loss, delay and duplicate
+  delivery. Keep the request ID on retry and check that it debits only once.
+
+Keep the input, seed, limits, runnable sets, decisions, outcome and observed
+states. Replay the decisions with `schedule::replay` on a fresh model or
+`replay_input` on the compiled scenario. A raw trace checks the choices and
+runnable sets. Compare the input and observations separately. Report any
+divergence. The results cover modeled steps only. They establish nothing
+about OS scheduling, weak memory, real networks or progress.
+
+`cargo install` provides the CLI. Run these examples from a Verificable
+0.3.0 Git checkout or an unpacked source crate. The network example needs
+Rust. The Lean example also needs Lean 4.36.0 and Lake. Choose a new file
+for the recording. The GIFs and casts are available in the Git checkout.
+
+```sh
+cargo run --locked --example network
+cargo run --locked --example lean_schedule -- record first.json
+cargo run --locked --example lean_schedule -- replay first.json
+```
+
+With GNU `timeout`, run `bash examples/lean_schedule/check.sh` to check
+the two-buyer model's proofs and compare model steps with Rust. Report
+these proofs separately from tests of the Rust implementation.
+
 ## Register checks in a repository
 
 When asked to set up testing, inspect the package manifest and existing
@@ -483,15 +538,16 @@ tests from `init --test` require 0.2.0 or later. Confirm the CLI and
 resolved library with `cargo verificable --version` and
 `cargo tree --locked -i verificable`. When authorized, update an older
 pin in its existing dependency section and run
-`cargo update -p verificable --precise 0.2.0` if needed. Keep 0.1.2 proof
-registrations, which already pin contract headers. Older generated tests
-still compile. Version 0.1.0 checks the original file and 0.1.1 also pins
+`cargo update -p verificable --precise 0.3.0` if needed. Keep proof
+registrations from 0.1.2 and property-based tests from 0.2.0. Both pin
+contract headers. Older generated tests still compile. Version 0.1.0
+checks the original file and 0.1.1 also pins
 scope. Both need a one-time, reviewed re-registration to pin headers.
 
 Register one supported file once. Use bare `init` for `src/lib.rs`.
 
 ```sh
-cargo add --dev 'verificable@=0.2.0'
+cargo add --dev 'verificable@=0.3.0'
 cargo verificable init packet.rs
 cargo test --test verificable -- --list
 cargo test
