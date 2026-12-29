@@ -14,6 +14,18 @@ pub(super) fn metadata(manifest: &Path) -> Command {
     command
 }
 
+// The edition of an example, benchmark or build script does not determine
+// how a registered test or project check should compile the package source.
+pub(super) fn test_targets(package: &Value) -> Option<impl Iterator<Item = &Value>> {
+    let targets = package["targets"].as_array()?;
+    Some(targets.iter().filter(|target| {
+        !matches!(
+            target["kind"][0].as_str(),
+            Some("example" | "bench" | "custom-build")
+        )
+    }))
+}
+
 impl Edition {
     /// The edition with this name, such as `2021`.
     pub fn named(name: &str) -> Option<Self> {
@@ -21,8 +33,8 @@ impl Edition {
     }
 
     /// Ask Cargo for the edition of the package in this directory. An edition
-    /// that tests do not support is an error, and so are different ones in
-    /// one package.
+    /// that tests do not support is an error. Libraries, binaries and test
+    /// targets must use the package edition.
     pub fn of_package(root: &Path) -> Result<Self, Error> {
         let output = metadata(&root.join("Cargo.toml")).output()?;
         let refuse = |reason: String| {
@@ -44,7 +56,7 @@ impl Edition {
         let package = metadata["packages"]
             .as_array()
             .and_then(|p| p.iter().find(own));
-        let targets = package.and_then(|p| p["targets"].as_array());
+        let targets = package.and_then(test_targets);
         // A target can have an edition of its own.
         let editions: BTreeSet<&str> = targets
             .into_iter()

@@ -101,6 +101,30 @@ fn crate_roots_share_a_module_and_skip_unrelated_files() {
 }
 
 #[test]
+fn registered_tests_and_project_discovery_agree_on_target_editions() {
+    use verificable::testing::Edition;
+
+    let dir = project(GOOD);
+    let root = dir.path();
+    write(root, "examples/demo.rs", format!("{BAD}\nfn main() {{}}"));
+    for year in ["2024", "2018"] {
+        let settings = format!("edition='2024'\n[[example]]\nname='demo'\nedition='{year}'");
+        package(root, "sample", &settings);
+        let result = results(root, &["--cases", "4"], 6);
+        assert_eq!(result["files"].as_array().unwrap().len(), 1, "{result}");
+        assert_eq!(file(&result, "src/lib.rs")["edition"], "2024");
+        assert_eq!(Edition::of_package(root).unwrap(), Edition::Rust2024);
+    }
+
+    // Unlike the example, the library is a source the project actually tests.
+    package(root, "sample", "edition='2024'\n[lib]\nedition='2018'");
+    let result = results(root, &[], 2);
+    assert_eq!(result["status"], "input_error");
+    let error = Edition::of_package(root).unwrap_err().to_string();
+    assert!(error.contains("its targets use 2018 and 2024"), "{error}");
+}
+
+#[test]
 fn files_follow_rust_module_directories_and_explicit_paths() {
     let dir = project("mod outer; mod r#type; #[path=\"alias.rs\"] mod different;");
     let root = dir.path();
