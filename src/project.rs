@@ -300,9 +300,40 @@ fn extract(
     Ok(lean)
 }
 
+// Keep the exact generated modules for this run. The kernel establishes
+// their propositions. Also refuse a run that loses a module or replaces
+// its expected definitions or audit commands while the tools are running.
+struct Modules([(&'static str, String); 3]);
+
+impl Modules {
+    fn write(&self, lean: &Path) -> Result<(), Error> {
+        for (name, code) in &self.0 {
+            fs::write(lean.join(format!("{name}.lean")), code)?;
+        }
+        Ok(())
+    }
+
+    fn confirm(&self, lean: &Path) -> Result<(), Error> {
+        for (name, code) in &self.0 {
+            let source = lean.join(format!("{name}.lean"));
+            let object = lean.join(format!(".lake/build/lib/lean/{name}.olean"));
+            let object = object.symlink_metadata()?;
+            if !object.is_file() || object.len() == 0 || fs::read(source)? != code.as_bytes() {
+                return Err(Error::Evidence(format!("inconsistent proof module {name}")));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Materialize only the pinned Lean sources. No prebuilt subject, proofs or
 /// audit results are included in the crate or reused between calls.
-fn prepare(lean: &Path, input: &Input<'_>, selected: &[Selected]) -> Result<(), Error> {
+fn prepare(
+    lean: &Path,
+    original: &str,
+    input: &Input<'_>,
+    selected: &[Selected],
+) -> Result<Modules, Error> {
     let mut lake = fs::read_to_string(lean.join("lakefile.toml"))?;
     if !lake.contains("rev = \"build-cfd79c8\"") || !lake.contains("rev = \"v0.3.46\"") {
         return Err(Error::Evidence(
@@ -330,9 +361,14 @@ fn prepare(lean: &Path, input: &Input<'_>, selected: &[Selected]) -> Result<(), 
     let template = fs::read_to_string(extraction.join("ProofObligations.lean"))?;
     let (script, audit) =
         proof::scripts_for(&input.targets, &template, selected, &input.direct_calls)?;
-    fs::write(lean.join("Check.lean"), audit)?;
-    fs::write(lean.join("VerificableProof.lean"), script)?;
-    Ok(())
+    let source = crate::correspondence::script(original, input, selected)?;
+    let modules = Modules([
+        ("Correspondence", source),
+        ("VerificableProof", script),
+        ("Check", audit),
+    ]);
+    modules.write(lean)?;
+    Ok(modules)
 }
 
 // Release by closing the last descriptor. File::unlock would also revoke
@@ -496,9 +532,7 @@ pub(crate) fn verify(
             tools: tools::official(env::consts::OS, env::consts::ARCH),
         },
     )?;
-    prepare(&lean, input, selected)?;
-    let script = crate::correspondence::script(original, input, selected)?;
-    fs::write(lean.join("Correspondence.lean"), script)?;
+    let modules = prepare(&lean, original, input, selected)?;
     let version = runner.run(&lean, "lean", "lean", &["--githash"])?;
     if !version.lines().any(|line| line == LEAN_REV) {
         return Err(Error::Evidence("expected Lean 4.36.0".into()));
@@ -518,7 +552,9 @@ pub(crate) fn verify(
             None => eprintln!("[cache] workspace-local Lake dependencies"),
         }
     }
-    verify_lean(runner, &lean, input, selected, cache.as_deref())
+    let report = verify_lean(runner, &lean, input, selected, cache.as_deref())?;
+    modules.confirm(&lean)?;
+    Ok(report)
 }
 
 // The same shared objects remain in use through diagnostics, audit and replay.
@@ -649,6 +685,36 @@ fn build_and_prove(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn missing_modules_or_replaced_source_and_audit_scripts_fail_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let lean = dir.path();
+        let build = lean.join(".lake/build/lib/lean");
+        fs::create_dir_all(&build).unwrap();
+        let modules = Modules([
+            ("Correspondence", "original source model".into()),
+            ("VerificableProof", "proof script".into()),
+            ("Check", "audit commands".into()),
+        ]);
+        modules.write(lean).unwrap();
+        for (name, _) in &modules.0 {
+            fs::write(build.join(format!("{name}.olean")), b"object").unwrap();
+        }
+        for (name, _) in &modules.0 {
+            modules.confirm(lean).unwrap();
+            let path = lean.join(format!("{name}.lean"));
+            fs::write(path, "different definition").unwrap();
+            assert!(matches!(modules.confirm(lean), Err(Error::Evidence(_))));
+            modules.write(lean).unwrap();
+            let object = build.join(format!("{name}.olean"));
+            fs::remove_file(&object).unwrap();
+            assert!(modules.confirm(lean).is_err());
+            fs::write(&object, b"").unwrap();
+            assert!(modules.confirm(lean).is_err());
+            fs::write(object, b"object").unwrap();
+        }
+    }
 
     #[test]
     fn extraction_requires_checked_arithmetic_in_metadata_and_function_bodies() {

@@ -244,8 +244,9 @@ pub(crate) fn check_calls(
     Ok(())
 }
 
-/// Checking the declarations is only an intermediate state. Only a successful
-/// replay of this exact module can turn it into a public verification report.
+/// Checking the declarations is only an intermediate state. Replay the
+/// source equalities, the spec assembly and the original contract proof
+/// before turning this into a public verification report.
 pub(crate) struct Audited(Report);
 
 pub(crate) struct Related(Report);

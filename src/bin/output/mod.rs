@@ -109,7 +109,7 @@ fn write_error(mut value: Value, failure: Failure<'_>) -> (u8, String) {
     (code, message.into())
 }
 
-// Called only for theorems in a report that has passed both kernel
+// Called only for theorems in a report that has passed all three kernel
 // replays. Keep the original public Report and Theorem layouts intact.
 pub(super) fn correspondence(target: &verificable::Selected) -> Value {
     let name = &target.extracted;
