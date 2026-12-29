@@ -256,19 +256,25 @@ cargo verificable doctor
 
 ### Which Rust features can I verify?
 
-| Feature | Coverage in 0.1.2 | Example or limit |
-| --- | --- | --- |
-| Integer and Boolean expressions | Supported subset | Unsigned `u8`, `u16`, `u32`, `u64` and `bool`. [Packet boundaries](https://github.com/gosuda/verificable/blob/main/demo/packet/packet.rs) |
-| Branches | Supported subset | Comparisons, short-circuit conditions and `if/else`. [Maximum](https://github.com/gosuda/verificable/blob/main/cases/names.rs) |
-| Preconditions and postconditions | Supported subset | [`requires` and `ensures`](#verify-a-specific-rule) on the original Rust source. Check the restrictions for borrowed inputs below. |
-| Function calls | Limited | A single direct tail call to a same-file scalar helper. [Both functions and argument order](https://github.com/gosuda/verificable/blob/main/ci/calls.sh) are checked together. |
-| Loops | Limited | [One unsigned counter](https://github.com/gosuda/verificable/blob/main/ci/loops.sh) in a bounded `while`. The proof includes termination. Other loops can be [tested](#test-code-that-lean-cannot-check), not proved. |
-| Mutable state and structs | Limited | [`&mut self` methods](https://github.com/gosuda/verificable/blob/main/cases/account.rs) can check the result, changed fields and preserved fields. |
-| References | Limited | One leading scalar [`&T` or `&mut T`](https://github.com/gosuda/verificable/blob/main/cases/references.rs), with `future(x)` for the final state. |
-| Generics | Unsupported | Concrete scalar signatures only for free functions. |
-| Async Rust | Unsupported | `async fn`, async blocks and `.await` are excluded. They can be [tested](#test-an-async-function) with overlapping and dropped calls, not proved. A synchronous helper in an async project can be checked separately. |
-| Unsafe Rust | Unsupported | Unsafe functions and blocks are outside the input language. They can be [tested](#test-code-that-lean-cannot-check) with Miri, not proved. |
-| Whole modules and crates | Unsupported | Selection is per source file. Parent modules, features and the Cargo build graph stay outside the proof. |
+`cargo verificable` proves a function with Lean. `cargo verificable test` is new in
+0.2.0 and runs functions that Lean cannot check on many inputs. A passing test is
+not a proof.
+
+| Feature | Lean proof | Test in 0.2.0 | Example or limit |
+| --- | --- | --- | --- |
+| Integer and Boolean expressions | Supported subset | Supported | A proof covers unsigned `u8`, `u16`, `u32`, `u64` and `bool`. [Packet boundaries](https://github.com/gosuda/verificable/blob/main/demo/packet/packet.rs). A test also covers signed and 128-bit integers, floats and shifts. |
+| Branches | Supported subset | Supported | A proof covers comparisons, short-circuit conditions and `if/else`. [Maximum](https://github.com/gosuda/verificable/blob/main/cases/names.rs). A test also covers `match`. |
+| Preconditions and postconditions | Supported subset | Supported subset | [`requires` and `ensures`](#verify-a-specific-rule) on the original Rust source. Check the restrictions for borrowed inputs below. A test runs them as Rust, so they cannot use `forall` or `exists`. |
+| Function calls | Limited | Supported subset | A proof covers a single direct tail call to a same-file scalar helper. [Both functions and argument order](https://github.com/gosuda/verificable/blob/main/ci/calls.sh) are checked together. A test follows every call in the file, but none into another crate. |
+| Loops | Limited | Supported | A proof covers [one unsigned counter](https://github.com/gosuda/verificable/blob/main/ci/loops.sh) in a bounded `while`, including termination. A test runs [any loop](#test-code-that-lean-cannot-check). |
+| Slices, vectors and strings | Unsupported | Supported | A test uses at most 300 elements or characters. |
+| Mutable state and structs | Limited | Supported subset | [`&mut self` methods](https://github.com/gosuda/verificable/blob/main/cases/account.rs) can check the result, changed fields and preserved fields. A test builds any struct or enum of the same file that has no generic parameters. |
+| References | Limited | Supported subset | A proof covers one leading scalar [`&T` or `&mut T`](https://github.com/gosuda/verificable/blob/main/cases/references.rs), with `future(x)` for the final state. A test accepts several, also to structs and slices. |
+| Generics | Unsupported | Unsupported | A proof needs concrete scalar signatures for free functions. A test needs concrete types. |
+| Async Rust | Unsupported | Supported subset | A test makes [overlapping and dropped calls](#test-an-async-function). It controls the locks and atomics of `std::sync`, and `Mutex` and `yield_now` of tokio. It refuses the rest of tokio. A synchronous helper in an async project can be proved separately. |
+| Unsafe Rust | Unsupported | Supported subset | A test also runs in [Miri](#test-code-that-lean-cannot-check) to find undefined behavior. It refuses raw pointer arguments and foreign functions. |
+| Threads, files and sockets | Unsupported | Unsupported | A test cannot control or repeat what they do. |
+| Whole modules and crates | Unsupported | Unsupported | Selection is per source file, so [run the test once for each file](#test-a-whole-project). Parent modules, features and the Cargo build graph stay outside the proof and the test. |
 
 A file containing both an unannotated async function and an eligible
 synchronous function can produce a **partial** result. Only the synchronous
@@ -446,6 +452,9 @@ A `verified` function meets its contract for every input that `requires`
 allows. A `tested` function only passed on the inputs that ran, so an untried
 input can still fail. The command exits 6 for this result and never 0.
 
+The command tests one file and always needs its path. Read
+[how to test a whole project](#test-a-whole-project).
+
 | Class | What Lean cannot check | Required methods |
 | --- | --- | --- |
 | `loop` | Any loop other than the supported counter, also in a helper | `pbt` |
@@ -530,6 +539,33 @@ of a trait or in the contract. Functions without it are compiled with
 `#[forbid(unsafe_code)]`, and the program does not contain the refused parts of the
 standard library. If the check overlooks something, the program does not compile
 and the command exits 3.
+
+### Test a whole project
+
+`cargo verificable test` without a path does not test your project. It prints the
+usage and exits 2. It accepts one file, but no directory and no second file. It
+also does not follow `mod part;` to `src/part.rs`. A test of `src/lib.rs` therefore
+lists `mod part` as `unsupported` and says nothing about the functions in
+`src/part.rs`.
+
+To test every file, run the command once for each of them. In a Unix shell, run this
+from the package root:
+
+```sh
+find src -name '*.rs' -print -exec cargo verificable test {} \;
+```
+
+It prints the path of each file and then its result. If your package has the edition
+2018 or 2021, add `--edition 2018` or `--edition 2021` after `test`.
+
+- `find` exits 0 even if a test fails, so read the result of every file.
+- A file without a function that can be tested exits 2, for example one that only
+  declares modules.
+- Each file is compiled alone, without the rest of your package. A function that needs
+  a `crate::` path or another crate is `unsupported`.
+
+`cargo verificable init --test FILE.rs` also registers one file, and a package can
+have one such registration.
 
 ### Test an async function
 

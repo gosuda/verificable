@@ -286,6 +286,20 @@ It needs no hax or Lean. It executes the code, so use it only on trusted files.
 cargo verificable test --json src/search.rs
 ```
 
+The command tests exactly one file. Without a path it prints the usage and exits 2.
+It accepts no directory and does not follow `mod part;` to `src/part.rs`. To test a
+project, run it once for each file. In a Unix shell, run this from the package root:
+
+```sh
+find src -name '*.rs' -print -exec cargo verificable test {} \;
+```
+
+`find` exits 0 even if a test fails, so read the result of every file. A file without a
+function that can be tested exits 2. Each file is compiled alone, so a function that
+needs a `crate::` path or another crate is `unsupported`. Never report a project as
+tested after a test of `src/lib.rs` alone. Name the files that ran and the functions
+that were `unsupported`.
+
 If the package in `Cargo.toml` has the edition 2018 or 2021, add `--edition 2018` or
 `--edition 2021`. The default is 2024, and the same code can behave differently.
 

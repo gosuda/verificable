@@ -42,6 +42,34 @@ fn the_exported_skill_is_the_file_in_the_repository() {
 }
 
 #[test]
+fn one_command_tests_one_file_as_both_documents_say() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("src");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::write(source.join("lib.rs"), "mod part;\n").unwrap();
+    std::fs::write(source.join("part.rs"), "pub fn part(x: i8) -> i8 { x }\n").unwrap();
+    let test = |paths: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_cargo-verificable"))
+            .args(["verificable", "test"])
+            .args(paths)
+            .current_dir(directory.path())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{paths:?}: {output:?}");
+        String::from_utf8([output.stdout, output.stderr].concat()).unwrap()
+    };
+    assert!(test(&[]).contains("usage: cargo verificable test"));
+    assert!(test(&["src/lib.rs", "src/part.rs"]).contains("usage: cargo verificable test"));
+    assert!(test(&["src"]).contains("cannot read"));
+    let root = test(&["src/lib.rs"]);
+    assert!(root.contains("unsupported mod part"), "{root}");
+    assert!(!root.contains("part.rs"), "{root}");
+    for text in [README, SKILL] {
+        assert!(section(text).contains("does not follow `mod part;`"));
+    }
+}
+
+#[test]
 fn both_documents_list_the_required_methods_of_every_class() {
     for class in Class::ALL {
         for text in [section(README), section(SKILL)] {
