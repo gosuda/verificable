@@ -88,6 +88,8 @@ pub enum Proposal {
 pub struct Object {
     pub index: usize,
     pub value: std::ops::Range<usize>,
+    /// For a single call, the choice made by this parameter (own object first).
+    pub selector: Option<(usize, &'static [usize])>,
     pub uses: Vec<usize>,
     pub keep: Option<usize>,
 }
@@ -250,6 +252,37 @@ impl Source {
         Candidate { choices, key }
     }
 
+    /// Enumerate one recording per call. A parameter either uses its own
+    /// object or shares the object of an earlier parameter that used its
+    /// own. Only the first initialization of an unused object is needed.
+    fn next_distinct(&self, at: usize, next: u64) -> Option<u64> {
+        for object in &self.objects {
+            if object.keep == Some(at) && object.uses.is_empty() {
+                return None;
+            }
+            let Some((selector, options)) = object.selector else {
+                continue;
+            };
+            if at != selector {
+                continue;
+            }
+            if self.used[object.value.clone()].iter().any(|&(v, _)| v != 0) {
+                return None;
+            }
+            let earlier = |index: &usize| {
+                *index < object.index
+                    && self.objects.iter().any(|o| {
+                        o.index == *index && o.selector.is_some_and(|(i, _)| self.used[i].0 == 0)
+                    })
+            };
+            return options[next as usize..]
+                .iter()
+                .position(earlier)
+                .map(|n| next + n as u64);
+        }
+        Some(next)
+    }
+
     /// How many choices were made so far.
     pub fn position(&self) -> usize {
         self.used.len()
@@ -391,6 +424,27 @@ pub fn enumerate(
     limit: usize,
     mut generate: impl FnMut(&mut Source),
 ) -> Option<All> {
+    if limit == 0 {
+        return None;
+    }
+    let mut shared = false;
+    let all = recordings(fixed, limit, false, |s| {
+        generate(s);
+        shared = !s.objects.is_empty();
+    });
+    // A small set of calls can have far more than `limit` recordings.
+    if all.is_none() && shared {
+        return recordings(fixed, limit, true, generate);
+    }
+    all
+}
+
+fn recordings(
+    fixed: &[u64],
+    limit: usize,
+    distinct: bool,
+    mut generate: impl FnMut(&mut Source),
+) -> Option<All> {
     let mut all = All {
         inputs: Vec::new(),
         complete: true,
@@ -407,20 +461,52 @@ pub fn enumerate(
             return None;
         }
         let arguments = source.used.get(fixed.len()..)?;
-        let constant = arguments.iter().filter(|(_, max)| *max == 0).count();
+        // Even with one recording per call, every argument can take its
+        // own object. Don't retry an entire large integer range.
+        if arguments.iter().any(|&(_, max)| max >= limit as u64) {
+            return None;
+        }
+        let mut constant = arguments.iter().filter(|(_, max)| *max == 0).count();
+        // In the second pass each sharing pattern already has a single
+        // recording. Charge selectors to storage, like fixed enum tags.
+        if distinct {
+            constant += source
+                .objects
+                .iter()
+                .filter(|o| o.selector.is_some())
+                .count();
+        }
         tags = tags.checked_sub(constant)?;
         draws = draws.checked_sub(arguments.len() - constant)?;
-        all.inputs.push(source.candidate());
+        all.inputs.push(if distinct {
+            Candidate {
+                choices: source.choices(),
+                key: None,
+            }
+        } else {
+            source.candidate()
+        });
         all.complete &= !source.capped;
-        let last = source.used.iter().rposition(|&(value, max)| value < max);
-        let Some(last) = last.filter(|last| *last >= fixed.len()) else {
+        let next = (fixed.len()..source.used.len()).rev().find_map(|at| {
+            let (value, max) = source.used[at];
+            if value == max {
+                return None;
+            }
+            let next = if distinct {
+                source.next_distinct(at, value + 1)?
+            } else {
+                value + 1
+            };
+            Some((at, next))
+        });
+        let Some((last, next)) = next else {
             return Some(all);
         };
         prefix = source.used[..last]
             .iter()
             .map(|&(value, _)| value)
             .collect();
-        prefix.push(source.used[last].0 + 1);
+        prefix.push(next);
     }
 }
 
