@@ -152,7 +152,7 @@ pub(crate) fn cache_home(
     })
 }
 
-fn canonical(path: &Path) -> io::Result<PathBuf> {
+pub(crate) fn canonical(path: &Path) -> io::Result<PathBuf> {
     path.canonicalize()
         .map(ordinary)
         .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))

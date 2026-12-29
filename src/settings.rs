@@ -3,8 +3,11 @@
 //! Cargo always reads them, whatever CARGO_HOME is. The workspace's own file
 //! and the fixed environment of each command replace some settings. Stop at
 //! any other, because it could change the extracted model.
-use crate::Error;
-use std::{fs, io, path::Path};
+use crate::{Error, workspace::canonical};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
 use toml::{Table, Value};
 
 /// Refuse settings above `root`, except for harmless ones in the user's own
@@ -19,7 +22,8 @@ pub(crate) fn check_parents(root: &Path, cargo_home: Option<&Path>) -> Result<()
             "rust-toolchain",
             "rust-toolchain.toml",
         ] {
-            let path = dir.join(name);
+            // With the separators of this system, as in every other path.
+            let path: PathBuf = dir.join(name).components().collect();
             match fs::symlink_metadata(&path) {
                 Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
                 Err(err) => return Err(err.into()),
@@ -27,8 +31,7 @@ pub(crate) fn check_parents(root: &Path, cargo_home: Option<&Path>) -> Result<()
             }
             let own = name.starts_with(".cargo/")
                 && cargo_home.is_some_and(|home| {
-                    path.parent() == Some(home)
-                        || home.canonicalize().ok().as_deref() == path.parent()
+                    path.parent() == Some(home) || canonical(home).ok().as_deref() == path.parent()
                 });
             if !own {
                 return Err(Error::Evidence(format!(
