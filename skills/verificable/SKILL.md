@@ -306,9 +306,11 @@ cargo verificable test --json
 cargo verificable test --json src/search.rs
 ```
 
-Without a file, the nearest `Cargo.toml` selects the package. A virtual
-workspace root selects Cargo's default members. The command reads each
-package's edition. It starts at library and binary targets and follows
+Without a file, the nearest `Cargo.toml` determines the scope. At a
+workspace root, the command selects Cargo's default members whether
+the workspace is virtual or the root defines a package. From a non-root
+member, it selects only that package. It reads each package's edition,
+starts at library and binary targets and follows
 `mod part;` to `part.rs` or `part/mod.rs`, including nested declarations and
 literal `#[path]` attributes. It checks these files separately and skips
 `#[cfg(test)]` modules, examples, benchmarks and ordinary Cargo tests.
@@ -419,16 +421,20 @@ same counters. A guided candidate can still be rejected.
 - `partial` uses a safe prefix, then filters. In
   `x > 0 && x.count_ones() % 2 == 0`, the prefix guides the draw.
 - `filter` tries ordinary inputs when no prefix works, as with
-  `x.count_ones() % 2 == 0` alone.
+  `x.count_ones() % 2 == 0` alone. Full enumeration and file replay
+  also filter their original inputs even when sampling could be guided.
 
 Every candidate still faces the original Rust predicate in source order.
 Boundary probes check raw limits and the edges inside supported guards,
 including opposite limits of nonadjacent arguments. They can expose
 overflow or indexing a slice before checking its length, even with
-`--cases 1`. Report
-`requires_panicked` separately from a rejected input. Include checks for
-zero, integer limits and empty slices where relevant. Never reorder the
-contract just to improve the generation statistics.
+`--cases 1`. Report `requires_panicked` separately from a rejected input.
+For a sampled file test, `--cases N` requests at least N distinct
+accepted inputs. Probes can take the count above N. If the limit of
+20 × N attempts leaves probes unfinished or too few distinct inputs,
+report incomplete coverage. Only full enumeration of the original
+argument types warrants `exhaustive`. Keep the original order of the
+contract even if changing it would improve the generation statistics.
 
 Never narrow `requires`, weaken `ensures` or `cancel_invariant`, lower `--cases` or
 remove a function to get a pass. Never rewrite a function to move it out of the
@@ -836,7 +842,8 @@ the expected behavior just to clear a failure.
 ## Generalize an ordinary Rust test
 
 Start with `cargo verificable generalize` or `cargo verificable generalize --all-tests`.
-Both preview unit and integration tests in the default Cargo members.
+Both preview unit and integration tests in the same packages as
+`cargo verificable test` without a file.
 `cargo verificable generalize --test refund` previews the integration target
 named `refund`. Review each proposed relation, suggestion and exclusion.
 A scalar example needs an explicit relation or an independent
