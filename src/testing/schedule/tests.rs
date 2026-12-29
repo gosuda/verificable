@@ -1,5 +1,7 @@
 use super::*;
 
+mod lean_control;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Method {
     Mutex,
