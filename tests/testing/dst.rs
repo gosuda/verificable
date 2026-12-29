@@ -272,12 +272,14 @@ struct Threshold(u64);
 impl Model for Threshold {
     type Id = u8;
     type Failure = ();
-    fn runnable(&self) -> Option<Vec<u8>> { (self.0 > 20).then(|| vec![0]) }
+    fn runnable(&self) -> Option<Vec<u8>> { (self.0 > 21).then(|| vec![0]) }
     fn step(&mut self, _: u8) -> Result<(), ()> { Err(()) }
 }
+// The guided probes visit 20, 60, 21 and 59. Shrinking the failure at
+// 60 tries 21 safely, then reaches the unchecked midpoint.
 verificable::dst_test!(shrink_error, model,
     verificable::requires!(|n: u64| (20..=60).contains(&n) && {
-        assert_ne!(n, 21);
+        assert_ne!(n, 40);
         true
     }).with(Config { cases: 2, attempts: 2, ..Config::default() }),
     |&n| Threshold(n), |t| t.0);
@@ -303,6 +305,8 @@ verificable::dst_test!(shrink_error, model,
     assert!(panic["probes"].as_u64().unwrap() > 0);
     let shrink = target(file, "shrink_error");
     assert_eq!(shrink["dst"]["status"], "error");
+    assert_eq!(shrink["dst"]["probes"], 8);
+    assert_eq!(shrink["dst"]["paths"], 2);
     assert_eq!(shrink["dst"]["failure"]["input"], 60);
     assert!(shrink["failure"]["replay"].is_string());
     assert!(
