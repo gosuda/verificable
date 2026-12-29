@@ -48,7 +48,7 @@ fn imports(tree: &UseTree, prefix: &mut Vec<String>, first: &str, out: &mut Vec<
             imports(&p.tree, prefix, first, out);
             prefix.pop();
         }
-        UseTree::Glob(_) if !prefix.first().is_some_and(|p| p == first) => add(None),
+        UseTree::Glob(_) if prefix.first().is_none_or(|p| p != first) => add(None),
         _ => {}
     }
 }
@@ -100,6 +100,7 @@ impl<'a> Scope<'a> {
                 Item::Enum(e) if !leaf => &e.ident,
                 Item::Union(u) if !leaf => &u.ident,
                 Item::Trait(t) if !leaf => &t.ident,
+                Item::TraitAlias(t) if !leaf => &t.ident,
                 Item::Struct(s) => &s.ident,
                 _ => continue,
             };
@@ -121,6 +122,27 @@ enum Base {
 }
 
 impl<'a> Context<'a> {
+    pub(super) fn shadowed_macro(&self, id: &Ident) -> bool {
+        let first = name(id);
+        self.target.modules.iter().any(|module| {
+            if !module.name.is_empty()
+                && module.name != self.module.name
+                && !self.module.name.starts_with(&format!("{}::", module.name))
+            {
+                return false;
+            }
+            module.items.iter().any(|item| match item {
+                Item::Macro(m) => m.ident.as_ref().is_some_and(|i| name(i) == first),
+                Item::Use(u) => {
+                    let mut matches = Vec::new();
+                    imports(&u.tree, &mut Vec::new(), &first, &mut matches);
+                    matches.iter().any(|m| !m.glob)
+                }
+                _ => false,
+            })
+        })
+    }
+
     pub(super) fn resolve(&self, path: &Path) -> Option<(&'a ItemFn, &'a str)> {
         if path.segments.iter().any(|s| !s.arguments.is_empty()) {
             return None;
@@ -156,6 +178,13 @@ impl<'a> Context<'a> {
         };
         let external = || {
             if !scope.target.extern_prelude || scope.target.kind == "lib" {
+                return None;
+            }
+            let root = Scope::find(scope.target, "")?;
+            if root.module.items.iter().any(|item| {
+                matches!(item, Item::ExternCrate(e)
+                if e.rename.as_ref().is_some_and(|(_, alias)| name(alias) == *first))
+            }) {
                 return None;
             }
             let library = self

@@ -136,3 +136,86 @@ mod third {
     }
     assert_eq!(read(root, "tests/refund.rs"), source);
 }
+
+#[test]
+fn opaque_item_macros_cannot_supply_names_that_borrow_an_external_contract() {
+    let dir = shop_with_contract(
+        "#[hax_lib::requires(paid > 0)]\n#[hax_lib::ensures(|amount| amount <= paid)]",
+    );
+    let root = dir.path();
+    let shadow = r#"mod shop {
+        pub fn refund(paid: u8, requested: u8) -> u8 {
+            if paid == 0 { 1 } else { paid.min(requested) }
+        }
+    }"#;
+    let direct = r#"
+#[test] fn example_only() { assert_eq!(shop::refund(7, 9), 7); }
+#[test] fn capped() {
+    let paid = 10u8;
+    let requested = 12u8;
+    let amount = shop::refund(paid, requested);
+    assert_eq!(amount, 10);
+    assert!(amount <= paid);
+}
+"#;
+    let included = format!("include!(\"support/mock.rs\");\n{direct}");
+    let generated =
+        format!("macro_rules! make_shop {{ () => {{ {shadow} }}; }}\nmake_shop!();\n{direct}");
+    put(root, "tests/support/mock.rs", shadow);
+    put(root, "tests/refund.rs", &included);
+    put(root, "tests/made.rs", &generated);
+    for args in [
+        &["--test", "refund"][..],
+        &["--all-tests"],
+        &["--all-tests", "--write"],
+        &["--replace", "--all-tests"],
+    ] {
+        let report = generalize(root, args, 0);
+        assert!(
+            report.contains("item macro") && report.contains("action=hold"),
+            "{report}"
+        );
+        assert!(!report.contains("action=convert"), "{report}");
+        assert_eq!(read(root, "tests/refund.rs"), included);
+        assert_eq!(read(root, "tests/made.rs"), generated);
+        assert_eq!(read(root, "tests/support/mock.rs"), shadow);
+        assert!(!root.join("Cargo.lock").exists());
+    }
+}
+
+#[test]
+fn conditional_bindings_and_attributes_that_can_add_items_are_opaque() {
+    let dir = shop_with_contract("#[hax_lib::ensures(|result| result <= paid)]");
+    let root = dir.path();
+    let source = r#"
+mod conditional_module {
+    #[cfg(feature="other")]
+    mod shop { pub fn refund(paid:u8, _requested:u8)->u8 {paid} }
+    #[test] fn local() { assert_eq!(shop::refund(7, 9), 7); }
+}
+mod conditional_macro {
+    #[cfg_attr(feature="other", add_bindings)]
+    struct Marker;
+    #[test] fn unknown() { assert_eq!(shop::refund(7, 9), 7); }
+}
+mod conditional_alias {
+    #[cfg(test)] use crate::unknown as shop;
+    #[test] fn bound() { assert_eq!(shop::refund(7, 9), 7); }
+}
+mod custom_derive {
+    #[derive(GeneratedBindings)]
+    struct Model;
+    #[test] fn manual() { assert_eq!(shop::refund(7, 9), 7); }
+}
+"#;
+    put(root, "tests/scopes.rs", source);
+    for args in [
+        &["--test", "scopes"][..],
+        &["--all-tests", "--replace"],
+        &["--write", "--all-tests"],
+    ] {
+        let preview = generalize(root, args, 0);
+        assert!(!preview.contains("action=convert"), "{preview}");
+        assert_eq!(read(root, "tests/scopes.rs"), source);
+    }
+}

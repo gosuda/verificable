@@ -46,10 +46,34 @@ fn indent(text: &str, prefix: &str) -> String {
     text.replace('\n', &format!("\n{prefix}"))
 }
 
-fn property_code(property: &Property, name: &str) -> String {
-    let inputs = inputs::inputs(&property.types);
+fn property_code(properties: &[Property], name: &str) -> String {
     let mut code = String::from("// Deterministic property cases (seed 0).\n");
-    let mut body = property.check.clone();
+    // Group assertions with the same domain. A precondition must never
+    // filter the generated cases of a property on a different domain.
+    let mut groups: Vec<(&Property, String)> = Vec::new();
+    for property in properties {
+        if let Some((_, body)) = groups
+            .iter_mut()
+            .find(|(p, _)| p.types == property.types && p.requires == property.requires)
+        {
+            body.push('\n');
+            body.push_str(&property.check);
+        } else {
+            groups.push((property, property.check.clone()));
+        }
+    }
+    for (property, body) in groups {
+        code.push_str(&property_loop(property, name, body));
+    }
+    code.push_str(&format!(
+        "::std::println!(\"verificable generalize passed: {name}\");"
+    ));
+    code
+}
+
+fn property_loop(property: &Property, name: &str, mut body: String) -> String {
+    let inputs = inputs::inputs(&property.types);
+    let mut code = String::new();
     let mut outcome = "";
     if let Some(requires) = &property.requires {
         code.push_str(
@@ -74,16 +98,13 @@ fn property_code(property: &Property, name: &str) -> String {
     if property.requires.is_some() {
         code.push_str("::core::assert!(__verificable_distinct, \"requires admitted fewer than two distinct generated inputs\");\n");
     }
-    code.push_str(&format!(
-        "::std::println!(\"verificable generalize passed: {name}\");"
-    ));
     code
 }
 
 struct Template<'a> {
     source: &'a Source,
     test: &'a ItemFn,
-    property: &'a Property,
+    properties: &'a [Property],
     name: String,
     added: String,
     indent: &'a str,
@@ -91,7 +112,7 @@ struct Template<'a> {
 }
 
 impl<'a> Template<'a> {
-    fn new(source: &'a Source, test: &'a ItemFn, property: &'a Property) -> Self {
+    fn new(source: &'a Source, test: &'a ItemFn, properties: &'a [Property]) -> Self {
         let start = test.span().byte_range().start;
         let before = &source.code()[..start];
         let prefix = before.rsplit_once('\n').map_or(before, |(_, line)| line);
@@ -106,7 +127,7 @@ impl<'a> Template<'a> {
         Self {
             source,
             test,
-            property,
+            properties,
             name,
             added,
             indent,
@@ -121,7 +142,8 @@ impl<'a> Template<'a> {
             "#[rustfmt::skip]\n#[doc = \"{MARKER} {action} {}\"]\n",
             self.name
         );
-        let generated = |s: &str| indent(s, self.indent).replace('\n', self.eol);
+        let generated =
+            |s: &str| indent(&s.replace("\r\n", "\n"), self.indent).replace('\n', self.eol);
         let mut text = generated(&marker);
         if replace {
             let start = self.test.span().byte_range().start;
@@ -129,11 +151,17 @@ impl<'a> Template<'a> {
             let code = self.source.code();
             text.push_str(&code[start..body.start]);
             text.push_str(&generated("{\n    // Original fixed regression.\n    "));
-            text.push_str(&code[body]);
+            // Preserve literal bytes, including indentation in multiline
+            // messages. Ordinary scalar examples can be indented as a block.
+            if code[body.clone()].contains('"') {
+                text.push_str(&code[body]);
+            } else {
+                text.push_str(&indent(&code[body], "    "));
+            }
         } else {
             text.push_str(&generated(&format!("#[test]\nfn {name}() {{")));
         }
-        let property = indent(&property_code(self.property, name), "    ");
+        let property = indent(&property_code(self.properties, name), "    ");
         text.push_str(&generated(&format!("\n    {property}\n}}")));
         text
     }
@@ -258,7 +286,7 @@ pub(super) fn plan(project: &Project, mode: Mode) -> Result<Plan<'_>, String> {
                         );
                         continue;
                     }
-                    let property = match context.decide(test) {
+                    let properties = match context.decide(test) {
                         Decision::Hold(reason) => {
                             report(&location, "hold", "keep", reason);
                             continue;
@@ -267,9 +295,9 @@ pub(super) fn plan(project: &Project, mode: Mode) -> Result<Plan<'_>, String> {
                             report(&location, "suggest", proposal, reason);
                             continue;
                         }
-                        Decision::Convert(property) => property,
+                        Decision::Convert(rules) => rules,
                     };
-                    let template = Template::new(source, test, &property);
+                    let template = Template::new(source, test, &properties);
                     let sibling = module.items.iter().find_map(|i| match i {
                         Item::Fn(f)
                             if f.sig.ident == template.added
@@ -302,7 +330,12 @@ pub(super) fn plan(project: &Project, mode: Mode) -> Result<Plan<'_>, String> {
                     } else {
                         format!("add property test {addition}")
                     };
-                    report(&location, "convert", &proposal, &property.reason);
+                    let reason = properties
+                        .iter()
+                        .map(|p| p.reason.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    report(&location, "convert", &proposal, &reason);
                     if !changes.is_empty() {
                         edits
                             .entry(module.path.clone())

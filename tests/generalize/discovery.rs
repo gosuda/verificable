@@ -162,7 +162,8 @@ fn no_conversion_without_a_rule_or_for_unsupported_test_semantics() {
 #[test] #[ignore] fn ignored() { let n = 8; assert!(refund(n, 3) <= n); }
 #[test] #[should_panic] fn expected_panic() { panic!() }
 #[cfg(any())] #[test] fn inactive() { let n = 8; assert!(refund(n, 3) <= n); }
-#[tokio::test] async fn special() { }
+#[test] async fn special() { }
+mod asynchronous { #[tokio::test] async fn special() { } }
 "#;
     put(root, "tests/unusual.rs", cases);
     put(

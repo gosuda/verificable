@@ -1,5 +1,7 @@
 //! Cargo decides which packages and targets exist. Follow their module
 //! declarations rather than treating every .rs file under tests/ as a test.
+mod names;
+
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -213,6 +215,12 @@ impl Search<'_> {
     }
 
     fn items(&mut self, mut module: Module, dir: Directory) {
+        if let Some(reason) = names::opaque(&module.items) {
+            self.target
+                .exclusions
+                .push(format!("{}: {reason}", module.path.display()));
+            module.hold.get_or_insert(reason);
+        }
         let mut children = Vec::new();
         for item in &mut module.items {
             let Item::Mod(child) = item else { continue };

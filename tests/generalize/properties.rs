@@ -138,3 +138,60 @@ fn crlf_unicode_and_trailing_comments_survive_write_then_replace() {
     );
     assert!(!converted.replace("\r\n", "").contains('\n'));
 }
+
+#[test]
+fn every_explicit_bound_is_checked_on_generated_inputs() {
+    let dir = package();
+    let root = dir.path();
+    // The first bound holds for all inputs, and both hold for the example.
+    put(
+        root,
+        "src/lib.rs",
+        "pub fn refund(paid: u8, _requested: u8) -> u8 { paid }",
+    );
+    let source = r#"use shop::refund;
+#[test]
+fn capped() {
+    let paid = 10u8;
+    let requested = 12u8;
+    let amount = refund(paid, requested);
+    assert_eq!(amount, 10);
+    assert!(amount <= paid);
+    assert!(amount <= requested);
+}
+"#;
+    put(root, "tests/refund.rs", source);
+    assert!(cargo(root, &["--test", "refund"], 0).contains("1 passed"));
+    let failure = generalize(root, &["--all-tests", "--replace"], 3);
+    assert!(failure.contains("input=(1, 0)"), "{failure}");
+    assert_eq!(read(root, "tests/refund.rs"), source);
+}
+
+#[test]
+fn comments_and_failure_messages_are_not_calls_to_the_network_or_threads() {
+    let dir = package();
+    let root = dir.path();
+    let source = r#"#[test]
+fn cap() {
+    // A regression before passing the refund to std::thread::spawn().
+    let n = 42;
+    assert!(shop::refund(n, 8) <= n, "before calling TcpStream::connect");
+}
+"#;
+    put(root, "tests/refund.rs", source);
+    let preview = generalize(root, &[], 0);
+    assert!(preview.contains("action=convert"), "{preview}");
+}
+
+#[test]
+fn arbitrary_setup_and_shadowed_assertions_do_not_become_properties() {
+    let dir = package();
+    let root = dir.path();
+    let source = r#"macro_rules! assert_eq { ($a:expr, $b:expr) => { panic!("not equality") }; }
+#[test] fn shadowed() { let x = 1u8; assert_eq!(shop::refund(x, x), x); }
+#[test] fn arbitrary() { let x = 10; arbitrary_code(); assert!(shop::refund(x, 9) <= x); }
+"#;
+    put(root, "tests/refund.rs", source);
+    let preview = generalize(root, &[], 0);
+    assert!(!preview.contains("action=convert"), "{preview}");
+}
