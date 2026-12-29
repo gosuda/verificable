@@ -278,11 +278,15 @@ fn large_repeated_inputs_replay_on_both_sides_of_the_command_limit() {
     }
 }
 
+fn incompressible_input() -> String {
+    (0u32..1024)
+        .map(|n| crate::dependencies::sha256(&n.to_le_bytes()))
+        .collect()
+}
+
 #[test]
 fn no_command_still_reports_the_concrete_input_and_schedule() {
-    let input: String = (0u32..1024)
-        .map(|n| crate::dependencies::sha256(&n.to_le_bytes()))
-        .collect();
+    let input = incompressible_input();
     let event = model(
         &context(),
         Cases::fixed([String::new(), input.clone()]),
@@ -472,4 +476,107 @@ fn changed_retry_keeps_failure_even_if_the_new_digest_no_longer_fits() {
         }
     }
     panic!("expected a change in compressed size");
+}
+
+#[test]
+fn busy_thread_trace_counts_both_paths_and_replays_only_the_lost_update() {
+    use crate::testing::threads::Input;
+    use std::cell::RefCell;
+
+    let source = format!(
+        r"
+        use std::sync::atomic::{{AtomicU64, Ordering::SeqCst}};
+        fn add(x: &AtomicU64, n: u64) -> bool {{
+            let first = x.load(SeqCst);
+            x.store(first + n, SeqCst);
+            let second = x.load(SeqCst);
+            x.store(second + n, SeqCst);
+            let third = x.load(SeqCst);
+            x.store(third + n, SeqCst);
+            true
+        }}
+        fn main() {{
+            let x = AtomicU64::new(0);
+            std::thread::scope(|s| {{ {} }});
+        }}
+    ",
+        "s.spawn(|| add(&x, 1));".repeat(32)
+    );
+    let seen = RefCell::new(Vec::new());
+    let run = |ctx: &Context<'_>, case: Value| {
+        let cases = Cases::fixed([case]).with(Config {
+            limits: Limits {
+                paths: 2,
+                samples: 0,
+                steps: 256,
+            },
+            ..Config::default()
+        });
+        threads(
+            ctx,
+            cases,
+            &source,
+            |case| Input {
+                initial: 0,
+                amounts: vec![
+                    1;
+                    case.as_u64().or_else(|| case["count"].as_u64()).unwrap() as usize
+                ],
+            },
+            |_, path| {
+                let total = path.states.last().unwrap().value;
+                seen.borrow_mut().push(total);
+                if total == 96 {
+                    Ok(())
+                } else {
+                    Err(format!("lost update: {total}"))
+                }
+            },
+        )
+        .unwrap()
+    };
+    let mut ctx = Context {
+        engine: "threads",
+        edition: Some(Edition::default()),
+        ..context()
+    };
+    let event = run(&ctx, json!(32));
+    assert_eq!(seen.take(), [96, 95]);
+    assert_eq!(event["status"], "failed");
+    assert_eq!(event["inputs"], 1);
+    assert_eq!(event["paths"], 2);
+    assert_eq!(event["steps"], 384);
+    assert_eq!(event["failures"], 1);
+    let bad = &event["failure"];
+    assert_eq!(bad["input"], 32);
+    assert_eq!(bad["reason"], "lost update: 95");
+    let token = bad["replay"].as_str().unwrap();
+    assert!(token.starts_with("dst2-"));
+    ctx.replay = Some(Replay::decode(token).unwrap());
+    let again = run(&ctx, json!(32));
+    assert_eq!(seen.take(), [95]);
+    assert_eq!(again["paths"], 1);
+    assert_eq!(again["steps"], 192);
+    assert_eq!(again["failure"]["replay"], token);
+    assert_eq!(again["failure"]["reproduced"], true);
+
+    ctx.replay = None;
+    let case = json!({"count": 32, "data": incompressible_input()});
+    let without = run(&ctx, case.clone());
+    assert_eq!(seen.take(), [96, 95]);
+    for key in ["status", "inputs", "paths", "steps", "failures", "seed"] {
+        assert_eq!(without[key], event[key]);
+    }
+    let bad = &without["failure"];
+    assert_eq!(bad["input"], case);
+    assert_eq!(bad["schedule_seed"], u64::MAX);
+    assert_eq!(bad["reason"], "lost update: 95");
+    assert_eq!(bad["replay_available"], false);
+    let choices = bad["choices"].as_str().unwrap();
+    assert_eq!(
+        crate::testing::threads::decode_trace(choices)
+            .unwrap()
+            .len(),
+        192
+    );
 }
