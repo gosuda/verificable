@@ -42,9 +42,9 @@ jobs:
             echo "LAKE_ARTIFACT_CACHE=false"
             echo "LAKE_CACHE_DIR=$RUNNER_TEMP/lake"
           } >> "$GITHUB_ENV"
-      - name: Test the Cargo installer and both cache filters
+      - name: Test the Cargo installer, cache filters and contract review decision
         run: |
-          for suite in install_cargo download_cache build_cache; do
+          for suite in install_cargo download_cache build_cache contract_review; do
             python3 -B "ci/test_$suite.py"
           done
       - name: Install the pinned Cargo fork

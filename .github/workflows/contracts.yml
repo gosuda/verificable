@@ -140,9 +140,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REVIEW: ${{ needs.inspect.outputs.review }}
+          REQUIRE_APPROVAL: ${{ vars.VERIFICABLE_REQUIRE_INDEPENDENT_APPROVAL }}
         run: |
           args=("$GITHUB_REPOSITORY" "$PR_NUMBER" "$BASE_SHA" "$HEAD_SHA")
-          if [[ $REVIEW == false ]]; then
+          # GitHub expressions compare strings without regard to case.
+          # Only the exact value "false" opts out of the approval check.
+          if [[ $REVIEW == false ]] || [ "$REQUIRE_APPROVAL" = false ]; then
+            if [[ $REVIEW == true ]]; then
+              echo "::warning::The comparison flagged changes for review. VERIFICABLE_REQUIRE_INDEPENDENT_APPROVAL=false turns off the approval check."
+            fi
             args=(--pair-only "${args[@]}")
           fi
           python3 -I ci/contract_review.py "${args[@]}"

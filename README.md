@@ -1480,8 +1480,9 @@ adds independent examples, proofs and an approval step.
    Changing both occurrences of `amount > 0` to `amount > 1` in Quota
    fails the earlier proof and violates the one-unit example.
 3. **Decide.** Confirm that the PR is still open against `main` and
-   both SHAs still match, even for a body-only edit. Changes to rules,
-   independent examples, registration or policy need an [independent review](https://github.com/gosuda/verificable/blob/main/ci/contract_review.py).
+   both SHAs still match, even for a body-only edit. By default, changes to
+   rules, independent examples, registration or policy need an
+   [independent review](https://github.com/gosuda/verificable/blob/main/ci/contract_review.py).
    A human reviewer with write access other than the PR author must
    approve the current head. Use the exact line printed by the comparison
    as the entire approval body, replacing both placeholders with full SHAs.
@@ -1490,8 +1491,18 @@ adds independent examples, proofs and an approval step.
 Verificable-Approve: <base-sha> <head-sha>
 ```
 
-A new base or head requires fresh approval. A dismissed approval or a
-request for changes can block the check. Approval cannot override a
+When approval is required, a new base or head needs fresh approval.
+A dismissed approval or a request for changes can block the check.
+
+For a solo project, set the repository variable
+`VERIFICABLE_REQUIRE_INDEPENDENT_APPROVAL` to `false` under **Settings →
+Secrets and variables → Actions → Variables**. Only lowercase `false`
+turns off the workflow's approval check. An unset or different value
+keeps it on. When approval is off, changes flagged for review still
+produce a warning. The comparison, proof rechecks, independent examples
+and live SHA checks still run. GitHub branch protection rules are separate.
+
+Neither approval nor this setting can override a
 missing registration, lost coverage, an unavailable recheck, a failed
 proof or a failing example. Handle incompatible requirements in a separate
 reviewed migration. A push to `main` runs the workflow's self-tests against
