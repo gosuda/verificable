@@ -496,12 +496,22 @@ pub(crate) fn verify(
             None => eprintln!("[cache] workspace-local Lake dependencies"),
         }
     }
-    // The same shared objects remain in use through diagnostics, audit and replay.
     verify_lean(runner, &lean, input, selected, cache.as_deref())
+}
+
+// The same shared objects remain in use through diagnostics, audit and replay.
+fn verify_lean(
+    runner: &Runner<'_>,
+    lean: &Path,
+    input: &Input<'_>,
+    selected: &[Selected],
+    cache: Option<&Path>,
+) -> Result<Report, Error> {
+    build_and_prove(runner, lean, input, selected, cache)
         .map_err(|error| cache_help(cache.is_some(), error))
 }
 
-fn verify_lean(
+fn build_and_prove(
     runner: &Runner<'_>,
     lean: &Path,
     input: &Input<'_>,
@@ -823,8 +833,8 @@ mod tests {
         let lock = cache.path().join("lock");
         fs::write(&lock, b"not empty").unwrap();
         let runner = Runner::for_test(workspace.path());
-        let result = build_dependencies(&runner, workspace.path(), Some(cache.path()))
-            .map_err(|e| cache_help(true, e));
+        let input = crate::input::parse("pub fn same(x: u8) -> u8 { x }").unwrap();
+        let result = verify_lean(&runner, workspace.path(), &input, &[], Some(cache.path()));
         let Err(Error::Io(err)) = result else {
             panic!("nonempty cache lock must be refused before running Lake");
         };
