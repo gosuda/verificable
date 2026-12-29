@@ -119,7 +119,8 @@ fn run() -> Result<(), (u8, String)> {
     }
     if args.peek().is_some_and(|a| a == "init") {
         args.next();
-        let register = if args.peek().is_some_and(|arg| arg == "--test") {
+        let tested = args.peek().is_some_and(|arg| arg == "--test");
+        let register = if tested {
             args.next();
             init::register_tested
         } else {
@@ -127,7 +128,12 @@ fn run() -> Result<(), (u8, String)> {
         };
         let function = if args.peek().is_some_and(|arg| arg == "--function") {
             args.next();
-            Some(function_name(args.next()).ok_or_else(usage)?)
+            let name = if tested {
+                testing::function_name
+            } else {
+                function_name
+            };
+            Some(name(args.next()).ok_or_else(usage)?)
         } else {
             None
         };

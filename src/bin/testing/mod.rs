@@ -2,7 +2,7 @@
 //! for a function that was only tested.
 mod project;
 
-use super::{function_name, output};
+use super::output;
 use serde_json::{Value, json};
 use std::{
     ffi::OsString,
@@ -20,6 +20,17 @@ struct Request {
     function: Option<String>,
     path: Option<OsString>,
     file_option: Option<String>,
+}
+
+/// Only test commands accept instantiations. Tester parses and validates
+/// them before generating code or a registration.
+pub(super) fn function_name(arg: Option<OsString>) -> Option<String> {
+    let arg = arg?;
+    if arg.to_str()?.contains('<') {
+        arg.into_string().ok()
+    } else {
+        super::function_name(Some(arg))
+    }
 }
 
 fn parse(args: Vec<OsString>) -> Option<Request> {
@@ -47,15 +58,7 @@ fn parse(args: Vec<OsString>) -> Option<Request> {
             Some("--prove") => tester.prove = true,
             Some("--no-cache") => tester.verifier.reuse_dependencies = false,
             Some("--verbose") => tester.verifier.verbose = true,
-            Some("--function") => {
-                let name = args.next()?;
-                function = Some(if name.to_str()?.contains('<') {
-                    // Tester validates and canonicalizes concrete calls.
-                    name.into_string().ok()?
-                } else {
-                    function_name(Some(name))?
-                });
-            }
+            Some("--function") => function = Some(function_name(args.next())?),
             Some("--cases") => {
                 let cases = number(args.next()).filter(|n| (1..=10_000_000).contains(n))?;
                 tester.cases = cases as usize;
