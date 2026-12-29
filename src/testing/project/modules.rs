@@ -1,6 +1,6 @@
 //! Follow file declarations only. Keep the original text for both the tests
 //! and the proof scanner, including the names that module declarations bind.
-use super::super::{Edition, analyze, listing};
+use super::super::{Edition, analyze, asynchronous, listing};
 use crate::{Error, guard, workspace::canonical};
 use std::{
     collections::{HashMap, HashSet},
@@ -9,6 +9,12 @@ use std::{
     time::{Duration, Instant},
 };
 use syn::{Expr, Item, ItemMod, Lit, Meta, spanned::Spanned};
+
+pub(super) struct Root {
+    pub path: PathBuf,
+    pub edition: Edition,
+    pub shadows_tokio: bool,
+}
 
 pub(super) struct Source {
     pub path: PathBuf,
@@ -24,6 +30,7 @@ pub(super) struct Modules {
     declarations: HashMap<usize, Vec<String>>,
     // The test program must never load a module through an original #[path].
     module_items: HashSet<usize>,
+    shadows_tokio: bool,
 }
 
 impl Modules {
@@ -34,10 +41,14 @@ impl Modules {
                     return false;
                 }
                 function.plan = Err(reasons.join(". "));
-            } else if let Ok(plan) = &function.plan
-                && plan.kept.keys().any(|i| self.module_items.contains(i))
-            {
-                function.plan = Err("depends on a module outside the test program".into());
+            } else if let Ok(plan) = &function.plan {
+                if self.shadows_tokio && plan.uses_tokio {
+                    function.plan = Err(asynchronous::advise(
+                        "Cargo binds `tokio` to a different package or source than the isolated Tokio checker".into(),
+                    ));
+                } else if plan.kept.keys().any(|i| self.module_items.contains(i)) {
+                    function.plan = Err("depends on a module outside the test program".into());
+                }
             }
             true
         });
@@ -96,12 +107,14 @@ struct Location {
     path: PathBuf,
     directory: Directory,
     edition: Edition,
+    shadows_tokio: bool,
 }
 
 struct Search<'a> {
     active: &'a HashSet<PathBuf>,
     children: Vec<Location>,
     edition: Edition,
+    shadows_tokio: bool,
 }
 
 impl Search<'_> {
@@ -157,6 +170,7 @@ impl Search<'_> {
             path,
             directory,
             edition: self.edition,
+            shadows_tokio: self.shadows_tokio,
         });
         Ok(())
     }
@@ -179,7 +193,7 @@ pub(super) fn read(path: &Path) -> Result<String, Error> {
 /// Collect paths before executing any code, so even a timeout in the first
 /// file leaves an inventory. Use an explicit stack across source files.
 pub(super) fn collect(
-    roots: Vec<(PathBuf, Edition)>,
+    roots: Vec<Root>,
     start: Instant,
     timeout: Duration,
 ) -> Result<Vec<Source>, Error> {
@@ -188,13 +202,19 @@ pub(super) fn collect(
         Leave(PathBuf),
     }
     let mut pending = Vec::new();
-    for (path, edition) in roots.into_iter().rev() {
+    for Root {
+        path,
+        edition,
+        shadows_tokio,
+    } in roots.into_iter().rev()
+    {
         let directory = Directory::new(path.parent().unwrap_or(Path::new(".")), None);
         let path = canonical(&path).unwrap_or(path);
         pending.push(Step::Enter(Location {
             path,
             directory,
             edition,
+            shadows_tokio,
         }));
     }
     let mut active = HashSet::new();
@@ -206,6 +226,7 @@ pub(super) fn collect(
             path,
             directory,
             edition,
+            shadows_tokio,
         } = match step {
             Step::Leave(path) => {
                 active.remove(&path);
@@ -235,7 +256,10 @@ pub(super) fn collect(
                 path.display()
             )));
         }
-        if !visited.insert((index, directory.clone())) {
+        // A file can be shared by packages with different dependencies.
+        // Propagate the restriction through every module of either package.
+        source.modules.shadows_tokio |= shadows_tokio;
+        if !visited.insert((index, directory.clone(), shadows_tokio)) {
             continue;
         }
         let Ok(text) = &source.text else { continue };
@@ -264,6 +288,7 @@ pub(super) fn collect(
             active: &active,
             children: Vec::new(),
             edition,
+            shadows_tokio,
         };
         let offset = text.len() - text.trim_start_matches('\u{feff}').len();
         for (i, item) in file.items.iter().enumerate() {
