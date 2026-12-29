@@ -27,6 +27,10 @@ tracked = git("ls-tree", "-r", "--name-only", "HEAD", "--", "src", "tests", "lea
 with tarfile.open(archive, "r:gz") as package:
     members = package.getmembers()
     check(all(m.isfile() and m.name.startswith(prefix) for m in members), "invalid entry")
+    # Windows must produce the same archive checksum as the publishing host.
+    for member in members:
+        check(member.mode & 0o111 == 0,
+              f"{member.name} has executable bits that Windows packages cannot preserve")
     names = [m.name[len(prefix):] for m in members]
     expected = tracked + [".cargo_vcs_info.json", "Cargo.toml.orig", "Cargo.toml"]
     check(sorted(names) == sorted(expected), f"archive inventory mismatch: {set(names) ^ set(expected)}")
