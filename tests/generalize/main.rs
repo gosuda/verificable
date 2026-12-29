@@ -1,4 +1,8 @@
 //! Run conversions only in disposable packages, using Cargo and its test harness.
+mod discovery;
+mod failures;
+mod properties;
+
 use std::{
     fs,
     path::Path,
@@ -33,7 +37,10 @@ fn package() -> TempDir {
 
 fn cli(root: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_cargo-verificable"));
-    command.current_dir(root).arg("verificable");
+    command
+        .current_dir(root)
+        .env("CARGO_TARGET_DIR", root.join("target"))
+        .arg("verificable");
     command
 }
 
@@ -54,6 +61,7 @@ fn cargo(root: &Path, args: &[&str], status: i32) -> String {
     result(
         Command::new(env!("CARGO"))
             .current_dir(root)
+            .env("CARGO_TARGET_DIR", root.join("target"))
             .args(["test", "--offline", "--color", "never"])
             .args(args)
             .output()

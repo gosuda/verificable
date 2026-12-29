@@ -1,0 +1,140 @@
+use super::*;
+
+fn contracted(root: &Path, requires: &str) {
+    let manifest = read(root, "Cargo.toml");
+    put(
+        root,
+        "Cargo.toml",
+        &format!("{manifest}\n[dependencies]\nhax-lib='=0.5.1'\n"),
+    );
+    put(
+        root,
+        "src/lib.rs",
+        &format!(
+            r#"
+pub mod operations {{
+    #[hax_lib::requires({requires})]
+    #[hax_lib::ensures(|out| out == n + 1)]
+    pub fn increment(n: u8) -> u8 {{ n + 1 }}
+}}
+"#
+        ),
+    );
+    put(
+        root,
+        "tests/increment.rs",
+        r#"use shop::operations::increment as bump;
+#[test]
+fn six() {
+    assert_eq!(bump(6), 7);
+}
+"#,
+    );
+}
+
+#[test]
+fn independent_contract_supplies_the_rule_and_requires_limits_only_the_generated_calls() {
+    let dir = package();
+    let root = dir.path();
+    contracted(root, "n < 255");
+    let preview = generalize(root, &["--test", "increment"], 0);
+    assert!(
+        preview.contains("action=convert") && preview.contains("hax_lib::ensures"),
+        "{preview}"
+    );
+    let before = read(root, "src/lib.rs");
+    generalize(root, &["--all-tests", "--replace"], 0);
+    let test = read(root, "tests/increment.rs");
+    for part in [
+        "fn six()",
+        "assert_eq!(bump(6), 7)",
+        "n < 255",
+        "out == n + 1",
+    ] {
+        assert!(test.contains(part), "{test}");
+    }
+    assert_eq!(read(root, "src/lib.rs"), before);
+    let exact = ["--test", "increment", "--", "--exact", "six"];
+    assert!(cargo(root, &exact, 0).contains("1 passed"));
+    put(
+        root,
+        "src/lib.rs",
+        &before.replace("u8 { n + 1 }", "u8 { if n == 91 { n } else { n + 1 } }"),
+    );
+    let failure = cargo(root, &exact, 101);
+    assert!(failure.contains("seed=0 input=(91,)"), "{failure}");
+}
+
+#[test]
+fn one_admitted_case_is_not_a_generalization() {
+    let dir = package();
+    let root = dir.path();
+    contracted(root, "n == 6");
+    let before = read(root, "tests/increment.rs");
+    let error = generalize(root, &["--all-tests", "--replace"], 3);
+    assert!(
+        error.contains("fewer than two distinct generated inputs"),
+        "{error}"
+    );
+    assert_eq!(read(root, "tests/increment.rs"), before);
+}
+
+#[test]
+fn an_independent_oracle_and_named_or_repeated_inputs_are_executable() {
+    let dir = package();
+    let root = dir.path();
+    put(
+        root,
+        "tests/oracle.rs",
+        r#"#![deny(warnings)]
+use shop::refund;
+fn reference(paid: u8, requested: u8) -> u8 {
+    if paid < requested { paid } else { requested }
+}
+fn unchanged(x: i64) -> i64 { x }
+fn choose(flag: bool, a: u16, b: u16) -> u16 { if flag { a } else { b } }
+fn negate(flag: bool) -> bool { !flag }
+#[test] fn oracle() { assert_eq!(refund(9, 10), reference(9, 10)); }
+#[test] fn repeated() { let x: u8 = 7; assert_eq!(refund(x, x), x); }
+#[test] fn constant_arg() { let x = 7u8; assert!(x >= refund(x, 8)); }
+#[test] fn both_bools() { let x = false; assert_eq!(negate(x), !x); }
+#[test] fn signed() { let x = -1i64; assert_eq!(unchanged(x), x); }
+#[test] fn flag() { let a = 1u16; let b = 3u16; let flag = true; assert_eq!(choose(flag, a, b), if flag {a} else {b}); }
+"#,
+    );
+    let plan = generalize(root, &["--all-tests", "--write"], 0);
+    assert_eq!(plan.matches("action=convert").count(), 6, "{plan}");
+    assert!(
+        plan.contains("comparison of refund and reference"),
+        "{plan}"
+    );
+    let test = read(root, "tests/oracle.rs");
+    assert!(
+        test.contains("refund(__verificable_input.0, __verificable_input.0)"),
+        "{test}"
+    );
+    assert!(test.contains("refund(__verificable_input.0, 8)"), "{test}");
+    let output = cargo(root, &["--test", "oracle"], 0);
+    assert!(output.contains("12 passed"), "{output}");
+}
+
+#[test]
+fn crlf_unicode_and_trailing_comments_survive_write_then_replace() {
+    let dir = package();
+    let root = dir.path();
+    let source = "\u{feff}// 한글\nuse shop::refund;\n#[test]\nfn cap() {\n    let n = 13u8;\n    assert!(refund(n, 15) <= n, \"확인\");\n} // keep here\n\nconst _: &str = \"untouched\";\n".replace('\n', "\r\n");
+    put(root, "tests/utf.rs", &source);
+    generalize(root, &["--write", "--all-tests"], 0);
+    let addition = read(root, "tests/utf.rs");
+    assert!(addition.contains("} // keep here\r\n"));
+    assert!(!addition.replace("\r\n", "").contains('\n'));
+    generalize(root, &["--replace", "--all-tests"], 0);
+    let converted = read(root, "tests/utf.rs");
+    assert!(converted.starts_with("\u{feff}// 한글\r\nuse shop::refund;\r\n"));
+    assert!(converted.contains("assert!(refund(n, 15) <= n, \"확인\");"));
+    assert!(
+        converted.ends_with("} // keep here\r\n\r\nconst _: &str = \"untouched\";\r\n"),
+        "{converted}"
+    );
+    assert!(!converted.replace("\r\n", "").contains('\n'));
+}

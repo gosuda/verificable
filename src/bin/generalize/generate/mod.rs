@@ -245,7 +245,7 @@ pub(super) fn plan(project: &Project, mode: Mode) -> Result<Plan<'_>, String> {
                         report(&location, "unchanged", "keep", "already generalized");
                         continue;
                     }
-                    if let Some(reason) = module.hold.as_deref() {
+                    if let Some(reason) = target.hold.as_deref().or(module.hold.as_deref()) {
                         report(&location, "hold", "review the target", reason);
                         continue;
                     }

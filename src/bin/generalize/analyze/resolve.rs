@@ -63,7 +63,7 @@ impl<'a> Context<'a> {
                     if let Item::Fn(f) = item
                         && f.sig.ident == name
                     {
-                        if scope.hold.is_some() && target.selected {
+                        if scope.hold.is_some() {
                             return None;
                         }
                         let code = self.project.files[&scope.path].code();
