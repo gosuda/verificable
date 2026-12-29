@@ -78,6 +78,7 @@ fn a_property_already_pinned_by_init_cannot_be_removed_by_replace() {
         out.contains("registered production exclusions") && out.contains("No changes needed"),
         "{out}"
     );
+    assert!(!out.contains("action=merge"), "{out}");
     assert_eq!(read(root, "src/lib.rs"), written);
     unchanged(root, &registration);
 }

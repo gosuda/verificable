@@ -70,6 +70,12 @@ fn a_name_collision_or_edited_generated_test_cannot_be_overwritten() {
     for mode in ["--replace", "--write"] {
         let output = generalize(root, &["--all-tests", mode], 2);
         assert!(output.contains("edited"), "{output}");
+        assert!(
+            !output
+                .lines()
+                .any(|line| line.contains("capped.rs:") && line.contains("action=merge")),
+            "{output}"
+        );
         assert_eq!(read(root, file), edited);
         assert_eq!(read(root, "tests/other.rs"), other);
     }

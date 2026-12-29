@@ -288,7 +288,9 @@ pub(super) fn plan(project: &Project, mode: Mode) -> Result<Plan<'_>, String> {
                 };
                 let source = &project.files[&module.path];
                 let pins = registrations.get(&module.path);
-                let generated = registration::generated(source.code());
+                let is_registration = registration::generated(source.code());
+                let mut prior_additions = Vec::new();
+                let mut merged = BTreeMap::new();
                 let display = module
                     .path
                     .strip_prefix(&project.root)
@@ -302,11 +304,17 @@ pub(super) fn plan(project: &Project, mode: Mode) -> Result<Plan<'_>, String> {
                     let name = module.qualify(&test.sig.ident.to_string());
                     let line = test.sig.ident.span().start().line;
                     let location = format!("function={name} location={}:{line}", display.display());
-                    if marker(test).is_some() {
-                        report(&location, "unchanged", "keep", "already generalized");
+                    if let Some(mark) = marker(test) {
+                        // A matching sibling can precede its original. Wait
+                        // until its exact bytes and any pins have been checked.
+                        if mode == Mode::Replace && mark.starts_with(" write ") {
+                            prior_additions.push((name, location));
+                        } else {
+                            report(&location, "unchanged", "keep", "already generalized");
+                        }
                         continue;
                     }
-                    if generated {
+                    if is_registration {
                         report(&location, "hold", "keep", "generated init registration");
                         continue;
                     }
@@ -419,8 +427,23 @@ pub(super) fn plan(project: &Project, mode: Mode) -> Result<Plan<'_>, String> {
                             check.filters.push(addition);
                             check.generated.push(template.added);
                         } else {
+                            if sibling.is_some() {
+                                merged.insert(addition, name);
+                            }
                             check.generated.push(template.name);
                         }
+                    }
+                }
+                for (name, location) in prior_additions {
+                    if let Some(original) = merged.get(&name) {
+                        report(
+                            &location,
+                            "merge",
+                            &format!("merge into {original}"),
+                            "--replace combines the property and the fixed regression",
+                        );
+                    } else {
+                        report(&location, "unchanged", "keep", "already generalized");
                     }
                 }
             }

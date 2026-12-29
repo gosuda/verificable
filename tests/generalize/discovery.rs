@@ -417,6 +417,10 @@ mod r#type {
         report.contains("cargo test -p shop --lib -- --exact r#type::r#match"),
         "{report}"
     );
+    assert!(
+        report.contains("action=merge proposal=merge into r#type::r#match "),
+        "{report}"
+    );
     let tests = cargo(root, &["--lib", "--", "--exact", "r#type::r#match"], 0);
     assert!(tests.contains("1 passed"), "{tests}");
     let replaced = read(root, "src/lib.rs");
