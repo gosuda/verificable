@@ -350,11 +350,20 @@ impl Bindings {
             edits: Vec::new(),
         };
         paths.visit_type(ty);
+        if paths.edits.is_empty() {
+            return Ok(None);
+        }
         let mut text = quote(ty);
         let base = ty.span().byte_range().start;
         for (range, value) in paths.edits.into_iter().rev() {
+            if text.len() + value.len() > crate::guard::MAX_BYTES + range.len() {
+                return Err("the instantiated argument type exceeds the source limit".into());
+            }
             text.replace_range(range.start - base..range.end - base, value);
         }
+        // The signature and the selector can each fit the parser's budget
+        // even when embedding the latter in the former would exceed it.
+        crate::check_source_limits(&text).map_err(|e| e.to_string())?;
         syn::parse_str(&text)
             .map(Some)
             .map_err(|e| format!("cannot instantiate the argument type: {e}"))
