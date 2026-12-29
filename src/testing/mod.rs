@@ -19,6 +19,7 @@ mod prove;
 mod report;
 mod run;
 pub mod schedule;
+pub mod threads;
 mod types;
 
 #[cfg(test)]
