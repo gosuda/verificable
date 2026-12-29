@@ -1,0 +1,162 @@
+use super::{Batch, Plan};
+use crate::testing::schedule::Limits;
+
+/// Only `Passed` and `Sampled` describe successful tests. Neither is a proof.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    /// All orders of every admitted fixed input completed.
+    Passed,
+    /// Generated inputs or sampled orders completed without a failure.
+    Sampled,
+    /// No input was requested or an executor ran no paths.
+    Empty,
+    /// Too few distinct inputs survived the precondition and attempt limit.
+    Exhausted,
+    /// Blocked, over budget, or stopped with unvisited orders and no samples.
+    Interrupted,
+    /// An executor failed or returned an inconsistent summary.
+    Error,
+    /// At least one model violation was observed.
+    Failed,
+}
+
+/// One input's execution. An external runner keeps its native failure
+/// record in `F`. Return tool errors separately via [`Batch::run`].
+#[derive(Debug, PartialEq, Eq)]
+pub struct Execution<F> {
+    /// Path starts, including a possible final interrupted path.
+    pub paths: usize,
+    /// Completed samples (including failures).
+    pub samples: usize,
+    /// Decisions taken across all paths, including an interrupted one.
+    pub steps: usize,
+    pub exhaustive: bool,
+    pub interrupted: bool,
+    pub failures: usize,
+    pub first_failure: Option<F>,
+}
+
+impl<F> Execution<F> {
+    fn valid(&self, limits: Limits) -> bool {
+        let Some(ended) = self.paths.checked_sub(usize::from(self.interrupted)) else {
+            return false;
+        };
+        self.paths <= limits.paths.saturating_add(limits.samples)
+            && self.samples <= ended.min(limits.samples)
+            && ended - self.samples <= limits.paths
+            && self.steps <= self.paths.saturating_mul(limits.steps)
+            && self.failures <= ended
+            && (self.failures > 0) == self.first_failure.is_some()
+            && !(self.exhaustive && (self.samples > 0 || self.interrupted))
+    }
+}
+
+/// Extra work spent reducing the first failure, separate from search counts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Shrink {
+    /// Includes duplicate or inadmissible candidates that started no path.
+    pub attempts: usize,
+    pub paths: usize,
+    pub steps: usize,
+    /// The candidate, path or step budget stopped simplification.
+    pub limited: bool,
+}
+
+/// Check `status` even when no failure was recorded. The path and step
+/// limits apply to the sum of the search and [`Shrink`] counters.
+#[derive(Debug, PartialEq, Eq)]
+#[must_use]
+pub struct Report<F> {
+    pub status: Status,
+    pub seed: u64,
+    /// Number of inputs for which a path was started.
+    pub inputs: usize,
+    pub attempts: usize,
+    pub rejected: usize,
+    pub duplicates: usize,
+    pub exhausted: bool,
+    pub paths: usize,
+    pub samples: usize,
+    pub steps: usize,
+    pub failures: usize,
+    pub interrupted: bool,
+    pub error: Option<String>,
+    /// First violation in search order. Never overwritten by shrinking.
+    pub first_failure: Option<F>,
+    /// Only present when a simpler failure was actually observed.
+    pub shrunk: Option<F>,
+    pub shrink: Shrink,
+}
+
+impl<C> Batch<'_, C> {
+    /// Execute the reserved plans in order. Stop after the first input
+    /// with a violation, interruption, empty execution or tool error.
+    /// External executors must enforce each [`Plan`]'s limits themselves.
+    pub fn run<F>(
+        &self,
+        mut execute: impl FnMut(Plan<'_, C>) -> Result<Execution<F>, String>,
+    ) -> Report<F> {
+        let mut report = Report {
+            status: Status::Empty,
+            seed: self.seed,
+            inputs: 0,
+            attempts: self.attempts,
+            rejected: self.rejected,
+            duplicates: self.duplicates,
+            exhausted: self.exhausted,
+            paths: 0,
+            samples: 0,
+            steps: 0,
+            failures: 0,
+            interrupted: false,
+            error: None,
+            first_failure: None,
+            shrunk: None,
+            shrink: Shrink::default(),
+        };
+        for plan in self.plans() {
+            let limits = plan.limits;
+            let result = match execute(plan) {
+                Ok(result) if result.valid(limits) => result,
+                result => {
+                    report.error = Some(result.err().unwrap_or_else(|| {
+                        "inconsistent execution or exceeded schedule budget".to_owned()
+                    }));
+                    report.status = Status::Error;
+                    return report;
+                }
+            };
+            if result.paths == 0 {
+                report.status = Status::Empty;
+                return report;
+            }
+            report.inputs += 1;
+            report.paths += result.paths;
+            report.samples += result.samples;
+            report.steps += result.steps;
+            report.failures += result.failures;
+            report.interrupted = result.interrupted || (!result.exhaustive && result.samples == 0);
+            if result.first_failure.is_some() {
+                report.first_failure = result.first_failure;
+                report.status = Status::Failed;
+                return report;
+            }
+            if report.interrupted {
+                break;
+            }
+        }
+        report.interrupted |= report.inputs < self.entries.len();
+        report.status = if report.interrupted {
+            Status::Interrupted
+        } else if report.exhausted {
+            Status::Exhausted
+        } else if report.paths == 0 {
+            Status::Empty
+        } else if report.samples > 0 || self.draw.is_some() {
+            Status::Sampled
+        } else {
+            Status::Passed
+        };
+        report
+    }
+}

@@ -114,7 +114,7 @@ pub fn replay<M: Model>(model: &mut M, trace: &[Decision<M::Id>]) -> Run<M::Id, 
     drive(model, usize::MAX, trace, |_| None)
 }
 
-fn drive<M: Model>(
+pub(super) fn drive<M: Model>(
     model: &mut M,
     limit: usize,
     prefix: &[Decision<M::Id>],
