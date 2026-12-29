@@ -29,7 +29,7 @@ jobs:
     runs-on: depot-ubuntu-24.04-4
     timeout-minutes: 75
     outputs:
-      rust: ${{ steps.msrv.outcome == 'success' && steps.bootstrap.outcome == 'success' && steps.registrations.outcome == 'success' }}
+      rust: ${{ steps.msrv.outcome == 'success' && steps.bootstrap.outcome == 'success' && steps.tokio.outcome == 'success' && steps.registrations.outcome == 'success' }}
       replay: &replayed ${{ steps.cold.outcome == 'success' && steps.spec.outcome == 'success' && steps.source.outcome == 'success' && steps.translation.outcome == 'success' }}
     steps: &verify
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -79,6 +79,7 @@ jobs:
         run: |
           cargo +1.100.1 fmt --all --check
           cargo +1.100.1 clippy --locked --all-targets -- -D warnings
+          cargo +1.100.1 clippy --locked --features tokio --lib --example tokio_refund -- -D warnings
           cargo +1.100.1 package --locked --list
       - name: Inspect the Cargo archive and install the candidate
         run: |
@@ -128,12 +129,22 @@ jobs:
           cargo +1.89.0 --version | grep -Fx 'cargo 1.89.0 (c24e10642 2025-06-23)'
           cargo +1.89.0 test --locked --target-dir "$RUNNER_TEMP/msrv" -- --show-output | tee "$RUNNER_TEMP/msrv.log"
           python3 ci/repository.py "$RUNNER_TEMP/msrv.log"
+          cargo +1.89.0 test --locked --features tokio --lib --target-dir "$RUNNER_TEMP/msrv" -- testing::sim:: testing::dst::
+          cargo +1.89.0 run --locked --features tokio --example tokio_refund --target-dir "$RUNNER_TEMP/msrv"
       - name: Build and test from source before adding the installed CLI to PATH
         if: *rust
         id: bootstrap
         run: |
           RUSTUP_TOOLCHAIN=1.100.1 bash ci/bootstrap.sh | tee "$RUNNER_TEMP/stable.log"
           python3 ci/repository.py "$RUNNER_TEMP/stable.log"
+      - name: Test Tokio properties and controlled schedules
+        if: *rust
+        id: tokio
+        run: |
+          cargo +1.100.1 test --locked --features tokio --lib -- testing::sim:: testing::dst:: | tee "$RUNNER_TEMP/tokio.log"
+          grep -Eq '^test testing::sim::.* \.\.\. ok$' "$RUNNER_TEMP/tokio.log"
+          grep -Eq '^test testing::dst::tests_runtime::.* \.\.\. ok$' "$RUNNER_TEMP/tokio.log"
+          cargo +1.100.1 test --locked --features tokio --doc testing::sim
       - name: Use the installed candidate for the remaining checks
         run: echo "$RUNNER_TEMP/install/bin" >> "$GITHUB_PATH"
       - name: Replay the packaged schedules and reject mismatched refund records
@@ -143,6 +154,10 @@ jobs:
           export RUSTUP_TOOLCHAIN=1.100.1
           cd target/package/verificable-0.3.1
           cargo run --locked --example network
+          cargo run --locked --features tokio --example tokio_refund | tee "$RUNNER_TEMP/refund.log"
+          grep -Fq 'sim every attempt: Timeout id=1 expected=100 paid=200' "$RUNNER_TEMP/refund.log"
+          grep -Fq 'sim exact replay: input=(1, 100) decisions=[' "$RUNNER_TEMP/refund.log"
+          grep -Fq 'Tokio input only: (1, 100) passed with deduplication' "$RUNNER_TEMP/refund.log"
           bash examples/lean_schedule/check.sh
           cargo test --locked --example refund_schedule -- --include-ignored --test-threads=1
       - name: Check local proof prerequisites with the installed CLI
