@@ -486,9 +486,9 @@ fn names_are_followed_to_the_real_item() {
         unsupported(&planned(tasks), "f", "std::sync::Barrier");
     }
     unsupported(
-        &planned("use tokio as t; pub async fn f(x: u8) { t::spawn(async {}); }"),
+        &planned("use tokio as t; pub async fn f(x: u8) { t::task::spawn_blocking(|| {}); }"),
         "f",
-        "tokio::spawn",
+        "tokio::task::spawn_blocking",
     );
     // The same names with another meaning, and what stays the same in every run.
     for source in [

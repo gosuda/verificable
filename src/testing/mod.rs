@@ -33,6 +33,7 @@ pub mod dst;
 mod edition;
 mod execute;
 mod generation;
+mod generic;
 mod listing;
 mod mentions;
 mod names;
@@ -44,6 +45,8 @@ mod prove;
 mod report;
 mod run;
 pub mod schedule;
+#[cfg(feature = "tokio")]
+pub mod sim;
 pub mod threads;
 mod types;
 
@@ -127,8 +130,10 @@ impl Tester {
     /// List what [`Self::test`] would do, without running anything. Tested
     /// functions are `incomplete` here and provable ones `proof_required`.
     pub fn plan(&self, source: &str, function: Option<&str>) -> Result<TestReport, Error> {
-        let file = analyze::analyze(source)?;
-        self.prepare(&file, function).map(|(report, _)| report)
+        let selection = generic::Selection::new(function)?;
+        let file = analyze::selected(source, &selection)?;
+        self.prepare(&file, selection.name())
+            .map(|(report, _)| report)
     }
 
     fn prepare<'a>(
@@ -168,9 +173,15 @@ impl Tester {
     /// failures and timeouts, are in the report.
     pub fn test(&self, source: &str, function: Option<&str>) -> Result<TestReport, Error> {
         let start = Instant::now();
-        self.validate(function)?;
-        let file = analyze::analyze(source)?;
-        self.test_file(source, &file, function, start)
+        let selection = generic::Selection::new(function)?;
+        let function = selection.name();
+        let mut tester = self.clone();
+        if let (generic::Selection::Concrete(call), Some(token)) = (&selection, &self.replay) {
+            tester.replay = Some(generic::choices(&call.name, token)?.to_owned());
+        }
+        tester.validate(function)?;
+        let file = analyze::selected(source, &selection)?;
+        tester.test_file(source, &file, function, start)
     }
 
     fn validate(&self, function: Option<&str>) -> Result<(), Error> {
@@ -208,6 +219,7 @@ impl Tester {
                 self.execute(source, file, runner, &selected, &runnable, &mut report)
             });
             report.error = result.err();
+            generic::finish(&mut report);
         }
         let provable = with(&report, Status::ProofRequired);
         if !provable.is_empty() {

@@ -13,6 +13,8 @@ use std::{collections::HashSet, fmt::Write as _};
 /// How the methods for overlapping calls apply to one function.
 #[derive(Default)]
 pub(super) struct Overlap {
+    /// Run only the input on a fresh Tokio runtime, outside the scheduler.
+    pub real_tokio: bool,
     /// Methods that cannot or need not run, and why.
     pub skipped: Vec<(Method, MethodStatus, String)>,
     /// False when nothing that the function awaits can suspend it.
@@ -22,6 +24,42 @@ pub(super) struct Overlap {
 }
 
 impl Overlap {
+    pub fn tokio(operation: &str, invariant: bool) -> Self {
+        let mut notes = vec![
+            "PBT uses a fresh current-thread Tokio 1.55.1 runtime per input. Replay repeats only the input. Task order and timing can change".into(),
+            "the check covers the returned future and propagated panics. Outstanding tasks are dropped when the runtime shuts down".into(),
+        ];
+        if invariant {
+            notes.push("cancel_invariant is checked only after a completed call".into());
+        }
+        Self {
+            real_tokio: true,
+            skipped: vec![
+                (
+                    Method::Schedules,
+                    MethodStatus::NotApplicable,
+                    format!(
+                        "{operation} is outside the controlled model. No schedules were tested"
+                    ),
+                ),
+                (
+                    Method::Cancellation,
+                    MethodStatus::NotApplicable,
+                    format!(
+                        "{operation} is outside the controlled model. No cancellation points were tested"
+                    ),
+                ),
+                (
+                    Method::Miri,
+                    MethodStatus::Missing,
+                    "the isolated Miri checker cannot run the real Tokio runtime".into(),
+                ),
+            ],
+            notes,
+            ..Default::default()
+        }
+    }
+
     pub fn new(
         reached: &Mentions,
         macros: &HashSet<String>,
@@ -95,11 +133,19 @@ impl Overlap {
             notes.push("every tokio lock().await can wait, although tokio only does that for a free lock when the task used up its budget".into());
         }
         Self {
+            real_tokio: false,
             skipped,
             waits,
             notes,
         }
     }
+}
+
+/// Keep the original reason, including the argument or dependency at fault.
+pub(super) fn advise(reason: String) -> String {
+    format!(
+        "{reason}. For a separate PBT with your own inputs and dependencies, enable the `tokio` feature and register verificable::dst_test!(name, tokio, ...) in tests/verificable_dst.rs"
+    )
 }
 
 /// Positions of the arguments in the generated tuples: shared, by value and
@@ -206,6 +252,9 @@ fn invariant_bindings(stored: &Stored<'_>, old: bool) -> String {
 }
 
 pub(super) fn checker(index: usize, name: &str, plan: &Plan) -> Result<String, String> {
+    if !plan.bindings.is_empty() {
+        return Err("async generic calls require the real Tokio PBT runner".into());
+    }
     let owner = plan.owner.as_deref();
     let stored = Stored {
         params: &plan.params,

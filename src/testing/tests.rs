@@ -455,9 +455,19 @@ fn a_failure_is_only_reproduced_if_a_new_process_repeats_it() {
     let done = r#"{"event":"done","inputs":1,"filtered":0,"exhaustive":false}"#;
     let survived = r#"{"event":"survived"}"#;
     let fail = r#"{"event":"fail","replay":"v1-","kind":"function_panicked","message":"m","input":{},"order":[],"shrunk":true,"reproduced":true,"inputs":1,"filtered":0}"#;
+    let different_kind = fail.replace("function_panicked", "ensures_violated");
+    let different_input = fail.replace("v1-", "v1-01");
+    let unconfirmed = fail.replace("true", "false");
+    let unavailable = r#"{"event":"unavailable","reason":"runtime setup failed"}"#;
     for (first, second, reproduced) in [
         (fail, fail, true),
         (fail, done, false),
+        (fail, &different_kind, false),
+        (fail, &different_input, false),
+        (fail, &unconfirmed, false),
+        (fail, unavailable, false),
+        (fail, "dies", false),
+        ("dies", fail, false),
         ("dies", "dies", true),
         ("dies", done, false),
     ] {

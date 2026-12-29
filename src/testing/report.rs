@@ -250,8 +250,8 @@ pub struct Failure {
     pub replay: String,
     /// True when no simpler variant fails.
     pub shrunk: bool,
-    /// False when the same input passed in a new process, for example because
-    /// the result depends on an earlier input.
+    /// Whether replay confirmed the failure kind for this input. On a real
+    /// Tokio runtime the order and timing can differ between runs.
     pub reproduced: bool,
 }
 
@@ -379,13 +379,27 @@ impl fmt::Display for TestTarget {
             write!(f, " class={}", classes.join(","))?;
         }
         if let Some(dst) = &self.dst {
-            write!(f, " dst={}", dst["engine"].as_str().unwrap_or_default())?;
-            if dst["seed"].is_u64() {
+            let engine = dst["engine"].as_str().unwrap_or_default();
+            if engine == "tokio" {
                 write!(
                     f,
-                    " seed={} paths={} samples={} steps={} probes={}",
+                    " runtime=tokio seed={} probes={} schedule_controlled=false",
+                    dst["seed"], dst["probes"]
+                )?;
+            } else if dst["seed"].is_u64() {
+                write!(
+                    f,
+                    " dst={engine} seed={} paths={} samples={} steps={} probes={}",
                     dst["seed"], dst["paths"], dst["samples"], dst["steps"], dst["probes"]
                 )?;
+            } else {
+                write!(f, " dst={engine}")?;
+            }
+            if let Some(mode) = dst["replay_mode"].as_str() {
+                write!(f, " replay_mode={mode}")?;
+            }
+            if let Some(outcome) = dst["replay_outcome"].as_str() {
+                write!(f, " replay_outcome={outcome}")?;
             }
         } else if self.status != Status::Unsupported {
             write!(f, " property={} requires={}", self.property, self.requires)?;
@@ -463,7 +477,10 @@ impl Failure {
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.write_details(f)?;
-        if self.method == Method::Dst {
+        if self.method == Method::Dst
+            || self.replay.starts_with("dst1-")
+            || self.replay.starts_with("dst2-")
+        {
             return Ok(());
         }
         if !self.shrunk {
@@ -472,7 +489,7 @@ impl fmt::Display for Failure {
         if !self.reproduced {
             write!(
                 f,
-                "\n    the same input passed in a new process, so the result also depends on something else"
+                "\n    could not reproduce this failure on the same input in isolation"
             )?;
         }
         Ok(())
@@ -607,9 +624,14 @@ impl TestReport {
                     }
                     continue;
                 }
+                let name = if target.name.contains("::<") {
+                    format!("'{}'", target.name)
+                } else {
+                    target.name.clone()
+                };
                 out.push_str(&format!(
                     "{failure}\n    replay: cargo verificable test{edition} --function {} --replay {} -- {file}\n",
-                    target.name, failure.replay
+                    name, failure.replay
                 ));
             }
         }

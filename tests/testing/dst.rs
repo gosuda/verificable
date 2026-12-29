@@ -2,6 +2,9 @@
 use super::*;
 use std::path::PathBuf;
 
+#[cfg(feature = "tokio")]
+mod async_scenarios;
+
 const SUITE: &str = "tests/verificable_dst.rs";
 const SETUP: &str = include_str!("dst/scenarios.rs");
 const LOCKED: &str = include_str!("../../examples/refund_schedule/mutex.rs");
@@ -26,12 +29,16 @@ fn stage(output: &Output) -> &'static str {
 
 impl Consumer {
     fn new() -> Self {
+        Self::with_features(&[])
+    }
+
+    fn with_features(features: &[&str]) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("user project");
         fs::create_dir_all(root.join("src")).unwrap();
         fs::create_dir_all(root.join("tests/fixtures")).unwrap();
         let manifest = format!(
-            "[package]\nname='consumer'\nversion='0.1.0'\nedition='2021'\n[dev-dependencies]\nverificable={{path={DEP:?}}}\n"
+            "[package]\nname='consumer'\nversion='0.1.0'\nedition='2021'\n[dev-dependencies]\nverificable={{path={DEP:?},features={features:?}}}\n"
         );
         fs::write(root.join("Cargo.toml"), manifest).unwrap();
         fs::write(root.join("src/lib.rs"), LIB).unwrap();
@@ -155,7 +162,12 @@ fn agree(log: &str, project: &Value, count: usize) {
     for record in records {
         let item = target(file, record["name"].as_str().unwrap());
         assert_eq!(item["dst"], record);
-        assert_eq!(item["methods"][0]["name"], "dst");
+        let method = if record["engine"] == "tokio" {
+            "pbt"
+        } else {
+            "dst"
+        };
+        assert_eq!(item["methods"][0]["name"], method);
     }
 }
 

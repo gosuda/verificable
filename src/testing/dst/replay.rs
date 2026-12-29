@@ -192,7 +192,7 @@ pub(super) struct Failure {
 }
 
 impl Failure {
-    #[allow(dead_code, reason = "Used by the optional runtime adapter")]
+    #[cfg(any(test, feature = "tokio"))]
     pub(super) fn input_only(reason: &str) -> Self {
         Self::new(
             0,
