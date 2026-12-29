@@ -1,5 +1,5 @@
 use super::{Batch, Plan};
-use crate::testing::schedule::{Limits, Run, Search};
+use crate::testing::schedule::{Limits, Mismatch, Outcome, Run, Search};
 
 /// Only `Passed` and `Sampled` describe successful tests. Neither is a proof.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -12,12 +12,29 @@ pub enum Status {
     Empty,
     /// Too few distinct inputs survived the precondition and attempt limit.
     Exhausted,
-    /// Blocked, over budget, or stopped with unvisited orders and no samples.
+    /// See [`Report::interruption`] for why the search stopped.
     Interrupted,
     /// An executor failed or returned an inconsistent summary.
     Error,
     /// At least one model violation was observed.
     Failed,
+}
+
+/// Why a requested input or order was not completed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Interruption {
+    /// An admitted input had no path or step capacity left to start it.
+    Budget,
+    /// Orders remained after the systematic prefix without a full sample.
+    PathLimit,
+    /// The path reached its step bound with runnable work left.
+    StepLimit,
+    /// The model has unfinished work and no runnable task.
+    Blocked,
+    /// A repeated prefix no longer matched its recorded decisions.
+    Diverged(Mismatch),
+    /// An external executor reported an interruption without a cause.
+    External,
 }
 
 /// One input's execution. An external runner keeps its native failure
@@ -32,6 +49,9 @@ pub struct Execution<F> {
     pub steps: usize,
     pub exhaustive: bool,
     pub interrupted: bool,
+    /// Reason for an interrupted last path. External executors may use
+    /// `None` if unknown, which the report marks [`Interruption::External`].
+    pub interruption: Option<Interruption>,
     pub failures: usize,
     pub first_failure: Option<F>,
 }
@@ -45,13 +65,20 @@ impl<F> Execution<F> {
         steps: usize,
         record: impl FnOnce(Run<I, E>) -> F,
     ) -> Self {
-        let interrupted = search.interrupted.is_some();
+        let interruption = search.interrupted.as_ref().map(|run| match &run.outcome {
+            Outcome::Blocked => Interruption::Blocked,
+            Outcome::StepLimit => Interruption::StepLimit,
+            Outcome::Diverged(reason) => Interruption::Diverged(reason.clone()),
+            Outcome::Complete | Outcome::Failed(_) => Interruption::External,
+        });
+        let interrupted = interruption.is_some();
         Self {
             paths: search.paths + usize::from(interrupted),
             samples: search.samples,
             steps,
             exhaustive: search.exhaustive(),
             interrupted,
+            interruption,
             failures: search.failures,
             first_failure: search.first_failure.map(record),
         }
@@ -66,6 +93,7 @@ impl<F> Execution<F> {
             && ended - self.samples <= limits.paths
             && self.steps <= self.paths.saturating_mul(limits.steps)
             && self.failures <= ended
+            && (self.interrupted || self.interruption.is_none())
             && (self.failures > 0) == self.first_failure.is_some()
             && !(self.exhaustive && (self.samples > 0 || self.interrupted))
     }
@@ -100,6 +128,9 @@ pub struct Report<F> {
     pub steps: usize,
     pub failures: usize,
     pub interrupted: bool,
+    /// Present exactly when `interrupted` is true, including when a
+    /// violation on an earlier path took precedence in [`Self::status`].
+    pub interruption: Option<Interruption>,
     pub error: Option<String>,
     /// First violation in search order. Never overwritten by shrinking.
     pub first_failure: Option<F>,
@@ -131,6 +162,7 @@ impl<C> Batch<'_, C> {
             steps: 0,
             failures: 0,
             interrupted: false,
+            interruption: None,
             error: None,
             first_failure: None,
             shrunk: None,
@@ -160,7 +192,14 @@ impl<C> Batch<'_, C> {
             let sampled = result.samples > 0
                 && result.samples == limits.samples
                 && result.paths - result.samples == limits.paths;
-            report.interrupted = result.interrupted || (!result.exhaustive && !sampled);
+            report.interruption = if result.interrupted {
+                Some(result.interruption.unwrap_or(Interruption::External))
+            } else if !result.exhaustive && !sampled {
+                Some(Interruption::PathLimit)
+            } else {
+                None
+            };
+            report.interrupted = report.interruption.is_some();
             if result.first_failure.is_some() {
                 report.first_failure = result.first_failure;
                 report.status = Status::Failed;
@@ -170,7 +209,10 @@ impl<C> Batch<'_, C> {
                 break;
             }
         }
-        report.interrupted |= report.inputs < self.entries.len();
+        if !report.interrupted && report.inputs < self.entries.len() {
+            report.interruption = Some(Interruption::Budget);
+            report.interrupted = true;
+        }
         report.status = if report.interrupted {
             Status::Interrupted
         } else if report.exhausted {
