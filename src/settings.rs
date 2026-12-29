@@ -192,10 +192,22 @@ mod tests {
         }
         fs::remove_file(&config).unwrap();
         assert_eq!(check(&home), "");
-        for name in [".cargo/config", "rust-toolchain", "rust-toolchain.toml"] {
-            let path = above.join(name);
+        for name in [
+            ".cargo/config",
+            ".cargo/config.toml",
+            "rust-toolchain",
+            "rust-toolchain.toml",
+        ] {
+            let path: PathBuf = above.join(name).components().collect();
             fs::write(&path, "[env]\nA = '1'").unwrap();
-            assert!(check(&home).contains(&path.display().to_string()), "{name}");
+            let reason = match name.starts_with(".cargo") {
+                true => format!("{} sets `env`", path.display()),
+                false => format!("configuration at {}", path.display()),
+            };
+            let (own, other) = (check(&home), check(&above.join("other")));
+            assert!(own.contains(&reason), "{name}: {own}");
+            let reason = format!("configuration at {}", path.display());
+            assert!(other.contains(&reason), "{name}: {other}");
             fs::remove_file(path).unwrap();
         }
     }

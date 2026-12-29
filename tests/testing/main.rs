@@ -342,7 +342,7 @@ pub fn endless(data: &[u8]) { for _ in 0..1 { std::thread::sleep(std::time::Dura
 pub fn later(data: &[u8]) { for _ in data {} }
 ";
     // The second function never finishes. Allow more time if a busy computer
-    // did not even finish the first one.
+    // did not even start it.
     let value = ["12", "60", "300"]
         .into_iter()
         .map(|limit| {
@@ -351,8 +351,8 @@ pub fn later(data: &[u8]) { for _ in data {} }
                 source,
             )
         })
-        .find(|value| target(value, "fails")["status"] == "failed")
-        .expect("a finished first function");
+        .find(|value| target(value, "endless")["methods"][0]["inputs"].as_u64() > Some(0))
+        .expect("inputs for the second function");
     assert_eq!(
         (&value["status"], &value["exit_code"]),
         (&"timeout".into(), &124.into())
@@ -373,10 +373,6 @@ pub fn later(data: &[u8]) { for _ in data {} }
     assert_eq!(
         (&endless["status"], &endless["missing"]),
         (&"timeout".into(), &serde_json::json!(["pbt"]))
-    );
-    assert!(
-        endless["methods"][0]["inputs"].as_u64() > Some(0),
-        "{endless}"
     );
     let later = target(&value, "later");
     assert_eq!(
