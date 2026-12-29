@@ -19,7 +19,7 @@ def check(condition, reason):
 
 
 archive = Path(sys.argv[1])
-release = "0.3.0"
+release = "0.3.1"
 prefix = f"verificable-{release}/"
 tracked = git("ls-tree", "-r", "--name-only", "HEAD", "--", "src", "tests", "lean",
               "cases", "examples/network.rs", "examples/lean_schedule",
@@ -54,6 +54,10 @@ with tarfile.open(archive, "r:gz") as package:
           and metadata["description"] == "Lean 4 + property-based testing + deterministic simulation testing for Rust. Replay failures with the exact inputs, thread schedules, and network faults. Start with zero configuration."
           and metadata["license"] == "Apache-2.0" and metadata["build"] is False,
           "unexpected package metadata")
+    lock = tomllib.loads(read("Cargo.lock").decode())
+    roots = [p for p in lock["package"] if p["name"] == "verificable"]
+    check(len(roots) == 1 and roots[0]["version"] == release and "source" not in roots[0],
+          "Cargo.lock must identify the packaged Verificable release")
     check(manifest["lib"]["path"] == "src/lib.rs" and len(manifest["bin"]) == 1
           and manifest["bin"][0]["path"] == "src/bin/cargo-verificable.rs", "unexpected targets")
     tests = {t["name"]: t["path"] for t in manifest["test"]}
@@ -160,9 +164,11 @@ with tarfile.open(archive, "r:gz") as package:
     check(f"]({link})" in readme and f"]({link}#benchmark)" in readme
           and b"## Benchmark" in read(seller), "missing seller demo or benchmark link")
     skill = read("skills/verificable/SKILL.md").decode()
-    for doc in (readme, skill):
-        check(f"--version '={release}' verificable" in doc and f"verificable@={release}" in doc,
-              "install commands must target the packaged release")
+    for name, doc in (("README", readme), ("skill", skill)):
+        for pattern in (r"--version '=([^']+)' verificable\b", r"verificable@=([\w.+-]+)",
+                        r"cargo update -p verificable --precise ([\w.+-]+)"):
+            check(set(re.findall(pattern, doc)) == {release},
+                  f"{name} install and upgrade commands must target {release}")
         check("demo/refund/refund.rs" in doc and "cargo test --locked --test refund" in doc,
               "missing refund scenarios or their Cargo command")
     check(f"# Check Rust with Verificable {release}\n" in skill

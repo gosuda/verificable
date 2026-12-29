@@ -110,7 +110,7 @@ cp mixed.rs consumer/src/lib.rs
 cd consumer
 cargo add --quiet hax-lib@=0.5.1
 if [[ ${REGISTRY:-false} == true ]]; then
-  cargo add --quiet --dev 'verificable@=0.3.0'
+  cargo add --quiet --dev 'verificable@=0.3.1'
 else
   cargo add --quiet --dev --path "$GITHUB_WORKSPACE"
 fi
