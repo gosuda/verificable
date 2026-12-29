@@ -140,6 +140,27 @@ theorem decide_bool_true (x y : Bool) :
     decide (x = y) = true ↔ (x = true ↔ y = true) := by
   cases x <;> cases y <;> decide
 
+-- The extractor may reuse a checked result (for example x + 1 in both
+-- arms of a short-circuit expression). Keep its equation in the continuation
+-- only. Failure and divergence must still be equal before we get there.
+theorem same_bind {α β : Type} {m : RustM α} {f g : α → RustM β}
+    (h : ∀ x, m = .ok x → f x = g x) :
+    Aeneas.Std.bind m f = Aeneas.Std.bind m g := by
+  cases m with
+  | ret x => simpa only [Aeneas.Std.bind_ok] using h x rfl
+  | vis i k =>
+    cases i
+    simp only [Aeneas.Std.bind_vis]
+    apply congrArg
+    funext arg
+    exact arg.elim
+  | div => simp only [Aeneas.Std.bind_div]
+
+theorem same_branch {p : Prop} [Decidable p] {a b x y : RustM Bool}
+    (h₁ : a = x) (h₂ : b = y) :
+    (if p then a else b) = (if p then x else y) := by
+  rw [h₁, h₂]
+
 open Lean Elab Tactic
 
 elab "relate_source " label:str " [" decls:ident,* "]" : tactic => do
@@ -157,12 +178,21 @@ elab "relate_source " label:str " [" decls:ident,* "]" : tactic => do
     evalTactic (← `(tactic| try grind only))
   unless (← getUnsolvedGoals).isEmpty do
     evalTactic (← `(tactic| try
-      simp only [ok_if]
-      apply congrArg RustM.ok
-      apply Bool.eq_iff_iff.mpr
-      simp only [Bool.ite_eq_true_distrib, decide_bool_true, decide_eq_true_eq,
-        Bool.not_eq_true, Bool.false_eq_true, eq_self]
-      grind only))
+      try simp only [Bool.not_eq_true', decide_eq_false_iff_not, ite_not]
+      repeat' first
+        | apply same_bind
+          intro arg result
+          try simp only [result, Aeneas.Std.bind_ok]
+        | apply same_branch
+      all_goals try simp only [ok_if]
+      all_goals
+        first
+        | rfl
+        | apply congrArg RustM.ok
+          apply Bool.eq_iff_iff.mpr
+          simp only [Bool.ite_eq_true_distrib, decide_bool_true, decide_eq_true_eq,
+            Bool.not_eq_true, Bool.false_eq_true, eq_self]
+          grind only))
   unless (← getUnsolvedGoals).isEmpty do
     throwError "VERIFICABLE MISMATCH {label.getString}\n{← getMainGoal}"
   IO.println s!"VERIFICABLE RELATED {label.getString}"

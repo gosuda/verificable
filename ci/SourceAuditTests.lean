@@ -68,6 +68,44 @@ example : normalized = direct := by
   funext r flag
   relate_source "Fixture.normalized" [normalized, direct]
 
+-- Normalization may occur after a checked operation. No assumption rules
+-- out x = 255 here. The two programs must also agree on the failing path.
+def afterCheck (x r : U8) (flag : Bool) : RustM Bool := do
+  let next ← x + 1#u8
+  if next > x then normalized r flag else RustM.ok false
+
+def sourceCheck (x r : U8) (flag : Bool) : RustM Bool := do
+  let next ← Verificable.Source.add x 1#u8
+  if next > x then direct r flag else RustM.ok false
+
+example : afterCheck = sourceCheck := by
+  funext x r flag
+  relate_source "Fixture.afterCheck" [afterCheck, sourceCheck, normalized, direct]
+
+-- Rust writes x + 1 twice. In the extraction the second comparison can
+-- reuse the first result. Neither addition is evaluated on the false arm
+-- of candidate > x, which includes x = 255.
+def reused (x candidate : U8) : RustM Bool := do
+  if candidate > x then
+    let next ← x + 1#u8
+    if candidate ≤ next then RustM.ok (decide (candidate = next))
+    else RustM.ok true
+  else RustM.ok true
+
+def repeated (x candidate : U8) : RustM Bool := do
+  let inRange ← if candidate > x then do
+      let next ← Verificable.Source.add x 1#u8
+      RustM.ok (decide (candidate ≤ next))
+    else RustM.ok false
+  if !inRange then RustM.ok true
+  else
+    let next ← Verificable.Source.add x 1#u8
+    RustM.ok (decide (candidate = next))
+
+example : reused = repeated := by
+  funext x candidate
+  relate_source "Fixture.reused" [reused, repeated]
+
 -- Rust's default i32 and both division failure conditions.
 example : Signed.add 1#i32 2#i32 = .ok 3#i32 := by rfl
 example : Signed.quotient 4#i32 0#i32 = .fail .panic := by rfl

@@ -113,6 +113,19 @@ fn short_circuiting_does_not_hoist_a_fallible_operand() {
 }
 
 #[test]
+fn repeated_checked_operations_stay_in_their_original_branches() {
+    let src = "#[hax_lib::requires(x < 255)] #[hax_lib::ensures(|ok| ok)]
+               fn step(x: u8, candidate: u8) -> bool {
+                   !(candidate > x && candidate <= x + 1) || candidate == x + 1
+               }";
+    let lean = render(src, &selected(src, None));
+    let body = lean.split_once("def «step».body").unwrap().1;
+    assert_eq!(body.matches("Verificable.Source.add v0").count(), 2);
+    assert!(body.contains("then (Aeneas.Std.bind (Verificable.Source.add v0"));
+    assert!(body.contains("else (Aeneas.Std.bind (Verificable.Source.add v0"));
+}
+
+#[test]
 fn an_inner_binding_expires_before_a_later_operand() {
     let src = "fn f(x:u8,y:u8)->u8 { let z = { let x = y; x }; z - x }";
     let lean = render(src, &selected(src, None));
