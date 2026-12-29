@@ -437,9 +437,9 @@ cargo verificable test insert.rs
 ```
 
 ```text
-tested insert line=1 class=loop property=contracts requires=true max_length=128
-  pbt passed inputs=1000 filtered=918 exhaustive=false
-seed=0 scope=file: 0 proved, 1 tested. Tested means that no tried input failed. It is not a proof
+tested insert line=1 class=loop property=contracts requires=true max_length=300
+  pbt passed inputs=1000 filtered=934 exhaustive=false
+seed=0 edition=2024 scope=file: 0 proved, 1 tested. Tested means that no tried input failed. It is not a proof
 ```
 
 A `verified` function meets its contract for every input that `requires`
@@ -458,13 +458,29 @@ cannot run, the function is `incomplete` and the result names it in `missing`.
 
 `pbt` runs 1000 different inputs that satisfy `requires`. `--cases N` changes
 the number. If there are at most 65,536 possible inputs, it runs all of them and
-reports `exhaustive=true`. A slice, vector or string has at most 128 elements or
-characters. The result shows this limit as `max_length`, and `exhaustive` stays
-false if the limit left an input out. Inputs that `requires` rejects only count as
-`filtered`. If too few inputs are left, the status is `incomplete` and not
-`tested`. A function without `ensures` has `property=panic_freedom`. The test
-then only looks for panics, arithmetic overflow, crashes and inputs that run
-for more than 10 seconds.
+reports `exhaustive=true`. A slice, vector or string has at most 300 elements or
+characters, and only about one input in fifty has more than 256. The result shows
+this limit as `max_length`, and `exhaustive` stays false if the limit left an input
+out. Inputs that `requires` rejects only count as `filtered`. If too few inputs are
+left, the status is `incomplete` and not `tested`.
+
+With `property=contracts`, the test checks `ensures` or `cancel_invariant`.
+A function without either has `property=panic_freedom`, and so has one with an
+`ensures` that uses neither the result nor an argument, such as `|_| true`. The test
+then only looks for panics, arithmetic overflow, crashes and inputs that run for
+more than 10 seconds.
+
+`--edition 2018`, `2021` or `2024` selects the Rust edition of your code. The
+default is 2024, and the last line of the result names the edition that ran. Use the
+one from your `Cargo.toml`, because the same code can behave differently. For
+example, before 2024 a lock guard in the condition of an `if let` lives through
+the `else` branch. Proofs always read the file in the edition 2024.
+
+Two arguments of the same type can be the same object if the function can change
+them through a shared reference, as in `swap(&a, &a)` for two `&Cell<u32>`. The caller
+can also keep a clone of an `Arc<T>` argument. A failing input then shows the call
+under `called as`. If your callers never do this, say so in `requires`, for example
+with `!std::ptr::eq(a, b)` or `Arc::strong_count(&x) == 1`.
 
 `miri` runs 100 of these inputs again in [Miri](https://github.com/rust-lang/miri),
 which detects undefined behavior that an ordinary run does not show, such as a
@@ -553,14 +569,14 @@ cargo verificable test --function Bank::transfer bank.rs
 ```text
 failed Bank::transfer line=15 class=async property=contracts requires=true note: every tokio lock().await can wait, although tokio only does that for a free lock when the task used up its budget.
   pbt passed inputs=1000 filtered=1300 exhaustive=false
-  schedules passed inputs=1000 filtered=2104 exhaustive=false orders=385
-  cancellation failed inputs=13 filtered=26 exhaustive=false
+  schedules passed inputs=1000 filtered=2230 exhaustive=false orders=391
+  cancellation failed inputs=3 filtered=9 exhaustive=false
   failure invariant_violated method=cancellation
     amount = 1
     dropped = at wait 2
     self = Bank { from: Mutex::new(1), to: Mutex::new(0) }
     replay: cargo verificable test --function Bank::transfer --replay v1-02010000020100 -- bank.rs
-seed=0 scope=function: 1 with a failing input
+seed=0 edition=2024 scope=function: 1 with a failing input
 ```
 
 The money is gone if the caller drops the call while it waits for the second
@@ -568,11 +584,14 @@ lock. Taking both locks before the first change passes every method.
 
 - `pbt` makes one call per input.
 - `schedules` makes two or three calls that share the same `&T` and `Arc<T>`
-  arguments. Another call can continue at every `.await`, lock and atomic
-  operation. `inputs` only counts runs whose calls overlapped, and `orders` the
-  different orders among them. It tries many orders, not all of them.
-- `cancellation` drops at least one call at the wait that the result names, while
-  the others continue. `inputs` only counts runs that dropped an unfinished call.
+  arguments. A call can get two objects of the same type in another order than the
+  others. Another call can continue at every `.await`, lock and atomic
+  operation, until all calls end. `inputs` only counts runs whose calls overlapped,
+  and `orders` the different orders among them. It tries many orders, not all of them.
+- `cancellation` first runs the calls to their end and counts how often each one
+  waits. It then repeats the same order and drops at least one call at one of these
+  waits, which the result names. The others continue. `inputs` only counts runs that
+  dropped an unfinished call.
 
 In `ensures`, a shared argument has the value from the moment when this call
 started. `future(x)` is the current one, which other calls can have changed too.
@@ -601,15 +620,16 @@ test program, these are replaced with versions that switch between calls:
 - `tokio::sync::Mutex` and `tokio::task::yield_now`
 
 Everything else in `tokio`, all of `std::thread` and other types from `std::sync`
-such as `mpsc`, `Barrier` and `OnceLock` make the function `unsupported`. So do
+such as `mpsc`, `Barrier` and `OnceLock` make the function `unsupported`. So do the
+waits of a `Condvar` with a time limit, because a test does not control the time,
 `extern crate` and macros such as `tokio::select!`, which could hide an `.await`.
 
 The replacements come from [shuttle](https://github.com/awslabs/shuttle) 0.9.12.
 The first async test downloads it and its dependencies with pinned
 checksums. If that fails, `schedules` and `cancellation` are `missing`.
 
-An async result has these limits. The line of the function shows the ones
-that apply as a `note`.
+These limits remain. The line of the function shows most of them as a `note` when
+they apply.
 
 - Weaker memory orderings are tested as `SeqCst`, so a defect that only a weaker
   ordering allows is not found.
@@ -620,13 +640,20 @@ that apply as a `note`.
 - If the future is `Send`, another call can also continue between two `.await`s, as
   on several threads. A runtime with one thread does not produce these orders.
   If the future is not `Send`, calls only switch at an `.await`.
+- Only one call of a synchronous function runs at a time. If it uses shared atomics
+  or locks, races between threads are not tested. An `async fn` that calls it is.
+- `compare_exchange_weak` only fails when the value differs, and `Condvar::wait` only
+  returns after a notification. Real ones can do both for no reason.
 - Only calls of the same function overlap. To overlap different methods, test an
   `async fn` with an enum argument that chooses which one to call.
+- Two `Arc`s, locks or cells inside one argument are always different objects.
 
 ### Fix a failing input
 
 A failure prints the simplest input found and a command that runs only that
-input again, with the same order of calls and the same dropped calls. The `failure` line names the part that went wrong.
+input again, with the same order of calls and the same dropped calls. Every
+failure also runs again in a new process. If it passes there, `reproduced` is false
+and the text says so. The `failure` line names the part that went wrong.
 
 - `ensures_violated`: the result does not satisfy `ensures`.
 - `function_panicked`: the function panicked or an operation overflowed.
@@ -640,7 +667,9 @@ input again, with the same order of calls and the same dropped calls. The `failu
 - `undefined_behavior`: Miri or a check in the standard library found undefined
   behavior. Some of Miri's rules for references are experimental. The message
   says when such a rule applies.
-- `crashed`: the process ended, for example because the stack overflowed.
+- `crashed`: the process ended, for example because the stack overflowed. The
+  program can use about 4 GiB of memory. A larger request fails as if the computer
+  had no more.
 - `timed_out`: this input ran for more than 10 seconds.
 
 Fix the function or a contract that does not match the requirements. Then run
@@ -663,14 +692,16 @@ a file can mix contracts that Lean checks with contracts that it cannot.
 
 `cargo verificable init --test` registers `tests/verificable_tested.rs`. That test
 runs the property-based tests and the proofs together and fails if a contract, a
-signature, a required method or the list of functions changes. It also fails if a
+signature, a required method or the list of functions changes. It asks Cargo for
+the edition of your package each time it runs. It also fails if a
 function, type, constant, macro or import that a contract uses changes, because the
 contract can then mean something else. It accepts
 functions that were only tested, so read its output to see which ones are proved.
 
 `--json` prints one result. Each target has `status`, `classes`, `methods`,
 `missing`, `failure`, `max_length` and `notes`. A method has `inputs`, `filtered`,
-`unchecked`, `exhaustive` and `orders`. The `order` of a failure names the call that ran at each step.
+`unchecked`, `exhaustive` and `orders`. The `order` of a failure names the call
+that ran at each step. `seed` and `edition` apply to the whole result.
 `verified` is true only if every selected function was proved.
 
 **The test runs your code.** Only test files that you trust, because this is not
@@ -892,9 +923,9 @@ when capturing output. A scan uses its own format and never proves a target.
 | 4 | Automatic selection proved only part of the file. Review exclusions |
 | 5 | Comparison requires independent review, even if the earlier contract replayed |
 | 6 | Every selected function was proved or tested, and at least one was only tested |
-| 7 | A test found a failing input |
+| 7 | A test found a failing input, or one that ran for more than 10 seconds |
 | 8 | A required test is missing, too few inputs ran, or a function is unsupported or still needs a proof |
-| 124 | Timeout |
+| 124 | The time limit of the whole run ended. One slow test input is a failure instead |
 
 Use `-` for stdin, `-- -case.rs` for a path starting with a dash and
 `--verbose` for stages. `--timeout SECONDS` changes the 2700-second budget
@@ -1035,8 +1066,7 @@ again.
 async functions uses crates, and they are pinned like those for extraction.
 
 Your Cargo settings therefore have no effect on extraction or on test programs.
-Verificable supports
-registry mirrors and local registries. It does not support:
+Verificable supports registry mirrors and local registries. It does not support:
 
 - crates that exist only in a directory source, such as the output of
   `cargo vendor`, because a directory source has no archives

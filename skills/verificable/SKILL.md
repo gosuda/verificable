@@ -286,11 +286,16 @@ It needs no hax or Lean. It executes the code, so use it only on trusted files.
 cargo verificable test --json src/search.rs
 ```
 
+If the package in `Cargo.toml` has the edition 2018 or 2021, add `--edition 2018` or
+`--edition 2021`. The default is 2024, and the same code can behave differently.
+
 `verified` means that Lean proved the function for every allowed input. `tested`
 means that no input that ran failed. Never report `tested` as a proof or as
 correct for all inputs. Say which functions were only tested, with `methods`,
-`inputs`, `filtered`, `unchecked`, `exhaustive`, `max_length` and `seed`. No slice,
-vector or string is longer than `max_length`.
+`inputs`, `filtered`, `unchecked`, `exhaustive`, `max_length`, `seed` and `edition`.
+No slice, vector or string is longer than `max_length`. With
+`property: "panic_freedom"`, no contract was checked, only panics, overflow, crashes
+and inputs that run for more than 10 seconds.
 
 | Class | Required methods |
 | --- | --- |
@@ -311,6 +316,12 @@ In `ensures`, `x` is the value before the call and `future(x)` the value after i
 Use `future` for a `&mut T` argument and for a shared one that can change, such as
 `&Cell<T>`, `&Mutex<T>` or an atomic.
 
+Two arguments of the same type can be the same object if the function can change
+them through a shared reference, and the caller can keep a clone of an `Arc<T>`.
+`called as` in `failure.input` shows such a call. Exclude it with
+`requires(!std::ptr::eq(a, b))` or `requires(Arc::strong_count(&x) == 1)` only if the
+requirements or every caller guarantee it.
+
 A method that is `not_applicable` has a `reason` and is not required. Report the
 `notes` of a function. They say what its result does not cover.
 
@@ -318,7 +329,9 @@ Follow the exit code.
 
 - **0** means that Lean proved every selected function. It needs `--prove`.
 - **6** means that at least one function was only tested and nothing failed.
-- **7** means that a test found a failing input. Read `failure.kind`, `failure.input`
+- **7** means that a test found a failing input, or one that ran for more than 10
+  seconds. If `failure.reproduced` is false, the input passed in a new process.
+  Look for state outside the arguments. Read `failure.kind`, `failure.input`
   and `failure.message`. Compare the input with the requirements first. Fix
   the function if the input is allowed and the result is wrong. Change a
   contract only if the requirements say something else. Add the input as an
@@ -329,8 +342,9 @@ Follow the exit code.
   usually needs an [invariant](#test-an-async-function). If `requires` filters
   out too many inputs, report it. For `unsupported`, report the reason or
   test the function in another way.
-- **2**, **3** and **124** have the same meaning as for proofs. Earlier failures
-  stay in the result.
+- **124** means that the time limit of the whole run ended.
+- **2** and **3** have the same meaning as for proofs. Earlier failures stay in the
+  result.
 
 To run a failure again, copy its replay token. For an async function it also
 repeats the order of the calls and the dropped calls.
@@ -359,7 +373,7 @@ delete the file and register again.
 
 `pbt` makes one call per input. `schedules` makes two or three calls on the same
 `&T` and `Arc<T>` arguments and switches between them at every `.await`, lock and
-atomic operation. `cancellation` drops calls while they wait, as a timeout or
+atomic operation. `cancellation` drops calls at any of their waits, as a timeout or
 `select!` in the caller does. Read `orders` for the number of different orders
 that ran. They are never all possible orders.
 
@@ -397,8 +411,8 @@ program replaces `Mutex`, `RwLock`, `Condvar` and `atomic` from `std::sync`,
 pinned shuttle. If that fails, `schedules` and `cancellation` are missing.
 
 Other parts of `tokio`, `std::thread`, other `std::sync` types such as `mpsc`,
-`Barrier` and `OnceLock`, `extern crate` and macros such as `tokio::select!` make the
-function `unsupported`. In any function, so do threads, files, sockets, child
+`Barrier` and `OnceLock`, waits of a `Condvar` with a time limit, `extern crate` and
+macros such as `tokio::select!` make the function `unsupported`. In any function, so do threads, files, sockets, child
 processes, `thread_local!`, statics that can change and macros of other crates.
 Report the reason. Do not replace a type only to make the test run. If such code
 is wrapped around a part that you can move into its own `async fn`, propose

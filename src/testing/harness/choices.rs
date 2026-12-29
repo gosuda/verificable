@@ -589,7 +589,7 @@ pub fn decode(text: &str) -> Option<Vec<u64>> {
 }
 
 fn numbers(digits: &[u8]) -> Option<Vec<u64>> {
-    if digits.len() % 2 != 0 {
+    if !digits.len().is_multiple_of(2) {
         return None;
     }
     let mut choices = Vec::new();
