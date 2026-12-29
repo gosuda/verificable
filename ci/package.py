@@ -98,8 +98,8 @@ with tarfile.open(archive, "r:gz") as package:
     features = manifest.get("features", {})
     tokio = manifest["dependencies"].get("tokio", {})
     check(features.get("tokio") == ["dep:tokio"] and "tokio" not in features.get("default", [])
-          and tokio.get("optional") is True and tokio.get("version") == "1",
-          "expected Tokio 1.x as an opt-in dependency")
+          and tokio.get("optional") is True and tokio.get("version") == "1.26",
+          "expected Tokio 1.26 or compatible as an opt-in dependency")
     check("proptest" not in manifest["dependencies"]
           and manifest["dev-dependencies"]["proptest"]["default-features"] is False
           and manifest["dev-dependencies"]["proptest"]["features"] == ["std"],
