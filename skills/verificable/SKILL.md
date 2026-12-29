@@ -382,8 +382,11 @@ when needed. `init --test` still registers one file per package.
 `test --prove --json` reports statuses without the direct proof's theorem
 list. In a mixed file, Verificable checks the selected bytes against the
 original and interprets that original even when it omits tested functions
-from proof selection. For `test --prove --keep NEW_DIR FILE.rs`, check
-`NEW_DIR/proof/` if file tests ran first, otherwise `NEW_DIR/`.
+from proof selection. If a required test is incomplete, proofs in that
+file stay `proof_required`. Report the shortfall. When proof work starts
+with `test --prove --keep NEW_DIR FILE.rs`, check `NEW_DIR/proof/` if file
+tests ran first, otherwise `NEW_DIR/`. A function selection always
+leaves `file_verified=false`.
 
 `verified` means that Lean proved the function for every allowed input. `tested`
 means that no input that ran failed. Never report `tested` as a proof or as
@@ -846,8 +849,8 @@ the Cargo test and can give project exit 8. Even with `--prove`,
 simulations remain tests.
 
 On a duplicate charge or a wrong balance, compare the Cargo failure
-with the project report (exit 7). Use the same private token from
-either run with `cargo verificable test --dst-replay TOKEN`. Do not add
+with the project report (exit 7). When a token is available, use
+`cargo verificable test --dst-replay TOKEN`. Do not add
 a file, `--function`, `--seed`, `--cases` or `--prove`. A matching
 failure repeats one path, reports the saved seed, sets `reproduced=true`
 and still exits 7. Replay uses the recorded input without fresh probes.
@@ -857,6 +860,19 @@ A changed token, rejected input, changed choices, observations or
 failure must stop replay. Keep inputs small and losslessly serializable.
 Tokens contain the inputs. Do not publish them or commit them.
 Rerun the full suite after a fix.
+
+For every registered engine, check `dst.failure` before replay.
+A `dst1` or compressed `dst2` token is limited to 24,000 characters
+and its decoded body to 1 MiB. If `replay_available` is false, report
+`replay_unavailable` and the failure (7). `replay` is null. Keep the
+original test, input and seed.
+
+- `details_truncated=true` marks a trace, states or reason shortened to
+  16 KiB for display. Replay still compares the full details.
+- For JSON input or encoded choices over 512 KiB, report the
+  affected field's `input_truncated` or `choices_truncated` flag,
+  byte count (`*_bytes`) and digest (`*_digest`). The prefix is at most
+  16 KiB. An input marked `input_encoding="json-prefix"` is incomplete.
 
 ### Register Tokio scenarios
 
@@ -883,8 +899,9 @@ owned input and returns `()` or `Result<(), String>`. See the
   paths, samples and interruptions.
 
 For both engines run `cargo test --test verificable_dst -- --show-output`
-and `cargo verificable test --json`. Use `cargo verificable test --dst-replay TOKEN --json`
-on a failure. A `sim` replay must match the input, decisions, events,
+and `cargo verificable test --json`. With a token, run
+`cargo verificable test --dst-replay TOKEN --json`.
+A `sim` replay must match the input, decisions, events,
 observations and failure. A mismatch is an input error (2). A `tokio`
 retry runs just the input. Read `dst.replay_outcome`. Both `same_failure`
 and `different_failure` exit 7. Only the former matches the failure kind
@@ -1003,6 +1020,11 @@ suggestion. It cannot tell you what other inputs should return.
 `hold` and `suggest` leave the example unverified. If `include!`, an
 item macro, a derive such as `Debug` or a `cfg_attr` can introduce names,
 nearby tests in that module and its children can be held for review.
+Check for files shared with other workspace targets, even outside the
+selection. For item-level `include!`, review paths beyond string literals,
+`concat!` and `env!("CARGO_MANIFEST_DIR")` by hand. Edits that would
+change production exclusions recorded by `init` are also held. Review
+`--write` and `--replace` separately.
 Check which function each import or alias selects. Exit 0 with
 `No changes needed.` gives no evidence that a property ran.
 
@@ -1020,6 +1042,8 @@ Cargo and can change multiple files.
   `capped` and runs the original assertions first. Rerun with
   `cargo test --test refund -- --exact capped`.
 
+After `--write`, `--replace` can report `action=merge`. Confirm that the
+original test now runs the fixed assertions and the generated cases.
 Both modes check the changed tests offline in a temporary copy before
 installing edits. Inspect the diff and run the full suite. An implementation
 that always returns zero satisfies the cap but fails the fixed assertion.

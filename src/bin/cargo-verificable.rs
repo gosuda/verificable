@@ -36,6 +36,7 @@ generalize and generalize --all-tests preview ordinary Rust tests without writin
 generalize --all-tests --write adds property tests beside the originals.
 generalize --all-tests --replace keeps each example as a regression in place.
 Both changes run Cargo tests first. Only use them on trusted projects.
+Shared files and edits that change init's production exclusions need review.
 test runs contracts as property-based tests on functions that cannot be proved.
 Use test --function 'id::<u8>' id.rs to test one concrete generic function.
 File tests using tokio::select! run on Tokio. --replay retries the input only.
@@ -45,10 +46,11 @@ It compiles each file separately and can call main. Only test trusted code.
 Project mode also runs direct dst_test! scenarios in tests/verificable_dst.rs.
 Enable the tokio feature for dst_test! with tokio (inputs) or sim (controlled paths).
 Only use trusted projects and dependencies. Cargo builds this test with --frozen.
-Use --dst-replay TOKEN alone to replay a controlled path or retry a Tokio input.
+When a token is available, use --dst-replay TOKEN without a file or --prove.
+It replays a controlled path or retries only the input on real Tokio.
 For test, --function, --replay, --keep and --edition require a file.
 Async tests check overlapping calls and cancellation when the model applies.
-Real Tokio PBT replays inputs only. The first run may download pinned crates.
+The first run may download pinned crates.
 It executes your code. tested means that no tried input failed. It is not a proof.
 --prove attempts eligible proofs after the required tests in each file pass.
 compare checks contracts and scope against a reviewed file without running proofs.
