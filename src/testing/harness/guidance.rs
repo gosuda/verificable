@@ -2,7 +2,7 @@
 //! related shrink attempts. Exhaustive enumeration, the actual check and
 //! every replay consume ordinary v1 choices.
 use super::{
-    choices::{self, Deck, Hints, Proposal, Source},
+    choices::{self, Deck, Hints, Proposal, Rng, Source},
     generation::{Kind, NOTHING, Number, Op, Plan, Rule, Term, ZERO, probes},
     rt::Target,
 };
@@ -156,7 +156,7 @@ impl Guide {
         source: &mut Source,
         attempt: usize,
         ordinary: bool,
-        seed: u64,
+        offset_seeds: &mut Rng,
         deck: &mut Deck,
     ) -> Option<Vec<u64>> {
         let start = self.edges.max(1);
@@ -170,7 +170,7 @@ impl Guide {
         if self.edges == 0 || (attempt >= self.edges && ordinary && example.is_none()) {
             return None;
         }
-        let mut offsets = Source::random(seed, Hints::default());
+        let mut offsets = Source::random(offset_seeds.next(), Hints::default());
         let edge = (attempt < self.edges).then_some(attempt);
         let guided = self.apply(source, edge, |max, preferred| {
             offsets.draw(max, |s, rng| {

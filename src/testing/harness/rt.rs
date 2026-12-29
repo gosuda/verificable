@@ -746,6 +746,9 @@ impl Program {
         let probes = guide.as_ref().map_or(0, Guide::probes);
         let mut deck = choices::Deck::default();
         let mut rng = choices::Rng::new(self.seed);
+        // Start the offset seeds half a SplitMix64 period away. Sharing
+        // a seed would tie the first ordinary flag to an offset's low bit.
+        let mut offset_seeds = choices::Rng::new(self.seed ^ (1 << 63));
         let mut seen = HashSet::new();
         let mut orders = HashSet::new();
         let (mut tried, mut dropped, mut waits) = (HashSet::new(), HashSet::new(), 0);
@@ -765,13 +768,18 @@ impl Program {
                     {
                         break;
                     }
-                    let seed = rng.next();
-                    let mut source = Source::resume(fixed.to_vec(), seed, self.hints);
+                    let mut source = Source::resume(fixed.to_vec(), rng.next(), self.hints);
                     if let Some(guide) = &guide {
                         // Keep ordinary draws for independent checks, also
                         // when a tiny constructed domain keeps repeating.
                         let ordinary = repeated || attempt % 128 == 127;
-                        offsets = guide.prepare(&mut source, attempt, ordinary, seed, &mut deck);
+                        offsets = guide.prepare(
+                            &mut source,
+                            attempt,
+                            ordinary,
+                            &mut offset_seeds,
+                            &mut deck,
+                        );
                     }
                     drop((self.target.input)(&mut source));
                     let mut candidate = source.candidate();
