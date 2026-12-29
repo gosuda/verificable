@@ -145,3 +145,72 @@ fn replay_consumes_one_saved_input_without_generating_or_resampling() {
         assert!(matches!(changed, Err(Error::Input(_))));
     }
 }
+
+#[test]
+fn object_order_does_not_change_inputs_or_tokens() {
+    use std::collections::HashMap;
+
+    let sample = || {
+        vec![HashMap::from([
+            ("z".to_owned(), (u128::MAX, i128::MIN)),
+            ("a".to_owned(), (u128::MAX - 1, i128::MIN + 1)),
+            ("x\"{}[]".to_owned(), (1, -1)),
+        ])]
+    };
+    let run = |ctx: &Context<'_>| {
+        model(
+            ctx,
+            Cases::fixed([sample()]),
+            |v| start(&u8::from(v[0]["z"].0 > v[0]["a"].0)),
+            observe,
+        )
+        .unwrap()
+    };
+    let mut ctx = context();
+    let first = run(&ctx);
+    let failure = &first["failure"];
+    let token = failure["replay"].as_str().unwrap();
+    assert_eq!(failure["input_encoding"], "json-text");
+    let sorted = sample()[0]
+        .clone()
+        .into_iter()
+        .collect::<std::collections::BTreeMap<_, _>>();
+    assert_eq!(failure["input"], serde_json::to_string(&[sorted]).unwrap());
+    for _ in 0..16 {
+        assert_eq!(run(&ctx)["failure"], *failure);
+    }
+    ctx.replay = Some(Replay::decode(token).unwrap());
+    assert_eq!(run(&ctx)["failure"]["replay"], token);
+}
+
+#[test]
+fn an_old_token_keeps_its_unsorted_object_on_replay() {
+    use crate::dependencies::sha256;
+    use std::collections::BTreeMap;
+    // Build the v0.3.0 wire format independently of the current encoder.
+    let digest =
+        sha256(br#"["[Decision { runnable: [1, 2, 3], chosen: 2 }]","[false, false, true]","9"]"#);
+    let bytes = serde_json::to_vec(&(
+        "sample",
+        "interior",
+        "model",
+        u64::MAX,
+        u64::MAX,
+        None::<u64>,
+        r#"{"z":9,"a":1}"#,
+        "v1-01",
+        digest,
+    ))
+    .unwrap();
+    let token = format!(
+        "dst1-{}-{}",
+        sha256(&bytes),
+        bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    );
+    let mut ctx = context();
+    ctx.replay = Some(Replay::decode(&token).unwrap());
+    let value = BTreeMap::from([("a".to_owned(), 1u8), ("z".to_owned(), 9)]);
+    let again = model(&ctx, Cases::fixed([value]), |v| start(&v["z"]), observe).unwrap();
+    assert_eq!(again["failure"]["replay"], token);
+    assert_eq!(again["failure"]["reproduced"], true);
+}

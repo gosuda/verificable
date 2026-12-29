@@ -2,6 +2,8 @@
 //! Use ranks for arbitrary model IDs, with a digest over every runnable set,
 //! chosen ID, observation and failure to reject changed behavior. The thread
 //! worker has its own lossless trace codec. Neither form resamples a seed.
+mod input;
+
 use super::{Error, Value, json};
 use crate::dependencies::sha256;
 use serde::{Serialize, de::DeserializeOwned};
@@ -71,7 +73,7 @@ impl Replay {
 
     pub(super) fn input<C: DeserializeOwned + Serialize>(&self) -> Result<C, Error> {
         let input = serde_json::from_str(&self.input).map_err(|_| changed())?;
-        if serialize(&input)? != self.input {
+        if input::ordered(&serialize(&input)?)? != input::ordered(&self.input)? {
             return Err(changed());
         }
         Ok(input)
@@ -155,6 +157,14 @@ impl Failure {
         seed: u64,
     ) -> Result<Value, Error> {
         let digest = sha256(serialize(&(&self.trace, &self.states, &self.reason))?.as_bytes());
+        let mut text = input::ordered(&serialize(input)?)?;
+        if let Some(expected) = &ctx.replay {
+            if text != input::ordered(&expected.input)? {
+                return Err(changed());
+            }
+            // v0.3.0 tokens used the serializer's original field order.
+            text.clone_from(&expected.input);
+        }
         let replay = Replay {
             package: ctx.package.into(),
             name: ctx.name.into(),
@@ -162,7 +172,7 @@ impl Failure {
             seed,
             schedule_seed: self.schedule_seed,
             path_seed: self.path_seed,
-            input: serialize(input)?,
+            input: text,
             choices: self.choices,
             digest,
         };
