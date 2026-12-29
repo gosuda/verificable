@@ -214,6 +214,14 @@ name to keep the sources and logs.
 | [Quota](https://github.com/gosuda/verificable/tree/main/demo/quota) | A stale cancellation returns `false` and preserves the total, yet releases **another reservation**. | `bash demo/quota/reproduce.sh` |
 | [Partial refunds](https://github.com/gosuda/verificable/tree/main/demo/refund) | Rounding the unit price first refunds **9,999 won** on a 10,000 won order. Use [this checkout's CLI](#turn-a-refund-policy-into-rust-tests). | `bash demo/refund/reproduce.sh` |
 
+### When the balance looks right after two refunds
+
+Two buyers each request ₩7,000 from a seller with ₩10,000. Even a broken
+update can leave ₩3,000 while approving **both refunds**. The
+[seller demo](demo/seller-balance/README.md) uses Lean to check the balance
+rule and Rust threads to count approvals. See the
+[Mutex and CAS benchmark](demo/seller-balance/README.md#benchmark) for 1 to 16 buyers.
+
 ### When a stale cancellation releases a new reservation
 
 [A quota slot](https://github.com/gosuda/verificable/blob/main/demo/quota/quota.rs)
