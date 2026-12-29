@@ -35,6 +35,7 @@ pub(super) struct Package {
 
 pub(super) struct Target {
     pub kind: &'static str,
+    pub extern_prelude: bool,
     pub name: String,
     pub path: PathBuf,
     pub selected: bool,
@@ -365,6 +366,7 @@ pub(super) fn discover(filter: Option<&str>) -> Result<Project, String> {
             };
             let mut target = Target {
                 kind,
+                extern_prelude: matches!(t["edition"].as_str(), Some("2018" | "2021" | "2024")),
                 name: name.into(),
                 path: path.clone(),
                 selected,
