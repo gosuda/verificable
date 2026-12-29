@@ -46,6 +46,34 @@ fn real_tokio_starts_fresh_and_executes_the_property_once_per_input() {
 }
 
 #[test]
+fn a_property_that_always_panics_records_and_retries_the_failure() {
+    let run = |ctx: &Context<'_>| {
+        let cases = Cases::fixed([5u8]);
+        let check = |n: u8| async move { panic!("failure {n}") };
+        if ctx.engine == "tokio" {
+            tokio(ctx, cases, check)
+        } else {
+            sim(ctx, cases, check)
+        }
+        .unwrap()
+    };
+    for engine in ["tokio", "sim"] {
+        let mut ctx = Context {
+            engine,
+            ..context()
+        };
+        let event = run(&ctx);
+        assert_eq!(event["status"], "failed");
+        let bad = &event["failure"];
+        assert!(bad["reason"].as_str().unwrap().contains("failure 5"));
+        ctx.replay = Some(Replay::decode(bad["replay"].as_str().unwrap()).unwrap());
+        let retry = run(&ctx);
+        assert_eq!(retry["replay_outcome"], "same_failure");
+        assert_eq!(retry["failure"]["reproduced"], true);
+    }
+}
+
+#[test]
 fn tokio_retries_only_the_admitted_failing_input_and_reports_the_outcome() {
     let mut ctx = context();
     let cases = Cases::fixed([0u8, 9, 22]).seed(u64::MAX);
