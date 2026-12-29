@@ -134,6 +134,8 @@ fn cargo_and_project_execute_the_same_batch_paths_and_independent_tests() {
     assert_eq!(app.log("threads"), threads);
     assert!(!app.dir.path().join("ordinary").exists());
     let tested = target(dst(&project), "delivery");
+    assert_eq!(dst(&project)["seed"], 42);
+    assert_eq!(tested["requires"], true);
     assert_eq!(tested["dst"]["seed"], 42);
     assert!(tested["dst"]["rejected"].as_u64().unwrap() > 0);
     assert!(tested["dst"]["duplicates"].as_u64().unwrap() > 0);
@@ -279,6 +281,10 @@ fn only_selected_packages_and_unconditional_cargo_targets_qualify() {
             manifest
         );
     }
+    fs::remove_file(root.join(SUITE)).unwrap();
+    let declared = format!("{original}\n[[test]]\nname='verificable_dst'\npath='{SUITE}'\n");
+    fs::write(root.join("Cargo.toml"), declared).unwrap();
+    assert_eq!(dst(&app.project(&[], 2))["status"], "input_error");
     fs::write(root.join("Cargo.toml"), &original).unwrap();
     for src in [
         "",
@@ -316,4 +322,108 @@ fn only_selected_packages_and_unconditional_cargo_targets_qualify() {
     assert_eq!(default["files"].as_array().unwrap().len(), 1);
     assert_eq!(default["files"][0]["path"], "extra/src/lib.rs");
     assert!(!workspace.join("Cargo.lock").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn read_only_workspace_respects_lockfile_edition_and_pending_proofs() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let app = Consumer::new();
+    let root = &app.root;
+    let workspace = app.dir.path();
+    fs::write(
+        workspace.join("Cargo.toml"),
+        "[workspace]\nresolver='2'\nmembers=['user project']\n[workspace.package]\nedition='2018'\n",
+    ).unwrap();
+    let manifest = format!(
+        "[package]\nname='consumer'\nversion='0.1.0'\nedition.workspace=true\n[dev-dependencies]\nv={{package='verificable',path={DEP:?}}}\n"
+    );
+    fs::write(root.join("Cargo.toml"), &manifest).unwrap();
+    fs::write(root.join("src/lib.rs"), "pub fn half(x:u8) -> u8 { x/2 }").unwrap();
+    fs::write(
+        root.join("build.rs"),
+        r#"
+fn main() { assert!(std::env::var_os("NOT_FOR_THE_MODEL").is_none()); }
+"#,
+    )
+    .unwrap();
+    app.write(r#"
+use v::testing::{cases::Cases, threads::{Input, Execution}};
+fn check(input: &Input, path: &Execution) -> Result<(), String> {
+    assert!(std::env::var_os("NOT_FOR_THE_MODEL").is_none());
+    assert!(!std::path::Path::new("Cargo.toml").exists());
+    println!("verificable dst {{}}");
+    if path.states.last().unwrap().value != input.initial {
+        return Err("unexpected debit".into());
+    }
+    Ok(())
+}
+fn rejected() -> Cases<'static, Input> {
+    Cases::fixed([Input { initial: 12, amounts: vec![16, 19] }])
+}
+v::dst_test!(alice, threads, rejected().seed(2), include_str!("fixtures/withdraw.rs"), Clone::clone, check);
+v::dst_test!(bob, threads, rejected().seed(3), include_str!("fixtures/withdraw.rs"), Clone::clone, check);
+"#);
+    let lock = workspace.join("Cargo.lock");
+    let missing = app.project(&[], 3);
+    assert_eq!(dst(&missing)["error"]["stage"], "dst-build");
+    assert!(!lock.exists());
+    app.cargo(&["generate-lockfile"], true);
+    let before = fs::read(&lock).unwrap();
+    fs::write(root.join("Cargo.toml"), manifest.replace("0.1.0", "0.1.1")).unwrap();
+    assert_eq!(dst(&app.project(&[], 3))["status"], "tool_error");
+    assert_eq!(fs::read(&lock).unwrap(), before);
+    fs::write(root.join("Cargo.toml"), &manifest).unwrap();
+
+    // Restore permissions before checking any results so TempDir can clean up.
+    let paths = [
+        workspace.to_owned(),
+        root.clone(),
+        root.join("tests"),
+        root.join("src"),
+        root.join("tests/fixtures"),
+        root.join("Cargo.toml"),
+        root.join(SUITE),
+        lock.clone(),
+    ];
+    let permissions = paths
+        .each_ref()
+        .map(|p| fs::metadata(p).unwrap().permissions());
+    for path in &paths {
+        fs::set_permissions(
+            path,
+            fs::Permissions::from_mode(if path.is_dir() { 0o555 } else { 0o444 }),
+        )
+        .unwrap();
+    }
+    let output = command(&["--json"])
+        .current_dir(workspace)
+        .env("NOT_FOR_THE_MODEL", "secret")
+        .output();
+    for (path, original) in paths.iter().zip(permissions) {
+        fs::set_permissions(path, original).unwrap();
+    }
+    let output = output.unwrap();
+    assert_eq!(output.status.code(), Some(8), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["verified"], false);
+    assert_eq!(
+        target(&report["files"][0], "half")["status"],
+        "proof_required"
+    );
+    let suite = &report["files"][1];
+    assert_eq!(suite["path"], format!("user project/{SUITE}"));
+    assert_eq!(suite["edition"], "2018");
+    assert_eq!(suite["status"], "tested");
+    assert!(suite["seed"].is_null());
+    assert_eq!(target(suite, "alice")["dst"]["seed"], 2);
+    assert_eq!(target(suite, "bob")["dst"]["seed"], 3);
+    assert_eq!(fs::read(&lock).unwrap(), before);
+    assert_eq!(
+        fs::read_to_string(root.join("Cargo.toml")).unwrap(),
+        manifest
+    );
+    assert!(!workspace.join("target").exists());
+    assert!(!root.join("target").exists());
 }

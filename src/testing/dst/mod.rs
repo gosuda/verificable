@@ -5,6 +5,12 @@
 //! generated tests normally. Project mode builds just that target and runs only
 //! those tests. Existing `init --test` registrations keep checking their pinned
 //! source files. A file argument to the CLI still checks just that file.
+//! Leave Cargo's regular test discovery and harness enabled. Put direct,
+//! unconditional declarations in this one file. Other tests, module trees,
+//! conditional registrations and alternative test targets are outside this
+//! convention. Keep a current lockfile and cached dependencies for the CLI.
+//! A CLI `--seed` overrides each scenario's seed, and `--cases` changes the
+//! requested generated count. It leaves fixed input lists intact.
 //!
 //! Only use trusted projects, including their build scripts, dependencies and
 //! test code. Compilation and test execution are not sandboxed. The CLI uses
@@ -19,6 +25,9 @@
 mod model;
 mod replay;
 mod thread;
+
+#[cfg(test)]
+mod tests;
 
 pub use model::model;
 pub(super) use replay::Replay;

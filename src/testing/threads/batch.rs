@@ -5,7 +5,7 @@ use std::fmt::Write;
 
 /// Only the constructor value and literal arguments vary. Spawn order,
 /// operation sites and the compiled worker body stay fixed.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Input {
     pub initial: u64,
     pub amounts: Vec<u64>,
@@ -19,7 +19,7 @@ pub struct Plan {
     pub limits: Limits,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Snapshot {
     pub value: u64,
     pub returns: Vec<Option<bool>>,

@@ -31,6 +31,21 @@ pub(super) fn serialize<C: Serialize>(input: &C) -> Result<String, Error> {
 }
 
 impl Replay {
+    /// Cross-check the human-readable result against the concrete replay.
+    pub(in crate::testing) fn matches(&self, failure: &Value) -> bool {
+        let fields = ["trace", "states", "reason"].map(|key| failure[key].as_str());
+        if fields.iter().any(Option::is_none) {
+            return false;
+        }
+        let Ok(input) = serde_json::from_str::<Value>(&self.input) else {
+            return false;
+        };
+        failure.get("input") == Some(&input)
+            && failure["schedule_seed"] == self.schedule_seed
+            && failure.get("path_seed") == Some(&json!(self.path_seed))
+            && sha256(json!(fields).to_string().as_bytes()) == self.digest
+    }
+
     pub(super) fn input<C: DeserializeOwned + Serialize>(&self) -> Result<C, Error> {
         let input = serde_json::from_str(&self.input).map_err(|_| changed())?;
         if serialize(&input)? != self.input {

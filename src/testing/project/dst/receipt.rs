@@ -96,21 +96,27 @@ impl Suite {
             .checked_sub(counts.rejected)
             .and_then(|n| n.checked_sub(counts.duplicates))
             .ok_or_else(missing)?;
-        let bad = &event["failure"];
+        let bad = event.get("failure").ok_or_else(missing)?;
+        let interruption = event.get("interruption").ok_or_else(missing)?;
         if options.seed.is_some_and(|s| s != counts.seed)
-            || options.replay.is_some() && status != "failed"
+            || options.replay.is_some()
+                && (status != "failed" || counts.inputs != 1 || counts.paths != 1)
             || counts.inputs > expected
             || counts.inputs > counts.paths
             || counts.samples > counts.paths
             || counts.failures > counts.paths
-            || counts.interrupted != event["interruption"].is_string()
+            || counts.interrupted != interruption.is_string()
+            || !counts.interrupted && !interruption.is_null()
+            || status != "failed" && (status == "interrupted") != counts.interrupted
+            || status == "exhausted" && !counts.exhausted
             || (counts.failures > 0) != (status == "failed")
-            || !event["error"].is_null()
-            || (status == "failed") != !bad.is_null()
+            || event.get("error") != Some(&Value::Null)
+            || (status == "failed") == bad.is_null()
         {
             return Err(missing());
         }
         let run = &mut target.methods[0];
+        target.requires = counts.rejected > 0;
         run.inputs = counts.inputs;
         run.filtered = counts.rejected;
         match status {
@@ -132,6 +138,7 @@ impl Suite {
                     || replay.name != target.name
                     || replay.engine != target.property
                     || replay.seed != counts.seed
+                    || !replay.matches(bad)
                     || options.replay.as_ref().is_some_and(|saved| saved != token)
                     || bad["reproduced"] != options.replay.is_some()
                 {
@@ -152,7 +159,7 @@ impl Suite {
                 run.status = MethodStatus::Failed;
             }
             "empty" | "exhausted" | "interrupted" => {
-                let cause = event["interruption"].as_str().unwrap_or(status);
+                let cause = interruption.as_str().unwrap_or(status);
                 target.reason = Some(format!("DST {cause}"));
                 run.reason = target.reason.clone();
             }
