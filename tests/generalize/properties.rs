@@ -1,12 +1,7 @@
 use super::*;
 
 fn contracted(root: &Path, requires: &str) {
-    let manifest = read(root, "Cargo.toml");
-    put(
-        root,
-        "Cargo.toml",
-        &format!("{manifest}\n[dependencies]\nhax-lib='=0.5.1'\n"),
-    );
+    add_hax(root);
     put(
         root,
         "src/lib.rs",
@@ -94,6 +89,9 @@ fn reference(paid: u8, requested: u8) -> u8 {
 fn unchanged(x: i64) -> i64 { x }
 fn offset(x: isize) -> isize { x }
 fn size(n: usize) -> usize { n }
+fn first(x: u8, _: u8) -> u8 { x }
+fn second(_: u8, y: u8) -> u8 { y }
+fn eight(_: u8, _: u8) -> u8 { 8 }
 fn choose(flag: bool, a: u16, b: u16) -> u16 { if flag { a } else { b } }
 fn negate(flag: bool) -> bool { !flag }
 #[test] fn oracle() { assert_eq!(refund(9, 10), reference(9, 10)); }
@@ -103,11 +101,13 @@ fn negate(flag: bool) -> bool { !flag }
 #[test] fn signed() { let x = -1i64; assert_eq!(unchanged(x), x); }
 #[test] fn signed_word() { let x = -1isize; assert_eq!(offset(x), x); }
 #[test] fn unsigned_word() { let x = 1usize; assert_eq!(size(x), x); }
+#[test] fn oracle_repeated() { let x = 7; assert_eq!(first(x, x), second(x, x)); }
+#[test] fn oracle_fixed() { let x = 7; assert_eq!(second(x, 8), eight(x, 8)); }
 #[test] fn flag() { let a = 1u16; let b = 3u16; let flag = true; assert_eq!(choose(flag, a, b), if flag {a} else {b}); }
 "#,
     );
     let plan = generalize(root, &["--all-tests", "--write"], 0);
-    assert_eq!(plan.matches("action=convert").count(), 8, "{plan}");
+    assert_eq!(plan.matches("action=convert").count(), 10, "{plan}");
     assert!(
         plan.contains("comparison of refund and reference"),
         "{plan}"
@@ -120,7 +120,7 @@ fn negate(flag: bool) -> bool { !flag }
     assert!(test.contains("refund(__verificable_input.0, 8)"), "{test}");
     let output = cargo(root, &["--test", "oracle"], 0);
     assert!(test.contains("u64 as usize") && test.contains("i64 as isize"));
-    assert!(output.contains("16 passed"), "{output}");
+    assert!(output.contains("20 passed"), "{output}");
 }
 
 #[test]
@@ -249,4 +249,39 @@ fn a_named_expected_expression_must_refer_to_the_input() {
         output.contains("input=(1, 0)") && output.contains("2 passed"),
         "{output}"
     );
+}
+
+#[test]
+fn requires_sees_the_complete_call_including_fixed_and_repeated_arguments() {
+    let dir = package();
+    let root = dir.path();
+    add_hax(root);
+    let library = r#"#[hax_lib::requires(x <= bound)]
+pub fn bounded(x: u8, bound: u8) -> u8 { if x > bound { 0 } else { x } }
+"#;
+    put(root, "src/lib.rs", library);
+    put(
+        root,
+        "tests/bounded.rs",
+        r#"use shop::bounded;
+#[test] fn fixed() { let x = 7; assert_eq!(bounded(x, 8), x); }
+#[test] fn repeated() { let x = 7; assert_eq!(bounded(x, x), x); }
+"#,
+    );
+    let plan = generalize(root, &["--all-tests", "--replace"], 0);
+    assert_eq!(plan.matches("action=convert").count(), 2, "{plan}");
+    let exact = ["--test", "bounded", "--", "--exact", "fixed", "repeated"];
+    assert!(cargo(root, &exact, 0).contains("2 passed"));
+    put(
+        root,
+        "src/lib.rs",
+        &library.replace("if x > bound", "if x > bound || x == 6"),
+    );
+    let failed = cargo(root, &exact, 101);
+    for name in ["fixed", "repeated"] {
+        assert!(
+            failed.contains(&format!("generalize {name} seed=0 input=(6,)")),
+            "{failed}"
+        );
+    }
 }

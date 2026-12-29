@@ -36,6 +36,15 @@ fn package() -> TempDir {
     dir
 }
 
+fn add_hax(root: &Path) {
+    let manifest = read(root, "Cargo.toml");
+    put(
+        root,
+        "Cargo.toml",
+        &format!("{manifest}\n[dependencies]\nhax-lib='=0.5.1'\n"),
+    );
+}
+
 fn cli(root: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_cargo-verificable"));
     command

@@ -3,12 +3,7 @@ use super::*;
 fn shop_with_contract(attrs: &str) -> TempDir {
     let dir = package();
     let root = dir.path();
-    let manifest = read(root, "Cargo.toml");
-    put(
-        root,
-        "Cargo.toml",
-        &format!("{manifest}\n[dependencies]\nhax-lib='=0.5.1'\n"),
-    );
+    add_hax(root);
     put(
         root,
         "src/lib.rs",
