@@ -6,11 +6,11 @@ use super::{
 };
 use crate::testing::{
     Failure, Generation, Kind,
-    dst::{CONTROLS, RECEIPT},
+    dst::{CONTROLS, RECEIPT, thread_stage},
 };
 use serde::Deserialize;
 use serde_json::json;
-use std::{fs::File, process::ExitStatus};
+use std::process::{ExitStatus, Stdio};
 
 #[derive(Deserialize)]
 struct Counts {
@@ -41,8 +41,6 @@ impl Suite {
         fs::create_dir(&dir)?;
         let mut cmd = build::subject(exe, &dir, target.property == "threads");
         let name = format!("{}{SUFFIX}", target.name);
-        let log = dir.join("output.log");
-        let output = File::create(&log)?;
         cmd.args(["--exact", &name, "--nocapture"])
             .env(
                 CONTROLS,
@@ -54,18 +52,23 @@ impl Suite {
                 ])
                 .to_string(),
             )
-            .stdout(output.try_clone()?)
-            .stderr(output);
+            // Test output can contain source, private data or replay tokens.
+            // Only the checked receipt is a source of diagnostics.
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
         if runner.verbose {
             eprintln!("[dst-test] {} --exact {name}", self.package);
         }
         let status = runner.run_command(cmd, "dst-test", None)?;
-        if !status.success() && runner.verbose {
-            eprint!("{}", build::read(&log)?);
-        }
         let text = build::read(&dir.join(RECEIPT))?;
         let event = serde_json::from_str(&text).map_err(|_| missing())?;
-        self.record(target, options, status, event)
+        let result = self.record(target, options, status, event);
+        if runner.verbose
+            && let Err(Error::Evidence(reason)) = &result
+        {
+            eprintln!("[dst-test] {reason}");
+        }
+        result
     }
 
     fn record(
@@ -85,11 +88,18 @@ impl Suite {
         {
             return Err(missing());
         }
+        let stage = event["stage"]
+            .as_str()
+            .and_then(thread_stage)
+            .filter(|_| target.property == "threads");
         match status {
             "input_error" => return Err(input(event["error"].as_str().ok_or_else(missing)?)),
-            "timeout" => return Err(Error::Timeout("dst-test")),
+            "timeout" => return Err(Error::Timeout(stage.unwrap_or("dst-test"))),
             "error" if event.get("seed").is_none() => {
-                return Err(Error::Evidence("DST simulation failed to run".into()));
+                return Err(Error::Evidence(stage.map_or_else(
+                    || "DST simulation failed to run".to_owned(),
+                    |stage| format!("DST simulation failed during {stage}"),
+                )));
             }
             _ => {}
         }

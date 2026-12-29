@@ -113,6 +113,14 @@ macro_rules! dst_test {
 pub(super) const CONTROLS: &str = "VERIFICABLE_DST_V1";
 pub(super) const RECEIPT: &str = "dst-result.json";
 
+// Never publish compiler output, paths or arbitrary text from the child
+// process as a diagnostic stage.
+pub(super) fn thread_stage(name: &str) -> Option<&'static str> {
+    ["thread-source", "thread-build", "threads"]
+        .into_iter()
+        .find(|&stage| stage == name)
+}
+
 /// Explicit CLI controls. Omitted flags leave the scenario's config intact.
 #[doc(hidden)]
 #[derive(Default)]
@@ -217,15 +225,26 @@ pub fn run(
         edition: edition.as_deref().and_then(Edition::named),
     };
     let mut event = check(&ctx).unwrap_or_else(|err| {
+        let stage = match &err {
+            Error::Tool { stage, .. } | Error::Launch { stage, .. } | Error::Timeout(stage)
+                if engine == "threads" =>
+            {
+                thread_stage(stage)
+            }
+            _ => None,
+        };
         let (status, reason) = match err {
             Error::Input(_) | Error::Syntax(_) => ("input_error", err.to_string()),
             Error::Timeout(_) => ("timeout", err.to_string()),
-            _ => {
-                eprintln!("{err}");
-                ("error", "DST tool or evidence error".to_owned())
-            }
+            _ => (
+                "error",
+                stage.map_or_else(
+                    || "DST tool or evidence error".to_owned(),
+                    |stage| format!("DST simulation failed during {stage}"),
+                ),
+            ),
         };
-        json!({"status": status, "error": reason})
+        json!({"status": status, "error": reason, "stage": stage})
     });
     event["package"] = json!(package);
     event["name"] = json!(name);

@@ -14,6 +14,16 @@ struct Consumer {
     root: PathBuf,
 }
 
+// A different scenario in the same run may have printed a replay token.
+// Only surface the known thread stage on an unexpected exit.
+fn stage(output: &Output) -> &'static str {
+    let text = String::from_utf8_lossy(&output.stdout);
+    ["thread-source", "thread-build", "threads"]
+        .into_iter()
+        .find(|name| text.contains(&format!("DST simulation failed during {name}")))
+        .unwrap_or("no thread stage reported")
+}
+
 impl Consumer {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
@@ -59,7 +69,7 @@ impl Consumer {
             .current_dir(&self.root)
             .output()
             .unwrap();
-        assert_eq!(output.status.success(), success, "{output:?}");
+        assert_eq!(output.status.success(), success, "{}", stage(&output));
         String::from_utf8(output.stdout).unwrap()
     }
 
@@ -69,11 +79,56 @@ impl Consumer {
             .current_dir(&self.root)
             .output()
             .unwrap();
-        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        assert_eq!(output.status.code(), Some(code), "{}", stage(&output));
         let value: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(value["exit_code"], code, "{value}");
+        assert_eq!(value["exit_code"], code);
         assert_eq!(value["verified"], false);
         value
+    }
+}
+
+#[test]
+fn thread_compiler_errors_report_the_stage_without_private_output() {
+    let app = Consumer::new();
+    fs::write(app.root.join("src/lib.rs"), "").unwrap();
+    fs::write(
+        app.root.join("tests/fixtures/withdraw.rs"),
+        RACY.replace("fn main()", "fn main() -> bool /* private_source_marker */"),
+    )
+    .unwrap();
+    app.write(
+        r#"
+use verificable::testing::{cases::Cases, threads::Input};
+verificable::dst_test!(broken, threads, Cases::fixed([()]), {
+    assert!(std::env::var_os("CARGO_REGISTRY_TOKEN").is_none());
+    eprintln!("dst1-private-test-output");
+    include_str!("fixtures/withdraw.rs")
+}, |_| Input { initial: 1, amounts: vec![1, 1] }, |_, _| Ok(()));
+"#,
+    );
+    app.cargo(&["generate-lockfile"], true);
+    let output = command(&["--json", "--verbose"])
+        .current_dir(&app.root)
+        .env("CARGO_REGISTRY_TOKEN", "private_credential_marker")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(3), "{}", stage(&output));
+    assert_eq!(stage(&output), "thread-source");
+    let project: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(project["verified"], false);
+    let test = target(dst(&project), "broken");
+    assert_eq!(test["status"], "incomplete");
+    assert_eq!(test["missing"][0], "dst");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("thread-source"));
+    for bytes in [&output.stdout, &output.stderr] {
+        let text = String::from_utf8_lossy(bytes);
+        for marker in [
+            "private_source_marker",
+            "private_credential_marker",
+            "dst1-private-test-output",
+        ] {
+            assert!(!text.contains(marker));
+        }
     }
 }
 
