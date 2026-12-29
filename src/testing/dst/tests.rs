@@ -249,3 +249,80 @@ fn large_details_keep_the_full_replay_check() {
     assert_eq!(again["failure"]["replay"], token);
     assert!(matches!(run(&ctx, 2), Err(Error::Input(_))));
 }
+
+#[test]
+fn large_repeated_inputs_replay_on_both_sides_of_the_command_limit() {
+    for (n, prefix) in [(296, "dst1-"), (297, "dst2-")] {
+        let mut ctx = Context {
+            package: "p",
+            name: "test",
+            seed: Some(0),
+            ..context()
+        };
+        let input = vec![u128::MAX; n];
+        let run = |ctx: &Context<'_>| {
+            model(ctx, Cases::fixed([input.clone()]), |_| start(&9), observe).unwrap()
+        };
+        let event = run(&ctx);
+        let bad = &event["failure"];
+        assert_eq!(event["failures"], 1);
+        assert_eq!(bad["input"], serde_json::to_string(&input).unwrap());
+        let token = bad["replay"].as_str().unwrap();
+        assert!(token.starts_with(prefix));
+        assert!(token.len() <= 24_000);
+        assert_eq!(bad["replay_available"], true);
+        ctx.replay = Some(Replay::decode(token).unwrap());
+        let again = run(&ctx);
+        assert_eq!(again["failure"]["reproduced"], true);
+        assert_eq!(again["failure"]["replay"], token);
+    }
+}
+
+#[test]
+fn no_command_still_reports_the_concrete_input_and_schedule() {
+    let input: String = (0u32..1024)
+        .map(|n| crate::dependencies::sha256(&n.to_le_bytes()))
+        .collect();
+    let event = model(
+        &context(),
+        Cases::fixed([String::new(), input.clone()]),
+        |s| start(&u8::from(!s.is_empty())),
+        observe,
+    )
+    .unwrap();
+    assert_eq!(event["status"], "failed");
+    assert_eq!(event["inputs"], 2);
+    assert_eq!(event["paths"], 6);
+    assert_eq!(event["failures"], 1);
+    assert_eq!(event["seed"], u64::MAX);
+    let bad = &event["failure"];
+    assert_eq!(bad["schedule_seed"], 0);
+    assert_eq!(bad["input"], input);
+    assert_eq!(bad["choices"], "v1-01");
+    assert_eq!(bad["reason"], "1");
+    assert_eq!(bad.get("replay"), Some(&Value::Null));
+    assert_eq!(bad["replay_available"], false);
+    assert_eq!(bad["reproduced"], false);
+    let valid =
+        |bad: &Value| Replay::matches_unavailable("sample", "interior", "model", u64::MAX, bad);
+    assert!(valid(bad));
+    for key in [
+        "replay",
+        "replay_available",
+        "input",
+        "choices",
+        "schedule_seed",
+        "path_seed",
+        "trace",
+        "reason",
+        "record_digest",
+        "reproduced",
+    ] {
+        let mut edited = bad.clone();
+        edited.as_object_mut().unwrap().remove(key);
+        assert!(!valid(&edited), "missing {key}");
+    }
+    let mut edited = bad.clone();
+    edited["choices"] = json!("v1-00");
+    assert!(!valid(&edited));
+}

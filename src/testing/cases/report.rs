@@ -149,9 +149,9 @@ impl<C> Batch<'_, C> {
     /// External executors must enforce each [`Plan`]'s limits themselves.
     /// A non-exhaustive run must finish both the systematic prefix and
     /// all requested samples to count as a sampled pass.
-    pub fn run<F>(
-        &self,
-        mut execute: impl FnMut(Plan<'_, C>) -> Result<Execution<F>, String>,
+    pub fn run<'a, F>(
+        &'a self,
+        mut execute: impl FnMut(Plan<'a, C>) -> Result<Execution<F>, String>,
     ) -> Report<F> {
         let mut report = Report {
             status: Status::Empty,

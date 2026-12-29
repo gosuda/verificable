@@ -4,13 +4,12 @@
 //! worker has its own lossless trace codec. Neither form resamples a seed.
 mod details;
 mod input;
+mod token;
 
 use super::{Error, Value, json};
 use crate::dependencies::sha256;
 use serde::{Serialize, de::DeserializeOwned};
-use std::fmt::{Arguments, Write};
-
-pub(super) const MAX_TOKEN: usize = 24_000;
+use std::fmt::Arguments;
 
 #[derive(Debug)]
 pub(in crate::testing) struct Replay {
@@ -23,6 +22,9 @@ pub(in crate::testing) struct Replay {
     input: String,
     pub choices: String,
     digest: String,
+    // A valid compressed stream may differ between encoders. On replay,
+    // compare the complete decoded body and return the original command.
+    original: Option<String>,
 }
 
 pub(super) fn changed() -> Error {
@@ -66,7 +68,8 @@ impl Replay {
         let Ok((input, encoding)) = self.displayed_input() else {
             return false;
         };
-        failure.get("input") == Some(&input)
+        failure.get("replay_available").is_none_or(|v| v == true)
+            && failure.get("input") == Some(&input)
             && failure.get("input_encoding") == encoding.as_ref()
             && failure["schedule_seed"] == self.schedule_seed
             && failure.get("path_seed") == Some(&json!(self.path_seed))
@@ -81,8 +84,8 @@ impl Replay {
         Ok(input)
     }
 
-    fn encode(&self) -> Result<String, Error> {
-        let body = serialize(&(
+    fn body(&self) -> Result<String, Error> {
+        serialize(&(
             &self.package,
             &self.name,
             &self.engine,
@@ -92,35 +95,12 @@ impl Replay {
             &self.input,
             &self.choices,
             &self.digest,
-        ))?;
-        let mut token = format!("dst1-{}-", sha256(body.as_bytes()));
-        if token.len() + body.len() * 2 > MAX_TOKEN {
-            return Err(Error::Input(
-                "DST recording too large for a replay command".into(),
-            ));
-        }
-        for byte in body.bytes() {
-            write!(token, "{byte:02x}").unwrap();
-        }
-        Ok(token)
+        ))
     }
 
     pub(in crate::testing) fn decode(token: &str) -> Result<Self, Error> {
         let invalid = || Error::Input("invalid DST replay token".into());
-        let (digest, hex) = token
-            .strip_prefix("dst1-")
-            .and_then(|s| s.split_once('-'))
-            .ok_or_else(invalid)?;
-        if token.len() > MAX_TOKEN || !hex.is_ascii() || !hex.len().is_multiple_of(2) {
-            return Err(invalid());
-        }
-        let body = (0..hex.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).map_err(|_| invalid()))
-            .collect::<Result<Vec<_>, _>>()?;
-        if sha256(&body) != digest {
-            return Err(invalid());
-        }
+        let body = token::decode(token).ok_or_else(invalid)?;
         let (package, name, engine, seed, schedule_seed, path_seed, input, choices, digest) =
             serde_json::from_slice(&body).map_err(|_| invalid())?;
         let replay = Self {
@@ -133,12 +113,45 @@ impl Replay {
             input,
             choices,
             digest,
+            original: Some(token.to_owned()),
         };
-        if replay.encode()? != token {
+        if replay.body()?.as_bytes() != body {
             return Err(invalid());
         }
         Ok(replay)
     }
+
+    // An unavailable command is explicit and only valid for a fresh search.
+    // Bind its evidence to this scenario as the token would have done.
+    pub(in crate::testing) fn matches_unavailable(
+        package: &str,
+        name: &str,
+        engine: &str,
+        seed: u64,
+        bad: &Value,
+    ) -> bool {
+        bad.get("replay") == Some(&Value::Null)
+            && bad["replay_available"] == false
+            && bad["replay_unavailable"] == "recording_too_large"
+            && bad["reproduced"] == false
+            && bad.get("input").is_some()
+            && bad["schedule_seed"].is_u64()
+            && bad
+                .get("path_seed")
+                .is_some_and(|v| v.is_null() || v.is_u64())
+            && bad["choices"].is_string()
+            && bad["trace"].is_string()
+            && bad["states"].is_string()
+            && bad["reason"].is_string()
+            && bad["record_digest"] == record_digest(package, name, engine, seed, bad)
+    }
+}
+
+fn record_digest(package: &str, name: &str, engine: &str, seed: u64, bad: &Value) -> String {
+    let mut fields = bad.clone();
+    fields.as_object_mut().unwrap().remove("record_digest");
+    fields.sort_all_objects();
+    sha256(&serde_json::to_vec(&(package, name, engine, seed, fields)).unwrap())
 }
 
 /// Data available for both a fresh failure and its replay.
@@ -191,22 +204,23 @@ impl Failure {
             input: text,
             choices: self.choices,
             digest: self.details.digest,
+            original: None,
         };
         if &replay.input::<C>()? != input {
             return Err(changed());
         }
-        let token = replay.encode()?;
-        if let Some(expected) = &ctx.replay
-            && token != expected.encode()?
-        {
-            return Err(changed());
-        }
+        let body = replay.body()?;
+        let token = match &ctx.replay {
+            Some(expected) if body == expected.body()? => expected.original.clone(),
+            Some(_) => return Err(changed()),
+            None => token::encode(body.as_bytes()),
+        };
         let (input, encoding) = replay.displayed_input()?;
         let mut failure = json!({
             "input": input,
             "schedule_seed": replay.schedule_seed, "path_seed": replay.path_seed,
             "trace": trace, "states": states, "reason": reason,
-            "replay": token, "reproduced": ctx.replay.is_some(),
+            "replay": token, "replay_available": token.is_some(), "reproduced": ctx.replay.is_some(),
         });
         if let Some(encoding) = encoding {
             failure["input_encoding"] = encoding;
@@ -215,6 +229,18 @@ impl Failure {
             failure["details_truncated"] = json!(true);
             failure["summary_digest"] =
                 json!(details::summary(&replay.digest, [&trace, &states, &reason]));
+        }
+        if token.is_none() {
+            failure["replay_unavailable"] = json!("recording_too_large");
+            failure["choices"] = json!(replay.choices);
+            failure["details_digest"] = json!(replay.digest);
+            failure["record_digest"] = json!(record_digest(
+                ctx.package,
+                ctx.name,
+                ctx.engine,
+                seed,
+                &failure
+            ));
         }
         Ok(failure)
     }

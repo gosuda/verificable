@@ -230,7 +230,7 @@ impl MethodRun {
     }
 }
 
-/// A failing input. Pass `replay` back to run exactly this case again.
+/// A failing input. Pass a nonempty `replay` back to run this case again.
 #[derive(Debug, Clone)]
 pub struct Failure {
     /// What went wrong.
@@ -245,7 +245,8 @@ pub struct Failure {
     pub result: Option<String>,
     /// Which call ran at each step, starting at one. Empty for one call.
     pub order: Vec<u64>,
-    /// The recorded choices behind this input.
+    /// The recorded choices behind this input. Empty if the registered
+    /// failure could not fit in a replay command.
     pub replay: String,
     /// True when no simpler variant fails.
     pub shrunk: bool,
@@ -358,6 +359,13 @@ impl TestTarget {
         });
         if let Some(dst) = &self.dst {
             value["dst"] = dst.clone();
+            if let Some(failure) = &self.failure {
+                let available = !failure.replay.is_empty();
+                value["failure"]["replay_available"] = json!(available);
+                if !available {
+                    value["failure"]["replay"] = Value::Null;
+                }
+            }
         }
         value
     }
@@ -572,10 +580,17 @@ impl TestReport {
             out.push_str(&format!("{target}\n"));
             if let Some(failure) = &target.failure {
                 if failure.method == Method::Dst {
-                    out.push_str(&format!(
-                        "{failure}\n    replay: cargo verificable test --dst-replay {}\n",
-                        failure.replay
-                    ));
+                    out.push_str(&format!("{failure}\n"));
+                    if failure.replay.is_empty() {
+                        out.push_str(
+                            "    replay unavailable (recording exceeds the command limit)\n",
+                        );
+                    } else {
+                        out.push_str(&format!(
+                            "    replay: cargo verificable test --dst-replay {}\n",
+                            failure.replay
+                        ));
+                    }
                     continue;
                 }
                 out.push_str(&format!(
