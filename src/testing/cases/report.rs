@@ -1,4 +1,4 @@
-use super::{Batch, Plan};
+use super::{Batch, Generation, Plan};
 use crate::testing::schedule::{Limits, Mismatch, Outcome, Run, Search};
 
 /// Only `Passed` and `Sampled` describe successful tests. Neither is a proof.
@@ -14,7 +14,7 @@ pub enum Status {
     Exhausted,
     /// See [`Report::interruption`] for why the search stopped.
     Interrupted,
-    /// An executor failed or returned an inconsistent summary.
+    /// A precondition panicked or an executor failed or gave inconsistent results.
     Error,
     /// At least one model violation was observed.
     Failed,
@@ -122,6 +122,10 @@ pub struct Report<F> {
     pub attempts: usize,
     pub rejected: usize,
     pub duplicates: usize,
+    /// How the condition guided the batch. None without a precondition.
+    pub generation: Option<Generation>,
+    /// Additional boundary checks, separate from attempts and paths.
+    pub probes: usize,
     pub exhausted: bool,
     pub paths: usize,
     pub samples: usize,
@@ -156,6 +160,8 @@ impl<C> Batch<'_, C> {
             attempts: self.attempts,
             rejected: self.rejected,
             duplicates: self.duplicates,
+            generation: self.generation,
+            probes: self.probes,
             exhausted: self.exhausted,
             paths: 0,
             samples: 0,
@@ -163,11 +169,15 @@ impl<C> Batch<'_, C> {
             failures: 0,
             interrupted: false,
             interruption: None,
-            error: None,
+            error: self.error.clone(),
             first_failure: None,
             shrunk: None,
             shrink: Shrink::default(),
         };
+        if report.error.is_some() {
+            report.status = Status::Error;
+            return report;
+        }
         for plan in self.plans() {
             let limits = plan.limits;
             let result = match execute(plan) {

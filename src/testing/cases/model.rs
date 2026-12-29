@@ -1,4 +1,4 @@
-use super::{Batch, Cases, Execution, Failure, Generator, Report, recording::Observed};
+use super::{Batch, Cases, Execution, Failure, Generator, Report, Status, recording::Observed};
 use crate::testing::{
     harness::choices,
     schedule::{self, Decision, Model, Outcome},
@@ -108,9 +108,17 @@ impl<C: Clone + Eq> Batch<'_, C> {
                         let choices = generator.choices();
                         if (choices.len(), &choices) >= (input.len(), &input)
                             || value == current.input
-                            || !(self.requires)(&value)
                         {
                             continue;
+                        }
+                        match self.conditions.admits(&value) {
+                            Ok(true) => {}
+                            Ok(false) => continue,
+                            Err(message) => {
+                                report.status = Status::Error;
+                                report.error = Some(message);
+                                return;
+                            }
                         }
                         (value, Some(choices), &order)
                     }
