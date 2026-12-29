@@ -272,12 +272,14 @@ struct Threshold(u64);
 impl Model for Threshold {
     type Id = u8;
     type Failure = ();
-    fn runnable(&self) -> Option<Vec<u8>> { (self.0 > 20).then(|| vec![0]) }
+    fn runnable(&self) -> Option<Vec<u8>> { (self.0 > 21).then(|| vec![0]) }
     fn step(&mut self, _: u8) -> Result<(), ()> { Err(()) }
 }
+// The guided probes visit 20, 60, 21 and 59. Shrinking the failure at
+// 60 tries 21 safely, then reaches the unchecked midpoint.
 verificable::dst_test!(shrink_error, model,
     verificable::requires!(|n: u64| (20..=60).contains(&n) && {
-        assert_ne!(n, 21);
+        assert_ne!(n, 40);
         true
     }).with(Config { cases: 2, attempts: 2, ..Config::default() }),
     |&n| Threshold(n), |t| t.0);
@@ -303,6 +305,8 @@ verificable::dst_test!(shrink_error, model,
     assert!(panic["probes"].as_u64().unwrap() > 0);
     let shrink = target(file, "shrink_error");
     assert_eq!(shrink["dst"]["status"], "error");
+    assert_eq!(shrink["dst"]["probes"], 8);
+    assert_eq!(shrink["dst"]["paths"], 2);
     assert_eq!(shrink["dst"]["failure"]["input"], 60);
     assert!(shrink["failure"]["replay"].is_string());
     assert!(
@@ -488,4 +492,57 @@ v::dst_test!(bob, threads, rejected().seed(3), include_str!("fixtures/withdraw.r
     );
     assert!(!workspace.join("target").exists());
     assert!(!root.join("target").exists());
+}
+
+#[test]
+fn a_package_workspace_root_cannot_hide_a_default_members_dst_failure() {
+    let mut app = Consumer::new();
+    let root = &app.root;
+    let member = root.join("nested");
+    let manifest = fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    let workspace = format!("{manifest}\n[workspace]\nresolver='2'\nmembers=['nested']\n");
+    fs::write(
+        root.join("Cargo.toml"),
+        format!("{workspace}default-members=['nested']\n"),
+    )
+    .unwrap();
+    fs::create_dir_all(member.join("src")).unwrap();
+    fs::create_dir_all(member.join("tests")).unwrap();
+    fs::write(
+        member.join("Cargo.toml"),
+        manifest.replace("consumer", "nested"),
+    )
+    .unwrap();
+    fs::write(member.join("src/lib.rs"), "").unwrap();
+    fs::write(
+        member.join(SUITE),
+        r#"
+use verificable::testing::{cases::Cases, schedule::Model};
+struct Member;
+impl Model for Member {
+    type Id = u8;
+    type Failure = &'static str;
+    fn runnable(&self) -> Option<Vec<u8>> { Some(vec![1]) }
+    fn step(&mut self, _: u8) -> Result<(), Self::Failure> { Err("member violation") }
+}
+verificable::dst_test!(member, model, Cases::fixed([true]).seed(31), |_| Member, |_| ());
+"#,
+    )
+    .unwrap();
+    let bare = app.cargo(&["test"], false);
+    let project = app.project(&["--prove"], 7);
+    assert_eq!(project["files"].as_array().unwrap().len(), 2);
+    let suite = &project["files"][1];
+    assert_eq!(suite["path"], format!("nested/{SUITE}"));
+    let failure = &target(suite, "member")["dst"];
+    assert_eq!(failure["package"], "nested");
+    assert!(bare.contains(&format!("verificable dst {failure}")));
+    assert!(!app.dir.path().join("ordinary").exists());
+
+    // Without an explicit default the root package is the default again.
+    // An invocation inside its member must still select that member.
+    fs::write(root.join("Cargo.toml"), workspace).unwrap();
+    app.root = member;
+    let local = app.project(&[], 7);
+    assert_eq!(&target(dst(&local), "member")["dst"], failure);
 }

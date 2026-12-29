@@ -19,23 +19,25 @@ fn missing() -> Error {
 fn packages<'a>(data: &'a Value, manifest: &Path) -> Result<Vec<&'a Value>, Error> {
     let all = data["packages"].as_array().ok_or_else(missing)?;
     let here = canonical(manifest)?;
+    // A workspace root can itself be a package and still explicitly
+    // select other default members. Cargo already supplies the implicit
+    // defaults (just the root package, or all members for a virtual root).
+    let root = data["workspace_root"].as_str().ok_or_else(missing)?;
+    if canonical(&Path::new(root).join("Cargo.toml"))? == here {
+        return data["workspace_default_members"]
+            .as_array()
+            .ok_or_else(missing)?
+            .iter()
+            .map(|id| all.iter().find(|p| p["id"] == *id).ok_or_else(missing))
+            .collect();
+    }
     for package in all {
         let path = package["manifest_path"].as_str().ok_or_else(missing)?;
         if canonical(Path::new(path))? == here {
             return Ok(vec![package]);
         }
     }
-    // Only a virtual manifest selects more than one package.
-    let root = data["workspace_root"].as_str().ok_or_else(missing)?;
-    if canonical(&Path::new(root).join("Cargo.toml"))? != here {
-        return Err(missing());
-    }
-    data["workspace_default_members"]
-        .as_array()
-        .ok_or_else(missing)?
-        .iter()
-        .map(|id| all.iter().find(|p| p["id"] == *id).ok_or_else(missing))
-        .collect()
+    Err(missing())
 }
 
 pub(super) struct Project {

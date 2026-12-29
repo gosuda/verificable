@@ -712,7 +712,7 @@ impl Program {
         let all = choices::enumerate(fixed, limit, |s| drop((self.target.input)(s)));
         let finite = all.is_some();
         let complete = all.as_ref().is_some_and(|all| all.complete);
-        let guide = Guide::new(&self.target, scheduled);
+        let guide = Guide::new(&self.target, scheduled, self.hints);
         let probes = guide.as_ref().map_or(0, Guide::probes);
         let mut deck = choices::Deck::default();
         let mut rng = choices::Rng::new(self.seed);
@@ -799,8 +799,10 @@ impl Program {
             }
         }
         let exhaustive = complete && UNCHECKED.load(Ordering::Relaxed) == 0;
+        let missed_probes = !finite && ATTEMPTS.load(Ordering::Relaxed) < probes as u64;
         event(&format!(
             "{{\"event\":\"done\",{},\"exhaustive\":{exhaustive},\"orders\":{},\
+             \"missed_probes\":{missed_probes},\
              \"waits\":{waits},\"dropped\":{},\"idle\":{idle},\"local\":{local}}}",
             counts(),
             orders.len(),
