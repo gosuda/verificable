@@ -213,15 +213,15 @@ pub(super) fn reference(f: &ItemFn) -> Result<Model<'_>, String> {
     inputs.model(&f.attrs, &f.block, result(&f.sig, false)?, vec![])
 }
 
-struct Field {
+struct Field<'a> {
     name: String,
     ty: String,
-    scalar: bool,
+    enumeration: Option<&'a syn::ItemEnum>,
 }
 
 struct Method<'a> {
     owner: String,
-    fields: Vec<Field>,
+    fields: Vec<Field<'a>>,
     path: String,
     function: &'a ImplItemFn,
 }
@@ -245,7 +245,37 @@ fn component(name: &str) -> Result<(), String> {
     }
 }
 
-fn fields(file: &syn::File, owner: &str) -> Result<Vec<Field>, String> {
+// Enum and variant identifiers are not subject to the ASCII-only method
+// grammar. Rust identifiers cannot include Lean's name quotation delimiters.
+fn enum_name(id: &syn::Ident) -> String {
+    let text = id.to_string();
+    let name = text.trim_start_matches("r#");
+    if name.is_ascii() {
+        name.to_string()
+    } else {
+        format!("«{name}»")
+    }
+}
+
+fn field_type<'a>(
+    file: &'a syn::File,
+    ty: &Type,
+) -> Result<(String, Option<&'a syn::ItemEnum>), String> {
+    if let Ok(ty) = scalar(ty) {
+        return Ok((ty.into(), None));
+    }
+    let id = type_id(ty).ok_or("expected a same-file enum field")?;
+    let e = unique(
+        file.items.iter().filter_map(|item| match item {
+            Item::Enum(e) if e.ident == *id => Some(e),
+            _ => None,
+        }),
+        &id.to_string(),
+    )?;
+    Ok((format!("_root_.subject.{}", enum_name(id)), Some(e)))
+}
+
+fn fields<'a>(file: &'a syn::File, owner: &str) -> Result<Vec<Field<'a>>, String> {
     let data = unique(
         file.items.iter().filter_map(|item| match item {
             Item::Struct(s) if s.ident == owner => Some(s),
@@ -268,22 +298,12 @@ fn fields(file: &syn::File, owner: &str) -> Result<Vec<Field>, String> {
         if !seen.insert(name.clone()) {
             return Err(format!("duplicate source field {owner}.{name}"));
         }
-        let (ty, scalar) = if let Ok(ty) = scalar(&field.ty) {
-            (ty.into(), true)
-        } else {
-            // An enum is opaque to the supported getter. It still occupies
-            // its declared position in the receiver and its constructor.
-            let id = type_id(&field.ty).ok_or("expected a same-file enum field")?;
-            component(&id.to_string())?;
-            unique(
-                file.items
-                    .iter()
-                    .filter(|item| matches!(item, Item::Enum(e) if e.ident == *id)),
-                &id.to_string(),
-            )?;
-            (format!("_root_.subject.{id}"), false)
-        };
-        fields.push(Field { name, ty, scalar });
+        let (ty, enumeration) = field_type(file, &field.ty)?;
+        fields.push(Field {
+            name,
+            ty,
+            enumeration,
+        });
     }
     Ok(fields)
 }
@@ -347,12 +367,12 @@ pub(super) fn method<'a>(file: &'a syn::File, selected: &Selected) -> Result<Mod
             _ => return Err("expected &self or &mut self".into()),
         };
         args.next();
-        if fields.iter().any(|f| !f.scalar) {
+        if fields.iter().any(|f| f.enumeration.is_some()) {
             if mutable || args.peek().is_some() {
                 return Err("enum state requires a shared getter".into());
             }
             inputs.types.push(format!("_root_.subject.{owner}"));
-            for field in fields.into_iter().filter(|f| f.scalar) {
+            for field in fields.into_iter().filter(|f| f.enumeration.is_none()) {
                 inputs.bindings.push((
                     format!("self.{}", field.name),
                     field.ty,
@@ -380,8 +400,5 @@ pub(super) fn method<'a>(file: &'a syn::File, selected: &Selected) -> Result<Mod
 
 pub(super) fn layout(file: &syn::File, selected: &Selected) -> Result<String, String> {
     component(&selected.extracted)?;
-    Ok(layout::check(
-        &resolve(file, selected)?,
-        &selected.extracted,
-    ))
+    layout::check(file, &resolve(file, selected)?, &selected.extracted)
 }
