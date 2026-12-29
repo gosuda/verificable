@@ -35,9 +35,11 @@ pub(super) struct Package {
 
 pub(super) struct Target {
     pub kind: &'static str,
+    pub extern_prelude: bool,
     pub name: String,
     pub path: PathBuf,
     pub selected: bool,
+    pub hold: Option<String>,
     pub modules: Vec<Module>,
     pub exclusions: Vec<String>,
 }
@@ -326,7 +328,11 @@ pub(super) fn discover(filter: Option<&str>) -> Result<Project, String> {
             .find(|p| p["id"] == *id)
             .ok_or("missing default package")?;
         let manifest = Path::new(field(package, "manifest_path")?);
-        let root = manifest.parent().ok_or("missing package directory")?;
+        let root = manifest
+            .parent()
+            .ok_or("missing package directory")?
+            .canonicalize()
+            .map_err(|e| e.to_string())?;
         let doc: toml::Table = fs::read_to_string(manifest)
             .map_err(|e| e.to_string())?
             .parse()
@@ -349,10 +355,8 @@ pub(super) fn discover(filter: Option<&str>) -> Result<Project, String> {
             };
             let name = field(t, "name")?;
             let selected = filter.is_none_or(|pick| kind == "test" && pick == name);
-            // Integration tests can refer to the package's library contracts.
-            if !selected && kind != "lib" {
-                continue;
-            }
+            // Apply --test only to the report. Other targets may load the
+            // same source or define the function behind a test's assertion.
             matched |= selected;
             let path = PathBuf::from(field(t, "src_path")?);
             let base = path.parent().ok_or("missing target directory")?.to_owned();
@@ -362,21 +366,21 @@ pub(super) fn discover(filter: Option<&str>) -> Result<Project, String> {
             };
             let mut target = Target {
                 kind,
+                extern_prelude: matches!(t["edition"].as_str(), Some("2018" | "2021" | "2024")),
                 name: name.into(),
                 path: path.clone(),
                 selected,
+                hold: target_guard(&doc, t, kind, name),
                 modules: Vec::new(),
                 exclusions: Vec::new(),
             };
             let mut search = Search {
-                root,
+                root: &root,
                 files: &mut project.files,
                 active: BTreeSet::new(),
                 target: &mut target,
             };
-            if let Err(reason) =
-                search.file(&path, String::new(), dir, target_guard(&doc, t, kind, name))
-            {
+            if let Err(reason) = search.file(&path, String::new(), dir, None) {
                 target
                     .exclusions
                     .push(format!("{}: {reason}", path.display()));

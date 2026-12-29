@@ -1,0 +1,247 @@
+use super::*;
+
+#[test]
+fn cargo_default_members_custom_paths_and_module_rules() {
+    let dir = package();
+    let root = dir.path();
+    let manifest = read(root, "Cargo.toml");
+    put(
+        root,
+        "Cargo.toml",
+        &format!(
+            "{manifest}\n[workspace]\nmembers=['store']\ndefault-members=['store']\nresolver='2'\n"
+        ),
+    );
+    put(
+        root,
+        "tests/refund.rs",
+        "#[test] fn excluded_package() { panic!() }",
+    );
+    put(
+        root,
+        "store/Cargo.toml",
+        r#"
+[package]
+name = "store"
+version = "1.0.0"
+edition = "2024"
+autotests = false
+[lib]
+name = "rules"
+path = "logic/source.rs"
+[[bin]]
+name = "tool"
+path = "cmd/entry.rs"
+[[test]]
+name = "refund"
+path = "qa/returns.rs"
+[[test]]
+name = "special"
+path = "qa/custom.rs"
+harness = false
+[[test]]
+name = "opt-in"
+path = "qa/feature.rs"
+required-features = ["extra"]
+[features]
+extra = []
+"#,
+    );
+    put(
+        root,
+        "store/logic/source.rs",
+        r#"pub mod engine;
+#[cfg(test)]
+#[path = "unit cases.rs"]
+mod local;
+"#,
+    );
+    put(
+        root,
+        "store/logic/engine.rs",
+        "pub fn id(x: u8) -> u8 { x }\n#[cfg(test)] mod tests;\n",
+    );
+    put(
+        root,
+        "store/logic/engine/tests.rs",
+        "use super::*;\n#[test] fn in_file() { let n = 8; assert_eq!(id(n), n); }\n",
+    );
+    put(
+        root,
+        "store/logic/unit cases.rs",
+        "#[test] fn with_path() { let n = 9; assert_eq!(n, crate::engine::id(n)); }\n",
+    );
+    put(
+        root,
+        "store/cmd/entry.rs",
+        r#"fn main() {}
+#[cfg(test)]
+mod unit {
+    #[test]
+    fn cli() {
+        let n = 0;
+        assert!(rules::engine::id(n) == n);
+    }
+}
+"#,
+    );
+    put(
+        root,
+        "store/qa/returns.rs",
+        "#[path = \"nested/refund case.rs\"] mod scenarios;\n",
+    );
+    put(
+        root,
+        "store/qa/nested/refund case.rs",
+        r#"use rules::engine::{id as keep};
+#[test]
+fn alias() { let amount = 5; assert_eq!(keep(amount), amount); }
+#[test]
+fn unrelated_failure() { panic!("must not run during validation"); }
+"#,
+    );
+    let held = "#[test] fn outside() { let x = 0; assert_eq!(rules::engine::id(x), x); }\n";
+    put(root, "store/qa/custom.rs", held);
+    put(root, "store/qa/feature.rs", held);
+    put(
+        root,
+        "store/tests/stray.rs",
+        "#[test] fn auto_disabled() {}",
+    );
+    let preview = generalize(root, &[], 0).replace('\\', "/");
+    for name in [
+        "engine::tests::in_file",
+        "local::with_path",
+        "unit::cli",
+        "scenarios::alias",
+        "store/qa/nested/refund case.rs:3",
+        "harness = false",
+        "requires features",
+    ] {
+        assert!(preview.contains(name), "{name} absent in {preview}");
+    }
+    assert_eq!(preview.matches("action=convert").count(), 4, "{preview}");
+    assert!(!preview.contains("auto_disabled") && !preview.contains("excluded_package"));
+    let filtered = generalize(root, &["--test", "refund"], 0);
+    assert!(filtered.contains("scenarios::alias") && !filtered.contains("unit::cli"));
+    assert!(!root.join("Cargo.lock").exists());
+
+    generalize(root, &["--replace", "--all-tests"], 0);
+    assert_eq!(read(root, "store/qa/custom.rs"), held);
+    assert_eq!(read(root, "store/qa/feature.rs"), held);
+    assert_eq!(
+        read(root, "tests/refund.rs"),
+        "#[test] fn excluded_package() { panic!() }"
+    );
+    assert!(!root.join("Cargo.lock").exists());
+    assert!(!root.join("target").exists());
+    let unit = cargo(root, &["--lib"], 0);
+    assert!(unit.contains("2 passed"), "{unit}");
+    let bin = cargo(root, &["--bin", "tool", "--", "--exact", "unit::cli"], 0);
+    assert!(bin.contains("1 passed"), "{bin}");
+    let integration = cargo(
+        root,
+        &["--test", "refund", "--", "--exact", "scenarios::alias"],
+        0,
+    );
+    assert!(integration.contains("1 passed"), "{integration}");
+}
+
+#[test]
+fn no_conversion_without_a_rule_or_for_unsupported_test_semantics() {
+    let dir = package();
+    let root = dir.path();
+    let cases = r#"use shop::refund;
+#[test] fn one_answer() { assert_eq!(refund(8, 1), 1); }
+#[test] fn two_answers() { assert_eq!(refund(8, 2), 2); assert_eq!(refund(8, 3), 3); }
+#[test] fn single_bool() { assert!(refund(8, 9) == 8); }
+#[test] fn constant() { let n = 7; assert_eq!(refund(n, 8), 7); }
+#[test] fn circular() { assert_eq!(refund(7, 9), refund(7, 9)); }
+#[test] fn side_effect() { std::fs::write("never", "run").unwrap(); }
+#[test] fn network() { let _ = std::net::TcpStream::connect("127.0.0.1:1"); }
+#[test] #[ignore] fn ignored() { let n = 8; assert!(refund(n, 3) <= n); }
+#[test] #[should_panic] fn expected_panic() { panic!() }
+#[cfg(any())] #[test] fn inactive() { let n = 8; assert!(refund(n, 3) <= n); }
+#[tokio::test] async fn special() { }
+"#;
+    put(root, "tests/unusual.rs", cases);
+    put(
+        root,
+        "build.rs",
+        "compile_error!(\"no Cargo test should run\");",
+    );
+    let lock = "# The existing lockfile must survive even a preview.\nversion = 4\n";
+    put(root, "Cargo.lock", lock);
+    for args in [
+        &[][..],
+        &["--all-tests"],
+        &["--all-tests", "--write"],
+        &["--replace", "--all-tests"],
+    ] {
+        let plan = generalize(root, args, 0);
+        assert!(!plan.contains("action=convert"), "{plan}");
+        for reason in [
+            "fixed expected value",
+            "unsupported",
+            "ignored test",
+            "should_panic",
+            "conditional",
+            "synchronous",
+            "dst_test!",
+        ] {
+            assert!(plan.contains(reason), "{reason}: {plan}");
+        }
+        assert_eq!(read(root, "tests/unusual.rs"), cases);
+        assert_eq!(read(root, "Cargo.lock"), lock);
+        assert!(!root.join("target").exists());
+        assert!(!root.join("never").exists());
+    }
+}
+
+#[test]
+fn missing_and_shared_module_files_are_reported_without_editing_them() {
+    let dir = package();
+    let root = dir.path();
+    let test = "#[test] fn shared() { let n = 4; assert!(shop::refund(n, 8) <= n); }";
+    put(root, "tests/shared/mod.rs", test);
+    put(root, "tests/a.rs", "mod shared;\nmod missing;\n");
+    put(root, "tests/b.rs", "mod shared;\n");
+    let output = generalize(root, &["--all-tests", "--write"], 0);
+    assert!(output.contains("cannot find missing.rs"), "{output}");
+    assert!(output.contains("multiple Cargo targets"), "{output}");
+    assert_eq!(read(root, "tests/shared/mod.rs"), test);
+}
+
+#[test]
+fn target_filter_does_not_hide_a_second_owner_of_the_same_file() {
+    let dir = package();
+    let root = dir.path();
+    let path = "tests/common/cases.rs";
+    put(root, path, REFUND);
+    put(
+        root,
+        "tests/refund.rs",
+        "#[path = \"common/cases.rs\"] mod first;",
+    );
+    put(
+        root,
+        "tests/other.rs",
+        "#[path = \"common/cases.rs\"] mod second;",
+    );
+    let filtered = generalize(root, &["--test", "refund"], 0);
+    assert!(filtered.contains("function=first::capped"), "{filtered}");
+    assert!(!filtered.contains("target=other") && !filtered.contains("second::"));
+    for output in [
+        filtered,
+        generalize(root, &[], 0),
+        generalize(root, &["--all-tests", "--write"], 0),
+        generalize(root, &["--all-tests", "--replace"], 0),
+    ] {
+        assert!(!output.contains("action=convert"), "{output}");
+        assert!(
+            output.contains("action=hold") && output.contains("multiple Cargo targets"),
+            "{output}"
+        );
+        assert_eq!(read(root, path), REFUND);
+    }
+}
