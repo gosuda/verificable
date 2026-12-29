@@ -48,7 +48,7 @@ syn = { version = "3", features = ["full", "visit"] }
 tar = { version = "0.4", default-features = false }
 tempfile = "3.27"
 thiserror = "2"
-tokio = { version = "1", optional = true, features = ["rt", "sync", "time", "macros", "test-util", "fs"] }
+tokio = { version = "1.26", optional = true, features = ["rt", "sync", "time", "macros", "test-util", "fs"] }
 toml = { version = "1", default-features = false, features = ["parse", "serde"] }
 
 [target.'cfg(unix)'.dependencies]
