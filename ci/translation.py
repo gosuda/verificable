@@ -151,13 +151,20 @@ def check_rust(name, workspace):
     check(actual == (case.prepared or case.digest), f"{name}: changed hax input")
 
 
+def check_lean(name, log):
+    # On first use elan logs the toolchain installation before lean --githash runs.
+    lines = log.splitlines()
+    check(lines and lines[-1] == "611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9"
+          and all(line.startswith(("info: downloading ", "info: installing ")) for line in lines[:-1]),
+          f"{name}: expected Lean v4.36.0")
+
+
 def check_build(name, workspace):
     check_rust(name, workspace)
     hax = (workspace / "hax.log").read_text().splitlines()
     check("version=0.5.1" in hax and "commit=c11a456ec29ac39154cd5e98bc5a9dab26496b39" in hax,
           f"{name}: expected pinned hax 0.5.1")
-    check((workspace / "lean.log").read_text().strip() == "611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9",
-          f"{name}: expected Lean v4.36.0")
+    check_lean(name, (workspace / "lean.log").read_text())
     manifest = "lake-manifest.json"
     check((workspace / LEAN / manifest).read_bytes() == (Path("lean") / manifest).read_bytes(),
           f"{name}: changed Lean dependencies")

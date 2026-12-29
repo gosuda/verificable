@@ -11,6 +11,7 @@ from textwrap import dedent
 import unittest
 
 from cache import PRIVATE_FILES, check_evidence, check_private, prepare_parallel
+from translation import check_lean
 from verify_time import report
 
 
@@ -72,6 +73,22 @@ class Verify(unittest.TestCase):
                     check_private(subject)
                 path.unlink()
                 path.touch()
+
+    def test_translation_requires_one_pinned_lean_revision_even_on_first_install(self):
+        install = (
+            "info: downloading https://releases.lean-lang.org/lean4/v4.36.0/lean-4.36.0-linux.tar.zst\n"
+            "info: installing /home/runner/work/_temp/elan/toolchains/leanprover--lean4---v4.36.0\n"
+        )
+        pinned = "611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9\n"
+        other = "0" * 40 + "\n"
+        for prefix in ("", install):
+            with self.subTest(prefix=prefix):
+                check_lean("packet", prefix + pinned)
+            for bad in ("", other, pinned + pinned, other + pinned, pinned + other,
+                        "version: " + pinned, "error: failed\n" + pinned):
+                with self.subTest(prefix=prefix, bad=bad):
+                    with self.assertRaisesRegex(SystemExit, r"packet: expected Lean v4\.36\.0"):
+                        check_lean("packet", prefix + bad)
 
     def test_missing_duplicate_or_swapped_evidence_is_rejected(self):
         logs = {
