@@ -383,8 +383,9 @@ pub struct All {
 
 /// All inputs in order when there are at most `limit`, otherwise None.
 /// `generate` must draw every choice that makes up one input, starting with
-/// the `fixed` ones. Long vectors come early in this order, so also give up
-/// after 16 draws per input.
+/// the `fixed` ones. Long vectors come early in this order, so also limit
+/// the work to 16 argument draws per input. The fixed method prefix is
+/// needed for replay but never varies during enumeration.
 pub fn enumerate(
     fixed: &[u64],
     limit: usize,
@@ -399,10 +400,11 @@ pub fn enumerate(
     loop {
         let mut source = Source::replay(prefix);
         generate(&mut source);
-        if all.inputs.len() == limit || draws < source.used.len() {
+        if all.inputs.len() == limit {
             return None;
         }
-        draws -= source.used.len();
+        let arguments = source.used.len().checked_sub(fixed.len())?;
+        draws = draws.checked_sub(arguments)?;
         all.inputs.push(source.candidate());
         all.complete &= !source.capped;
         let last = source.used.iter().rposition(|&(value, max)| value < max);

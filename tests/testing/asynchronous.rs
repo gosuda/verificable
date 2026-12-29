@@ -124,6 +124,37 @@ fn statuses(target: &Value) -> Vec<(&str, &str)> {
 const TOKIO: &str = "every tokio lock().await can wait";
 
 #[test]
+fn a_single_async_call_enumerates_all_sixteen_flags() {
+    let source = r"
+#[hax_lib::requires(taken[7])]
+pub async fn first_free(taken: [bool; 16]) -> usize {
+    taken.iter().position(|slot| !slot).unwrap()
+}
+#[hax_lib::requires(taken[7])]
+pub async fn occupied(taken: [bool; 16]) {
+    assert!(taken.contains(&true));
+}
+pub async fn larger(taken: [bool; 17]) {}
+";
+    let value = json(&mut command(&["--cases", "1"]), source);
+    assert_eq!(value["exit_code"], 7, "{value}");
+    let failure = &target(&value, "first_free")["failure"];
+    assert_eq!(failure["kind"], "function_panicked");
+    assert_eq!(failure["method"], "pbt");
+    assert_eq!(failure["replay"], "v1-00_01x16_");
+    assert_eq!(failure["reproduced"], true);
+    let passed = method(target(&value, "occupied"), "pbt");
+    assert_eq!(passed["status"], "passed");
+    assert_eq!(passed["exhaustive"], true);
+    assert_eq!(passed["attempts"], 65_536);
+    assert_eq!(passed["inputs"], 32_768);
+    assert_eq!(passed["filtered"], 32_768);
+    let sampled = method(target(&value, "larger"), "pbt");
+    assert_eq!(sampled["exhaustive"], false);
+    assert_eq!(sampled["inputs"], 1);
+}
+
+#[test]
 fn each_method_finds_what_the_others_cannot() {
     let value = json(&mut command(&["--cases", "400"]), SOURCE);
     assert_eq!(value["exit_code"], 7, "{value}");
