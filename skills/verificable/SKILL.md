@@ -1,6 +1,6 @@
 ---
 name: verificable
-description: Turn requirements and Rust examples into tests and contracts. Check panic freedom and hax_lib contracts with Lean, test concrete generics and Tokio code, and replay controlled async, thread and network simulations with Cargo.
+description: Turn requirements and Rust examples into tests and contracts. Check panic freedom and hax_lib contracts with Lean, generate property tests from preconditions, test concrete generics and Tokio code, and replay controlled async, thread and network simulations with Cargo.
 ---
 
 # Check Rust with Verificable 0.3.1
@@ -255,8 +255,8 @@ the invariant and termination. Never execute a stalled loop to test it.
 
 External constants or calls, aliases, arbitrary macros, unsafe code, other
 loops and generics fall outside the subset. Use [`cargo verificable test`](#test-code-that-lean-cannot-check)
-for loops, unsafe code, concrete generic calls and async functions, integration tests for calls and
-concurrency tests for threads. A sequential retry
+for loops, unsafe code, concrete generic calls and async functions.
+Use integration tests for calls and concurrency tests for threads. A sequential retry
 test should also check post-state. In the [Quota example](https://github.com/gosuda/verificable/blob/main/demo/quota/quota.rs)
 a stale cancellation returns false and preserves the total even when it
 incorrectly releases a newer reservation.
@@ -433,8 +433,9 @@ Follow the exit code.
 - **7** means that a test found a failing input, or one that ran for more than 10
   seconds. For registered scenarios, `failure.reproduced` is false on
   discovery. Check [what `--dst-replay` repeats](#register-tokio-scenarios)
-  before reporting a reproduction. For a file test, false
-  means the input passed in a new process. Look for state outside the
+  before reporting a reproduction. For a file test, false means a new
+  process could not confirm the same failure kind on that input. Keep
+  the observed failure and look for timing or state outside the
   arguments. Read `failure.kind`, `failure.input`
   and `failure.message`. Compare the input with the requirements first. Fix
   the function if the input is allowed and the result is wrong. Change a
@@ -475,8 +476,19 @@ literal const as in `'first::<u16, 4>'` when the function needs both. Use
 the same concrete name with `--replay TOKEN`. Rust checks the bounds.
 Confirm `property=contracts` if checking a postcondition. A pass covers
 only that instantiation, even with `--prove`. Report missing arguments,
-unsupported input types and compiler errors. A concrete wrapper can test
-one call without checking the generic function's own contract.
+unsupported input types and compiler errors.
+
+File tests can discover direct calls like `id::<u8>(x)` in ordinary
+non-generic top-level functions. Inspect the distinct names in `targets`
+and report any `unsupported` calls alongside the tested instances.
+Discovery skips callers with local items or conditional compilation.
+Do not infer instances from `id(x)`, macros or other modules. A wrapper
+tested on its own does not check the generic function's contract.
+For one concrete registration, use
+`cargo verificable init --test --function 'id::<u8>' id.rs`. Check
+the original header, concrete name and required methods in the
+generated test. Registrations with concrete instances need the 0.3.1
+library or later, including instances found in a file.
 
 ### Generate inputs from a precondition
 
@@ -525,6 +537,10 @@ For self-contained code, run `cargo verificable test --json FILE.rs`
 first. Read the actual `methods`, reasons and `notes` for each target.
 For supported uses of `tokio::select!`, `tokio::spawn`, timers or
 `tokio::sync::mpsc`, `pbt` runs one call per input on real Tokio.
+The same limit applies to async functions that reach generic code.
+An isolated file assumes `tokio` is the pinned Tokio 1.55.1. Check
+the package's dependencies separately. Project discovery can reject a
+conflicting Cargo alias, path or Git dependency.
 File tests start with time running on a fresh current-thread runtime.
 Use `tokio::time::pause()` before `advance` and `resume`. Await child
 tasks to propagate their failures. A `cancel_invariant` here checks
@@ -851,8 +867,8 @@ owned input and returns `()` or `Result<(), String>`. See the
 [two replies example](https://github.com/gosuda/verificable/blob/v0.3.1/README.md#register-tokio-scenarios).
 
 - With `tokio`, use `verificable::testing::dst::tokio` or the project's
-  Tokio 1.x dependency. Tokio time starts paused in a registered test.
-  Call `tokio::time::resume()` when needed for external I/O. Await tasks
+  compatible Tokio 1.x dependency. Tokio time starts paused. Call
+  `tokio::time::resume()` when needed for external I/O. Await tasks
   whose outcomes matter. Report `pbt`, `dst.replay_mode` of `input_only`,
   `dst.schedule_controlled=false` and zero controlled paths.
 - With `sim`, call `verificable::testing::sim` operations explicitly.
@@ -860,16 +876,19 @@ owned input and returns `()` or `Result<(), String>`. See the
   It controls task polls, aborts, virtual timers and the starting
   branch of `sim::select!`. Record application state with `sim::observe`.
   Await children before the root finishes. Blocking calls can defeat
-  the step budget. Use the real runtime for `watch`, real I/O, external
-  wakeups or unsupported operations. Report `dst`, `controlled_path`
-  and the paths, samples and interruptions.
+  the step budget. Use a registered Tokio property for `tokio::sync::watch`,
+  `tokio::sync::Barrier`, `#[cfg]` on `select!` branches (Tokio 1.55 or
+  later) or external I/O.
+  Report `dst`, `controlled_path`, `dst.schedule_controlled=true` and the
+  paths, samples and interruptions.
 
 For both engines run `cargo test --test verificable_dst -- --show-output`
 and `cargo verificable test --json`. Use `cargo verificable test --dst-replay TOKEN --json`
 on a failure. A `sim` replay must match the input, decisions, events,
 observations and failure. A mismatch is an input error (2). A `tokio`
 retry runs just the input. Read `dst.replay_outcome`. Both `same_failure`
-and `different_failure` exit 7. Only the former reproduces the failure.
+and `different_failure` exit 7. Only the former matches the failure kind
+and message. Non-text panics share a single marker.
 `passed` means `not_reproduced` and leaves the check incomplete (8).
 Never infer a Tokio schedule from a seed or from the failure recurring.
 
@@ -915,9 +934,10 @@ If a normal build compiles `#[hax_lib::…]` attributes, add the regular
 dependency with `cargo add 'hax-lib@=0.5.1'`. Skip it for unannotated Rust
 or standalone files read only as text.
 
-Proof tests from `init` require the 0.1.2 library or later. Property-based
-tests from `init --test` require 0.2.0 or later. Registered proofs use
-the resolved library. Use 0.3.1 for source correspondence. Confirm the CLI and
+Existing proof tests from `init` require the 0.1.2 library or later.
+Existing property tests from `init --test` require 0.2.0 or later.
+Cargo runs the resolved library. Use 0.3.1 for source correspondence,
+concrete instances and Tokio properties. Confirm the CLI and
 resolved library with `cargo verificable --version` and
 `cargo tree --locked -i verificable`. When authorized, update an older
 pin in its existing dependency section and run
