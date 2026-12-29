@@ -158,7 +158,7 @@ impl Tester {
             edition: self.edition,
             targets: selected.iter().map(|f| report::target(f, file)).collect(),
             error: None,
-            file_verified: function.is_none() && file.scan.scope == Scope::File,
+            file_verified: false,
         };
         Ok((report, selected))
     }

@@ -478,8 +478,8 @@ pub struct TestReport {
     pub targets: Vec<TestTarget>,
     /// A tool failure or timeout that stopped the run. Earlier results stay.
     pub error: Option<Error>,
-    /// True only when Lean proved every function and the file has no other
-    /// items, exactly as for the proof commands.
+    /// True only when Lean proved and replayed every target in a whole-file
+    /// selection, with no production items excluded from the original file.
     pub file_verified: bool,
 }
 
@@ -543,7 +543,7 @@ impl TestReport {
         let code = self.exit_code();
         let mut value = json!({
             "status": self.status(), "exit_code": code, "verified": code == 0,
-            "file_verified": code == 0 && self.file_verified,
+            "file_verified": self.file_verified,
             "version": env!("CARGO_PKG_VERSION"), "scope": self.scope.to_string(),
             "seed": self.seed, "edition": self.edition.as_str(), "error": null,
             "targets": self.targets.iter().map(TestTarget::json).collect::<Vec<_>>(),
