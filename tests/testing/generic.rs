@@ -1,7 +1,8 @@
 //! A test calls one instantiation of the original function, including its
 //! bounds and body. Other instantiations are separate test targets.
-use super::{command, json, run, target};
-use verificable::testing::{Method, Status, Tester};
+use super::{command, init, json, run, target};
+use std::fs;
+use verificable::testing::{Method, Pin, Status, Tester};
 
 const ID: &str = r"
 #[hax_lib::requires(x != T::default())]
@@ -45,16 +46,22 @@ fn type_and_const_arguments_both_reach_the_body_and_the_contract() {
 
 #[test]
 fn replay_is_for_one_concrete_instance_and_preserves_the_minimal_input() {
-    let bad = ID.replace("{ x }", "{ T::default() }");
+    let bad = r"
+        #[hax_lib::requires(!xs.is_empty())]
+        #[hax_lib::ensures(|r| r == xs[0])]
+        fn id<T: Default + PartialEq>(xs: &[T]) -> T { T::default() }
+    ";
     let name = "id::<u8>";
-    let value = json(&mut command(&["--function", name]), &bad);
+    let value = json(&mut command(&["--function", name]), bad);
     assert_eq!(value["exit_code"], 7, "{value}");
     let failure = &target(&value, name)["failure"];
     assert_eq!(failure["kind"], "ensures_violated");
-    assert_eq!(failure["input"]["x"], "1");
+    assert_eq!(failure["input"]["xs"], "[1]");
+    assert_eq!(failure["shrunk"], true);
+    assert_eq!(failure["reproduced"], true);
     assert_eq!(failure["result"], "0");
     let token = failure["replay"].as_str().unwrap();
-    let replay = |name: &str| json(&mut command(&["--function", name, "--replay", token]), &bad);
+    let replay = |name: &str| json(&mut command(&["--function", name, "--replay", token]), bad);
     let again = replay(name);
     assert_eq!(again["exit_code"], 7, "{again}");
     let repeated = &target(&again, name)["failure"];
@@ -63,7 +70,7 @@ fn replay_is_for_one_concrete_instance_and_preserves_the_minimal_input() {
     }
     let other = replay("id::<u16>");
     assert_eq!(other["exit_code"], 2, "{other}");
-    let output = run(&mut command(&["--function", name]), &bad);
+    let output = run(&mut command(&["--function", name]), bad);
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(text.contains("--function 'id::<u8>' --replay "), "{text}");
 }
@@ -92,6 +99,8 @@ fn invalid_or_missing_arguments_are_never_filled_in_or_sent_to_lean() {
         ("pair::<4, u8>", "type"),
         ("pair::<_, 4>", "concrete"),
         ("pair::<u8, { panic!() }>", "literal"),
+        ("pair::<[u8; panic!()], 4>", "concrete"),
+        ("pair::<Vec<Missing>, 4>", "wrapper"),
         ("pair::<Store, 4>", "wrapper"),
     ] {
         let value = json(
@@ -180,4 +189,115 @@ fn discovery_uses_no_inference_or_calls_from_other_scopes() {
     assert_eq!(bare.targets[0].status, Status::Unsupported);
     let wrapper = tester.test(source, Some("inferred")).unwrap();
     assert_eq!(wrapper.exit_code(), 6, "{}", wrapper.text("-"));
+}
+
+#[test]
+fn nested_owned_types_use_the_same_input_generators_as_their_concrete_wrappers() {
+    let source = r"
+        #[hax_lib::ensures(|r: T| r == x)]
+        fn id<T: PartialEq>(x: T) -> T { x }
+    ";
+    let value = json(
+        &mut command(&[
+            "--function",
+            "id::<(Option<Vec<u8>>,[bool; 2])>",
+            "--cases",
+            "20",
+        ]),
+        source,
+    );
+    assert_eq!(value["exit_code"], 6, "{value}");
+    let row = target(&value, "id::<(Option<Vec<u8>>, [bool; 2])>");
+    assert_eq!(row["methods"][0]["inputs"], 20);
+    assert_eq!(row["property"], "contracts");
+    assert!(row["max_length"].is_number());
+}
+
+#[test]
+fn generic_inputs_support_borrows_several_parameters_and_where_bounds() {
+    let source = r"
+        #[hax_lib::ensures(|r: U| r == U::from(*x) && *future(x) == T::default())]
+        fn take<'a, T: Copy + Default, U>(x: &'a mut T) -> U
+        where U: From<T> {
+            U::from(std::mem::take(x))
+        }
+    ";
+    let value = json(&mut command(&["--function", "take::<u8,u16>"]), source);
+    assert_eq!(value["exit_code"], 6, "{value}");
+    let row = target(&value, "take::<u8, u16>");
+    assert_eq!(row["methods"][0]["inputs"], 256);
+    assert_eq!(row["property"], "contracts");
+}
+
+#[test]
+fn a_registration_pins_the_original_header_and_the_concrete_call() {
+    let header = "#[hax_lib::ensures(|r| r == x)] pub fn id<T: Copy + Eq>(x: T) -> T {";
+    let source = format!("{header} x }}");
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(root.join("src/lib.rs"), &source).unwrap();
+    let manifest = |version: &str| {
+        fs::write(root.join("Cargo.toml"), format!(
+            "[package]\nname='consumer'\nversion='0.1.0'\nedition='2024'\n[dev-dependencies]\nverificable='={version}'\n"
+        )).unwrap();
+    };
+    let register = |name: &str| init(root, &["--function", name]);
+    let name = "id::<u8>";
+    manifest("0.3.0");
+    let old = register(name);
+    assert_eq!(old.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&old.stderr).contains("0.3.1 or newer"),
+        "{old:?}"
+    );
+    manifest(env!("CARGO_PKG_VERSION"));
+    let output = register(name);
+    assert!(output.status.success(), "{output:?}");
+    let file = root.join("tests/verificable_tested.rs");
+    let test = fs::read_to_string(&file).unwrap();
+    assert!(
+        test.contains(&format!(
+            "Pin {{ name: {name:?}, methods: &[Method::Pbt], header: {header:?}, uses: &[] }}"
+        )),
+        "{test}"
+    );
+    assert!(test.contains("check_registered(&source, Some(\"id::<u8>\"), &pins)"));
+    let pin = Pin {
+        name,
+        methods: &[Method::Pbt],
+        header,
+        uses: &[],
+    };
+    let tester = Tester::default();
+    let report = tester
+        .check_registered(&source, Some(name), &[pin])
+        .unwrap();
+    assert_eq!(report.exit_code(), 6, "{}", report.text("-"));
+    assert!(
+        tester
+            .check_registered(&source, Some("id::<bool>"), &[pin])
+            .is_err()
+    );
+    assert_eq!(register("id::<bool>").status.code(), Some(2));
+    assert_eq!(fs::read_to_string(file).unwrap(), test);
+}
+
+#[test]
+fn const_only_calls_in_a_file_run_their_own_predicates() {
+    let source = r"
+        #[hax_lib::requires(x != INVERT)]
+        #[hax_lib::ensures(|r| r == u16::from(x ^ INVERT) + OFFSET)]
+        fn bit<const INVERT: bool, const OFFSET: u16>(x: bool) -> u16 {
+            u16::from(x ^ INVERT) + OFFSET
+        }
+        fn wrapped(x: bool) -> u16 { bit::<true, 7u16>(x) }
+    ";
+    let value = json(&mut command(&["--prove"]), source);
+    assert_eq!(value["exit_code"], 6, "{value}");
+    let row = target(&value, "bit::<true, 7u16>");
+    assert_eq!(row["methods"][0]["inputs"], 1);
+    assert_eq!(row["methods"][0]["filtered"], 1);
+    assert_eq!(row["property"], "contracts");
+    assert_eq!(target(&value, "wrapped")["methods"][0]["inputs"], 2);
 }

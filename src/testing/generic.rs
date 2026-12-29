@@ -1,6 +1,6 @@
 //! Test concrete calls. Only the input types used by the generator change.
 //! Rust still compiles the original function, its bounds and the call to it.
-use super::{TestReport, listing::quote, types::Types};
+use super::{TestReport, listing::quote, mentions::Mentions, types::Types};
 use crate::{Error, dependencies::sha256};
 use std::{
     collections::{HashMap, HashSet},
@@ -130,7 +130,7 @@ pub(super) struct Call {
 }
 
 impl Call {
-    pub fn check(&self, items: &[Item]) -> Result<(), Error> {
+    fn check(&self, items: &[Item]) -> Result<(), Error> {
         let mut functions = items.iter().filter_map(|item| match item {
             Item::Fn(f) if f.sig.ident == self.function => Some(&f.sig),
             _ => None,
@@ -175,11 +175,7 @@ impl Call {
 
 fn argument(arg: &GenericArgument) -> Result<String, String> {
     match arg {
-        GenericArgument::Type(Type::Path(p)) if p.qself.is_none() => {
-            if let Some(id) = p.path.get_ident() {
-                return Ok(id.to_string());
-            }
-        }
+        GenericArgument::Type(ty) => return concrete(ty),
         GenericArgument::Const(Expr::Lit(lit)) if lit.attrs.is_empty() => match &lit.lit {
             Lit::Int(n) => return Ok(n.to_string()),
             Lit::Bool(b) => return Ok(b.value.to_string()),
@@ -188,6 +184,61 @@ fn argument(arg: &GenericArgument) -> Result<String, String> {
         _ => {}
     }
     Err("expected a concrete type or literal const argument, without lifetimes or inference".into())
+}
+
+/// Derive a stable selector from a deliberately small Rust grammar. No
+/// expressions, attributes, or macro calls can enter through a type.
+fn concrete(ty: &Type) -> Result<String, String> {
+    let unsupported = "expected a concrete owned type such as u8, Option<u8> or [u8; 4]";
+    match ty {
+        Type::Paren(p) => concrete(&p.elem),
+        Type::Tuple(tuple) if tuple.elems.len() <= 4 => {
+            let fields = tuple
+                .elems
+                .iter()
+                .map(concrete)
+                .collect::<Result<Vec<_>, _>>()?;
+            let comma = if fields.len() == 1 { "," } else { "" };
+            Ok(format!("({}{comma})", fields.join(", ")))
+        }
+        Type::Array(array) => {
+            let Expr::Lit(expr) = &array.len else {
+                return Err(unsupported.into());
+            };
+            let Lit::Int(length) = &expr.lit else {
+                return Err(unsupported.into());
+            };
+            if !expr.attrs.is_empty() || !matches!(length.suffix(), "" | "usize") {
+                return Err(unsupported.into());
+            }
+            let length = length.base10_parse::<usize>().map_err(|e| e.to_string())?;
+            Ok(format!("[{}; {length}]", concrete(&array.elem)?))
+        }
+        Type::Path(p)
+            if p.qself.is_none()
+                && p.path.leading_colon.is_none()
+                && p.path.segments.len() == 1 =>
+        {
+            let segment = &p.path.segments[0];
+            let name = &segment.ident;
+            match &segment.arguments {
+                PathArguments::None => Ok(name.to_string()),
+                PathArguments::AngleBracketed(a) if !a.args.is_empty() => {
+                    let nested = a
+                        .args
+                        .iter()
+                        .map(|arg| match arg {
+                            GenericArgument::Type(ty) => concrete(ty),
+                            _ => Err(unsupported.into()),
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    Ok(format!("{name}<{}>", nested.join(", ")))
+                }
+                _ => Err(unsupported.into()),
+            }
+        }
+        _ => Err(unsupported.into()),
+    }
 }
 
 #[derive(Default)]
@@ -228,12 +279,14 @@ impl Bindings {
             let declaration = &mut bindings.declarations;
             let name = match param {
                 GenericParam::Type(p) => {
-                    if !matches!(arg, GenericArgument::Type(_)) {
+                    let GenericArgument::Type(ty) = arg else {
                         return Err(format!("{} needs a concrete type, not a const", p.ident));
-                    }
-                    if !(types.primitive(&value) && value != "str" || value == "String")
-                        || types.declared.contains(&value)
-                        || types.imports.contains_key(&value)
+                    };
+                    let names = Mentions::new(value.parse().unwrap_or_default()).names;
+                    if names
+                        .iter()
+                        .any(|n| types.declared.contains(n) || types.imports.contains_key(n))
+                        || !types.concrete(ty)
                     {
                         return Err(format!(
                             "unsupported concrete type `{value}` for {}. Use a concrete wrapper or testing::cases::Cases for custom inputs",

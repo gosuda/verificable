@@ -295,6 +295,13 @@ impl Types {
             .try_for_each(|field| self.buildable(&field.ty, Some(owner), seen))
     }
 
+    /// Use the ordinary generator rules for explicit type parameters too.
+    /// An unsized str can still be used in a borrowed argument.
+    pub fn concrete(&self, ty: &Type) -> bool {
+        matches!(ty, Type::Path(p) if p.path.is_ident("str"))
+            || self.buildable(ty, None, &mut Vec::new()).is_ok()
+    }
+
     fn buildable(
         &self,
         ty: &Type,

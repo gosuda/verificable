@@ -92,12 +92,26 @@ pub(super) fn register(input: &Path, function: Option<&str>) -> Result<(), Strin
     let plan = Tester::default()
         .plan(&source, function)
         .map_err(|e| e.to_string())?;
+    // Older versions still support existing registrations, but cannot
+    // select a concrete generic call or reproduce a file's instance list.
+    let slot = if plan.targets.iter().any(|t| t.name.contains("::<")) {
+        Slot {
+            min_api: "0.3.1",
+            ..TESTED
+        }
+    } else {
+        TESTED
+    };
+    let function = match (function, plan.targets.as_slice()) {
+        (Some(_), [target]) => Some(target.name.as_str()),
+        _ => function,
+    };
     let edition = Edition::of_package(Path::new(".")).map_err(|e| e.to_string())?;
     let contents = contents(&file, function, &source, &plan)?;
     verificable::check_source_limits(&contents)
         .map_err(|e| format!("cannot register {test}: {e}"))?;
-    let manifest = cargo::manifest_plan(&original, &TESTED)?;
-    install(&contents, &original, manifest.update.as_deref(), &TESTED)
+    let manifest = cargo::manifest_plan(&original, &slot)?;
+    install(&contents, &original, manifest.update.as_deref(), &slot)
         .map_err(|e| format!("cannot register {test}: {e}. {MANIFEST} is unchanged"))?;
     println!("Registered {test} for {file:?}.");
     for target in &plan.targets {
