@@ -629,7 +629,7 @@ impl Program {
             Flavor::Tokio => (
                 TOKIO,
                 include_str!("harness/tokio_pbt.rs"),
-                r#"tokio = { version = "=1.55.1", default-features = false, features = ["rt", "sync", "time", "macros"] }"#,
+                r#"tokio = { version = "=1.55.1", default-features = false, features = ["rt", "sync", "time", "macros", "test-util"] }"#,
             ),
         };
         let runtime = ["verificable-runtime = { path = \"../verificable-runtime\" }"];
