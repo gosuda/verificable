@@ -231,7 +231,13 @@ impl<T: Arb> Arb for Vec<T> {
 }
 
 fn list<'a, T: Arb + 'a>(items: impl Iterator<Item = &'a mut T>) -> String {
-    format!("[{}]", items.map(Arb::show).collect::<Vec<_>>().join(", "))
+    let items: Vec<_> = items.map(Arb::show).collect();
+    match items.first() {
+        Some(first) if items.len() >= 16 && items.iter().all(|item| item == first) => {
+            format!("[{first}; {}]", items.len())
+        }
+        _ => format!("[{}]", items.join(", ")),
+    }
 }
 
 impl<T: Arb, const N: usize> Arb for [T; N] {

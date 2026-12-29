@@ -469,9 +469,12 @@ impl Executable<'_> {
         cases: usize,
     ) -> Finding {
         let mut finding = Finding::new(Method::Miri);
-        let tokens = sample(accepted, cases);
+        // One argument of a command cannot be longer. Such inputs are rare.
+        let short = accepted.iter().filter(|token| token.len() < ARGUMENTS);
+        let short: Vec<_> = short.cloned().collect();
+        let tokens = sample(&short, cases);
         if tokens.is_empty() {
-            finding.missing("no input passed the other tests".into());
+            finding.missing("no input that Miri could repeat passed the other tests".into());
             return finding;
         }
         if !self.ready(&mut finding) {

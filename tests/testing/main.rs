@@ -197,13 +197,8 @@ fn defects_are_reported_with_a_minimal_input_that_replays() {
     assert_eq!(run["kind"], "ensures_violated");
     assert_eq!(run["result"], "false");
     assert_eq!(run["shrunk"], true);
-    let input: Vec<&str> = run["input"]["data"]
-        .as_str()
-        .unwrap()
-        .trim_matches(['[', ']'])
-        .split(", ")
-        .collect();
-    assert_eq!(input.len(), 17, "{run}");
+    let input = run["input"]["data"].as_str().unwrap();
+    assert!(input.ends_with("; 17]"), "{run}");
 
     let sum = failure("sum");
     assert_eq!(sum["kind"], "function_panicked");
@@ -260,7 +255,7 @@ fn text_output_shows_the_input_the_seed_and_a_replay_command() {
     assert_eq!(output.status.code(), Some(7));
     let text = String::from_utf8(output.stdout).unwrap();
     for part in [
-        "failed sum line=12 class=loop property=panic_freedom requires=false max_length=128\n  pbt failed inputs=",
+        "failed sum line=12 class=loop property=panic_freedom requires=false max_length=300\n  pbt failed inputs=",
         "  failure function_panicked method=pbt\n    data = [",
         "    message: attempt to add with overflow (line 14)\n",
         "    replay: cargo verificable test --function sum --replay v1-",

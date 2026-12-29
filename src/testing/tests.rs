@@ -109,7 +109,23 @@ proptest! {
     }
 
     #[test]
-    fn arbitrary_tokens_never_panic(text in "(v1-)?[0-9a-fg+é]{0,24}") {
+    fn long_tokens_repeat_and_shrink(
+        start in prop::collection::vec(0..3u64, 0..5),
+        unit in prop::collection::vec(0..300u64, 1..5),
+        count in 16..200usize,
+        end in prop::collection::vec(0..3u64, 0..5),
+    ) {
+        let choices = [start, unit.repeat(count), end].concat();
+        let token = choices::encode(&choices);
+        prop_assert!(token.len() < 60, "{}", token);
+        prop_assert_eq!(choices::decode(&token), Some(choices.clone()));
+        for variant in choices::simpler(&choices) {
+            prop_assert!((variant.len(), &variant) < (choices.len(), &choices));
+        }
+    }
+
+    #[test]
+    fn arbitrary_tokens_never_panic(text in "(v1-)?[0-9a-fgx_+é]{0,24}") {
         if let Some(choices) = choices::decode(&text) {
             // Leading zero groups are accepted, so compare the choices.
             prop_assert_eq!(choices::decode(&choices::encode(&choices)), Some(choices));

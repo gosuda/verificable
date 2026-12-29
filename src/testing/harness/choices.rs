@@ -45,6 +45,8 @@ pub struct Source {
     rng: Option<Rng>,
     hints: Hints,
     pub shape: Shape,
+    /// The current choices are for an element of a collection.
+    nested: bool,
     /// A collection reached [`MAX_LENGTH`], so longer ones were left out.
     pub capped: bool,
     /// One choice stood for a random order. The recorded ones replace it.
@@ -70,6 +72,7 @@ impl Source {
             rng: Some(Rng::new(seed)),
             hints,
             shape: Shape::Independent,
+            nested: false,
             capped: false,
             expanded: false,
             steps: 0,
@@ -92,6 +95,7 @@ impl Source {
             rng: None,
             hints: Hints::default(),
             shape: Shape::Independent,
+            nested: false,
             capped: false,
             expanded: false,
             steps: 0,
@@ -202,7 +206,7 @@ impl Source {
     /// Continuation flags surround each element, so removing a flag and its
     /// element while shrinking removes that element and leaves the others.
     pub fn repeat(&mut self, planned: usize, mut element: impl FnMut(&mut Self, usize)) {
-        let outer = self.shape;
+        let outer = (self.shape, std::mem::replace(&mut self.nested, true));
         self.shape = self.plan(Shape::Independent, |_, rng| match rng.up_to(7) {
             0 | 1 => Shape::Ascending(rng.up_to(3)),
             2 => Shape::Runs(None),
@@ -214,24 +218,30 @@ impl Source {
             n += 1;
         }
         self.capped |= n == MAX_LENGTH;
-        self.shape = outer;
+        (self.shape, self.nested) = outer;
     }
 
     pub fn length(&mut self) -> usize {
-        self.plan(0, |hints, rng| match rng.up_to(99) {
+        let nested = self.nested;
+        let length = self.plan(0, |hints, rng| match rng.up_to(99) {
             0..=9 => 0,
-            10..=74 => 1 + rng.up_to(7) as usize,
+            10..=74 => 1 + rng.up_to(7),
             75..=84 if !hints.numbers.is_empty() => {
                 let value = hints.numbers[rng.up_to(hints.numbers.len() as u64 - 1) as usize];
-                (value.min(MAX_LENGTH as u64 - 1) + rng.up_to(1)) as usize
+                let most = if nested { 64 } else { MAX_LENGTH as u64 };
+                value.min(most - 1) + rng.up_to(1)
             }
-            _ => rng.up_to(32) as usize,
-        })
+            // A counter with eight bits overflows at 256 elements. Such an
+            // input takes long, so only a few have this size.
+            85 | 86 if !nested => 256 + rng.up_to(MAX_LENGTH as u64 - 256),
+            _ => rng.up_to(32),
+        });
+        length as usize
     }
 }
 
 /// The longest slice, vector or string.
-pub const MAX_LENGTH: usize = 128;
+pub const MAX_LENGTH: usize = 300;
 
 pub struct All {
     pub inputs: Vec<Vec<u64>>,
@@ -433,6 +443,24 @@ pub fn simpler(choices: &[u64]) -> impl Iterator<Item = Vec<u64>> + '_ {
                     shorter
                 })
         });
+    // The elements of a long collection, all at once. Every second or third
+    // choice says that another one follows.
+    let elements = [256, 64, 16].into_iter().flat_map(move |size| {
+        let starts = (0..choices.len().saturating_sub(size - 1)).step_by(size / 2);
+        starts.flat_map(move |start| {
+            [(2, 0), (2, 1), (3, 0), (3, 1), (3, 2)]
+                .into_iter()
+                .filter_map(move |(every, flag)| {
+                    let mut smaller = choices.to_vec();
+                    for (i, value) in smaller[start..start + size].iter_mut().enumerate() {
+                        if i % every != flag {
+                            *value = 0;
+                        }
+                    }
+                    (smaller != choices).then_some(smaller)
+                })
+        })
+    });
     let smaller = choices.iter().enumerate().flat_map(move |(i, &value)| {
         std::iter::successors(Some(value), |step| Some(step / 2))
             .take_while(|step| *step > 0)
@@ -442,7 +470,7 @@ pub fn simpler(choices: &[u64]) -> impl Iterator<Item = Vec<u64>> + '_ {
                 smaller
             })
     });
-    shorter.chain(smaller)
+    shorter.chain(elements).chain(smaller)
 }
 
 /// Variants with one switch less. The choices from `start` on are stretches
@@ -465,17 +493,22 @@ pub fn shrink(
     mut attempts: usize,
     mut fails: impl FnMut(&[u64]) -> bool,
 ) -> (Vec<u64>, bool) {
+    // Go on where the last variant was found, not from the start. A long
+    // input has thousands of variants.
+    let mut at = 0;
     loop {
         let mut stopped = false;
-        let mut variants = joined(&current, order).chain(simpler(&current));
-        let next = variants.find(|candidate| {
-            stopped = attempts == 0;
-            attempts = attempts.saturating_sub(1);
-            stopped || fails(candidate)
-        });
-        drop(variants);
+        let variants = || joined(&current, order).chain(simpler(&current)).enumerate();
+        let next = variants()
+            .skip(at)
+            .chain(variants().take(at))
+            .find(|(_, candidate)| {
+                stopped = attempts == 0;
+                attempts = attempts.saturating_sub(1);
+                stopped || fails(candidate)
+            });
         match next {
-            Some(candidate) if !stopped => current = candidate,
+            Some((i, candidate)) if !stopped => (at, current) = (i, candidate),
             Some(_) => return (current, false),
             None => return (current, true),
         }
@@ -483,27 +516,79 @@ pub fn shrink(
 }
 
 /// Hexadecimal LEB128, short for the small values shrinking leaves behind.
+/// `_0100x256_` stands for 256 times the choices `0100`.
 pub fn encode(choices: &[u64]) -> String {
     let mut text = String::from("v1-");
-    for &choice in choices {
-        let mut rest = choice;
-        loop {
-            let byte = (rest & 0x7f) as u8 | if rest > 0x7f { 0x80 } else { 0 };
-            // Miri repeats this for every input, where format! is slow.
-            for digit in [byte >> 4, byte & 0xf] {
-                text.extend(char::from_digit(digit.into(), 16));
-            }
-            rest >>= 7;
-            if rest == 0 {
-                break;
-            }
+    let mut start = 0;
+    while start < choices.len() {
+        let rest = &choices[start..];
+        // Miri repeats this for every input, so only look at a few units.
+        let repeated = (1..=4.min(rest.len()))
+            .map(|unit| {
+                let mut units = rest.chunks_exact(unit);
+                (
+                    unit,
+                    units
+                        .by_ref()
+                        .take_while(|next| *next == &rest[..unit])
+                        .count(),
+                )
+            })
+            .find(|(unit, count)| unit * count >= 12 && *count > 1);
+        let Some((unit, count)) = repeated else {
+            hexadecimal(rest[0], &mut text);
+            start += 1;
+            continue;
+        };
+        text.push('_');
+        for &choice in &rest[..unit] {
+            hexadecimal(choice, &mut text);
         }
+        text.push('x');
+        text.push_str(&count.to_string());
+        text.push('_');
+        start += unit * count;
     }
     text
 }
 
+fn hexadecimal(choice: u64, text: &mut String) {
+    let mut rest = choice;
+    loop {
+        let byte = (rest & 0x7f) as u8 | if rest > 0x7f { 0x80 } else { 0 };
+        for digit in [byte >> 4, byte & 0xf] {
+            text.extend(char::from_digit(digit.into(), 16));
+        }
+        rest >>= 7;
+        if rest == 0 {
+            return;
+        }
+    }
+}
+
+/// More choices than any input has.
+const MOST: usize = 1 << 22;
+
 pub fn decode(text: &str) -> Option<Vec<u64>> {
-    let digits = text.strip_prefix("v1-")?.as_bytes();
+    let mut all = Vec::new();
+    for part in text.strip_prefix("v1-")?.split('_') {
+        let (digits, count) = match part.split_once('x') {
+            Some((digits, count)) if count.bytes().all(|b| b.is_ascii_digit()) => {
+                (digits, count.parse::<usize>().ok()?)
+            }
+            Some(_) => return None,
+            None => (part, 1),
+        };
+        let choices = numbers(digits.as_bytes())?;
+        if choices.len().checked_mul(count)? > MOST - all.len() {
+            return None;
+        }
+        all.extend(choices.repeat(count));
+    }
+    Some(all)
+}
+
+fn numbers(digits: &[u8]) -> Option<Vec<u64>> {
     if digits.len() % 2 != 0 {
         return None;
     }

@@ -393,20 +393,32 @@ fn a_length_limit_is_part_of_the_result() {
     let source = r"
 #[hax_lib::ensures(|n| n as usize == v.len())]
 pub fn count(v: &[()]) -> u8 { let mut n = 0u8; for _ in v { n += 1 } n }
+#[hax_lib::ensures(|n| n as usize == v.len())]
+pub fn long(v: &[u8]) -> u8 { let mut n = 0u8; for _ in v { n += 1 } n }
+pub fn units(v: &[()]) { for _ in v {} }
 pub fn mixed(v: &[()], b: u8) { for _ in v { std::hint::black_box(b); } }
 pub fn pair(a: bool, b: Option<bool>) { for _ in 0..1 { std::hint::black_box((a, b)); } }
 pub struct Name { text: String }
 pub fn name(n: &Name) { for _ in n.text.chars() {} }
 ";
     let value = json(&mut command(&[]), source);
-    assert_eq!(value["exit_code"], 8, "{value}");
-    // More than 128 elements are possible, and 256 of them fail.
-    let count = target(&value, "count");
-    assert_eq!(count["status"], "incomplete", "{count}");
+    assert_eq!(value["exit_code"], 7, "{value}");
+    // Only a slice with at least 256 elements fails.
+    for (name, input) in [("count", "[(); 256]"), ("long", "[0; 256]")] {
+        let failure = &target(&value, name)["failure"];
+        assert_eq!(
+            (&failure["input"]["v"], &failure["shrunk"]),
+            (&input.into(), &true.into()),
+            "{failure}"
+        );
+        assert!(failure["replay"].as_str().unwrap().len() < 20, "{failure}");
+    }
+    // Longer slices are possible, so these are not all inputs.
     let method = |name: &str| target(&value, name)["methods"][0].clone();
+    assert_eq!(target(&value, "units")["status"], "incomplete", "{value}");
     assert_eq!(
-        (&method("count")["inputs"], &method("count")["exhaustive"]),
-        (&129.into(), &false.into())
+        (&method("units")["inputs"], &method("units")["exhaustive"]),
+        (&301.into(), &false.into())
     );
     assert_eq!(
         (&method("mixed")["status"], &method("mixed")["exhaustive"]),
@@ -417,9 +429,9 @@ pub fn name(n: &Name) { for _ in n.text.chars() {} }
         (&6.into(), &true.into())
     );
     for (name, limit) in [
-        ("count", object!(128)),
-        ("mixed", object!(128)),
-        ("name", object!(128)),
+        ("count", object!(300)),
+        ("mixed", object!(300)),
+        ("name", object!(300)),
         ("pair", Value::Null),
     ] {
         assert_eq!(target(&value, name)["max_length"], limit, "{value}");
