@@ -21,7 +21,8 @@ def check(condition, reason):
 archive = Path(sys.argv[1])
 prefix = "verificable-0.2.0/"
 tracked = git("ls-tree", "-r", "--name-only", "HEAD", "--", "src", "tests", "lean",
-              "cases", "skills/verificable", "demo/quota/quota.rs", "demo/quota/reproduce.sh",
+              "cases", "examples/network.rs", "skills/verificable",
+              "demo/quota/quota.rs", "demo/quota/reproduce.sh",
               "demo/check.sh", "demo/grid", "demo/packet", "demo/refund", "demo/seller-balance",
               "README.md", "Cargo.lock", "LICENSE", "NOTICE").decode().splitlines()
 with tarfile.open(archive, "r:gz") as package:
@@ -53,8 +54,13 @@ with tarfile.open(archive, "r:gz") as package:
     check(manifest["lib"]["path"] == "src/lib.rs" and len(manifest["bin"]) == 1
           and manifest["bin"][0]["path"] == "src/bin/cargo-verificable.rs", "unexpected targets")
     tests = {t["name"]: t["path"] for t in manifest["test"]}
-    check(tests.get("refund") == "tests/refund.rs" and all(path in names for path in tests.values()),
-          "missing refund test or packaged test source")
+    check(tests.get("refund") == "tests/refund.rs" and tests.get("network") == "tests/network/main.rs"
+          and all(path in names for path in tests.values()),
+          "missing refund or network test or packaged test source")
+    examples = {e["name"]: e["path"] for e in manifest.get("example", [])}
+    check(examples.get("network") == "examples/network.rs"
+          and all(path in names for path in examples.values()),
+          "missing network example or packaged example source")
     check(manifest["dependencies"]["hax-lib"]["version"] == "=0.5.1",
           "the evidence contracts require the pinned hax-lib dependency")
     check("proptest" not in manifest["dependencies"]

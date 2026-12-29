@@ -11,6 +11,7 @@ keywords = ["verification", "contracts", "hax", "lean", "vermilion"]
 categories = ["development-tools", "command-line-utilities"]
 include = [
     "/src/**/*.rs", "/src/testing/harness/shuttle.lock", "/tests/**/*.rs", "/cases/*.rs",
+    "/examples/network.rs",
     "/lean/**/*.lean", "/lean/input.toml", "/lean/input.lock",
     "/lean/lake-manifest.json", "/lean/mathlib-modules",
     "/skills/verificable/SKILL.md",
