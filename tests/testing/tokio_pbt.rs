@@ -63,6 +63,34 @@ pub async fn timer(x: bool) -> bool {
     *t::sync::RwLock::new(x).read().await
 }
 
+// pause panics if the harness or the previous input already paused time.
+#[hax_lib::ensures(|r| r == x)]
+pub async fn clock(x: bool) -> bool {
+    t::time::pause();
+    let before = t::time::Instant::now();
+    let span = Duration::from_secs(3600);
+    t::time::advance(span).await;
+    assert_eq!(before.elapsed(), span);
+    if x { t::time::resume(); }
+    x
+}
+
+#[hax_lib::ensures(|r| r == x)]
+pub async fn cancelled_child(x: bool) -> bool {
+    let (started, ready) = oneshot::channel();
+    let (held, released) = oneshot::channel::<()>();
+    let task = t::task::spawn(async move {
+        let _held = held;
+        started.send(()).unwrap();
+        std::future::pending::<()>().await;
+    });
+    ready.await.unwrap();
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    assert!(released.await.is_err());
+    x
+}
+
 #[hax_lib::ensures(|r| r == *x.try_lock().unwrap())]
 pub async fn owned(x: std::sync::Arc<tokio::sync::Mutex<bool>>) -> bool {
     *x.lock_owned().await
@@ -71,7 +99,14 @@ pub async fn owned(x: std::sync::Arc<tokio::sync::Mutex<bool>>) -> bool {
     let value = json(&mut command(&["--prove"]), &format!("{source}{ECHO}"));
     assert_eq!(value["exit_code"], 6, "{value}");
     assert_eq!(value["file_verified"], false);
-    for name in ["echo", "channel", "timer", "owned"] {
+    for name in [
+        "echo",
+        "channel",
+        "timer",
+        "clock",
+        "cancelled_child",
+        "owned",
+    ] {
         let t = target(&value, name);
         input_only(t);
         assert_eq!(t["status"], "tested", "{t}");
