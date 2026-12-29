@@ -160,6 +160,16 @@ pub(super) fn removable(attr: &Attribute) -> bool {
             .is_some_and(|name| matches!(name.as_str(), "requires" | "ensures" | "attributes"))
 }
 
+/// The condition or closure of a contract.
+pub(super) fn code(attr: &Attribute) -> Option<TokenStream> {
+    let list = attr.meta.require_list().ok();
+    invariant(attr).or_else(|| {
+        let name = hax(attr)?;
+        let contract = matches!(name.as_str(), "requires" | "ensures");
+        list.filter(|_| contract).map(|list| list.tokens.clone())
+    })
+}
+
 const PLAIN: [&str; 11] = [
     "doc",
     "inline",

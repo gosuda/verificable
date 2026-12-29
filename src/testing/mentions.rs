@@ -16,6 +16,8 @@ pub(super) struct Traits {
     pub conditional: bool,
     /// Names a memory ordering weaker than `SeqCst`.
     pub weak: bool,
+    /// Declares a function, or has a `fn` that a macro completes.
+    pub declares: bool,
 }
 
 /// One name that a `use` declaration brings in.
@@ -127,6 +129,7 @@ impl Mentions {
         self.traits.futures |= other.traits.futures;
         self.traits.conditional |= other.traits.conditional;
         self.traits.weak |= other.traits.weak;
+        self.traits.declares |= other.traits.declares;
     }
 
     /// `arguments` is true inside a call of a macro that is not from std.
@@ -206,7 +209,11 @@ impl Mentions {
                 "await" => self.traits.awaits = true,
                 "async" => self.traits.futures = true,
                 "cfg" => self.traits.conditional |= punct(after(1), '!'),
-                "fn" => self.functions.extend(word(after(1))),
+                "fn" => {
+                    // Without a name, `fn(u8)` is a type.
+                    self.traits.declares |= !arguments_follow;
+                    self.functions.extend(word(after(1)));
+                }
                 "macro_rules" if punct(after(1), '!') => self.declared.extend(word(after(2))),
                 "extern" if word(after(1)).as_deref() == Some("crate") => {
                     let words = (i..tokens.len()).map_while(|i| word(Some(i)));

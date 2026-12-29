@@ -1,7 +1,7 @@
 //! What the analysis does not understand must end as `unsupported`, as a
 //! class that needs more methods or as a program that does not compile. It
 //! must never end as `tested`.
-use super::{command, json, planned, target, unsafe_code::miri};
+use super::{command, json, planned, run, target, unsafe_code::miri};
 use serde_json::{Value, json as object};
 
 fn unsupported(value: &Value, name: &str, reason: &str) {
@@ -12,7 +12,7 @@ fn unsupported(value: &Value, name: &str, reason: &str) {
 }
 
 /// Ways to reach the same read past the end without a visible `unsafe`.
-const HIDDEN: [(&str, &str); 9] = [
+const HIDDEN: [(&str, &str); 12] = [
     (
         "a macro inside an impl",
         "macro_rules! accessor { ($n:ident) => { fn $n(&self) -> u32 { unsafe { *self.v.as_ptr().add(self.v.len()) } } } }
@@ -49,6 +49,26 @@ const HIDDEN: [(&str, &str); 9] = [
         "a destructor inside another function",
         "pub struct Buf { v: Vec<u32> }
          fn other() { impl Drop for Buf { fn drop(&mut self) { std::hint::black_box(unsafe { *self.v.as_ptr().add(self.v.len()) }); } } }
+         pub fn touch(b: Buf) -> usize { b.v.len() }",
+    ),
+    (
+        "a destructor inside a method",
+        "pub struct Buf { v: Vec<u32> }
+         pub struct Other;
+         impl Other { fn other(&self) { impl Drop for Buf { fn drop(&mut self) { std::hint::black_box(unsafe { *self.v.as_ptr().add(self.v.len()) }); } } } }
+         pub fn touch(b: Buf) -> usize { b.v.len() }",
+    ),
+    (
+        "a destructor inside a method of a trait",
+        "pub struct Buf { v: Vec<u32> }
+         pub struct Other;
+         impl Clone for Other { fn clone(&self) -> Self { impl Drop for Buf { fn drop(&mut self) { std::hint::black_box(unsafe { *self.v.as_ptr().add(self.v.len()) }); } } Other } }
+         pub fn touch(b: Buf) -> usize { b.v.len() }",
+    ),
+    (
+        "a destructor in the argument of a macro",
+        "pub struct Buf { v: Vec<u32> }
+         fn other() { assert!({ impl Drop for Buf { fn drop(&mut self) { std::hint::black_box(unsafe { *self.v.as_ptr().add(self.v.len()) }); } } true }); }
          pub fn touch(b: Buf) -> usize { b.v.len() }",
     ),
     (
@@ -150,8 +170,8 @@ pub struct Plain(u8);
         ("Buf::method!", "macro"),
         ("Buf::LAST", "constant"),
         ("Buf::third", "inside another item"),
-        ("Buf::fourth", "inside another item"),
-        ("block!", "macro"),
+        ("outer::Buf::fourth", "inside another item"),
+        ("calls::block!", "macro"),
         ("const TABLE", "constant"),
         ("static ENTRY", "constant"),
         ("trait Later", "macro"),
@@ -165,6 +185,173 @@ pub struct Plain(u8);
     for name in ["Buf::len", "outer", "calls"] {
         assert_eq!(target(&value, name)["status"], "tested", "{value}");
     }
+}
+
+/// The function around it can pass without showing the defect inside.
+#[test]
+fn a_function_inside_another_one_is_listed_and_not_run() {
+    const HIDDEN: &str = r"fn hidden(x: u8) -> u8 { if x > 100 { 0 } else { x } }";
+    const G: &str = "let mut i = 0; while i < 3 { i += 1; } i & hidden(x)";
+    let inside = |contract: &str| format!("pub fn g(x: u8) -> u8 {{\n{contract}\n{HIDDEN} {G} }}");
+    let ensures = "#[hax_lib::ensures(|r| r == x)]";
+    for (source, line) in [
+        (inside(ensures), 2),
+        (inside("#[hax_lib::requires(x < 10)]"), 2),
+        (inside(""), 3),
+    ] {
+        let value = json(&mut command(&[]), &source);
+        assert_eq!(
+            (&value["exit_code"], &value["status"]),
+            (&8.into(), &"incomplete".into()),
+            "{value}"
+        );
+        let targets = value["targets"].as_array().unwrap();
+        assert_eq!(targets.len(), 2, "{value}");
+        let g = target(&value, "g");
+        assert_eq!(g["status"], "tested", "{g}");
+        assert_eq!(g["methods"][0]["exhaustive"], true, "{g}");
+        // The result of `g` alone also says that a contract was left out.
+        let note = object!(["the contract of a function inside it was not checked"]);
+        let expected = if line == 2 { note } else { object!([]) };
+        assert_eq!(g["notes"], expected, "{g}");
+        unsupported(&value, "g::hidden", "inside another function");
+        let hidden = target(&value, "g::hidden");
+        assert_eq!(hidden["line"], line, "{hidden}");
+        assert_eq!(hidden["methods"], object!([]), "{hidden}");
+
+        let output = run(&mut command(&[]), &source);
+        assert_eq!(output.status.code(), Some(8));
+        let text = String::from_utf8(output.stdout).unwrap();
+        for part in [
+            "tested g line=1 class=loop",
+            &format!("\nunsupported g::hidden line={line}: a function inside another function"),
+            "1 unsupported",
+        ] {
+            assert!(text.contains(part), "{part:?} is missing in\n{text}");
+        }
+    }
+
+    // One function can still be selected, with the names from the list.
+    let only = |name: &str| run(&mut command(&["--function", name]), &inside(ensures));
+    assert_eq!(only("g").status.code(), Some(6));
+    assert_eq!(only("g::hidden").status.code(), Some(2));
+    let missing = String::from_utf8(only("hidden").stderr).unwrap();
+    assert!(missing.contains("no function named hidden"), "{missing}");
+
+    // The same code at the top level, wrong and right.
+    let outside = format!("{ensures}\n{HIDDEN}\npub fn g(x: u8) -> u8 {{ {G} }}");
+    for (source, code, status) in [
+        (
+            outside.replace("{ if", "{ for _ in 0..1 {} if"),
+            7,
+            "failed",
+        ),
+        (
+            outside
+                .replace("{ if", "{ for _ in 0..1 {} if")
+                .replace("{ 0 }", "{ x }"),
+            6,
+            "tested",
+        ),
+    ] {
+        let value = json(&mut command(&[]), &source);
+        assert_eq!(value["exit_code"], code, "{value}");
+        assert_eq!(value["targets"].as_array().unwrap().len(), 2, "{value}");
+        assert_eq!(target(&value, "g")["status"], "tested", "{value}");
+        let hidden = target(&value, "hidden");
+        assert_eq!(hidden["status"], status, "{hidden}");
+        if code == 7 {
+            assert_eq!(hidden["failure"]["kind"], "ensures_violated", "{hidden}");
+            assert_eq!(hidden["failure"]["input"]["x"], "101", "{hidden}");
+        }
+    }
+}
+
+/// Scopes can reuse a name. Every place has its own entry, and none of them
+/// takes the place of a function that can be tested.
+#[test]
+fn functions_in_every_kind_of_block_have_their_own_entries() {
+    let source = r"
+macro_rules! make { ($n:ident) => { fn $n(x: u8) -> u8 { x } } }
+macro_rules! id { ($e:expr) => { $e } }
+pub fn g(x: u8) -> u8 {
+    fn same(x: u8) -> u8 { fn deep(x: u8) -> u8 { x } deep(x) }
+    if x > 3 { fn same(x: u8) -> u8 { x } return same(x); }
+    let c = |x: u8| { fn same(x: u8) -> u8 { x } same(x) };
+    assert!({ fn check() -> bool { true } check() });
+    let v = vec![{ fn one() -> u8 { 1 } one() }; 3];
+    make!(made);
+    trait T { fn given(&self) -> u8 { 1 } fn open(&self); }
+    mod m { pub fn a() {} }
+    struct Buf; impl Buf { const N: u8 = 3; fn len(&self) -> u8 { Self::N } }
+    let f: fn(u8) -> u8 = same;
+    c(f(x)) & made(v[0]) & Buf.len() & id!(3)
+}
+pub fn same(v: &[u8]) -> usize { let mut n = 0; for _ in v { n += 1 } n }
+pub struct Buf { v: Vec<u8> }
+#[hax_lib::attributes]
+impl Buf {
+    #[hax_lib::ensures(|r| { fn count(v: &[u8]) -> usize { v.len() } r == count(&self.v) })]
+    pub fn len(&self) -> usize { fn same(x: usize) -> usize { x } same(self.v.len()) }
+}
+impl Clone for Buf { fn clone(&self) -> Self { fn same(b: &Buf) -> Buf { Buf { v: b.v.to_vec() } } same(self) } }
+const _: () = { fn same() {} struct Buf; impl Buf { fn len(&self) {} } };
+";
+    let value = json(&mut command(&["--cases", "20"]), source);
+    assert_eq!(value["exit_code"], 8, "{value}");
+    let targets = value["targets"].as_array().unwrap();
+    let listed: Vec<_> = targets
+        .iter()
+        .map(|t| {
+            let text = |name: &str| t[name].as_str().unwrap();
+            (text("status"), text("name"), t["line"].as_u64().unwrap())
+        })
+        .collect();
+    let expected = [
+        ("tested", "g", 4),
+        ("unsupported", "g::same", 5),
+        ("unsupported", "g::same::deep", 5),
+        ("unsupported", "g::same", 6),
+        ("unsupported", "g::same", 7),
+        ("unsupported", "g::check", 8),
+        ("unsupported", "g::vec!", 9),
+        ("unsupported", "g::make!", 10),
+        ("unsupported", "g::T::given", 11),
+        ("unsupported", "g::m::a", 12),
+        ("unsupported", "g::Buf::len", 13),
+        ("tested", "same", 17),
+        ("tested", "Buf::len", 21),
+        ("unsupported", "Buf::len::count", 21),
+        ("unsupported", "Buf::len::same", 22),
+        ("unsupported", "Buf::clone", 24),
+        ("unsupported", "Buf::clone::same", 24),
+        ("unsupported", "same", 25),
+        ("unsupported", "Buf::len", 25),
+    ];
+    assert_eq!(listed, expected);
+    // An inner function with the same name is not another candidate.
+    for name in ["same", "Buf::len"] {
+        let value = json(&mut command(&["--cases", "20", "--function", name]), source);
+        assert_eq!(value["exit_code"], 6, "{value}");
+        assert_eq!(value["targets"].as_array().unwrap().len(), 1, "{value}");
+    }
+}
+
+/// A value that is only built must not end the program without a result.
+#[test]
+fn a_destructor_that_fails_is_a_failure_with_its_input() {
+    let source = r"
+pub struct Buf { v: Vec<u32> }
+impl Drop for Buf { fn drop(&mut self) { assert!(self.v.len() < 3) } }
+pub fn touch(b: Buf) -> usize { b.v.len() }
+";
+    let value = json(&mut command(&["--function", "touch"]), source);
+    let failure = &target(&value, "touch")["failure"];
+    assert_eq!(
+        (&failure["kind"], &failure["input"]["b"]),
+        (&"function_panicked".into(), &"Buf { v: [0, 0, 0] }".into()),
+        "{value}"
+    );
 }
 
 /// Every way to write a path must lead to the same decision.

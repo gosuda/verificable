@@ -101,11 +101,12 @@ impl Tester {
         file: &'a analyze::File,
         function: Option<&str>,
     ) -> Result<(TestReport, Vec<&'a analyze::Function>), Error> {
-        let selected: Vec<_> = file
-            .functions
-            .iter()
-            .filter(|f| function.is_none_or(|name| f.name == name))
-            .collect();
+        let named = |f: &&analyze::Function| function.is_none_or(|name| f.name == name);
+        let mut selected: Vec<_> = file.functions.iter().filter(named).collect();
+        // `Type::method` can also be the name of a function inside another.
+        if function.is_some() && selected.iter().any(|f| f.callable) {
+            selected.retain(|f| f.callable);
+        }
         if selected.is_empty() {
             return Err(Error::Input(match function {
                 Some(name) => format!("no function named {name}"),

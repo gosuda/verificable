@@ -239,12 +239,18 @@ fn checker(index: usize, name: &str, plan: &Plan) -> Result<String, String> {
             )
         })
         .collect();
+    // Nothing records an input that is only built, so its destructor must not
+    // end the program here.
+    let forget = match plan.destructor {
+        true => "::std::mem::forget(verificable_args);\n",
+        false => "",
+    };
     let mut out = format!(
         "type Args{index} = ({types});\n\
          fn make_{index}(s: &mut crate::choices::Source) -> Args{index} {{ ({build}) }}\n\
          pub fn input_{index}(s: &mut crate::choices::Source) -> crate::rt::Input {{\n\
          let mut verificable_args = make_{index}(s);\nlet mut verificable_input = ::std::vec![{shown}];\n\
-         {}verificable_input\n}}\n",
+         {}{forget}verificable_input\n}}\n",
         objects.show(
             name,
             &plan.params,

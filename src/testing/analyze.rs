@@ -5,7 +5,7 @@ use super::{
     Class,
     asynchronous::Overlap,
     contract::{self, Contracts},
-    listing::{self, GENERATED, Generators, Search},
+    listing::{self, GENERATED, Generators, MODULE, Search},
     mentions::{self, Import, Mentions},
     names,
     types::{self, Param, Pass, Types},
@@ -42,6 +42,9 @@ pub(super) struct Plan {
     pub owner: Option<String>,
     pub contracts: Contracts,
     pub unsafe_call: bool,
+    /// Reaches a destructor of this file, which must work for every input.
+    /// `requires` could reject a value that it does not work for.
+    pub destructor: bool,
     /// Set for an `async fn`, and for others that use a replaced type.
     pub overlap: Option<Overlap>,
     /// Limits of the result that a reader must know.
@@ -81,6 +84,16 @@ struct Part {
     range: Range<usize>,
     code: Mentions,
     import: Option<Import>,
+    outward: Outward,
+}
+
+/// What code inside a function can change outside it. It can implement a
+/// trait such as Drop for a type of the file.
+#[derive(Default)]
+struct Outward {
+    types: HashSet<String>,
+    /// It can be any type.
+    always: bool,
 }
 
 /// One top-level item and what it takes to keep it in the test program.
@@ -105,6 +118,20 @@ struct Reader<'a> {
 }
 
 impl Reader<'_> {
+    fn outward(&self, search: &Search<'_>, code: &Mentions) -> Outward {
+        let mut types = HashSet::new();
+        for ty in &search.impls {
+            for name in Mentions::new(ty.parse().unwrap_or_default()).names {
+                types.extend(self.types.meanings(&name));
+            }
+        }
+        let hidden = !code.declared.is_empty() && code.names.contains("impl");
+        Outward {
+            types,
+            always: search.generated || hidden,
+        }
+    }
+
     fn node(&self, item: &Item) -> Node {
         let whole = item.span().byte_range();
         let mut names = HashSet::new();
@@ -133,11 +160,18 @@ impl Reader<'_> {
                     for member in &block.items {
                         if let ImplItem::Fn(f) = member {
                             let range = f.span().byte_range();
+                            let code = read(self.text, range.clone(), &[]);
+                            let mut search = Search::new(self.generators, "", false);
+                            visit::visit_impl_item_fn(&mut search, f);
+                            let outward = self.outward(&search, &code);
+                            names.extend(outward.types.iter().cloned());
+                            always |= outward.always;
                             parts.push(Part {
                                 name: f.sig.ident.to_string(),
-                                code: read(self.text, range.clone(), &[]),
+                                code,
                                 range,
                                 import: None,
+                                outward,
                             });
                         }
                     }
@@ -155,6 +189,7 @@ impl Reader<'_> {
                         range: whole.clone(),
                         code,
                         import: Some(import),
+                        outward: Outward::default(),
                     });
                 }
             }
@@ -220,21 +255,22 @@ impl Reader<'_> {
             frame.imports.clear();
             frame.unknown = None;
         }
-        // Code inside a function or a module can implement a trait such as
-        // Drop for a type outside.
-        if !matches!(item, Item::Impl(_) | Item::Use(_)) {
-            let search = Search::new(self.generators, false).below(item);
-            for ty in &search.impls {
-                for name in Mentions::new(ty.parse().unwrap_or_default()).names {
-                    names.extend(self.types.meanings(&name));
-                }
+        let search = Search::new(self.generators, "", false);
+        let outward = match item {
+            Item::Use(_) | Item::Macro(_) => Outward::default(),
+            // The methods of a plain impl are parts.
+            Item::Impl(block) if block.trait_.is_none() => {
+                let mut rest = block.clone();
+                rest.items
+                    .retain(|member| !matches!(member, ImplItem::Fn(_)));
+                self.outward(&search.below(&Item::Impl(rest)), &frame)
             }
-            let hidden =
-                search.generated || !frame.declared.is_empty() && frame.names.contains("impl");
-            let outward = !matches!(item, Item::Mod(_))
-                || ["super", "crate"].iter().any(|r| frame.roots.contains(*r));
-            always |= outward && hidden && !matches!(item, Item::Macro(_));
-        }
+            _ => self.outward(&search.below(item), &frame),
+        };
+        names.extend(outward.types);
+        always |= outward.always
+            && (!matches!(item, Item::Mod(_))
+                || ["super", "crate"].iter().any(|r| frame.roots.contains(*r)));
         always |=
             matches!(item, Item::Mod(m) if m.attrs.iter().any(|a| a.path().is_ident("macro_use")));
         Node {
@@ -340,7 +376,11 @@ impl Analysis<'_> {
                                         .is_some_and(|all| !all.is_disjoint(wanted))
                             }
                         },
-                        None => wanted.contains(&part.name),
+                        None => {
+                            wanted.contains(&part.name)
+                                || part.outward.always
+                                || !part.outward.types.is_disjoint(wanted)
+                        }
                     };
                     if needed {
                         reached.keep(node, i, Some(j));
@@ -528,6 +568,7 @@ impl Analysis<'_> {
             "Condvar::wait only returned after a notification",
         );
         notes.extend(overlap.iter().flat_map(|overlap| overlap.notes.clone()));
+        let destructor = contracts.requires.is_none() && code.names.contains("Drop");
         self.keep_traits(&mut reached, tasks);
         Ok(Plan {
             classes,
@@ -535,6 +576,7 @@ impl Analysis<'_> {
             owner: site.owner.clone(),
             contracts,
             unsafe_call,
+            destructor,
             overlap,
             notes,
             kept: reached.kept,
@@ -654,9 +696,28 @@ impl Listing<'_> {
         }
     }
 
+    /// A function and whatever `search` found inside it.
+    fn function(
+        &mut self,
+        name: String,
+        span: proc_macro2::Span,
+        mut plan: Result<Plan, String>,
+        uses: Vec<String>,
+        search: Search<'_>,
+    ) {
+        if let Ok(plan) = &mut plan
+            && search.contract
+        {
+            plan.notes
+                .push("the contract of a function inside it was not checked".into());
+        }
+        self.add(name, span, true, (plan, uses));
+        self.hidden(search, None);
+    }
+
     fn item(&mut self, index: usize, item: &Item, analysis: &Analysis<'_>, makes: &Generators) {
         let span = item.span();
-        let inside = |constant| Search::new(makes, constant).below(item);
+        let inside = |path: &str| Search::new(makes, path, path.is_empty()).below(item);
         let (kind, ident) = match item {
             Item::Fn(f) => {
                 let site = Site {
@@ -666,15 +727,13 @@ impl Listing<'_> {
                     attrs: &f.attrs,
                     sig: &f.sig,
                 };
-                let plan = (analysis.plan(&site), analysis.uses(&site));
-                self.add(f.sig.ident.to_string(), span, true, plan);
-                self.hidden(inside(false), None);
-                return;
+                let (name, plan) = (f.sig.ident.to_string(), analysis.plan(&site));
+                let search = inside(&name);
+                return self.function(name, span, plan, analysis.uses(&site), search);
             }
             Item::Impl(block) => return self.methods(index, block, analysis, makes),
             Item::Mod(m) => {
-                let reason = "functions inside a module are not selected";
-                return self.refuse(format!("mod {}", m.ident), span, reason);
+                return self.refuse(format!("mod {}", m.ident), span, MODULE);
             }
             Item::Macro(m) if m.ident.is_none() => {
                 return self.refuse(listing::called(&m.mac), span, GENERATED);
@@ -701,7 +760,7 @@ impl Listing<'_> {
         };
         let name = format!("{kind} {ident}");
         // `const _: () = { impl ... };` is a place, not a value.
-        self.hidden(inside(true), (ident != "_").then_some(&name));
+        self.hidden(inside(""), (ident != "_").then_some(&name));
         if !listing::attributes(item)
             .iter()
             .all(|a| listing::builtin(&a.meta))
@@ -726,18 +785,22 @@ impl Listing<'_> {
             || self.original[block.self_ty.span().byte_range()].to_owned(),
             ToString::to_string,
         );
+        let mut header = block.clone();
+        header.items.clear();
+        let search = Search::new(makes, "", true).below(&Item::Impl(header));
+        self.hidden(search, Some(&format!("impl {shown}")));
         let mut parts = 0..;
         for member in &block.items {
             let span = member.span();
             let f = match member {
                 ImplItem::Fn(f) => f,
-                ImplItem::Const(c) => {
-                    let mut search = Search::new(makes, true);
+                ImplItem::Const(syn::ImplItemConst { ident, .. })
+                | ImplItem::Type(syn::ImplItemType { ident, .. }) => {
+                    let mut search = Search::new(makes, "", true);
                     search.visit_impl_item(member);
-                    self.hidden(search, Some(&format!("{shown}::{}", c.ident)));
+                    self.hidden(search, Some(&format!("{shown}::{ident}")));
                     continue;
                 }
-                ImplItem::Type(_) => continue,
                 ImplItem::Macro(m) => {
                     let name = format!("{shown}::{}", listing::called(&m.mac));
                     self.refuse(name, span, GENERATED);
@@ -770,11 +833,10 @@ impl Listing<'_> {
             } else {
                 analysis.plan(&site)
             };
-            let plan = (plan, analysis.uses(&site));
-            self.add(format!("{shown}::{}", f.sig.ident), span, true, plan);
-            let mut search = Search::new(makes, false);
-            search.visit_block(&f.block);
-            self.hidden(search, None);
+            let name = format!("{shown}::{}", f.sig.ident);
+            let mut search = Search::new(makes, &name, false);
+            visit::visit_impl_item_fn(&mut search, f);
+            self.function(name, span, plan, analysis.uses(&site), search);
         }
     }
 }
@@ -855,8 +917,8 @@ pub(super) fn analyze(source: &str) -> Result<File, Error> {
     }
     let mut functions = listing.functions;
     let mut names = HashSet::new();
-    for function in &mut functions {
-        if !names.insert(function.name.clone()) && function.callable {
+    for function in functions.iter_mut().filter(|f| f.callable) {
+        if !names.insert(function.name.clone()) {
             function.plan = Err("another function has the same name".into());
         }
     }
