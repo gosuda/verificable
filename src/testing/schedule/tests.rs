@@ -234,6 +234,53 @@ fn two_unconditional_steps_per_thread() {
 }
 
 #[test]
+fn bounded_search_distinguishes_exact_empty_truncated_and_sampled() {
+    let search = |paths, samples| {
+        let mut visits = 0;
+        let limits = Limits {
+            paths,
+            samples,
+            steps: 4,
+        };
+        let result = explore_bounded(7, limits, || Jobs([2; 2]), |_, _| visits += 1);
+        assert_eq!(visits, result.paths);
+        assert_eq!(result.seed, 7);
+        assert!(result.interrupted.is_none());
+        result
+    };
+    for (paths, samples, visited, sampled, exhaustive) in [
+        (0, 0, 0, 0, false),
+        (0, 3, 3, 3, false),
+        (5, 0, 5, 0, false),
+        (5, 3, 8, 3, false),
+        (6, 3, 6, 0, true),
+        (usize::MAX, 1, 6, 0, true),
+    ] {
+        let result = search(paths, samples);
+        assert_eq!((result.paths, result.samples), (visited, sampled));
+        assert_eq!(result.exhaustive(), exhaustive);
+        assert_eq!(result.truncated, !exhaustive);
+    }
+}
+
+#[test]
+fn every_path_respects_the_step_limit_including_samples() {
+    // The two serial orders return after three steps. Interleaving
+    // both loads first needs a fourth step.
+    let limits = Limits {
+        paths: 1,
+        samples: 3,
+        steps: 3,
+    };
+    let result = explore_bounded(0, limits, || Refunds::new(LoadStore), |_, _| {});
+    assert!(!result.exhaustive());
+    assert_eq!(result.paths, 1);
+    let stopped = result.interrupted.unwrap();
+    assert_eq!(stopped.trace.len(), 3);
+    assert_eq!(stopped.outcome, Outcome::StepLimit);
+}
+
+#[test]
 fn sample_only_when_the_last_systematic_path_has_a_successor() {
     struct Bits(usize);
     impl Model for Bits {
