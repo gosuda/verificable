@@ -28,26 +28,10 @@ pub(super) fn subject(exe: &Path, dir: &Path, threads: bool) -> Command {
     if let Some(system) = env::var_os("SystemRoot") {
         cmd.env("SystemRoot", system);
     }
-    // Only the scoped-thread adapter invokes rustc. rustup proxies need the
-    // original toolchain location after HOME is moved into the workspace.
+    // Only the scoped-thread adapter invokes rustc. Ordinary models and
+    // test discovery never inherit the compiler environment.
     if threads {
-        for key in [
-            "PATH",
-            "RUSTUP_TOOLCHAIN",
-            "SDKROOT",
-            "DEVELOPER_DIR",
-            "LIBRARY_PATH",
-        ] {
-            if let Some(value) = env::var_os(key) {
-                cmd.env(key, value);
-            }
-        }
-        let rustup = env::var_os("RUSTUP_HOME")
-            .map(PathBuf::from)
-            .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".rustup")));
-        if let Some(home) = rustup {
-            cmd.env("RUSTUP_HOME", home);
-        }
+        environment::thread_compiler(&mut cmd);
     }
     cmd
 }

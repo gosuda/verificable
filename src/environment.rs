@@ -57,12 +57,12 @@ const PASSED: &[&str] = &[
 // Compiler wrappers from Nix read their flags and libraries from these.
 const PREFIXES: &[&str] = &["NIX_"];
 
-// System libraries, home directories and the Microsoft C compiler. Rust reads
-// the variables of a developer prompt together, so pass all or none of them.
-const WINDOWS: &[&str] = &[
-    "APPDATA",
+const WINDOWS: &[&str] = &["APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "USERPROFILE"];
+
+// Both rustc invocations in a thread test need the same MSVC discovery
+// paths and developer prompt as a direct build. Keep user directories out.
+const WINDOWS_COMPILER: &[&str] = &[
     "ComSpec",
-    "LOCALAPPDATA",
     "PATHEXT",
     "ProgramData",
     "ProgramFiles",
@@ -70,9 +70,6 @@ const WINDOWS: &[&str] = &[
     "ProgramW6432",
     "SystemDrive",
     "SystemRoot",
-    "TEMP",
-    "TMP",
-    "USERPROFILE",
     "windir",
     "INCLUDE",
     "LIB",
@@ -99,7 +96,37 @@ fn passes(name: &OsStr, windows: bool) -> bool {
         let start = name.get(..prefix.len());
         start.is_some_and(|start| same(prefix, start))
     };
-    listed(PASSED) || windows && listed(WINDOWS) || PREFIXES.iter().any(starts)
+    listed(PASSED)
+        || windows && (listed(WINDOWS) || listed(WINDOWS_COMPILER))
+        || PREFIXES.iter().any(starts)
+}
+
+fn compiler_keys(windows: bool) -> impl Iterator<Item = &'static str> {
+    let platform = if windows {
+        WINDOWS_COMPILER
+    } else {
+        &["SDKROOT", "DEVELOPER_DIR", "LIBRARY_PATH"]
+    };
+    ["PATH", "RUSTUP_TOOLCHAIN"]
+        .into_iter()
+        .chain(platform.iter().copied())
+}
+
+/// The thread adapter runs rustc from a private home. Resolve the original
+/// rustup directory first, including the Windows USERPROFILE default.
+pub(crate) fn thread_compiler(command: &mut Command) {
+    for key in compiler_keys(cfg!(windows)) {
+        if let Some(value) = env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    let rustup = env::var_os("RUSTUP_HOME")
+        .filter(|p| !p.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| env::home_dir().map(|home| home.join(".rustup")));
+    if let Some(home) = rustup.and_then(|p| std::path::absolute(p).ok()) {
+        command.env("RUSTUP_HOME", home);
+    }
 }
 
 /// Replace the inherited environment with the variables on the list.
@@ -205,6 +232,48 @@ fn without_userinfo(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thread_compilers_keep_the_toolchain_through_both_environment_filters() {
+        for windows in [false, true] {
+            let keys: Vec<_> = compiler_keys(windows).collect();
+            for name in &keys {
+                assert!(passes(OsStr::new(name), windows), "{name}");
+            }
+            for name in ["PATH", "RUSTUP_TOOLCHAIN"] {
+                assert!(keys.contains(&name), "{name}");
+            }
+            for name in [
+                "ProgramFiles(x86)",
+                "ProgramFiles",
+                "SystemDrive",
+                "VCINSTALLDIR",
+                "LIB",
+                "LIBPATH",
+                "INCLUDE",
+                "WindowsSdkDir",
+                "WindowsSDKVersion",
+            ] {
+                assert_eq!(keys.contains(&name), windows, "{name}");
+            }
+            for name in [
+                "HOME",
+                "TMPDIR",
+                "USERPROFILE",
+                "APPDATA",
+                "LOCALAPPDATA",
+                "TMP",
+                "TEMP",
+                "CARGO_HOME",
+                "CARGO_REGISTRY_TOKEN",
+                "HTTPS_PROXY",
+                "SSH_AUTH_SOCK",
+                "RUSTFLAGS",
+            ] {
+                assert!(!keys.contains(&name), "{name}");
+            }
+        }
+    }
 
     #[test]
     fn only_listed_names_pass() {
