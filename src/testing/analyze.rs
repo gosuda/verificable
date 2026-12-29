@@ -510,14 +510,14 @@ impl Analysis<'_> {
         // All async harnesses restrict what the subject can import.
         let tasks = asynchronous || reached.code.names.contains("tokio");
         if reached.foreign {
-            return Err("depends on a function from another language".into());
+            return Err(advise("depends on a function from another language".into()));
         }
         let code = &reached.code;
         let uses_tokio = code.roots.contains("tokio")
             || reached
                 .imports
                 .iter()
-                .any(|import| import.path[0] == "tokio");
+                .any(|import| import.path.first().is_some_and(|name| name == "tokio"));
         let real_tokio = names::refuse(code, &reached.imports, self.macros, self.types, tasks)
             .map_err(advise)?;
         if !asynchronous && let Some(operation) = &real_tokio {
@@ -655,7 +655,9 @@ impl Analysis<'_> {
         );
         // Miri also makes it fail for no reason.
         note(
-            code.called.contains("compare_exchange_weak") && !classes.contains(&Class::Unsafe),
+            real_tokio.is_none()
+                && code.called.contains("compare_exchange_weak")
+                && !classes.contains(&Class::Unsafe),
             "compare_exchange_weak only failed when the value differed",
         );
         note(
