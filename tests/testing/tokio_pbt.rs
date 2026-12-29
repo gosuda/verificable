@@ -31,6 +31,63 @@ pub async fn echo(x: bool) -> bool {
 ";
 
 #[test]
+fn a_tokio_call_leaves_other_functions_on_their_own_checkers() {
+    let source = r"
+use tokio::sync::Mutex;
+
+#[cfg_attr(any(), verificable::cancel_invariant(*x.try_lock().unwrap() == old(*x.try_lock().unwrap())))]
+pub async fn modeled(x: &Mutex<bool>) {
+    let _: Mutex<bool> = Mutex::default();
+    let _: Mutex<bool> = Mutex::from(false);
+    let mut held = x.lock().await;
+    *held = !*held;
+    tokio::task::yield_now().await;
+    *held = !*held;
+}
+
+pub fn direct(x: bool) { for _ in 0..1 { assert!(x || !x); } }
+";
+    let dir = verificable::Workspace::create(None).unwrap();
+    let keep = dir.dir().join("kept");
+    let value = json(
+        &mut command(&["--cases", "16", "--keep", keep.to_str().unwrap()]),
+        &format!("{source}{ECHO}"),
+    );
+    assert_eq!(value["exit_code"], 7, "{value}");
+    assert_eq!(target(&value, "direct")["status"], "tested");
+    let real = target(&value, "echo");
+    assert_eq!(real["status"], "tested");
+    input_only(real);
+    let modeled = target(&value, "modeled");
+    assert_eq!(method(modeled, "pbt")["status"], "passed", "{modeled}");
+    assert_eq!(
+        method(modeled, "schedules")["status"],
+        "passed",
+        "{modeled}"
+    );
+    let failure = &modeled["failure"];
+    assert_eq!(failure["method"], "cancellation", "{modeled}");
+    assert_eq!(failure["kind"], "invariant_violated");
+    assert_eq!(failure["input"]["dropped"], "at wait 2");
+    assert_eq!(failure["reproduced"], true);
+    for (flavor, lock) in [
+        (
+            "shuttle",
+            include_str!("../../src/testing/harness/shuttle.lock"),
+        ),
+        (
+            "tokio",
+            include_str!("../../src/testing/harness/tokio.lock"),
+        ),
+    ] {
+        assert_eq!(
+            std::fs::read_to_string(keep.join(flavor).join("Cargo.lock")).unwrap(),
+            lock
+        );
+    }
+}
+
+#[test]
 fn real_tokio_executes_timers_tasks_channels_and_macros() {
     let source = r"
 use tokio as t;

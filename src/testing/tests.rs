@@ -392,6 +392,51 @@ fn the_compiler_refuses_what_the_analysis_must_not_allow() {
     });
 }
 
+/// Check the actual crates visible to the subject, independently of the
+/// source check that normally rejects these names.
+#[test]
+fn real_tokio_keeps_the_compiler_guards_on_the_subject() {
+    let source = "pub async fn f() { tokio::spawn(async {}); }";
+    let file = analyze::analyze(source).unwrap();
+    let mut program = program::generate(
+        source,
+        &file,
+        &[&file.functions[0]],
+        Flavor::Tokio,
+        Edition::default(),
+    )
+    .unwrap();
+    program.files[0].1.push_str(
+        r#"
+fn forbidden() {
+    tokio::task::spawn_blocking(|| {});
+    tokio::runtime::Builder::new_current_thread();
+    std::thread::spawn(|| {});
+    std::fs::read("a");
+    unsafe { std::hint::unreachable_unchecked() }
+}
+"#,
+    );
+    Verifier::default()
+        .workspace(Instant::now(), |runner| {
+            program.prepare(runner)?.unwrap();
+            let Err(Error::Tool { diagnostic, .. }) = program.compile(runner) else {
+                panic!("the isolated Tokio program should fail to compile")
+            };
+            for reason in [
+                "`spawn_blocking`",
+                "`runtime`",
+                "`spawn`",
+                "`read`",
+                "usage of an `unsafe` block",
+            ] {
+                assert!(diagnostic.contains(reason), "{reason}: {diagnostic}");
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
 /// Run a shell script in place of the test program.
 #[cfg(unix)]
 fn explore(script: &str) -> super::run::Finding {

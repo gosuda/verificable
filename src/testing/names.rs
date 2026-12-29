@@ -161,13 +161,11 @@ fn judge(path: &[String], tasks: bool) -> Verdict {
         ["std", "sync"] if tasks => return Verdict::Partly,
         ["std", "sync", name, ..] if tasks => SYNC.contains(name),
         ["tokio"] | ["tokio", "sync" | "task"] => return Verdict::Partly,
-        ["tokio", "sync", "Mutex" | "MutexGuard"]
-        | [
-            "tokio",
-            "sync",
-            "Mutex",
-            "new" | "const_new" | "lock" | "try_lock" | "get_mut" | "into_inner",
-        ]
+        // Keep the original modeled mutex, including trait methods such as
+        // Mutex::from and Mutex::default. Owned and blocking locks are
+        // recognized below, including calls with method syntax.
+        ["tokio", "sync", "Mutex", ..]
+        | ["tokio", "sync", "MutexGuard"]
         | ["tokio", "task", "yield_now"] => true,
         ["tokio", "time", ..]
         | ["tokio", "sync", _, ..]
@@ -482,11 +480,10 @@ pub(super) fn refuse(
         };
         check.path(&import.path, place)?;
     }
-    let renamed = |name: &&String| {
-        types.imports.contains_key(*name) || check.inner.contains_key(*name) || external(name)
-    };
-    for name in code.loose.iter().filter(renamed).collect::<Vec<_>>() {
-        check.path(std::slice::from_ref(name), Place::Code)?;
+    for name in &code.loose {
+        if types.imports.contains_key(name) || check.inner.contains_key(name) || external(name) {
+            check.path(std::slice::from_ref(name), Place::Code)?;
+        }
     }
     for name in [
         "blocking_lock",
