@@ -688,7 +688,7 @@ A passing test is not a proof.
 | Integer and Boolean expressions | Supported subset | Supported | A proof covers unsigned `u8`, `u16`, `u32`, `u64` and `bool`. [Packet boundaries](https://github.com/gosuda/verificable/blob/main/demo/packet/packet.rs). A test also covers signed and 128-bit integers, floats and shifts. |
 | Branches | Supported subset | Supported | A proof covers comparisons, short-circuit conditions and `if/else`. [Maximum](https://github.com/gosuda/verificable/blob/main/cases/names.rs). A test also covers `match`. |
 | Preconditions and postconditions | Supported subset | Supported subset | [`requires` and `ensures`](#verify-a-specific-rule) on the original Rust source. Check the restrictions for borrowed inputs below. A test runs them as Rust, so they cannot use `forall` or `exists`. |
-| Function calls | Limited | Supported subset | A proof covers a single direct tail call to a same-file scalar helper. [Both functions and argument order](https://github.com/gosuda/verificable/blob/main/ci/calls.sh) are checked together. A test follows every call in the file, but none into another crate. |
+| Function calls | Limited | Supported subset | A proof covers a single direct tail call to a same-file scalar helper. [Both functions and argument order](https://github.com/gosuda/verificable/blob/main/ci/calls.sh) are checked together. A file test can use same-file helpers and supported library operations. |
 | Loops | Limited | Supported | A proof covers [one unsigned counter](https://github.com/gosuda/verificable/blob/main/ci/loops.sh) in a bounded `while`, including termination. A test runs [any loop](#test-code-that-lean-cannot-check). |
 | Slices, vectors and strings | Unsupported | Supported | A test uses at most 300 elements or characters. |
 | Mutable state and structs | Limited | Supported subset | [`&mut self` methods](https://github.com/gosuda/verificable/blob/main/cases/account.rs) can check the result, changed fields and preserved fields. A test builds any struct or enum of the same file that has no generic parameters. |
@@ -985,11 +985,26 @@ cargo verificable test --function 'id::<u8>' id.rs
 ```
 
 This checks all 256 values of `u8`. Even with `--prove` the result
-is `tested` (exit 6). To repeat a failure, keep the same concrete name
-with `--replay TOKEN`. For a top-level function with a type and a const
-parameter, use a selection such as `'first::<u16, 4>'`. Rust checks the
-bounds. Verificable needs argument types it can generate and does not
-guess types for an unselected generic function.
+is `tested` (exit 6). Use the same concrete name with `--replay TOKEN`.
+For a top-level function with a type and a const parameter, use a
+selection such as `'first::<u16, 4>'`. Rust checks the bounds. Use
+types the generator can build, including supported primitives, `String`,
+`Vec`, `Option`, `Result`, `Box`, fixed arrays and tuples of up to four
+elements. Const arguments can be nonnegative integer or Boolean literals.
+
+Without `--function`, the file test finds direct calls such as
+`id::<u8>(x)` in ordinary, non-generic top-level functions in that
+file. Repeated calls with the same type and const arguments give one
+target. The checker skips callers with local items or conditional
+compilation. It does not infer a type from `id(x)` or look inside
+macros or other modules. Testing a wrapper alone checks the wrapper's
+contract. Check the reported names. One `tested` instance can appear
+alongside an `unsupported` call that leaves the file `incomplete`.
+
+To register only this instance with Cargo, use
+`cargo verificable init --test --function 'id::<u8>' id.rs`. Both this
+selection and a file registration with discovered instances require
+the 0.3.1 library or later.
 
 ### Generate inputs from `requires`
 
@@ -1222,7 +1237,8 @@ cargo verificable test --json
 Both Cargo tests pass. The project command exits 6. Look at
 `files[].targets[].dst`. With seed 42 both tests use 32 inputs.
 `live_reply` reports zero controlled paths (`schedule_controlled=false`).
-`sim_reply` tries both replies for each input and reports 64 paths.
+`sim_reply` tries both replies for each input and reports 64 paths
+(`schedule_controlled=true`).
 
 | Scenario | Method | `replay_mode` | What a token repeats |
 | --- | --- | --- | --- |
@@ -1236,25 +1252,33 @@ The same failing path exits 7. A change to the recorded choices, observed
 reply or failure invalidates this replay (exit 2).
 
 The same command retries a `tokio` failure with the saved input.
-Read `dst.replay_outcome`. Both `same_failure` and `different_failure`
-exit 7. If the input passes this time, the outcome is `passed` and the
-result is incomplete (exit 8). Rerun the full test after a fix.
+Read `dst.replay_outcome`. A matching failure kind and message give
+`same_failure`. A new failure gives `different_failure`. Both exit 7.
+If the input passes this time, the outcome is `passed` and the result
+is incomplete (exit 8). Rerun the full test after a fix.
 
-Use `tokio` for operations outside the simulation, such as `watch`
-channels or external I/O. Enable any additional features you need on
-your own Tokio 1.x dependency.
+Use `tokio` for operations outside the simulation, including
+`tokio::sync::watch`, `tokio::sync::Barrier`, external I/O and
+`#[cfg]` on `select!` branches (Tokio 1.55 or later). Enable any
+additional features you need on a compatible Tokio 1.x dependency.
+
 In a registered `tokio` property, Tokio time starts paused. Call
 `tokio::time::resume()` if the test needs time to track the wall clock.
 Await child tasks whose results matter. Only the outcomes your property
 observes count.
 
-Use `sim` operations explicitly. The simulator chooses which ready task
-to poll, when to deliver an abort or a timer, and where `sim::select!`
-starts polling. `biased;` fixes that start to the first branch.
-Virtual time advances when nothing is ready. Tied timers can fire in
-different orders. Use `sim::spawn`, `sim::task::yield_now`, `sim::time`
-and `sim::sync`, keeping all wakeups inside the simulation. Record relevant
-state with `sim::observe`. The root finishing drops unfinished children.
+Call `sim` operations explicitly and start each path with fresh state.
+
+- Use `sim::spawn` and `sim::task::yield_now`. The scheduler chooses a
+  ready task to poll or an abort to deliver. Await children whose effects
+  matter before the root returns and drops unfinished tasks.
+- Use `sim::time::sleep` and `sim::time::timeout`. Virtual time advances
+  when nothing is ready. Tied timers can fire in different orders.
+- `sim::select!` records which branch to poll first in each round.
+  `biased;` fixes that start to the first branch. Keep wakeups inside
+  the model, for example with `sim::sync::mpsc` or `sim::sync::oneshot`.
+  Record application state with `sim::observe`.
+
 Every poll and destructor must return. A step limit cannot stop blocking
 code. The simulation does not control OS scheduling, wall time or real I/O.
 
@@ -1295,16 +1319,24 @@ Even if both inputs pass, the same branch could have won twice.
 `--replay` retries the input. To check the branch order, use a
 [registered simulation](#register-tokio-scenarios).
 
-File tests start a fresh current-thread Tokio runtime per input with
-time running. You can call `tokio::time::pause()`, `advance` and `resume`
-in the function. Pausing time does not record the task order.
-The CLI also uses input tests for supported operations such as
-`tokio::spawn`, `tokio::time::sleep` and `tokio::sync::mpsc`. It still
-needs inputs it can generate and a self-contained function and contract.
-Await spawned tasks to propagate any failures. A `cancel_invariant` here
-checks only the state after a completed call.
-To run the file under Cargo, use `cargo verificable init --test echo.rs`
-with the [direct dev-dependency](#run-with-cargo-test).
+The CLI also uses this input test for `tokio::spawn`, `tokio::time::sleep`,
+`tokio::sync::mpsc` and async functions that call a concrete generic.
+It needs inputs it can generate and a self-contained function and contract.
+It still rejects `tokio::fs`, even inside `select!`.
+
+The file test uses a fresh current-thread runtime with time running for
+each input. You can call `tokio::time::pause()`, `advance` and `resume`.
+Pausing time does not record task order. Await spawned tasks and check
+their results. A `cancel_invariant` here checks only completed calls.
+
+An isolated file test assumes `tokio` names the pinned Tokio 1.55.1.
+Project discovery can reject a conflicting Cargo alias, path or Git
+dependency. To exercise your package's actual dependencies,
+[register a scenario](#register-tokio-scenarios).
+To run the file check under Cargo, add the
+[direct dev-dependency](#run-with-cargo-test) and run
+`cargo verificable init --test echo.rs`. This registers `pbt` in
+`tests/verificable_tested.rs` without requiring the `tokio` feature.
 
 ### Test an async function
 
@@ -1440,10 +1472,11 @@ they apply.
 
 ### Fix a failing input
 
-For a file test, a failure prints the simplest input found and a command
-to retry it with `--replay`. Shuttle repeats the order of calls and any
-dropped calls. Real Tokio repeats only the input. The CLI also retries
-the failure in a new process. If it passes there, `reproduced` is false.
+For a file test, a failure prints an input and a command to retry it with
+`--replay`. Shuttle repeats the order of calls and any dropped calls.
+Real Tokio repeats only the input. The CLI retries the failure in a new
+process. `reproduced=false` means it could not confirm the same kind of
+failure on that input. The original failure still counts.
 [Registered scenarios](#register-deterministic-simulations) use `--dst-replay`.
 The `failure` line names the part that went wrong.
 
@@ -1590,10 +1623,11 @@ For [`dst_test!` scenarios](#register-deterministic-simulations), Cargo
 discovers the tests directly. For a proof or property test of a source file,
 register `src/lib.rs` once from the package root and commit the generated
 test. Use a direct, non-optional dependency named `verificable`. With the
-0.3.1 CLI, proof tests from `init` still work with library version 0.1.2
-or later. Property-based tests from `init --test` require 0.2.0 or later.
-Cargo runs the resolved library. Use 0.3.1 for the new translation checks
-in registered proofs, even if you already upgraded the CLI.
+0.3.1 CLI, existing proof tests from `init` still work with library
+version 0.1.2 or later and existing property tests from `init --test`
+with 0.2.0 or later. Cargo runs the resolved library. Use 0.3.1 for the
+new translation checks, concrete generics and Tokio properties, even if
+you already upgraded the CLI.
 Installing the CLI or adding the dependency alone leaves your tests unchanged.
 
 If your package compiles `#[hax_lib::…]` attributes in a normal build, run
