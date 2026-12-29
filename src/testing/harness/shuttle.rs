@@ -16,10 +16,36 @@ use std::{
 
 pub mod sync {
     pub use shuttle::sync::{
-        Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard, WaitTimeoutResult,
-        atomic,
+        Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard, atomic,
     };
     pub use std::sync::{Arc, LockResult, PoisonError, TryLockError, TryLockResult, Weak};
+
+    /// The original one also has waits with a time limit, but they never
+    /// time out there.
+    #[derive(Debug, Default)]
+    pub struct Condvar(shuttle::sync::Condvar);
+
+    impl Condvar {
+        pub const fn new() -> Self {
+            Self(shuttle::sync::Condvar::new())
+        }
+        pub fn wait<'a, T>(&self, guard: MutexGuard<'a, T>) -> LockResult<MutexGuard<'a, T>> {
+            self.0.wait(guard)
+        }
+        pub fn wait_while<'a, T, F: FnMut(&mut T) -> bool>(
+            &self,
+            guard: MutexGuard<'a, T>,
+            condition: F,
+        ) -> LockResult<MutexGuard<'a, T>> {
+            self.0.wait_while(guard, condition)
+        }
+        pub fn notify_one(&self) {
+            self.0.notify_one()
+        }
+        pub fn notify_all(&self) {
+            self.0.notify_all()
+        }
+    }
 }
 
 /// Let another call run here.
@@ -100,4 +126,4 @@ pub fn drive(calls: Vec<Running>) {
 }
 
 // Only this thread uses the value, which nothing else can see yet.
-synchronized!([shuttle::sync] value => unsafe { value.raw_load() });
+synchronized!([self::sync] value => unsafe { value.raw_load() });

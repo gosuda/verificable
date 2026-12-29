@@ -55,7 +55,7 @@ pub(super) const MACROS: [&str; 39] = [
 ];
 
 /// The parts of std::sync with a replacement that controls the order.
-const SYNC: [&str; 14] = [
+const SYNC: [&str; 13] = [
     "Arc",
     "Weak",
     "Mutex",
@@ -64,7 +64,6 @@ const SYNC: [&str; 14] = [
     "RwLockReadGuard",
     "RwLockWriteGuard",
     "Condvar",
-    "WaitTimeoutResult",
     "LockResult",
     "PoisonError",
     "TryLockError",
@@ -393,6 +392,20 @@ pub(super) fn refuse(
                 "depends on `{root}`, which is not in the test program"
             ));
         }
+    }
+    // The replacement never times out. It does not have these methods, so a
+    // use that this overlooks does not compile.
+    let limited = ["wait_timeout", "wait_timeout_while", "wait_timeout_ms"];
+    let limited = limited.iter().find(|name| code.called.contains(**name));
+    let named = |import: &Import| import.path.iter().any(|name| name == "Condvar");
+    if tasks
+        && let Some(name) = limited
+        && !code.functions.contains(*name)
+        && (code.names.contains("Condvar") || imports.iter().any(named))
+    {
+        return Err(format!(
+            "uses Condvar::{name}, whose time limit a test cannot control"
+        ));
     }
     for (name, ty) in &code.statics {
         if !ty.as_ref().is_some_and(|ty| types.constant(ty)) {

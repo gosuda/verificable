@@ -13,7 +13,7 @@ use std::{
 pub mod sync {
     pub use std::sync::{
         Arc, Condvar, LockResult, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard,
-        RwLockWriteGuard, TryLockError, TryLockResult, WaitTimeoutResult, Weak, atomic,
+        RwLockWriteGuard, TryLockError, TryLockResult, Weak, atomic,
     };
 }
 

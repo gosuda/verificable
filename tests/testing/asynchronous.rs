@@ -409,6 +409,19 @@ fn code_whose_order_cannot_be_controlled_is_refused() {
             "tokio::join",
         ),
         (body("std::thread_local! { static A: u8 = 0; }"), "thread_local"),
+        // The replaced type would wait forever.
+        (
+            "pub async fn f(c: &std::sync::Condvar, m: &std::sync::Mutex<bool>) { drop(c.wait_timeout(m.lock().unwrap(), std::time::Duration::from_millis(1)).unwrap()); }".into(),
+            "uses Condvar::wait_timeout, whose time limit",
+        ),
+        (
+            "use std::sync::{Condvar as C, Mutex};\npub async fn f(c: &C, m: &Mutex<bool>) { drop(C::wait_timeout_while(c, m.lock().unwrap(), std::time::Duration::ZERO, |_| true).unwrap()); }".into(),
+            "uses Condvar::wait_timeout_while, whose time limit",
+        ),
+        (
+            "use std::sync::WaitTimeoutResult;\npub async fn f(x: &std::sync::atomic::AtomicU8, r: Option<WaitTimeoutResult>) {}".into(),
+            "std::sync::WaitTimeoutResult",
+        ),
         // Other names for the same items.
         (
             format!("use std::sync as s;\n{}", body("s::Barrier::new(1);")),
@@ -476,6 +489,36 @@ fn code_whose_order_cannot_be_controlled_is_refused() {
         assert_eq!(target["status"], "unsupported", "{source}: {target}");
         let text = target["reason"].as_str().unwrap();
         assert!(text.contains(reason), "{source}: {text}");
+    }
+}
+
+/// Waiting without a time limit is under the control of a test, and a field
+/// can have the name of a method that is refused.
+#[test]
+fn a_condvar_without_a_time_limit_is_tested() {
+    let source = r"
+use std::sync::{Condvar, Mutex};
+
+#[hax_lib::ensures(|opened| opened)]
+pub async fn open(turn: &Condvar, open: &Mutex<bool>) -> bool {
+    let mut guard = open.lock().unwrap();
+    *guard = true;
+    turn.notify_all();
+    while !*guard { guard = turn.wait(guard).unwrap(); }
+    let guard = turn.wait_while(guard, |open| !*open).unwrap();
+    *guard
+}
+
+pub struct Config { pub wait_timeout: u8 }
+
+pub async fn field(turn: &Condvar, config: Config) -> u8 {
+    turn.notify_one();
+    config.wait_timeout
+}
+";
+    let value = json(&mut command(&["--cases", "100"]), source);
+    for name in ["open", "field"] {
+        assert_eq!(target(&value, name)["status"], "tested", "{value}");
     }
 }
 

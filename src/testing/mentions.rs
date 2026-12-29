@@ -60,6 +60,8 @@ pub(super) struct Mentions {
     /// Names of `macro_rules!` declarations.
     pub declared: HashSet<String>,
     pub functions: HashSet<String>,
+    /// Names that are called or stand in a path, unlike a field.
+    pub called: HashSet<String>,
     pub imports: Vec<Import>,
     /// Statics with their type, or None if a macro completes it.
     pub statics: Vec<(String, Option<syn::Type>)>,
@@ -112,6 +114,7 @@ impl Mentions {
         self.macros.extend(other.macros.iter().cloned());
         self.declared.extend(other.declared.iter().cloned());
         self.functions.extend(other.functions.iter().cloned());
+        self.called.extend(other.called.iter().cloned());
         self.imports.extend(other.imports.iter().cloned());
         self.statics.extend(other.statics.iter().cloned());
         self.crates.extend(other.crates.iter().cloned());
@@ -184,6 +187,11 @@ impl Mentions {
                     _ => false,
                 };
             let lifetime = punct(before(1), '\'');
+            let arguments_follow = matches!(at(after(1)), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis);
+            let turbofish = punct(after(1), ':') && punct(after(2), ':');
+            if arguments_follow || turbofish || nested {
+                self.called.insert(id.clone());
+            }
             match id.as_str() {
                 _ if raw || lifetime => {}
                 "Relaxed" | "Acquire" | "Release" | "AcqRel" => self.traits.weak = true,
