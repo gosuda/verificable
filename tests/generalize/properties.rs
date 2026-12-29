@@ -92,6 +92,8 @@ fn reference(paid: u8, requested: u8) -> u8 {
     if paid < requested { paid } else { requested }
 }
 fn unchanged(x: i64) -> i64 { x }
+fn offset(x: isize) -> isize { x }
+fn size(n: usize) -> usize { n }
 fn choose(flag: bool, a: u16, b: u16) -> u16 { if flag { a } else { b } }
 fn negate(flag: bool) -> bool { !flag }
 #[test] fn oracle() { assert_eq!(refund(9, 10), reference(9, 10)); }
@@ -99,11 +101,13 @@ fn negate(flag: bool) -> bool { !flag }
 #[test] fn constant_arg() { let x = 7u8; assert!(x >= refund(x, 8)); }
 #[test] fn both_bools() { let x = false; assert_eq!(negate(x), !x); }
 #[test] fn signed() { let x = -1i64; assert_eq!(unchanged(x), x); }
+#[test] fn signed_word() { let x = -1isize; assert_eq!(offset(x), x); }
+#[test] fn unsigned_word() { let x = 1usize; assert_eq!(size(x), x); }
 #[test] fn flag() { let a = 1u16; let b = 3u16; let flag = true; assert_eq!(choose(flag, a, b), if flag {a} else {b}); }
 "#,
     );
     let plan = generalize(root, &["--all-tests", "--write"], 0);
-    assert_eq!(plan.matches("action=convert").count(), 6, "{plan}");
+    assert_eq!(plan.matches("action=convert").count(), 8, "{plan}");
     assert!(
         plan.contains("comparison of refund and reference"),
         "{plan}"
@@ -115,7 +119,8 @@ fn negate(flag: bool) -> bool { !flag }
     );
     assert!(test.contains("refund(__verificable_input.0, 8)"), "{test}");
     let output = cargo(root, &["--test", "oracle"], 0);
-    assert!(output.contains("12 passed"), "{output}");
+    assert!(test.contains("u64 as usize") && test.contains("i64 as isize"));
+    assert!(output.contains("16 passed"), "{output}");
 }
 
 #[test]

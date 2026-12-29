@@ -57,7 +57,7 @@ pub(super) struct Module {
 
 impl Module {
     pub fn qualify(&self, name: &str) -> String {
-        let name = name.trim_start_matches("r#");
+        // libtest retains raw identifiers in both module and test names.
         if self.name.is_empty() {
             name.into()
         } else {
@@ -231,9 +231,9 @@ impl Search<'_> {
             let ident = child.ident.to_string();
             let plain = ident.trim_start_matches("r#");
             let name = if module.name.is_empty() {
-                plain.into()
+                ident.clone()
             } else {
-                format!("{}::{plain}", module.name)
+                format!("{}::{ident}", module.name)
             };
             let hold = module.hold.clone().or_else(|| module_guard(&child.attrs));
             let test_only = module.test_only || child.attrs.iter().any(cfg_test);

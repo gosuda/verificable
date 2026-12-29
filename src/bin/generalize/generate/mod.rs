@@ -96,7 +96,7 @@ fn property_loop(property: &Property, name: &str, mut body: String) -> String {
     }
     code.push_str("}\n");
     if property.requires.is_some() {
-        code.push_str("::core::assert!(__verificable_distinct, \"requires admitted fewer than two distinct generated inputs\");\n");
+        code.push_str("::std::assert!(__verificable_distinct, \"requires admitted fewer than two distinct generated inputs\");\n");
     }
     code
 }

@@ -217,8 +217,18 @@ impl<'a> Context<'a> {
         let (declared, imports) = scope.declarations(first, rest.is_empty())?;
         match (declared, imports.as_slice()) {
             (Some(Item::Fn(f)), []) => Some((f, self.project.files[&scope.module.path].code())),
-            (Some(Item::Mod(_)), []) => descend(scope.target, &scope.module.qualify(first)),
-            (None, [import]) if !import.conditional && scope.target.extern_prelude => {
+            (Some(Item::Mod(m)), []) => {
+                descend(scope.target, &scope.module.qualify(&m.ident.to_string()))
+            }
+            (None, [import])
+                if !import.conditional
+                    && (scope.target.extern_prelude
+                        || !import.absolute
+                            && matches!(
+                                import.parts.first().map(String::as_str),
+                                Some("super" | "self" | "crate")
+                            )) =>
+            {
                 let mut expanded = import.parts.clone();
                 expanded.extend_from_slice(rest);
                 let base = if import.absolute {

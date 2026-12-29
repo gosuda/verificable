@@ -246,3 +246,35 @@ fn target_filter_does_not_hide_a_second_owner_of_the_same_file() {
         assert_eq!(read(root, path), REFUND);
     }
 }
+
+#[test]
+fn cargo_filters_keep_raw_names_even_in_a_default_edition_crate() {
+    let dir = package();
+    let root = dir.path();
+    put(
+        root,
+        "Cargo.toml",
+        "[package]\nname='shop'\nversion='0.1.0'\n",
+    );
+    let source = r#"pub fn identity(n: u8) -> u8 { n }
+#[cfg(test)]
+mod r#type {
+    use super::*;
+    #[test] fn r#match() {
+        let value = 3;
+        assert_eq!(identity(value), value);
+    }
+}
+"#;
+    put(root, "src/lib.rs", source);
+    let preview = generalize(root, &[], 0);
+    assert!(preview.contains("function=r#type::r#match"), "{preview}");
+    assert!(preview.contains("action=convert"), "{preview}");
+    generalize(root, &["--all-tests", "--write"], 0);
+    generalize(root, &["--all-tests", "--replace"], 0);
+    let tests = cargo(root, &["--lib", "--", "--exact", "r#type::r#match"], 0);
+    assert!(tests.contains("1 passed"), "{tests}");
+    let replaced = read(root, "src/lib.rs");
+    assert!(replaced.contains("fn r#match()"));
+    assert!(!replaced.contains("fn verificable_generalized_match"));
+}

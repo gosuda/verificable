@@ -64,7 +64,7 @@ impl Call<'_> {
             types: self.function.types.clone(),
             requires: self.function.requires.clone(),
             check: format!(
-                "let __verificable_value = {};\n::core::assert!({post});",
+                "let __verificable_value = {};\n::std::assert!({post});",
                 self.invoke()
             ),
             reason: format!(
@@ -116,7 +116,7 @@ impl Call<'_> {
                 check.push_str(&format!("let {name} = __verificable_input.{i};\n"));
             }
         }
-        check.push_str(&format!("::core::assert!({condition});"));
+        check.push_str(&format!("::std::assert!({condition});"));
         let direction = if reversed {
             format!("{expected} {op} {}(...)", self.path)
         } else {
@@ -142,11 +142,7 @@ impl Call<'_> {
         Some(Property {
             types: self.function.types.clone(),
             requires: None,
-            check: format!(
-                "::core::assert!({} {op} {});",
-                self.invoke(),
-                other.invoke()
-            ),
+            check: format!("::std::assert!({} {op} {});", self.invoke(), other.invoke()),
             reason: format!(
                 "explicit comparison of {} and {} on the same inputs",
                 self.path, other.path
