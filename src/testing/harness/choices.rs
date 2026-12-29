@@ -432,7 +432,8 @@ pub fn trim(choices: &mut Vec<u64>, input: usize) {
 /// shorter, or equally long with one smaller value.
 pub fn simpler(choices: &[u64]) -> impl Iterator<Item = Vec<u64>> + '_ {
     let shorter = [256, 128, 64, 32, 8, 4, 3, 2, 1]
-        .into_iter()
+        .iter()
+        .copied()
         .flat_map(move |size| {
             (0..choices.len().saturating_sub(size - 1))
                 .rev()
@@ -445,11 +446,12 @@ pub fn simpler(choices: &[u64]) -> impl Iterator<Item = Vec<u64>> + '_ {
         });
     // The elements of a long collection, all at once. Every second or third
     // choice says that another one follows.
-    let elements = [256, 64, 16].into_iter().flat_map(move |size| {
+    let elements = [256, 64, 16].iter().copied().flat_map(move |size| {
         let starts = (0..choices.len().saturating_sub(size - 1)).step_by(size / 2);
         starts.flat_map(move |start| {
             [(2, 0), (2, 1), (3, 0), (3, 1), (3, 2)]
-                .into_iter()
+                .iter()
+                .copied()
                 .filter_map(move |(every, flag)| {
                     let mut smaller = choices.to_vec();
                     for (i, value) in smaller[start..start + size].iter_mut().enumerate() {

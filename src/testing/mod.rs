@@ -8,6 +8,7 @@ mod analyze;
 mod asynchronous;
 pub mod cases;
 mod contract;
+pub mod dst;
 mod edition;
 mod execute;
 mod listing;

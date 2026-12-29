@@ -10,6 +10,7 @@ use std::{
 use verificable::testing::{Method, MethodStatus, Pin, Status, Tester};
 
 mod asynchronous;
+mod dst;
 mod edition;
 mod limits;
 mod objects;

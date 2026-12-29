@@ -70,6 +70,7 @@ use std::{
     time::{Duration, Instant},
 };
 pub use wire::Step;
+pub(super) use wire::{decode as decode_trace, encode as encode_trace};
 
 /// A suspension point before one shared operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,6 +149,11 @@ fn example(line: &str) -> Result<Example, Error> {
 /// Check the original with rustc before building the instrumented copy.
 /// The original program is never run.
 pub fn compile(source: &str) -> Result<Program, Error> {
+    compile_edition(source, super::Edition::default())
+}
+
+pub(super) fn compile_edition(source: &str, edition: super::Edition) -> Result<Program, Error> {
+    let edition = format!("--edition={edition}");
     let converted = transform::convert(source)?;
     let program = Program {
         sites: converted.sites,
@@ -163,7 +169,7 @@ pub fn compile(source: &str) -> Result<Program, Error> {
         "thread-source",
         "rustc",
         &[
-            "--edition=2024",
+            &edition,
             "-Funsafe-code",
             "--crate-type",
             kind,
@@ -190,7 +196,7 @@ pub fn compile(source: &str) -> Result<Program, Error> {
         "thread-build",
         "rustc",
         &[
-            "--edition=2024",
+            &edition,
             "-Funsafe-code",
             "-Coverflow-checks=yes",
             // On macOS a wrapped cc can link a binary which aborts before

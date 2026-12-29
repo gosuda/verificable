@@ -123,6 +123,7 @@ mod tests;
 
 pub use input::{Arbitrary, Generator};
 pub use model::ModelFailure;
+pub(super) use recording::Observed;
 pub use recording::{Failure, ReplayError};
 pub use report::{Execution, Interruption, Report, Shrink, Status};
 
@@ -390,5 +391,29 @@ impl<C> Batch<'_, C> {
                     },
                 }
             })
+    }
+}
+
+impl<'a, C: Eq> Cases<'a, C> {
+    // Apply only explicit CLI overrides. A replay uses the saved concrete
+    // value without drawing again, but still checks the current admission
+    // rules and membership of a fixed set.
+    pub(super) fn for_dst(
+        mut self,
+        seed: Option<u64>,
+        count: Option<usize>,
+        replay: Option<C>,
+    ) -> Batch<'a, C> {
+        if let Some(seed) = seed {
+            self = self.seed(seed);
+        }
+        if let Some(count) = count {
+            self.config.cases = count;
+        }
+        if let Some(value) = replay {
+            let absent = matches!(&self.inputs, Inputs::Fixed(xs) if !xs.contains(&value));
+            self.inputs = Inputs::Fixed(if absent { Vec::new() } else { vec![value] });
+        }
+        self.prepare()
     }
 }

@@ -19,7 +19,7 @@ const HELP: &str = concat!(
     "\
 cargo verificable [--json] [--strict|--function NAME] [--keep NEW_DIR] [--timeout SECONDS] [--no-cache] [--verbose] [--] FILE.rs
 cargo verificable doctor
-cargo verificable test [--json] [--prove] [--function NAME] [--cases N] [--miri-cases N] [--seed N] [--edition YEAR] [--replay TOKEN] [--timeout SECONDS] [--keep NEW_DIR] [--no-cache] [--verbose] [--] [FILE.rs]
+cargo verificable test [--json] [--prove] [--function NAME] [--cases N] [--miri-cases N] [--seed N] [--edition YEAR] [--replay TOKEN] [--dst-replay TOKEN] [--timeout SECONDS] [--keep NEW_DIR] [--no-cache] [--verbose] [--] [FILE.rs]
 cargo verificable scan [--json] [--function NAME] [--] FILE.rs
 cargo verificable compare --baseline OLD.rs [--json] [--recheck] [--function NAME] NEW.rs
 cargo verificable init [--test] [--function NAME] [--] [FILE.rs]
@@ -32,6 +32,9 @@ scan inventories targets and exclusions without proof tools or verification.
 test runs contracts as property-based tests on functions that cannot be proved.
 Without FILE.rs, test follows modules from Cargo library and binary targets.
 It compiles each file separately and can call main. Only test trusted code.
+Project mode also runs direct dst_test! scenarios in tests/verificable_dst.rs.
+Only use trusted projects and dependencies. Cargo builds this test with --frozen.
+Use --dst-replay TOKEN alone to repeat a recorded scenario failure.
 For test, --function, --replay, --keep and --edition require a file.
 Async functions also need overlapping calls and calls dropped at an .await.
 The first async test downloads a pinned scheduler.

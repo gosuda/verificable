@@ -162,7 +162,7 @@ impl Search<'_> {
     }
 }
 
-fn read(path: &Path) -> Result<String, Error> {
+pub(super) fn read(path: &Path) -> Result<String, Error> {
     let metadata =
         fs::metadata(path).map_err(|e| Error::Input(format!("cannot read Rust source: {e}")))?;
     if !metadata.is_file() || metadata.len() > guard::MAX_BYTES as u64 {

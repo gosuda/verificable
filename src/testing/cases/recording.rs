@@ -219,7 +219,7 @@ impl<C, I, E, S> Failure<C, I, E, S> {
     }
 }
 
-pub(super) struct Observed<'a, M, S> {
+pub(in crate::testing) struct Observed<'a, M, S> {
     model: M,
     observe: &'a dyn Fn(&M) -> S,
     pub states: Vec<S>,

@@ -1,9 +1,13 @@
 //! Discover the files of the selected Cargo packages, then run the existing
 //! file checker sequentially with one time budget.
 mod cargo;
+mod dst;
 mod modules;
 
-use super::{TestReport, Tester, analyze};
+use super::{
+    TestReport, Tester, analyze,
+    dst::{Options, Replay},
+};
 use crate::{Error, Scope, workspace::canonical};
 use std::{
     path::{Path, PathBuf},
@@ -19,17 +23,49 @@ impl Tester {
         &self,
         directory: &Path,
     ) -> Result<impl Iterator<Item = (PathBuf, TestReport)> + '_, Error> {
+        self.project_checks(directory, Options::default())
+    }
+
+    #[doc(hidden)]
+    pub fn project_checks(
+        &self,
+        directory: &Path,
+        options: Options,
+    ) -> Result<impl Iterator<Item = (PathBuf, TestReport)> + '_, Error> {
         let start = Instant::now();
         self.validate(None)?;
         if self.verifier.keep.is_some() {
             return Err(Error::Input("--keep requires a file".into()));
         }
         let dir = canonical(directory)?;
-        let roots = self
+        let replay = options.replay.as_deref().map(Replay::decode).transpose()?;
+        let cargo::Project {
+            mut roots,
+            mut suites,
+        } = self
             .verifier
             .workspace(start, |runner| cargo::roots(&dir, runner))?;
+        if let Some(replay) = &replay {
+            roots.clear();
+            suites.retain(|suite| suite.package == replay.package);
+            if suites.len() != 1 {
+                return Err(Error::Input(
+                    "DST replay needs its original package and test target".into(),
+                ));
+            }
+        }
         let files = modules::collect(roots, start, self.verifier.timeout)?;
-        Ok(files.into_iter().map(move |source| {
+        let here = dir.clone();
+        let scenarios = suites.into_iter().map(move |suite| {
+            let path = suite
+                .path
+                .strip_prefix(&here)
+                .unwrap_or(&suite.path)
+                .to_owned();
+            let report = suite.run(self, start, &options, replay.as_ref());
+            (path, report)
+        });
+        let sources = files.into_iter().map(move |source| {
             let tester = Self {
                 edition: source.edition,
                 ..self.clone()
@@ -66,6 +102,7 @@ impl Tester {
                 report.error = Some(Error::Timeout("project"));
             }
             (path, report)
-        }))
+        });
+        Ok(sources.chain(scenarios))
     }
 }

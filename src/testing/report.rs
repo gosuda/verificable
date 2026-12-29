@@ -85,6 +85,8 @@ names! {
     Method {
         /// Generated inputs checked against the contract.
         Pbt = "pbt",
+        /// Inputs and deterministic schedules of a registered scenario.
+        Dst = "dst",
         /// The same inputs under Miri, which detects undefined behavior.
         Miri = "miri",
         /// Overlapping calls in varied orders.
@@ -145,7 +147,7 @@ names! {
         RequiresPanicked = "requires_panicked",
         /// Evaluating `ensures` panicked after the function returned.
         EnsuresPanicked = "ensures_panicked",
-        /// The state after the calls does not satisfy `cancel_invariant`.
+        /// A cancellation invariant or deterministic model property failed.
         InvariantViolated = "invariant_violated",
         /// Evaluating `cancel_invariant` panicked.
         InvariantPanicked = "invariant_panicked",
@@ -293,6 +295,9 @@ pub struct TestTarget {
     pub uses: Vec<String>,
     /// Limits of the result, for example how memory orderings were treated.
     pub notes: Vec<String>,
+    /// The scenario's own seed, coverage and trace for a project DST test.
+    /// Absent on ordinary Rust source targets.
+    pub dst: Option<Value>,
 }
 
 impl TestTarget {
@@ -318,7 +323,7 @@ impl TestTarget {
         let missing: Vec<_> = self.missing().into_iter().map(Method::as_str).collect();
         let classes: Vec<_> = self.classes.iter().map(|c| c.as_str()).collect();
         let methods: Vec<_> = self.methods.iter().map(MethodRun::json).collect();
-        json!({
+        let mut value = json!({
             "name": self.name, "line": self.line, "start": self.start, "end": self.end, "status": self.status.as_str(),
             "classes": classes, "property": self.property, "requires": self.requires,
             "max_length": self.max_length,
@@ -326,7 +331,11 @@ impl TestTarget {
             "outside_proof": self.outside_proof, "methods": methods, "missing": missing,
             "failure": self.failure.as_ref().map(Failure::json), "reason": self.reason,
             "notes": self.notes,
-        })
+        });
+        if let Some(dst) = &self.dst {
+            value["dst"] = dst.clone();
+        }
+        value
     }
 }
 
@@ -337,7 +346,16 @@ impl fmt::Display for TestTarget {
             let classes: Vec<_> = self.classes.iter().map(|c| c.as_str()).collect();
             write!(f, " class={}", classes.join(","))?;
         }
-        if self.status != Status::Unsupported {
+        if let Some(dst) = &self.dst {
+            write!(f, " dst={}", dst["engine"].as_str().unwrap_or_default())?;
+            if dst["seed"].is_u64() {
+                write!(
+                    f,
+                    " seed={} paths={} samples={} steps={} duplicates={}",
+                    dst["seed"], dst["paths"], dst["samples"], dst["steps"], dst["duplicates"]
+                )?;
+            }
+        } else if self.status != Status::Unsupported {
             write!(f, " property={} requires={}", self.property, self.requires)?;
         }
         if let Some(length) = self.max_length {
@@ -395,6 +413,9 @@ impl fmt::Display for Failure {
         }
         if !self.message.is_empty() {
             write!(f, "\n    message: {}", self.message)?;
+        }
+        if self.method == Method::Dst {
+            return Ok(());
         }
         if !self.shrunk {
             write!(f, "\n    a simpler input may fail too")?;
@@ -503,6 +524,13 @@ impl TestReport {
         for target in &self.targets {
             out.push_str(&format!("{target}\n"));
             if let Some(failure) = &target.failure {
+                if failure.method == Method::Dst {
+                    out.push_str(&format!(
+                        "{failure}\n    replay: cargo verificable test --dst-replay {}\n",
+                        failure.replay
+                    ));
+                    continue;
+                }
                 out.push_str(&format!(
                     "{failure}\n    replay: cargo verificable test{edition} --function {} --replay {} -- {file}\n",
                     target.name, failure.replay
@@ -567,6 +595,7 @@ pub(super) fn target(function: &Function, file: &analyze::File) -> TestTarget {
         reason: None,
         uses: function.uses.clone(),
         notes: Vec::new(),
+        dst: None,
     };
     let contracts = |explicit| {
         if explicit {
