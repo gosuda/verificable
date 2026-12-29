@@ -54,6 +54,14 @@ pub fn positive(x: u128) { assert!((200..1200).contains(&(u128::MAX - x))); }
 pub fn guarded(a: u64, balance: u64, b: u64) {
     for _ in 0..1 { assert!(a > 0 && b > 0 && a + b == balance); }
 }
+#[hax_lib::requires((1..).contains(&a) && b > 0 && a <= u64::MAX / 2 && b <= u64::MAX / 2 && a + b == balance)]
+pub fn half(a: u64, b: u64, balance: u64) {
+    for _ in 0..1 { assert!(a > 0 && b > 0 && a + b == balance); }
+}
+#[hax_lib::requires(a > 0 && b > 0 && a.checked_add(b).is_some() && a + b == balance)]
+pub fn checked(balance: u64, b: u64, a: u64) {
+    for _ in 0..1 { assert!(a > 0 && b > 0 && a + b == balance); }
+}
 #[hax_lib::requires(a > 0 && b > 0 && u128::from(balance) == u128::from(a) + u128::from(b))]
 pub fn widened(balance: u64, a: u64, b: u64) {
     for _ in 0..1 { assert!(a > 0 && b > 0 && a + b == balance); }
@@ -82,6 +90,8 @@ pub async fn last(i: usize, items: &[u8]) -> u8 { items[i] }
         "negative",
         "positive",
         "guarded",
+        "half",
+        "checked",
         "widened",
         "remaining",
         "borrowed",
@@ -206,6 +216,65 @@ fn check(a: u64) -> bool { assert!(a != u64::MAX); true }
         target(&value, "effect")["failure"]["input"]["a"],
         u64::MAX.to_string()
     );
+}
+
+#[test]
+fn mixed_boundaries_use_argument_positions_even_after_a_narrow_guard() {
+    let source = r"
+#[hax_lib::requires(tag == 37 && paid > 0 && paid - spent <= 1)]
+pub fn free_first(spent: u64, tag: u64, paid: u64) { for _ in 0..1 {} }
+#[hax_lib::requires(tag == 37 && paid > 0 && paid - spent <= 1)]
+pub fn free_last(paid: u64, tag: u64, spent: u64) { for _ in 0..1 {} }
+#[hax_lib::requires(tag == 37 && paid > 0 && spent > 0 && paid - spent <= 1)]
+pub fn both(paid: u64, tag: u64, spent: u64) { for _ in 0..1 {} }
+#[hax_lib::requires(tag == 37 && paid > 0 && fee > 0 && spent > 0 && paid - spent <= fee)]
+pub fn three(paid: u64, tag: u64, spent: u64, fee: u64) { for _ in 0..1 {} }
+#[hax_lib::requires(tag == 37 && paid > 0 && fee > 0 && spent > 0 && paid - spent <= fee)]
+pub fn reversed(spent: u128, tag: u64, paid: u128, fee: u128) { for _ in 0..1 {} }
+#[hax_lib::requires(tag == 37 && paid > 0 && paid >= spent && paid - spent <= 1)]
+pub fn guarded(spent: u64, tag: u64, paid: u64) { for _ in 0..1 {} }
+#[hax_lib::requires(a == 37 && i.count_ones() < 10)]
+pub fn wide(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64, h: u64, i: u64) {
+    for _ in 0..1 {}
+}
+";
+    let value = json(&mut command(&["--cases", "1", "--seed", "0"]), source);
+    for name in ["free_first", "free_last", "both", "three", "reversed"] {
+        let t = target(&value, name);
+        assert_eq!(t["generation"], "partial", "{t}");
+        assert_eq!(t["failure"]["kind"], "requires_panicked", "{t}");
+        assert_eq!(t["failure"]["input"]["tag"], "37");
+    }
+    assert_eq!(target(&value, "guarded")["status"], "tested");
+    let wide = target(&value, "wide");
+    assert_eq!(wide["status"], "incomplete", "{wide}");
+    let run = &wide["methods"][0];
+    assert_eq!(run["attempts"], 20);
+    assert!(run["inputs"].as_u64().unwrap() > 0);
+    assert!(run["reason"].as_str().unwrap().contains("boundary probes"));
+}
+
+#[test]
+fn literal_hints_survive_guidance_and_apply_to_either_part_of_a_sum() {
+    let source = r"
+#[hax_lib::requires(x > 0 && x < u64::MAX)]
+pub fn rare(x: u64) { for _ in 0..1 { assert!(x != 271828); } }
+#[hax_lib::requires(1_000_000 <= x && x <= 2_000_000)]
+pub fn middle(x: u64) { for _ in 0..1 { assert!(x != 1_500_000); } }
+#[hax_lib::requires(a > 0 && b > 0 && a < 10_000 && b < 10_000 && a + b == 10_000)]
+pub fn right(a: u64, b: u64) { for _ in 0..1 { assert!(b != 3141); } }
+";
+    let value = json(&mut command(&["--cases", "32", "--seed", "0"]), source);
+    for (name, input) in [
+        ("rare", object!({"x": "271828"})),
+        ("middle", object!({"x": "1500000"})),
+        ("right", object!({"a": "6859", "b": "3141"})),
+    ] {
+        let failure = &target(&value, name)["failure"];
+        assert_eq!(failure["kind"], "function_panicked", "{value}");
+        assert_eq!(failure["input"], input);
+        assert_eq!(failure["reproduced"], true);
+    }
 }
 
 #[test]

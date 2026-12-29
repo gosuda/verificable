@@ -65,6 +65,8 @@ fn relations_survive_every_choice() {
     });
     for expr in [
         "a > 0 && b > 0 && a <= u64::MAX - b && a + b == total",
+        "(1..).contains(&a) && b > 0 && a <= u64::MAX / 2 && b <= u64::MAX / 2 && a + b == total",
+        "a > 0 && b > 0 && a.checked_add(b).is_some() && a + b == total",
         "a > 0 && b > 0 && (a as u128) + (b as u128) == total as u128",
         "a > 0 && b > 0 && u128::from(total) == u128::from(a) + u128::from(b)",
         "a > 0 && b > 0 && a < 10000 && b < 10000 && total == a + b",
@@ -79,9 +81,13 @@ fn relations_survive_every_choice() {
         &params[..2],
         |v| v[0] > 0 && v[1] > 0 && v[0] + v[1] == 10_000,
     );
-    check("b <= total && a <= total - b", &params, |v| {
-        v[1] <= v[2] && v[0] <= v[2] - v[1]
-    });
+    for expr in [
+        "b <= total && a <= total - b",
+        "total.checked_sub(b).is_some() && a <= total - b",
+        "(..=total).contains(&b) && a <= total - b",
+    ] {
+        check(expr, &params, |v| v[1] <= v[2] && v[0] <= v[2] - v[1]);
+    }
 }
 
 #[test]
@@ -125,6 +131,10 @@ fn no_constraint_can_move_ahead_of_a_possible_panic_or_effect() {
         "test(a) && a == 10",
         "a as u8 == 7",
         "a < b || a == 10",
+        "a == u64::MAX / 0",
+        "a == u64::MAX / b",
+        "a.other(b).is_some() && a <= b",
+        "(3..test(b)).contains(&a)",
     ] {
         let plan = read(expr, &params);
         assert_eq!(plan.generation(), Generation::Filter, "{expr}");

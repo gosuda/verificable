@@ -167,6 +167,9 @@ impl Tester {
             target.failure = finding.failure;
             error = finding.error;
         }
+        if target.generation.is_some() && target.methods.iter().all(|run| run.guided == 0) {
+            target.generation = Some(Generation::Filter);
+        }
         let miri = target.methods.iter_mut().find(|m| m.method == Method::Miri);
         let slow = |f: &Failure| f.kind == Kind::TimedOut;
         if let Some(run) = miri
@@ -200,9 +203,6 @@ impl Tester {
         if local {
             let note = "its future is not Send, so calls only switched at an .await";
             target.notes.push(note.into());
-        }
-        if target.generation.is_some() && target.methods.iter().all(|run| run.guided == 0) {
-            target.generation = Some(Generation::Filter);
         }
         settle(target);
         error.map_or(Ok(()), Err)
