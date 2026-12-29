@@ -2,12 +2,13 @@
 //! Use ranks for arbitrary model IDs, with a digest over every runnable set,
 //! chosen ID, observation and failure to reject changed behavior. The thread
 //! worker has its own lossless trace codec. Neither form resamples a seed.
+mod details;
 mod input;
 
 use super::{Error, Value, json};
 use crate::dependencies::sha256;
 use serde::{Serialize, de::DeserializeOwned};
-use std::fmt::Write;
+use std::fmt::{Arguments, Write};
 
 pub(super) const MAX_TOKEN: usize = 24_000;
 
@@ -57,10 +58,11 @@ impl Replay {
 
     /// Cross-check the human-readable result against the concrete replay.
     pub(in crate::testing) fn matches(&self, failure: &Value) -> bool {
-        let fields = ["trace", "states", "reason"].map(|key| failure[key].as_str());
-        if fields.iter().any(Option::is_none) {
+        let [Some(trace), Some(states), Some(reason)] =
+            ["trace", "states", "reason"].map(|key| failure[key].as_str())
+        else {
             return false;
-        }
+        };
         let Ok((input, encoding)) = self.displayed_input() else {
             return false;
         };
@@ -68,7 +70,7 @@ impl Replay {
             && failure.get("input_encoding") == encoding.as_ref()
             && failure["schedule_seed"] == self.schedule_seed
             && failure.get("path_seed") == Some(&json!(self.path_seed))
-            && sha256(json!(fields).to_string().as_bytes()) == self.digest
+            && details::matches(failure, &self.digest, [trace, states, reason])
     }
 
     pub(super) fn input<C: DeserializeOwned + Serialize>(&self) -> Result<C, Error> {
@@ -141,22 +143,36 @@ impl Replay {
 
 /// Data available for both a fresh failure and its replay.
 pub(super) struct Failure {
-    pub schedule_seed: u64,
-    pub path_seed: Option<u64>,
-    pub choices: String,
-    pub trace: String,
-    pub states: String,
-    pub reason: String,
+    schedule_seed: u64,
+    path_seed: Option<u64>,
+    choices: String,
+    details: details::Details,
 }
 
 impl Failure {
+    pub(super) fn new(
+        schedule_seed: u64,
+        path_seed: Option<u64>,
+        choices: String,
+        trace: Arguments<'_>,
+        states: Arguments<'_>,
+        reason: Arguments<'_>,
+    ) -> Self {
+        Self {
+            schedule_seed,
+            path_seed,
+            choices,
+            details: details::Details::new([trace, states, reason]),
+        }
+    }
+
     pub(super) fn record<C: Serialize + DeserializeOwned + Eq>(
         self,
         ctx: &super::Context<'_>,
         input: &C,
         seed: u64,
     ) -> Result<Value, Error> {
-        let digest = sha256(serialize(&(&self.trace, &self.states, &self.reason))?.as_bytes());
+        let [trace, states, reason] = self.details.fields;
         let mut text = input::ordered(&serialize(input)?)?;
         if let Some(expected) = &ctx.replay {
             if text != input::ordered(&expected.input)? {
@@ -174,7 +190,7 @@ impl Failure {
             path_seed: self.path_seed,
             input: text,
             choices: self.choices,
-            digest,
+            digest: self.details.digest,
         };
         if &replay.input::<C>()? != input {
             return Err(changed());
@@ -189,11 +205,16 @@ impl Failure {
         let mut failure = json!({
             "input": input,
             "schedule_seed": replay.schedule_seed, "path_seed": replay.path_seed,
-            "trace": self.trace, "states": self.states, "reason": self.reason,
+            "trace": trace, "states": states, "reason": reason,
             "replay": token, "reproduced": ctx.replay.is_some(),
         });
         if let Some(encoding) = encoding {
             failure["input_encoding"] = encoding;
+        }
+        if self.details.truncated {
+            failure["details_truncated"] = json!(true);
+            failure["summary_digest"] =
+                json!(details::summary(&replay.digest, [&trace, &states, &reason]));
         }
         Ok(failure)
     }

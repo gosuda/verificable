@@ -214,3 +214,38 @@ fn an_old_token_keeps_its_unsorted_object_on_replay() {
     assert_eq!(again["failure"]["replay"], token);
     assert_eq!(again["failure"]["reproduced"], true);
 }
+
+#[test]
+fn large_details_keep_the_full_replay_check() {
+    let mut ctx = context();
+    let run = |ctx: &Context<'_>, middle| {
+        model(ctx, Cases::fixed([9u8]), start, |c| {
+            ("α\n".repeat(300_000), middle, "β\"".repeat(300_000), c.done)
+        })
+    };
+    let event = run(&ctx, 1).unwrap();
+    let bad = &event["failure"];
+    assert_eq!(event["status"], "failed");
+    assert_eq!(event["failures"], 1);
+    assert!(serde_json::to_vec(&event).unwrap().len() < 256 * 1024);
+    assert_eq!(bad["details_truncated"], true);
+    let token = bad["replay"].as_str().unwrap();
+    let record = Replay::decode(token).unwrap();
+    assert!(record.matches(bad));
+    for key in [
+        "trace",
+        "states",
+        "reason",
+        "summary_digest",
+        "details_truncated",
+    ] {
+        let mut edited = bad.clone();
+        edited[key] = json!("changed");
+        assert!(!record.matches(&edited));
+    }
+    ctx.replay = Some(record);
+    let again = run(&ctx, 1).unwrap();
+    assert_eq!(again["failure"]["reproduced"], true);
+    assert_eq!(again["failure"]["replay"], token);
+    assert!(matches!(run(&ctx, 2), Err(Error::Input(_))));
+}

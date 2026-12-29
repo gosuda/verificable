@@ -27,14 +27,14 @@ fn failure(
     schedule_seed: u64,
     reason: String,
 ) -> Failure {
-    Failure {
+    Failure::new(
         schedule_seed,
-        path_seed: path.run.seed,
-        choices: threads::encode_trace(&path.run.trace),
-        trace: format!("{:?}", path.run.trace),
-        states: format!("{input:?} {:?} {:?}", path.states, path.run.outcome),
-        reason,
-    }
+        path.run.seed,
+        threads::encode_trace(&path.run.trace),
+        format_args!("{:?}", path.run.trace),
+        format_args!("{input:?} {:?} {:?}", path.states, path.run.outcome),
+        format_args!("{reason}"),
+    )
 }
 
 #[doc(hidden)]
