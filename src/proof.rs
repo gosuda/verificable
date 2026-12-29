@@ -130,7 +130,9 @@ pub(crate) fn scripts_for(
         )));
     }
     let mut script = String::from(PRELUDE);
-    let mut audit = String::from("import VerificableProof\nimport Audit\n");
+    let mut audit = String::from(
+        "import VerificableProof\nimport Audit\nimport SpecAudit\nimport Correspondence\nimport CorrespondenceAudit\n",
+    );
     for (index, target) in targets.iter().enumerate() {
         let name = &target.name;
         let method = selected.get(index).and_then(|s| s.method.as_deref());
@@ -173,8 +175,12 @@ pub(crate) fn scripts_for(
             audit,
             r#"
 #print axioms subject.{name}.spec.proof
-run_cmd Verificable.audit `subject.{name} {} {}"#,
-            target.arity, target.requires
+run_cmd Verificable.audit `subject.{name} {0} {1}
+run_cmd Verificable.auditSpec `subject.{name} {0} {1}
+run_cmd Verificable.auditCorrespondence `subject.{name} {1} {2}"#,
+            target.arity,
+            target.requires,
+            method.is_some()
         )
         .unwrap();
         if let Some(path) = method {
@@ -238,11 +244,31 @@ pub(crate) fn check_calls(
     Ok(())
 }
 
-/// Checking the declarations is only an intermediate state. Only a successful
-/// replay of this exact module can turn it into a public verification report.
+/// Checking the declarations is only an intermediate state. Replay the
+/// source equalities, the spec assembly and the original contract proof
+/// before turning this into a public verification report.
 pub(crate) struct Audited(Report);
 
+pub(crate) struct Related(Report);
+
 impl Audited {
+    pub(crate) fn correspondence_replayed(
+        self,
+        source: &str,
+        specs: &str,
+    ) -> Result<Related, Error> {
+        if !source.lines().eq(["replaying Correspondence"])
+            || !specs.lines().eq(["replaying Check"])
+        {
+            return Err(Error::Evidence(
+                "missing or unexpected source correspondence replay".into(),
+            ));
+        }
+        Ok(Related(self.0))
+    }
+}
+
+impl Related {
     pub(crate) fn replayed(self, output: Result<String, Error>) -> Result<Report, Error> {
         if output?.trim() != "replaying VerificableProof" {
             return Err(Error::Evidence(
@@ -293,6 +319,7 @@ pub(crate) fn checked(
             "missing or unexpected Lean audit records".into(),
         ));
     }
+    crate::correspondence::audited(targets, audit)?;
     let mut proofs = Vec::new();
     let mut discharged = 0u64;
     for target in targets {
@@ -371,6 +398,8 @@ mod tests {
         }
     }
 
+    const SOURCE_REPLAY: &str = "replaying Correspondence\n";
+    const SPEC_REPLAY: &str = "replaying Check\n";
     const HEADER: &str =
         "@[spec]\ntheorem «by».spec.proof (n : Std.U8) : «by».spec n\n  := by sorry\n";
 
@@ -432,12 +461,34 @@ mod tests {
     #[test]
     fn normalization_requires_a_complete_named_proof_and_no_fictitious_rung() {
         let goals = "VERIFICABLE GOALS by 0\nVERIFICABLE CLOSED by hax_mvcgen 1 0 hax_mvcgen\n";
-        let audit = "VERIFICABLE CHECKED subject.by.spec.proof propext\n";
+        let audit = "VERIFICABLE CHECKED subject.by.spec.proof propext\nVERIFICABLE SPEC subject.by\nVERIFICABLE CORRESPONDENCE subject.by\n";
         let run = |log: &str, audit: &str| checked(Mode::Contracts, &[target()], log, audit);
         let report = run(goals, audit)
             .unwrap()
+            .correspondence_replayed(SOURCE_REPLAY, SPEC_REPLAY)
+            .unwrap()
             .replayed(Ok("replaying VerificableProof".into()))
             .unwrap();
+        for bad in [
+            "",
+            "replaying Other",
+            "replaying Check\nreplaying Check",
+            "replaying Correspondence\nreplaying Wrong",
+            "replaying Check\nerror",
+        ] {
+            assert!(
+                run(goals, audit)
+                    .unwrap()
+                    .correspondence_replayed(bad, SPEC_REPLAY)
+                    .is_err()
+            );
+            assert!(
+                run(goals, audit)
+                    .unwrap()
+                    .correspondence_replayed(SOURCE_REPLAY, bad)
+                    .is_err()
+            );
+        }
         assert!(!report.theorems[0].used_vrml());
         assert!(report.rungs.is_empty());
         for bad in [
@@ -455,6 +506,8 @@ mod tests {
         assert!(run(goals, &audit.replace("propext", "sorryAx")).is_err());
         assert!(
             run(goals, audit)
+                .unwrap()
+                .correspondence_replayed(SOURCE_REPLAY, SPEC_REPLAY)
                 .unwrap()
                 .replayed(Ok(String::new()))
                 .is_err()
@@ -558,7 +611,7 @@ mod tests {
             },
         ];
         let audit = "VERIFICABLE CHECKED subject.by.spec.proof propext\n\
-                     VERIFICABLE CHECKED subject.next.spec.proof propext\n";
+                     VERIFICABLE CHECKED subject.next.spec.proof propext\nVERIFICABLE SPEC subject.by\nVERIFICABLE CORRESPONDENCE subject.by\nVERIFICABLE SPEC subject.next\nVERIFICABLE CORRESPONDENCE subject.next\n";
         for (first, second, reason) in [
             (usize::MAX, 1, "invalid goal count"),
             (1, usize::MAX, "invalid goal count"),
@@ -578,8 +631,10 @@ mod tests {
     #[test]
     fn no_verdict_without_goal_ladder_and_unique_approved_axiom_evidence() {
         let goals = "VERIFICABLE GOALS by 1\nVERIFICABLE CLOSED by hax_mvcgen 1 1 vrml\n[vrml.ladder] discharged by omega\n";
-        let audit = "VERIFICABLE CHECKED subject.by.spec.proof propext,Quot.sound\n";
+        let audit = "VERIFICABLE CHECKED subject.by.spec.proof propext,Quot.sound\nVERIFICABLE SPEC subject.by\nVERIFICABLE CORRESPONDENCE subject.by\n";
         let report = checked(Mode::Contracts, &[target()], goals, audit)
+            .unwrap()
+            .correspondence_replayed(SOURCE_REPLAY, SPEC_REPLAY)
             .unwrap()
             .replayed(Ok("replaying VerificableProof\n".into()))
             .unwrap();

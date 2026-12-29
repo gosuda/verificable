@@ -135,12 +135,16 @@ proptest! {
             format!("VERIFICABLE GOALS {0} {1}\nVERIFICABLE CLOSED {0} hax_mvcgen 1 {1} vrml\n", row.name, row.goals)
         ).collect();
         let trace = "[vrml.ladder] discharged by grind\n".repeat(rows.iter().map(|r| r.goals).sum());
-        let checks: Vec<_> = rows.iter().map(|row|
-            format!("VERIFICABLE CHECKED subject.{}.spec.proof {}\n", row.name, row.axioms)
-        ).collect();
+        let check = |name: &str, axioms: &str| format!(
+            "VERIFICABLE CHECKED subject.{name}.spec.proof {axioms}\n\
+             VERIFICABLE SPEC subject.{name}\n\
+             VERIFICABLE CORRESPONDENCE subject.{name}\n"
+        );
+        let checks: Vec<_> = rows.iter().map(|row| check(&row.name, row.axioms)).collect();
         let log = format!("trace\n{}{}", goals.join("\n"), trace);
         let audit: String = checks.iter().rev().cloned().collect();
-        let audited = || checked(Mode::Contracts, &targets, &log, &audit).unwrap();
+        let audited = || checked(Mode::Contracts, &targets, &log, &audit).unwrap()
+            .correspondence_replayed("replaying Correspondence\n", "replaying Check\n").unwrap();
         let marker = "replaying VerificableProof\n";
         let report = audited().replayed(Ok(marker.to_owned())).unwrap();
         prop_assert_eq!(report.theorems.len(), rows.len());
@@ -180,10 +184,45 @@ proptest! {
             String::new(),
             checks[j].clone(),
             checks[i].replace(name, "wrong"),
-            format!("VERIFICABLE CHECKED subject.{name}.spec.proof propext,sorryAx\n"),
-            format!("VERIFICABLE CHECKED subject.{name}.spec.proof untrusted.{name}\n"),
+            checks[i].replace(&format!("SPEC subject.{name}"), "SPEC subject.wrong"),
+            checks[i].replace(&format!("CORRESPONDENCE subject.{name}"), "CORRESPONDENCE subject.wrong"),
+            checks[i].replace(&format!("VERIFICABLE SPEC subject.{name}\n"), ""),
+            checks[i].replace(&format!("VERIFICABLE CORRESPONDENCE subject.{name}\n"), ""),
+            format!("{}VERIFICABLE SPEC subject.{name}\n", checks[i]),
+            format!("{}VERIFICABLE CORRESPONDENCE subject.{name}\n", checks[i]),
+            check(name, "propext,sorryAx"),
+            check(name, &format!("untrusted.{name}")),
         ] {
             prop_assert!(checked(Mode::Contracts, &targets, &log, &replace(&checks, i, bad)).is_err());
+        }
+    }
+
+    #[test]
+    fn every_part_of_the_correspondence_must_have_a_unique_positive_record(
+        rows in files(), selector in any::<usize>()
+    ) {
+        use crate::correspondence::compiled;
+        let src: String = rows.iter().map(Row::source).collect();
+        let targets = input::parse(&src).unwrap().targets;
+        let mut proofs = Vec::new();
+        for row in rows.iter().rev() {
+            let record = |part: &str| format!("VERIFICABLE RELATED subject.{}{part}\n", row.name);
+            proofs.extend([record(""), record(".post")]);
+            if row.pre {
+                proofs.push(record(".pre"));
+            }
+        }
+        prop_assert!(compiled(&targets, &proofs.concat()).is_ok());
+        prop_assert!(compiled(&[], "").is_err());
+        let i = selector % proofs.len();
+        for bad in [
+            String::new(),
+            proofs[i].repeat(2),
+            proofs[(i + 1) % proofs.len()].clone(),
+            proofs[i].replace("subject.", "subject.other_"),
+            proofs[i].replace("RELATED", "MISMATCH"),
+        ] {
+            prop_assert!(compiled(&targets, &replace(&proofs, i, bad)).is_err());
         }
     }
 }
