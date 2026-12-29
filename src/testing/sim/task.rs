@@ -90,14 +90,20 @@ impl Control {
 pub fn spawn<F: Future + 'static>(future: F) -> JoinHandle<F::Output> {
     let result = Rc::new(RefCell::new(None));
     let output = result.clone();
-    let (id, control) = runtime::current().add(async move {
+    let core = runtime::current();
+    let (id, control) = core.add(async move {
         let value = future.await;
         output.replace(Some(value));
         Ok(())
     });
     JoinHandle {
-        abort: AbortHandle { id, control },
+        abort: AbortHandle {
+            id,
+            control,
+            owner: Rc::downgrade(&core),
+        },
         result,
+        consumed: false,
     }
 }
 
@@ -106,6 +112,7 @@ pub fn spawn<F: Future + 'static>(future: F) -> JoinHandle<F::Output> {
 pub struct AbortHandle {
     id: Id,
     control: Rc<Control>,
+    owner: std::rc::Weak<runtime::Core>,
 }
 
 impl AbortHandle {
@@ -115,8 +122,9 @@ impl AbortHandle {
 
     /// Idempotent. A task that has already finished keeps its result.
     pub fn abort(&self) {
+        let core = runtime::current_for(&self.owner);
         if !self.is_finished() && !self.control.abort.replace(true) {
-            runtime::current().record(Event::Abort(self.id));
+            core.record(Event::Abort(self.id));
         }
     }
 
@@ -130,6 +138,7 @@ impl AbortHandle {
 pub struct JoinHandle<T> {
     abort: AbortHandle,
     result: Rc<RefCell<Option<T>>>,
+    consumed: bool,
 }
 
 impl<T> JoinHandle<T> {
@@ -153,13 +162,23 @@ impl<T> JoinHandle<T> {
 impl<T> Future for JoinHandle<T> {
     type Output = Result<T, JoinError>;
 
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let core = runtime::current_for(&self.abort.owner);
         if !self.is_finished() {
             self.abort.control.waiter.replace(Some(cx.waker().clone()));
             return Poll::Pending;
         }
-        runtime::current().record(Event::Joined(self.id()));
+        assert!(!self.consumed, "join handle polled after completion");
+        self.consumed = true;
+        core.record(Event::Joined(self.id()));
         Poll::Ready(self.result.take().ok_or(JoinError(self.id())))
+    }
+}
+
+impl<T> Drop for JoinHandle<T> {
+    fn drop(&mut self) {
+        // Detach without leaving a spurious notification for the joiner.
+        self.abort.control.waiter.take();
     }
 }
 

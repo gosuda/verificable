@@ -96,7 +96,7 @@ pub fn sleep(duration: Duration) -> Sleep {
 }
 
 pub fn sleep_until(deadline: Instant) -> Sleep {
-    runtime::current().record(Event::Timer(deadline));
+    runtime::current().record(Event::TimerCreated(deadline));
     Sleep {
         deadline,
         wait: Wait::timer(deadline),
@@ -156,11 +156,11 @@ impl<F: Future> Future for Timeout<F> {
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if let Poll::Ready(value) = self.future.as_mut().poll(cx) {
-            runtime::current().record(Event::Timeout(false));
+            runtime::current().record(Event::Timeout { expired: false });
             return Poll::Ready(Ok(value));
         }
         std::task::ready!(Pin::new(&mut self.delay).poll(cx));
-        runtime::current().record(Event::Timeout(true));
+        runtime::current().record(Event::Timeout { expired: true });
         Poll::Ready(Err(error::Elapsed(())))
     }
 }
