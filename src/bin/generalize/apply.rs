@@ -166,12 +166,14 @@ fn commit(pending: Vec<Pending<'_>>) -> io::Result<()> {
             .and_then(|()| replacement.persist(path).map(|_| ()).map_err(|e| e.error));
         if let Err(error) = result {
             let mut message = format!("cannot install {}: {error}", path.display());
-            for (file, written, backup) in installed.into_iter().rev() {
-                if let Err(e) =
-                    unchanged(file, written).and_then(|()| fs::rename(backup.path(), file))
+            for (file, written, mut backup) in installed.into_iter().rev() {
+                // On Windows persist also clears FILE_ATTRIBUTE_TEMPORARY.
+                // Retain the original even if restoring it fails.
+                backup.disable_cleanup(true);
+                let saved = backup.path().to_owned();
+                if let Err(e) = unchanged(file, written)
+                    .and_then(|()| backup.persist(file).map_err(|err| err.error))
                 {
-                    let saved = backup.path().to_owned();
-                    let _ = backup.keep();
                     message.push_str(&format!(
                         ". Cannot restore {}: {e}. Original at {}",
                         file.display(),
@@ -251,10 +253,11 @@ mod tests {
         let root = temporary.path().canonicalize().unwrap();
         let first = root.join("first.rs");
         let last = root.join("last.rs");
-        fs::write(&first, "first").unwrap();
+        let original = "\u{feff}// first\r\n// 보존\r\n";
+        fs::write(&first, original).unwrap();
         fs::write(&last, "last").unwrap();
         let pending = vec![
-            stage(&first, "first", "changed first").unwrap(),
+            stage(&first, original, "changed first").unwrap(),
             stage(&last, "last", "changed last").unwrap(),
         ];
         fs::write(&last, "new user edit").unwrap();
@@ -263,7 +266,14 @@ mod tests {
             error.contains("last.rs") && error.contains("changed"),
             "{error}"
         );
-        assert_eq!(fs::read_to_string(first).unwrap(), "first");
+        assert_eq!(fs::read_to_string(&first).unwrap(), original);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            const FILE_ATTRIBUTE_TEMPORARY: u32 = 0x100;
+            let attrs = first.metadata().unwrap().file_attributes();
+            assert_eq!(attrs & FILE_ATTRIBUTE_TEMPORARY, 0);
+        }
         assert_eq!(fs::read_to_string(last).unwrap(), "new user edit");
         assert_eq!(fs::read_dir(root).unwrap().count(), 2);
     }
