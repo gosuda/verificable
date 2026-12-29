@@ -253,6 +253,128 @@ fn target_filter_does_not_hide_a_second_owner_of_the_same_file() {
 }
 
 #[test]
+fn a_held_workspace_member_still_owns_its_shared_tests() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let file = "stock/src/checks.rs";
+    let test = "#[test] fn available() { let n = 5; assert_eq!(crate::units(n), n); }\n";
+    for package in ["stock", "counter"] {
+        put(
+            root,
+            &format!("{package}/Cargo.toml"),
+            &format!("[package]\nname='{package}'\nversion='0.1.0'\nedition='2021'\n"),
+        );
+    }
+    put(
+        root,
+        "stock/src/lib.rs",
+        "pub fn units(n: u8) -> u8 { n }\n#[cfg(test)] mod checks;\n",
+    );
+    put(root, file, test);
+    let other = "pub fn units(n: u8) -> u8 { n.max(1) }\n#[cfg(test)] ";
+    put(
+        root,
+        "counter/src/lib.rs",
+        &format!("{other}#[path = \"../../stock/src/checks.rs\"] mod checks;\n"),
+    );
+    for (members, defaults) in [
+        ("'stock','counter'", ""),
+        ("'counter','stock'", "default-members=['stock']\n"),
+    ] {
+        put(
+            root,
+            "Cargo.toml",
+            &format!("[workspace]\nresolver='2'\nmembers=[{members}]\n{defaults}"),
+        );
+        let before = cargo(root, &["--workspace", "--lib"], 0);
+        assert_eq!(before.matches("1 passed").count(), 2, "{before}");
+        let lock = read(root, "Cargo.lock");
+        for args in [
+            &[][..],
+            &["--all-tests"],
+            &["--all-tests", "--write"],
+            &["--all-tests", "--replace"],
+        ] {
+            let out = generalize(root, args, 0);
+            assert_eq!(
+                out.contains("package=counter"),
+                defaults.is_empty(),
+                "{out}"
+            );
+            assert!(!out.contains("action=convert"), "{out}");
+            assert!(
+                out.lines()
+                    .any(|line| line.contains("function=checks::available")
+                        && line.contains("action=hold")
+                        && line.contains("multiple Cargo targets")),
+                "{out}"
+            );
+            assert_eq!(read(root, file), test);
+            assert_eq!(read(root, "Cargo.lock"), lock);
+        }
+        cargo(root, &["--locked", "--workspace", "--lib"], 0);
+    }
+
+    // Two independent copies may start with identical bytes.
+    put(root, "counter/src/lib.rs", &format!("{other}mod checks;\n"));
+    put(root, "counter/src/checks.rs", test);
+    let written = generalize(root, &["--all-tests", "--write"], 0);
+    assert!(written.contains("Updated 1 file"), "{written}");
+    assert_ne!(read(root, file), test);
+    assert_eq!(read(root, "counter/src/checks.rs"), test);
+    let after = cargo(root, &["--locked", "--workspace", "--lib"], 0);
+    assert!(
+        after.contains("2 passed") && after.contains("1 passed"),
+        "{after}"
+    );
+}
+
+#[test]
+fn ownership_includes_children_of_an_outside_module_and_unselected_targets() {
+    let dir = package();
+    let root = dir.path();
+    let file = "tests/common/cases.rs";
+    put(root, file, REFUND);
+    put(
+        root,
+        "tests/refund.rs",
+        "#[path = \"common/cases.rs\"] mod checks;",
+    );
+    put(root, "tests/common/mod.rs", "mod cases;");
+    put(
+        root,
+        "side/Cargo.toml",
+        "[package]\nname='side'\nversion='0.1.0'\nedition='2021'\n",
+    );
+    put(root, "side/src/lib.rs", "pub fn run() {}");
+    put(
+        root,
+        "side/examples/show.rs",
+        "#[path = \"../../tests/common/mod.rs\"] mod common; fn main() {}",
+    );
+    let manifest = read(root, "Cargo.toml");
+    put(
+        root,
+        "Cargo.toml",
+        &format!("{manifest}\n[workspace]\nmembers=['side']\n"),
+    );
+    for args in [
+        &["--test", "refund"][..],
+        &["--all-tests", "--write"],
+        &["--all-tests", "--replace"],
+    ] {
+        let out = generalize(root, args, 0);
+        assert!(out.contains("multiple Cargo targets"), "{out}");
+        assert!(
+            !out.contains("action=convert") && !out.contains("package=side"),
+            "{out}"
+        );
+        assert_eq!(read(root, file), REFUND);
+        assert!(!root.join("Cargo.lock").exists());
+    }
+}
+
+#[test]
 fn cargo_filters_keep_raw_names_even_in_a_default_edition_crate() {
     let dir = package();
     let root = dir.path();

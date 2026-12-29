@@ -152,6 +152,7 @@ impl Directory {
 }
 
 struct Search<'a> {
+    workspace: &'a Path,
     root: &'a Path,
     files: &'a mut BTreeMap<PathBuf, Source>,
     active: BTreeSet<PathBuf>,
@@ -166,18 +167,25 @@ impl Search<'_> {
         dir: Directory,
         hold: Option<String>,
         test_only: bool,
+        visible: bool,
     ) -> Result<(), String> {
         let real = path.canonicalize().map_err(|e| e.to_string())?;
-        if !real.starts_with(self.root) {
+        if !real.starts_with(self.workspace) {
             return Err("source is outside this package".into());
         }
-        if path
+        // A rejected module can still load editable workspace files, including
+        // its children. Count those loads without offering the module for edits.
+        let rejected = if !real.starts_with(self.root) {
+            Some("source is outside this package")
+        } else if path
             .ancestors()
             .take_while(|p| *p != self.root)
             .any(Path::is_symlink)
         {
-            return Err("refusing to edit through a symbolic link".into());
-        }
+            Some("refusing to edit through a symbolic link")
+        } else {
+            None
+        };
         if self.active.contains(&real) || self.active.len() >= 64 {
             return Err("recursive or excessively deep module tree".into());
         }
@@ -213,13 +221,16 @@ impl Search<'_> {
             items: file.items,
             hold: hold.or_else(|| module_guard(&file.attrs)),
         };
-        self.items(module, dir);
+        self.items(module, dir, visible && rejected.is_none());
         self.active.remove(&real);
-        Ok(())
+        match rejected {
+            Some(reason) => Err(reason.into()),
+            None => Ok(()),
+        }
     }
 
-    fn items(&mut self, mut module: Module, dir: Directory) {
-        if let Some(reason) = names::opaque(&module.items) {
+    fn items(&mut self, mut module: Module, dir: Directory, visible: bool) {
+        if visible && let Some(reason) = names::opaque(&module.items) {
             self.target
                 .exclusions
                 .push(format!("{}: {reason}", module.path.display()));
@@ -257,10 +268,10 @@ impl Search<'_> {
                     Ok(())
                 } else {
                     let (file, child_dir) = dir.child(plain, path)?;
-                    self.file(&file, name, child_dir, hold, test_only)
+                    self.file(&file, name, child_dir, hold, test_only, visible)
                 }
             });
-            if let Err(reason) = result {
+            if visible && let Err(reason) = result {
                 self.target.exclusions.push(format!(
                     "{}:{} mod {ident}: {reason}",
                     module.path.display(),
@@ -268,9 +279,11 @@ impl Search<'_> {
                 ));
             }
         }
-        self.target.modules.push(module);
+        if visible {
+            self.target.modules.push(module);
+        }
         for (child, dir) in children {
-            self.items(child, dir);
+            self.items(child, dir, visible);
         }
     }
 }
@@ -333,9 +346,12 @@ pub(super) fn discover(filter: Option<&str>) -> Result<Project, String> {
         files: BTreeMap::new(),
         packages: Vec::new(),
     };
-    let members = data["workspace_default_members"]
+    let defaults = data["workspace_default_members"]
         .as_array()
         .ok_or("missing Cargo default members")?;
+    let members = data["workspace_members"]
+        .as_array()
+        .ok_or("missing Cargo workspace members")?;
     let packages = data["packages"]
         .as_array()
         .ok_or("missing Cargo packages")?;
@@ -344,7 +360,8 @@ pub(super) fn discover(filter: Option<&str>) -> Result<Project, String> {
         let package = packages
             .iter()
             .find(|p| p["id"] == *id)
-            .ok_or("missing default package")?;
+            .ok_or("missing workspace package")?;
+        let default = defaults.contains(id);
         let manifest = Path::new(field(package, "manifest_path")?);
         let root = manifest
             .parent()
@@ -368,14 +385,21 @@ pub(super) fn discover(filter: Option<&str>) -> Result<Project, String> {
                 Some("lib" | "rlib" | "dylib" | "cdylib" | "staticlib" | "proc-macro") => "lib",
                 Some("bin") => "bin",
                 Some("test") => "test",
-                Some("example") if t["test"] == true => "example",
-                Some("bench") if t["test"] == true => "bench",
+                Some("example") => "example",
+                Some("bench") => "bench",
+                Some("custom-build") => "custom-build",
                 _ => continue,
             };
             let name = field(t, "name")?;
-            let selected = filter.is_none_or(|pick| kind == "test" && pick == name);
-            // Apply --test only to the report. Other targets may load the
-            // same source or define the function behind a test's assertion.
+            // Selection only limits the report. Even non-default packages and
+            // targets outside cargo test may load a selected test's source.
+            let visible = default
+                && match kind {
+                    "example" | "bench" => t["test"] == true,
+                    "custom-build" => false,
+                    _ => true,
+                };
+            let selected = visible && filter.is_none_or(|pick| kind == "test" && pick == name);
             matched |= selected;
             let path = PathBuf::from(field(t, "src_path")?);
             let base = path.parent().ok_or("missing target directory")?.to_owned();
@@ -394,19 +418,24 @@ pub(super) fn discover(filter: Option<&str>) -> Result<Project, String> {
                 exclusions: Vec::new(),
             };
             let mut search = Search {
+                workspace: &project.root,
                 root: &root,
                 files: &mut project.files,
                 active: BTreeSet::new(),
                 target: &mut target,
             };
-            if let Err(reason) = search.file(&path, String::new(), dir, None, false) {
+            if let Err(reason) = search.file(&path, String::new(), dir, None, false, visible) {
                 target
                     .exclusions
                     .push(format!("{}: {reason}", path.display()));
             }
-            found.targets.push(target);
+            if visible {
+                found.targets.push(target);
+            }
         }
-        project.packages.push(found);
+        if default {
+            project.packages.push(found);
+        }
     }
     if let Some(name) = filter
         && !matched
