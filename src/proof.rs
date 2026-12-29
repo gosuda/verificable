@@ -176,8 +176,9 @@ pub(crate) fn scripts_for(
             r#"
 #print axioms subject.{name}.spec.proof
 run_cmd Verificable.audit `subject.{name} {0} {1}
-run_cmd Verificable.auditSpec `subject.{name} {0} {1}
-run_cmd Verificable.auditCorrespondence `subject.{name} {1} {2}"#,
+run_cmd do
+  Verificable.auditSpec `subject.{name} {0} {1}
+  Verificable.auditCorrespondence `subject.{name} {1} {2}"#,
             target.arity,
             target.requires,
             method.is_some()
@@ -413,6 +414,8 @@ mod tests {
         assert!(proof.contains("using \"vrml\""));
         assert!(!proof.contains("sorry"));
         assert!(audit.contains("Verificable.audit `subject.by 1 true"));
+        assert!(audit.contains("Verificable.auditSpec `subject.by 1 true"));
+        assert!(audit.contains("Verificable.auditCorrespondence `subject.by true false"));
     }
 
     // hax starts a new line after `theorem` if the name is long, as it is for
