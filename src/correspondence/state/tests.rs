@@ -165,6 +165,28 @@ fn preserves_unicode_names_and_resolves_raw_variant_identifiers() {
 }
 
 #[test]
+fn raw_declarations_and_unprefixed_uses_resolve_to_the_same_item() {
+    let source = "enum r#Kind { Active, Pending(u8) }
+        struct r#Token { value: u32, kind: Kind }
+        impl Token { fn get(&self) -> u32 { self.value } }";
+    let selected = target(source, "Token::get");
+    let file = syn::parse_file(source).unwrap();
+    let getter = method(&file, &selected).unwrap();
+    assert_eq!(getter.inputs, ["_root_.subject.Token"]);
+    let check = layout(&file, &selected).unwrap();
+    assert!(check.contains("(`subject.Kind.Pending, #[`Aeneas.Std.U8])"));
+    assert!(!check.contains("r#"));
+    for duplicate in [
+        "enum Kind { Other }",
+        "struct Token { value: u32 }",
+        "impl r#Token { fn get(&self) -> u32 { 1 } }",
+    ] {
+        let ambiguous = syn::parse_file(&format!("{source}\n{duplicate}")).unwrap();
+        assert!(method(&ambiguous, &selected).is_err());
+    }
+}
+
+#[test]
 fn scalar_borrow_separates_the_initial_value_result_and_final_value() {
     let file = syn::parse_file(REFS).unwrap();
     let [Item::Fn(read), Item::Fn(replace)] = file.items.as_slice() else {

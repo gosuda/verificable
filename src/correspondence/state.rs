@@ -8,6 +8,7 @@ mod tests;
 use super::Model;
 use crate::Selected;
 use std::collections::HashSet;
+use syn::ext::IdentExt;
 use syn::{
     Attribute, Block, Expr, Fields, FnArg, ImplItem, ImplItemFn, Item, ItemFn, Member, Pat,
     ReceiverKind, ReturnType, Type, UnOp,
@@ -248,10 +249,9 @@ fn component(name: &str) -> Result<(), String> {
 // Enum and variant identifiers are not subject to the ASCII-only method
 // grammar. Rust identifiers cannot include Lean's name quotation delimiters.
 fn enum_name(id: &syn::Ident) -> String {
-    let text = id.to_string();
-    let name = text.trim_start_matches("r#");
+    let name = id.unraw().to_string();
     if name.is_ascii() {
-        name.to_string()
+        name
     } else {
         format!("«{name}»")
     }
@@ -264,21 +264,25 @@ fn field_type<'a>(
     if let Ok(ty) = scalar(ty) {
         return Ok((ty.into(), None));
     }
-    let id = type_id(ty).ok_or("expected a same-file enum field")?;
+    // A declaration may use r#Name and its use site just Name. Resolve
+    // both spellings before checking uniqueness, including in nested enums.
+    let id = type_id(ty)
+        .ok_or("expected a same-file enum field")?
+        .unraw();
     let e = unique(
         file.items.iter().filter_map(|item| match item {
-            Item::Enum(e) if e.ident == *id => Some(e),
+            Item::Enum(e) if e.ident.unraw() == id => Some(e),
             _ => None,
         }),
         &id.to_string(),
     )?;
-    Ok((format!("_root_.subject.{}", enum_name(id)), Some(e)))
+    Ok((format!("_root_.subject.{}", enum_name(&e.ident)), Some(e)))
 }
 
 fn fields<'a>(file: &'a syn::File, owner: &str) -> Result<Vec<Field<'a>>, String> {
     let data = unique(
         file.items.iter().filter_map(|item| match item {
-            Item::Struct(s) if s.ident == owner => Some(s),
+            Item::Struct(s) if s.ident.unraw() == owner => Some(s),
             _ => None,
         }),
         owner,
@@ -321,7 +325,8 @@ fn resolve<'a>(file: &'a syn::File, selected: &Selected) -> Result<Method<'a>, S
         .iter()
         .filter_map(|item| match item {
             Item::Impl(i)
-                if i.trait_.is_none() && type_id(&i.self_ty).is_some_and(|id| id == owner) =>
+                if i.trait_.is_none()
+                    && type_id(&i.self_ty).is_some_and(|id| id.unraw() == owner) =>
             {
                 Some(i)
             }
@@ -329,7 +334,7 @@ fn resolve<'a>(file: &'a syn::File, selected: &Selected) -> Result<Method<'a>, S
         })
         .flat_map(|i| &i.items)
         .filter_map(|item| match item {
-            ImplItem::Fn(f) if f.sig.ident == name => Some(f),
+            ImplItem::Fn(f) if f.sig.ident.unraw() == name => Some(f),
             _ => None,
         });
     let function = unique(methods, &selected.name)?;
