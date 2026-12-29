@@ -154,6 +154,142 @@ fn a_contract_failure_replays_just_the_input() {
             .unwrap()
             .contains("input passes")
     );
+    let rejected = replay(&format!("#[hax_lib::requires(x)]{bad}"));
+    assert_eq!(rejected["exit_code"], 8, "{rejected}");
+    let pbt = method(target(&rejected, "echo"), "pbt");
+    assert_eq!(pbt["inputs"], 0);
+    assert_eq!(pbt["filtered"], 1);
+    assert!(
+        pbt["reason"]
+            .as_str()
+            .unwrap()
+            .contains("rejects the replayed input")
+    );
+}
+
+#[test]
+fn panic_contract_and_drop_failures_keep_their_kind() {
+    let source = r#"
+use tokio::time::{sleep, Duration};
+
+#[hax_lib::requires(if x { panic!("before") } else { true })]
+pub async fn before(x: bool) { sleep(Duration::ZERO).await; }
+
+#[hax_lib::ensures(|r| if r { panic!("after") } else { true })]
+pub async fn after(x: bool) -> bool { tokio::spawn(async move { x }).await.unwrap() }
+
+pub async fn worker(x: bool) {
+    tokio::spawn(async move { if x { panic!("child") } }).await.unwrap();
+}
+
+pub async fn overflow(x: u8) -> u8 {
+    tokio::spawn(async move { x }).await.unwrap() + 1
+}
+
+pub struct ResultWithDrop(bool);
+impl Drop for ResultWithDrop {
+    fn drop(&mut self) { if self.0 { panic!("dropped result") } }
+}
+pub async fn result(x: bool) -> ResultWithDrop {
+    sleep(Duration::ZERO).await;
+    ResultWithDrop(x)
+}
+
+#[cfg_attr(any(), verificable::cancel_invariant(*x == old(*x)))]
+pub async fn changed(x: &mut bool) {
+    sleep(Duration::ZERO).await;
+    *x = true;
+}
+
+#[hax_lib::ensures(|r| r != *x && r == *future(x))]
+#[cfg_attr(any(), verificable::cancel_invariant(*x != old(*x)))]
+pub async fn toggle(x: &mut bool) -> bool {
+    sleep(Duration::ZERO).await;
+    *x = !*x;
+    *x
+}
+"#;
+    let value = json(&mut command(&["--prove"]), source);
+    assert_eq!(value["exit_code"], 7, "{value}");
+    for (name, input, kind, message) in [
+        ("before", "true", "requires_panicked", "before"),
+        ("after", "true", "ensures_panicked", "after"),
+        ("worker", "true", "function_panicked", "child"),
+        ("overflow", "255", "function_panicked", "overflow"),
+        ("result", "true", "function_panicked", "dropped result"),
+        ("changed", "false", "invariant_violated", ""),
+    ] {
+        let t = target(&value, name);
+        input_only(t);
+        let f = &t["failure"];
+        assert_eq!(f["kind"], kind, "{t}");
+        assert_eq!(f["method"], "pbt");
+        assert_eq!(f["input"]["x"], input);
+        assert!(f["message"].as_str().unwrap().contains(message), "{t}");
+        assert_eq!(f["reproduced"], true, "{t}");
+    }
+    let completed = target(&value, "toggle");
+    assert_eq!(completed["status"], "tested", "{completed}");
+    assert!(
+        completed["notes"]
+            .to_string()
+            .contains("only after a completed call")
+    );
+}
+
+#[test]
+fn filters_and_an_unavailable_required_method_remain_incomplete() {
+    let source = r"
+#[hax_lib::requires(x && !x)]
+pub async fn none(x: bool) { tokio::spawn(async { panic!() }).await.unwrap(); }
+
+#[hax_lib::requires(x == 20)]
+pub async fn one(x: u64) { tokio::spawn(async move { assert_eq!(x, 20) }).await.unwrap(); }
+
+pub async fn miri(x: bool) -> bool {
+    let value = tokio::spawn(async move { x }).await.unwrap();
+    unsafe { *std::ptr::from_ref(&value) }
+}
+";
+    let result = json(&mut command(&["--prove", "--cases", "16"]), source);
+    assert_eq!(result["exit_code"], 8, "{result}");
+    let none = method(target(&result, "none"), "pbt");
+    assert_eq!(none["inputs"], 0);
+    assert_eq!(none["filtered"], 2);
+    assert_eq!(none["status"], "missing");
+    let one = method(target(&result, "one"), "pbt");
+    assert_eq!(one["inputs"], 1, "{one}");
+    assert_eq!(one["exhaustive"], false);
+    assert_eq!(one["status"], "missing");
+    let miri = target(&result, "miri");
+    assert_eq!(method(miri, "pbt")["status"], "passed");
+    assert_eq!(miri["status"], "incomplete");
+    assert_eq!(miri["missing"], object!(["miri"]));
+    assert!(
+        method(miri, "miri")["reason"]
+            .as_str()
+            .unwrap()
+            .contains("Tokio")
+    );
+}
+
+#[test]
+fn paused_tokio_time_cannot_stop_the_input_watchdog() {
+    let source = r"
+pub async fn stuck(x: bool) {
+    tokio::time::pause();
+    if x { std::future::pending::<()>().await; }
+}
+";
+    let value = json(&mut command(&[]), source);
+    assert_eq!(value["exit_code"], 7, "{value}");
+    let t = target(&value, "stuck");
+    input_only(t);
+    let f = &t["failure"];
+    assert_eq!(f["kind"], "timed_out");
+    assert_eq!(f["input"]["x"], "true");
+    assert_eq!(f["reproduced"], true);
+    assert_eq!(method(t, "pbt")["inputs"], 1);
 }
 
 #[test]
