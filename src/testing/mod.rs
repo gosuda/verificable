@@ -130,10 +130,10 @@ impl Tester {
     /// List what [`Self::test`] would do, without running anything. Tested
     /// functions are `incomplete` here and provable ones `proof_required`.
     pub fn plan(&self, source: &str, function: Option<&str>) -> Result<TestReport, Error> {
-        let call = generic::Call::requested(function)?;
-        let function = call.as_ref().map(|c| c.name.as_str()).or(function);
-        let file = analyze::selected(source, call.as_ref())?;
-        self.prepare(&file, function).map(|(report, _)| report)
+        let selection = generic::Selection::new(function)?;
+        let file = analyze::selected(source, &selection)?;
+        self.prepare(&file, selection.name())
+            .map(|(report, _)| report)
     }
 
     fn prepare<'a>(
@@ -173,14 +173,14 @@ impl Tester {
     /// failures and timeouts, are in the report.
     pub fn test(&self, source: &str, function: Option<&str>) -> Result<TestReport, Error> {
         let start = Instant::now();
-        let call = generic::Call::requested(function)?;
-        let function = call.as_ref().map(|c| c.name.as_str()).or(function);
+        let selection = generic::Selection::new(function)?;
+        let function = selection.name();
         let mut tester = self.clone();
-        if let (Some(call), Some(token)) = (&call, &self.replay) {
+        if let (generic::Selection::Concrete(call), Some(token)) = (&selection, &self.replay) {
             tester.replay = Some(generic::choices(&call.name, token)?.to_owned());
         }
         tester.validate(function)?;
-        let file = analyze::selected(source, call.as_ref())?;
+        let file = analyze::selected(source, &selection)?;
         tester.test_file(source, &file, function, start)
     }
 

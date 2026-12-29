@@ -117,3 +117,67 @@ fn rust_enforces_the_actual_trait_bound() {
     assert_eq!(row["status"], "incomplete");
     assert_eq!(row["methods"][0]["inputs"], 0);
 }
+
+#[test]
+fn a_file_checks_explicit_calls_once_and_only_the_failing_type_replays() {
+    let source = r"
+        #[hax_lib::ensures(|r| r == x)]
+        fn keep<T: Copy + PartialEq + Default>(x: T) -> T {
+            if std::mem::size_of::<T>() == 1 { T::default() } else { x }
+        }
+        fn byte(x: u8) -> u8 { keep::<u8>(keep::<u8>(x)) }
+        fn word(x: u32) -> u32 { keep::<u32>(x) }
+    ";
+    let value = json(&mut command(&["--cases", "10", "--prove"]), source);
+    assert_eq!(value["scope"], "file");
+    assert_eq!(value["exit_code"], 7, "{value}");
+    let names: Vec<_> = value["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["keep::<u8>", "keep::<u32>", "byte", "word"]);
+    let bad = target(&value, "keep::<u8>");
+    assert_eq!(bad["failure"]["input"]["x"], "1");
+    for name in ["keep::<u32>", "byte", "word"] {
+        assert_eq!(target(&value, name)["status"], "tested", "{value}");
+    }
+    let token = bad["failure"]["replay"].as_str().unwrap();
+    let again = json(
+        &mut command(&["--function", "keep::<u8>", "--replay", token]),
+        source,
+    );
+    assert_eq!(again["exit_code"], 7, "{again}");
+    assert_eq!(target(&again, "keep::<u8>")["failure"]["replay"], token);
+}
+
+#[test]
+fn discovery_uses_no_inference_or_calls_from_other_scopes() {
+    let source = r"
+        fn id<T>(x: T) -> T { x }
+        fn inferred(x: bool) -> bool { id(x) }
+        fn shadow() -> u32 {
+            fn id<T>(x: T) -> T { x }
+            id::<u32>(2)
+        }
+        fn typed(x: u8) -> u8 { id::<u8>(x) }
+        #[cfg(test)]
+        mod tests { fn use_it() { super::id::<i32>(0); } }
+        #[cfg(any())]
+        fn gone(x: i64) -> i64 { id::<i64>(x) }
+    ";
+    let tester = Tester::default();
+    let plan = tester.plan(source, None).unwrap();
+    let names: Vec<_> = plan
+        .targets
+        .iter()
+        .map(|t| t.name.as_str())
+        .filter(|name| name.starts_with("id::<"))
+        .collect();
+    assert_eq!(names, ["id::<u8>"]);
+    let bare = tester.plan(source, Some("id")).unwrap();
+    assert_eq!(bare.targets[0].status, Status::Unsupported);
+    let wrapper = tester.test(source, Some("inferred")).unwrap();
+    assert_eq!(wrapper.exit_code(), 6, "{}", wrapper.text("-"));
+}

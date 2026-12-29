@@ -2,21 +2,129 @@
 //! Rust still compiles the original function, its bounds and the call to it.
 use super::{TestReport, listing::quote, types::Types};
 use crate::{Error, dependencies::sha256};
-use std::{collections::HashMap, fmt::Write as _};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt::Write as _,
+};
 use syn::{
-    Expr, ExprPath, GenericArgument, GenericParam, Item, Lit, PathArguments, Signature, Type,
+    Expr, ExprCall, ExprPath, GenericArgument, GenericParam, Item, Lit, PathArguments, Signature,
+    Type,
     spanned::Spanned,
     visit::{self, Visit},
 };
 
-pub(super) fn generic(sig: &Signature) -> bool {
+fn generic(sig: &Signature) -> bool {
     sig.generics.type_params().next().is_some() || sig.generics.const_params().next().is_some()
+}
+
+pub(super) enum Selection<'a> {
+    File,
+    Named(&'a str),
+    Concrete(Call),
+}
+
+impl<'a> Selection<'a> {
+    pub fn new(selector: Option<&'a str>) -> Result<Self, Error> {
+        let Some(text) = selector else {
+            return Ok(Self::File);
+        };
+        if !text.contains('<') {
+            return Ok(Self::Named(text));
+        }
+        crate::check_source_limits(text)?;
+        let path = syn::parse_str::<ExprPath>(text)
+            .map_err(|_| Error::Input("expected a concrete call like id::<u8>".into()))?;
+        Call::parse(&path).map(Self::Concrete).map_err(Error::Input)
+    }
+
+    pub fn name(&self) -> Option<&str> {
+        match self {
+            Self::File => None,
+            Self::Named(name) => Some(name),
+            Self::Concrete(call) => Some(&call.name),
+        }
+    }
+
+    pub fn calls(&self, items: &[Item]) -> Result<Calls, Error> {
+        match self {
+            Self::File => Ok(discover(items)),
+            Self::Named(_) => Ok(Calls::new()),
+            Self::Concrete(call) => {
+                call.check(items)?;
+                Ok(Calls::from([(call.function.clone(), vec![call.clone()])]))
+            }
+        }
+    }
+}
+
+pub(super) type Calls = HashMap<String, Vec<Call>>;
+
+/// Direct calls in ordinary top-level functions only. A local item can
+/// shadow either the callee or its types. Do not resolve imports, inspect
+/// macro tokens, infer omitted types or cross a module boundary.
+#[derive(Default)]
+struct Direct<'a> {
+    paths: Vec<&'a ExprPath>,
+    ambiguous: bool,
+}
+
+impl<'ast> Visit<'ast> for Direct<'ast> {
+    fn visit_item(&mut self, _: &'ast Item) {
+        self.ambiguous = true;
+    }
+
+    fn visit_attribute(&mut self, attr: &'ast syn::Attribute) {
+        self.ambiguous |= attr.path().is_ident("cfg")
+            || attr.path().is_ident("cfg_attr")
+            || attr.path().is_ident("test");
+    }
+
+    fn visit_expr_call(&mut self, expr: &'ast ExprCall) {
+        if let Expr::Path(path) = &*expr.func {
+            self.paths.push(path);
+        }
+        visit::visit_expr_call(self, expr);
+    }
+}
+
+fn discover(items: &[Item]) -> Calls {
+    let functions = items.iter().filter_map(|item| match item {
+        Item::Fn(f) => Some(f),
+        _ => None,
+    });
+    let generic_names: HashSet<_> = functions
+        .clone()
+        .filter(|f| generic(&f.sig))
+        .map(|f| f.sig.ident.to_string())
+        .collect();
+    let mut calls = Calls::new();
+    if generic_names.is_empty() {
+        return calls;
+    }
+    let mut seen = HashSet::new();
+    for f in functions.filter(|f| !generic(&f.sig)) {
+        let mut direct = Direct::default();
+        direct.visit_item_fn(f);
+        if direct.ambiguous {
+            continue;
+        }
+        for path in direct.paths {
+            if let Ok(call) = Call::parse(path)
+                && generic_names.contains(&call.function)
+                && seen.insert(call.name.clone())
+            {
+                calls.entry(call.function.clone()).or_default().push(call);
+            }
+        }
+    }
+    calls
 }
 
 /// Never splice a command-line string into Rust. Only the names and literals
 /// accepted below can appear in the generated turbofish.
+#[derive(Clone)]
 pub(super) struct Call {
-    pub function: String,
+    function: String,
     pub name: String,
     args: Vec<GenericArgument>,
 }
@@ -36,16 +144,6 @@ impl Call {
             ))),
             _ => Ok(()),
         }
-    }
-
-    pub fn requested(selector: Option<&str>) -> Result<Option<Self>, Error> {
-        let Some(text) = selector.filter(|s| s.contains('<')) else {
-            return Ok(None);
-        };
-        crate::check_source_limits(text)?;
-        let path = syn::parse_str::<ExprPath>(text)
-            .map_err(|_| Error::Input("expected a concrete call like id::<u8>".into()))?;
-        Self::parse(&path).map(Some).map_err(Error::Input)
     }
 
     fn parse(path: &ExprPath) -> Result<Self, String> {
