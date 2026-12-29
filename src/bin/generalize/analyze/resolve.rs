@@ -121,6 +121,27 @@ enum Base {
 }
 
 impl<'a> Context<'a> {
+    pub(super) fn shadowed_macro(&self, id: &Ident) -> bool {
+        let first = name(id);
+        self.target.modules.iter().any(|module| {
+            if !module.name.is_empty()
+                && module.name != self.module.name
+                && !self.module.name.starts_with(&format!("{}::", module.name))
+            {
+                return false;
+            }
+            module.items.iter().any(|item| match item {
+                Item::Macro(m) => m.ident.as_ref().is_some_and(|i| name(i) == first),
+                Item::Use(u) => {
+                    let mut matches = Vec::new();
+                    imports(&u.tree, &mut Vec::new(), &first, &mut matches);
+                    matches.iter().any(|m| !m.glob)
+                }
+                _ => false,
+            })
+        })
+    }
+
     pub(super) fn resolve(&self, path: &Path) -> Option<(&'a ItemFn, &'a str)> {
         if path.segments.iter().any(|s| !s.arguments.is_empty()) {
             return None;

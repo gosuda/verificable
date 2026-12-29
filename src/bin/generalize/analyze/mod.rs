@@ -4,6 +4,7 @@ mod resolve;
 mod scalar;
 
 use super::project::{Module, Package, Project, Target, cfg_test};
+use proc_macro2::{TokenStream, TokenTree};
 use scalar::{Function, binding, fixed, plain, variables};
 use std::collections::{BTreeMap, BTreeSet};
 use syn::{
@@ -18,6 +19,7 @@ pub(super) struct Context<'a> {
     pub module: &'a Module,
 }
 
+#[derive(PartialEq, Eq)]
 pub(super) struct Property {
     pub types: Vec<String>,
     pub requires: Option<String>,
@@ -26,7 +28,7 @@ pub(super) struct Property {
 }
 
 pub(super) enum Decision {
-    Convert(Property),
+    Convert(Vec<Property>),
     Suggest(&'static str, &'static str),
     Hold(&'static str),
 }
@@ -115,14 +117,16 @@ impl Call<'_> {
             }
         }
         check.push_str(&format!("::core::assert!({condition});"));
+        let direction = if reversed {
+            format!("{expected} {op} {}(...)", self.path)
+        } else {
+            format!("{}(...) {op} {expected}", self.path)
+        };
         Some(Property {
             types,
             check,
             requires: self.function.requires.clone(),
-            reason: format!(
-                "explicit assertion relates {} to its input ({op} {expected})",
-                self.path
-            ),
+            reason: format!("explicit assertion {direction}"),
         })
     }
 
@@ -232,9 +236,9 @@ impl<'a> Context<'a> {
         })
     }
 
-    fn example(&self, test: &ItemFn) -> Option<Option<Property>> {
+    fn example(&self, test: &ItemFn) -> Option<Vec<Property>> {
         let mut example = Example::default();
-        let mut property = None;
+        let mut properties = Vec::new();
         let code = self.code();
         for stmt in &test.block.stmts {
             let mac = match stmt {
@@ -265,6 +269,9 @@ impl<'a> Context<'a> {
                 Stmt::Expr(Expr::Macro(m), _) if m.attrs.is_empty() => &m.mac,
                 _ => return None,
             };
+            if self.shadowed_macro(mac.path.get_ident()?) {
+                return None;
+            }
             let (left, op, right) = assertion(mac)?;
             let mut operands = Vec::new();
             for expr in std::iter::once(&left).chain(&right) {
@@ -282,43 +289,31 @@ impl<'a> Context<'a> {
                 .collect();
             let first = calls[0];
             let second = calls.get(1).copied().flatten();
-            property = property
-                .or_else(|| first.and_then(Call::contract))
-                .or_else(|| second.and_then(Call::contract))
-                .or_else(|| match (first, second) {
-                    (Some(a), Some(b)) => a.oracle(b, op),
-                    (Some(call), None) => call.relation(right.as_ref()?, op, code, false),
-                    (None, Some(call)) => call.relation(&left, op, code, true),
-                    _ => None,
-                });
+            let relation = match (first, second) {
+                (Some(a), Some(b)) => a.oracle(b, op),
+                (Some(call), None) => right
+                    .as_ref()
+                    .and_then(|e| call.relation(e, op, code, false)),
+                (None, Some(call)) => call.relation(&left, op, code, true),
+                _ => None,
+            };
+            for rule in calls
+                .into_iter()
+                .flatten()
+                .filter_map(Call::contract)
+                .chain(relation)
+            {
+                if !properties.contains(&rule) {
+                    properties.push(rule);
+                }
+            }
         }
-        Some(property)
+        Some(properties)
     }
 
     pub fn decide(&self, test: &ItemFn) -> Decision {
-        let body = text(self.code(), &*test.block);
-        if body.contains("dst_test!") {
-            return Decision::Hold("already uses dst_test!");
-        }
-        if [
-            "thread::",
-            "spawn(",
-            "TcpStream",
-            "TcpListener",
-            "UdpSocket",
-            "net::",
-            "tokio::",
-            "reqwest::",
-            "mpsc::",
-            "Mutex::",
-        ]
-        .iter()
-        .any(|token| body.contains(token))
-        {
-            return Decision::Suggest(
-                "provide a deterministic model or thread input and observer for verificable::dst_test!",
-                "threads or network effects require an explicit schedule model",
-            );
+        if let Some(effects) = scheduling(text(self.code(), &*test.block)) {
+            return effects;
         }
         if !plain(test)
             || !test.sig.inputs.is_empty()
@@ -344,8 +339,8 @@ impl<'a> Context<'a> {
             }
         }
         match self.example(test) {
-            Some(Some(property)) => Decision::Convert(property),
-            Some(None) => Decision::Suggest(
+            Some(rules) if !rules.is_empty() => Decision::Convert(rules),
+            Some(_) => Decision::Suggest(
                 "supply an independent contract or an explicit input/output relation",
                 "a fixed expected value alone does not specify a property",
             ),
@@ -355,4 +350,37 @@ impl<'a> Context<'a> {
             ),
         }
     }
+}
+
+// Include code inside assertion macros, while ignoring words that occur
+// only in comments, string literals or failure messages.
+fn scheduling(body: &str) -> Option<Decision> {
+    let mut pending = vec![body.parse::<TokenStream>().ok()?];
+    while let Some(stream) = pending.pop() {
+        let mut tokens = stream.into_iter().peekable();
+        while let Some(token) = tokens.next() {
+            let id = match token {
+                TokenTree::Group(group) => {
+                    pending.push(group.stream());
+                    continue;
+                }
+                TokenTree::Ident(id) => id,
+                _ => continue,
+            };
+            let path = matches!(tokens.peek(), Some(TokenTree::Punct(p)) if p.as_char() == ':');
+            match id.to_string().as_str() {
+                "dst_test" => return Some(Decision::Hold("already uses dst_test!")),
+                "thread" | "net" | "tokio" | "reqwest" | "mpsc" if !path => continue,
+                "thread" | "net" | "tokio" | "reqwest" | "mpsc" | "spawn" | "Mutex"
+                | "TcpStream" | "TcpListener" | "UdpSocket" => {
+                    return Some(Decision::Suggest(
+                        "provide a deterministic model or thread input and observer for verificable::dst_test!",
+                        "threads or network effects require an explicit schedule model",
+                    ));
+                }
+                _ => {}
+            }
+        }
+    }
+    None
 }
