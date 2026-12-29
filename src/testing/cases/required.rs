@@ -81,11 +81,13 @@ impl<'a, T: Arbitrary> Argument<'a> for &'a [T] {
 }
 
 type Predicate<'a, C> = Box<dyn Fn(&C) -> bool + 'a>;
+type Build<C> = fn(&mut Generator, std::vec::IntoIter<Option<u128>>) -> C;
 
 struct Relation<'a, C> {
     mode: Generation,
     test: Predicate<'a, C>,
-    raw: fn(&mut Generator) -> C,
+    build: Build<C>,
+    signed_minima: Vec<(usize, u128)>,
 }
 
 pub(super) struct Conditions<'a, C> {
@@ -136,7 +138,16 @@ impl<C> Batch<'_, C> {
         let Some(relation) = &self.conditions.relation else {
             return;
         };
-        let raw = (0..6).map(|edge| (relation.raw)(&mut Generator::new(edge, 0)));
+        let raw = (0..6)
+            .map(|edge| (relation.build)(&mut Generator::new(edge, 0), Vec::new().into_iter()));
+        // For signed differences, a <= b does not prevent b - a from
+        // overflowing. Put one argument at MIN and all others at MAX,
+        // even when the two operands are not adjacent in the tuple.
+        let signed = relation.signed_minima.iter().map(|&(i, minimum)| {
+            let mut values = vec![None; i + 1];
+            values[i] = Some(minimum);
+            (relation.build)(&mut Generator::new(1, 0), values.into_iter())
+        });
         // The suffix can panic only inside the inferred interval. Probe
         // both ends even when the caller requests just one admissible case.
         let guided = if self.generation == Some(Generation::Partial) {
@@ -145,7 +156,7 @@ impl<C> Batch<'_, C> {
             0
         };
         let endpoints = (0..guided).map(|edge| draw(&mut Generator::new(edge, 0)));
-        for input in raw.chain(endpoints) {
+        for input in raw.chain(signed).chain(endpoints) {
             self.probes += 1;
             if let Err(message) = self.conditions.admits(&input) {
                 self.error = Some(format!("boundary probe {}: {message}", self.probes));
@@ -158,7 +169,7 @@ impl<C> Batch<'_, C> {
 pub fn guided<'a, C: Arbitrary + 'a>(
     condition: &str,
     params: &[(&str, Kind)],
-    build: fn(&mut Generator, std::vec::IntoIter<Option<u128>>) -> C,
+    build: Build<C>,
     test: impl Fn(&C) -> bool + 'a,
 ) -> Cases<'a, C> {
     let plan = syn::parse_str(condition)
@@ -184,7 +195,15 @@ pub fn guided<'a, C: Arbitrary + 'a>(
     cases.conditions.relation = Some(Relation {
         mode,
         test: Box::new(test),
-        raw: C::generate,
+        build,
+        signed_minima: params
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &(_, kind))| match kind {
+                Kind::Signed(bits) if params.len() > 1 => Some((i, 1u128 << (bits - 1))),
+                _ => None,
+            })
+            .collect(),
     });
     cases
 }

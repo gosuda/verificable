@@ -244,6 +244,49 @@ fn independent_probes_and_real_admissions_surface_panics_and_discard_prefixes() 
 }
 
 #[test]
+fn signed_extremes_expose_unsafe_differences_in_any_argument_order() {
+    let config = Config {
+        cases: 1,
+        attempts: 1,
+        ..Config::default()
+    };
+    let adjacent =
+        requires!(|a: i64, b: i64, c: i64| a <= b && c <= b.checked_sub(a).expect("difference"))
+            .with(config)
+            .prepare();
+    let separated =
+        requires!(|b: i64, c: i64, a: i64| a <= b && c <= b.checked_sub(a).expect("difference"))
+            .with(config)
+            .prepare();
+    for batch in [adjacent, separated] {
+        assert_eq!(batch.generation, Some(Generation::Partial));
+        let report = batch.run::<()>(|_| unreachable!());
+        assert_eq!(report.status, Status::Error);
+        assert_eq!((report.attempts, report.paths), (0, 0));
+        assert!(report.error.unwrap().contains("difference"));
+    }
+    #[cfg(debug_assertions)]
+    {
+        let raw = requires!(|b: i64, c: i64, a: i64| a <= b && c <= b - a)
+            .with(config)
+            .prepare();
+        assert!(raw.error.is_some());
+        assert_eq!(raw.inputs().len(), 0);
+    }
+    let safe = requires!(
+        |b: i64, c: i64, a: i64| a <= b && i128::from(c) <= i128::from(b) - i128::from(a)
+    )
+    .prepare();
+    assert_eq!(safe.generation, Some(Generation::Direct));
+    assert_eq!(safe.probes, 9);
+    assert_eq!(safe.inputs().len(), 32);
+    assert!(
+        safe.inputs()
+            .all(|&(b, c, a)| a <= b && i128::from(c) <= i128::from(b) - i128::from(a))
+    );
+}
+
+#[test]
 fn shrinking_recomputes_dependent_fields_and_replay_uses_the_saved_input() {
     let cases = || requires!(|x: u64, y: u64| x > 0 && x < 10_000 && y == 10_000 - x);
     let batch = cases().seed(77).prepare();
