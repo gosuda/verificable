@@ -59,22 +59,42 @@ impl Replay {
         }
     }
 
-    /// Cross-check the human-readable result against the concrete replay.
-    pub(in crate::testing) fn matches(&self, failure: &Value) -> bool {
-        let [Some(trace), Some(states), Some(reason)] =
-            ["trace", "states", "reason"].map(|key| failure[key].as_str())
-        else {
-            return false;
-        };
+    fn matches_input(&self, failure: &Value) -> bool {
         let Ok((input, encoding)) = self.displayed_input() else {
             return false;
         };
-        failure.get("replay_available").is_none_or(|v| v == true)
-            && failure.get("input") == Some(&input)
+        failure.get("input") == Some(&input)
             && failure.get("input_encoding") == encoding.as_ref()
-            && failure["schedule_seed"] == self.schedule_seed
+            && failure.get("input_truncated").is_none()
+    }
+
+    /// Real runtime retries can observe another failure on the same case.
+    /// A controlled path always has to match in full.
+    pub(in crate::testing) fn different_failure(&self, old: &Self) -> bool {
+        self.engine == "tokio"
+            && self.engine == old.engine
+            && self.package == old.package
+            && self.name == old.name
+            && self.seed == old.seed
+            && self.input == old.input
+            && self.digest != old.digest
+    }
+
+    /// Cross-check the human-readable result against the concrete replay.
+    pub(in crate::testing) fn matches(&self, failure: &Value) -> bool {
+        let real = self.engine == "tokio";
+        let schedule = if real {
+            self.schedule_seed == 0 && self.path_seed.is_none() && self.choices.is_empty()
+        } else {
+            failure["schedule_seed"] == self.schedule_seed
+        };
+        schedule
+            && self.matches_input(failure)
+            && failure.get("replay_available").is_none_or(|v| v == true)
+            && failure.get("replay_unavailable").is_none()
+            && failure.get("choices_truncated").is_none()
             && failure.get("path_seed") == Some(&json!(self.path_seed))
-            && details::matches(failure, &self.digest, [trace, states, reason])
+            && details::matches(failure, &self.digest, real)
     }
 
     pub(super) fn input<C: DeserializeOwned + Serialize>(&self) -> Result<C, Error> {
@@ -132,19 +152,25 @@ impl Replay {
         seed: u64,
         bad: &Value,
     ) -> bool {
-        bad.get("replay") == Some(&Value::Null)
+        let real = engine == "tokio";
+        let schedule = if real {
+            bad["choices"] == "" && bad.get("path_seed") == Some(&Value::Null)
+        } else {
+            bad["schedule_seed"].is_u64()
+                && bad
+                    .get("path_seed")
+                    .is_some_and(|v| v.is_null() || v.is_u64())
+                && bad["choices"].is_string()
+        };
+        schedule
+            && bad.get("replay") == Some(&Value::Null)
             && bad["replay_available"] == false
             && bad["replay_unavailable"] == "recording_too_large"
             && bad["reproduced"] == false
             && bad.get("input").is_some()
-            && bad["schedule_seed"].is_u64()
-            && bad
-                .get("path_seed")
-                .is_some_and(|v| v.is_null() || v.is_u64())
-            && bad["choices"].is_string()
-            && bad["trace"].is_string()
-            && bad["states"].is_string()
-            && bad["reason"].is_string()
+            && bad["details_digest"]
+                .as_str()
+                .is_some_and(|digest| details::matches(bad, digest, real))
             && bad["record_digest"] == record_digest(package, name, engine, seed, bad)
     }
 }
@@ -166,6 +192,18 @@ pub(super) struct Failure {
 }
 
 impl Failure {
+    #[allow(dead_code, reason = "Used by the optional runtime adapter")]
+    pub(super) fn input_only(reason: &str) -> Self {
+        Self::new(
+            0,
+            None,
+            String::new(),
+            format_args!(""),
+            format_args!(""),
+            format_args!("{reason}"),
+        )
+    }
+
     pub(super) fn new(
         schedule_seed: u64,
         path_seed: Option<u64>,
@@ -231,11 +269,13 @@ impl Failure {
         if omitted_input.is_none() && &replay.input::<C>()? != input {
             return Err(changed());
         }
-        let token = match &ctx.replay {
-            Some(expected) if replay.body()? == expected.body()? => expected.original.clone(),
-            Some(_) => return Err(changed()),
-            None if omitted => None,
-            None => token::encode(replay.body()?.as_bytes()),
+        let (token, reproduced) = match &ctx.replay {
+            Some(expected) if replay.body()? == expected.body()? => {
+                (expected.original.clone(), true)
+            }
+            Some(expected) if !replay.different_failure(expected) => return Err(changed()),
+            _ if omitted => (None, false),
+            _ => (token::encode(replay.body()?.as_bytes()), false),
         };
         let (input, encoding) = if omitted_input.is_some() {
             (json!(replay.input), Some(json!("json-prefix")))
@@ -246,8 +286,13 @@ impl Failure {
             "input": input,
             "schedule_seed": replay.schedule_seed, "path_seed": replay.path_seed,
             "trace": trace, "states": states, "reason": reason,
-            "replay": token, "replay_available": token.is_some(), "reproduced": ctx.replay.is_some(),
+            "replay": token, "replay_available": token.is_some(), "reproduced": reproduced,
         });
+        if ctx.engine == "tokio" {
+            for key in ["schedule_seed", "trace", "states"] {
+                failure[key] = Value::Null;
+            }
+        }
         if let Some(encoding) = encoding {
             failure["input_encoding"] = encoding;
         }

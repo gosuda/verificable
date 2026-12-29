@@ -354,3 +354,45 @@ fn oversized_fixed_input_keeps_a_checked_failure_with_explicit_omissions() {
         bad
     ));
 }
+
+#[test]
+fn runtime_receipts_distinguish_a_changed_failure_from_a_changed_input() {
+    let mut ctx = Context {
+        engine: "tokio",
+        ..context()
+    };
+    let record = |ctx: &Context<'_>, input: &str, why: &str| {
+        replay::Failure::input_only(why).record(ctx, &input.to_owned(), 13)
+    };
+    let input = "a".repeat(16_000);
+    let bad = record(&ctx, &input, "panic: one").unwrap();
+    let token = bad["replay"].as_str().unwrap();
+    assert!(token.starts_with("dst2-"));
+    for key in ["trace", "states", "schedule_seed", "path_seed"] {
+        assert_eq!(bad.get(key), Some(&Value::Null));
+    }
+    let original = Replay::decode(token).unwrap();
+    assert!(original.matches(&bad));
+    ctx.replay = Some(original);
+    let same = record(&ctx, &input, "panic: one").unwrap();
+    assert_eq!(same["replay"], token);
+    assert_eq!(same["reproduced"], true);
+    let different = record(&ctx, &input, "panic: two").unwrap();
+    assert_eq!(different["reproduced"], false);
+    let retry = Replay::decode(different["replay"].as_str().unwrap()).unwrap();
+    assert!(retry.different_failure(ctx.replay.as_ref().unwrap()));
+    assert!(matches!(
+        record(&ctx, "other", "panic: one"),
+        Err(Error::Input(_))
+    ));
+    ctx.replay = None;
+    let huge = record(&ctx, &"b".repeat(600_000), "error: failed").unwrap();
+    assert_eq!(huge["replay_available"], false);
+    assert!(Replay::matches_unavailable(
+        ctx.package,
+        ctx.name,
+        ctx.engine,
+        13,
+        &huge
+    ));
+}
