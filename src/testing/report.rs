@@ -226,7 +226,8 @@ pub struct Failure {
     pub replay: String,
     /// True when no simpler variant fails.
     pub shrunk: bool,
-    /// False when the function passed on the last run of the same input.
+    /// False when the same input passed in a new process, for example because
+    /// the result depends on an earlier input.
     pub reproduced: bool,
 }
 
@@ -389,7 +390,7 @@ impl fmt::Display for Failure {
         if !self.reproduced {
             write!(
                 f,
-                "\n    the same input passed when it ran again, so the result also depends on something else"
+                "\n    the same input passed in a new process, so the result also depends on something else"
             )?;
         }
         Ok(())

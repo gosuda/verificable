@@ -1,6 +1,6 @@
 //! Build the test programs and run every required method of each function.
 use super::{
-    MethodRun, MethodStatus, Status, TestReport, TestTarget, Tester,
+    Failure, Kind, MethodRun, MethodStatus, Status, TestReport, TestTarget, Tester,
     analyze::{File, Function},
     program::{self, Flavor, Program},
     report::Method,
@@ -168,9 +168,17 @@ impl Tester {
             error = finding.error;
         }
         let miri = target.methods.iter_mut().find(|m| m.method == Method::Miri);
+        let slow = |f: &Failure| f.kind == Kind::TimedOut;
         if let Some(run) = miri
             && error.is_none()
         {
+            // Miri is slower, so it would not finish either.
+            if target.failure.as_ref().is_some_and(slow) {
+                run.status = MethodStatus::Skipped;
+                run.reason = Some("the native test already failed".into());
+                settle(target);
+                return Ok(());
+            }
             let token = target.failure.as_ref().map(|f| f.replay.as_str());
             let mut finding = match token.or(self.replay.as_deref()) {
                 Some(token) => interpreted.replay(Method::Miri, index, token),

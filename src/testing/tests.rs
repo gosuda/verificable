@@ -7,6 +7,8 @@ use super::{
     },
     program::{self, Flavor},
 };
+#[cfg(unix)]
+use super::{Kind, Method, MethodStatus};
 use crate::{Error, Verifier};
 use proptest::prelude::*;
 use std::{
@@ -332,43 +334,46 @@ fn the_compiler_refuses_what_the_analysis_must_not_allow() {
     });
 }
 
+/// Run a shell script in place of the test program.
+#[cfg(unix)]
+fn explore(script: &str) -> super::run::Finding {
+    use std::os::unix::fs::PermissionsExt;
+    let result = Verifier::default().workspace(Instant::now(), |runner| {
+        std::fs::create_dir(runner.dir.join("run"))?;
+        let program = runner.dir.join("program");
+        std::fs::write(&program, format!("#!/bin/sh\n{script}"))?;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700))?;
+        let executable = super::run::Executable {
+            runner,
+            dir: runner.dir.into(),
+            program,
+            overlapping: false,
+            seed: 0,
+            lines: 1,
+            miri: Default::default(),
+        };
+        Ok(executable.explore(Method::Pbt, 0, 1000))
+    });
+    result.unwrap()
+}
+
 /// A program can report its results and die afterwards, for example when a
 /// thread drops its values or when Miri still finds something.
 #[cfg(unix)]
 #[test]
 fn a_program_that_dies_after_its_last_event_did_not_pass() {
-    use super::{Kind, Method, MethodStatus, run::Executable};
-    use std::os::unix::fs::PermissionsExt;
-
     for (ending, status, kind) in [
         ("exit 0", MethodStatus::Passed, None),
         ("exit 1", MethodStatus::Failed, Some(Kind::Crashed)),
         ("kill -s ABRT $$", MethodStatus::Failed, Some(Kind::Crashed)),
     ] {
-        let script = format!(
-            r#"#!/bin/sh
+        let finding = explore(&format!(
+            r#"
 printf '%s\n' '{{"event":"case","replay":"v1-","inputs":0,"filtered":0}}' >> "$2"
 printf '%s\n' '{{"event":"done","inputs":1,"filtered":0,"exhaustive":true}}' >> "$2"
 {ending}
 "#
-        );
-        let result = Verifier::default().workspace(Instant::now(), |runner| {
-            std::fs::create_dir(runner.dir.join("run"))?;
-            let program = runner.dir.join("program");
-            std::fs::write(&program, script)?;
-            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700))?;
-            let executable = Executable {
-                runner,
-                dir: runner.dir.into(),
-                program,
-                overlapping: false,
-                seed: 0,
-                lines: 1,
-                miri: Default::default(),
-            };
-            Ok(executable.explore(Method::Pbt, 0, 1000))
-        });
-        let finding = result.unwrap();
+        ));
         assert_eq!(finding.run.status, status, "{ending}");
         assert_eq!(finding.run.inputs, 1, "{ending}");
         assert_eq!(finding.failure.as_ref().map(|f| f.kind), kind, "{ending}");
@@ -380,5 +385,37 @@ printf '%s\n' '{{"event":"done","inputs":1,"filtered":0,"exhaustive":true}}' >> 
             );
             assert!(failure.reproduced && !failure.shrunk);
         }
+    }
+}
+
+/// An earlier input in the same process can be the reason for a failure. The
+/// printed command would then pass.
+#[cfg(unix)]
+#[test]
+fn a_failure_is_only_reproduced_if_a_new_process_repeats_it() {
+    let case = r#"{"event":"case","replay":"v1-","inputs":0,"filtered":0}"#;
+    let done = r#"{"event":"done","inputs":1,"filtered":0,"exhaustive":false}"#;
+    let survived = r#"{"event":"survived"}"#;
+    let fail = r#"{"event":"fail","replay":"v1-","kind":"function_panicked","message":"m","input":{},"order":[],"shrunk":true,"reproduced":true,"inputs":1,"filtered":0}"#;
+    for (first, second, reproduced) in [
+        (fail, fail, true),
+        (fail, done, false),
+        ("dies", "dies", true),
+        ("dies", done, false),
+    ] {
+        let print = |event: &str| match event {
+            "dies" => "exit 1".into(),
+            event => format!("printf '%s\\n' '{event}' >> \"$2\""),
+        };
+        let finding = explore(&format!(
+            "{}\ncase $4 in\nexplore) {} ;;\nrun) {} ;;\n*) {} ;;\nesac\n",
+            print(case),
+            print(first),
+            print(second),
+            print(survived),
+        ));
+        assert_eq!(finding.run.status, MethodStatus::Failed, "{first} {second}");
+        let failure = finding.failure.unwrap();
+        assert_eq!(failure.reproduced, reproduced, "{first} {second}");
     }
 }

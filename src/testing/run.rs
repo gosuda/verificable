@@ -383,6 +383,9 @@ impl Executable<'_> {
             let candidates: Vec<_> = choices::simpler(&choices)
                 .map(|c| choices::encode(&c))
                 .collect();
+            if candidates.is_empty() {
+                return (replay, true);
+            }
             for batch in batches(&candidates) {
                 if Instant::now() > limit {
                     return (replay, false);
@@ -528,6 +531,19 @@ impl Executable<'_> {
         finding
     }
 
+    /// How one input ends in a new process, where nothing is left of the
+    /// inputs before it. The flag is false if it passes there. None if the
+    /// process had no result.
+    fn again(&self, method: Method, index: usize, token: &str) -> Option<(End, bool)> {
+        let (end, _) = self.start(method, index, &["run", "0", token]).ok()?;
+        let fails = match &end {
+            End::Reported(event) => event["event"] != "done",
+            End::Died { .. } => true,
+            End::Refused(_) => return None,
+        };
+        Some((end, fails))
+    }
+
     fn conclude(&self, index: usize, arguments: &[&str], shrink: bool, finding: &mut Finding) {
         let method = finding.run.method;
         let (end, accepted) = match self.start(method, index, arguments) {
@@ -589,8 +605,7 @@ impl Executable<'_> {
                         failure.reproduced = event["reproduced"] == true;
                     }
                     Some("slow") => {
-                        finding.run.status = MethodStatus::TimedOut;
-                        finding.run.reason = Some("one input ran for more than 10 seconds".into());
+                        finding.run.status = MethodStatus::Failed;
                         failure.kind = Kind::TimedOut;
                         failure.message = "no result after 10 seconds".into();
                         self.describe(index, &mut failure);
@@ -614,21 +629,28 @@ impl Executable<'_> {
                 failure.kind = kind;
                 failure.message = message;
                 failure.replay = text(&case, "replay");
-                if finished {
-                    // Nobody knows which input caused it. Try the last one.
-                    let last = ["run", "0", failure.replay.as_str()];
-                    let again = self.start(method, index, &last);
-                    failure.reproduced = matches!(again, Ok((End::Died { .. }, _)));
-                } else if shrink {
+                // Nobody knows which input caused a crash after the last one.
+                if shrink && !finished {
                     (failure.replay, failure.shrunk) =
                         self.reduce(method, index, failure.replay, kind);
-                    // The simpler input can break another line.
-                    let last = ["run", "0", failure.replay.as_str()];
-                    if let Ok((End::Died { message, .. }, _)) = self.start(method, index, &last) {
-                        failure.message = message;
-                    }
                 }
                 self.describe(index, &mut failure);
+            }
+        }
+        // The input that failed could depend on an earlier one. A replay
+        // already runs it alone.
+        if shrink && let Some((end, fails)) = self.again(method, index, &failure.replay) {
+            failure.reproduced = fails;
+            // The simpler input can break another line.
+            if let End::Died {
+                kind,
+                message,
+                finished: false,
+                ..
+            } = end
+                && kind == failure.kind
+            {
+                failure.message = message;
             }
         }
         finding.failure = Some(failure);

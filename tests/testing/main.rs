@@ -316,18 +316,19 @@ fn a_slow_input_is_named_and_the_other_functions_still_run() {
     let value = json(&mut command(&["--cases", "100"]), SLOW);
     assert_eq!(
         (&value["status"], &value["exit_code"]),
-        (&"timeout".into(), &124.into())
+        (&"failed".into(), &7.into())
     );
     assert_eq!(target(&value, "fails")["failure"]["input"]["data"], "[9]");
     let stuck = target(&value, "stuck");
     assert_eq!(
         (&stuck["status"], &stuck["missing"]),
-        (&"timeout".into(), &serde_json::json!(["pbt"]))
+        (&"failed".into(), &serde_json::json!([]))
     );
     assert_eq!(
         (&stuck["failure"]["kind"], &stuck["failure"]["input"]["a"]),
         (&"timed_out".into(), &"200".into())
     );
+    assert_eq!(stuck["failure"]["reproduced"], true, "{stuck}");
     assert_eq!(stuck["methods"][0]["inputs"], 200);
     assert_eq!(target(&value, "later")["status"], "tested");
 }
