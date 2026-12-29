@@ -131,8 +131,8 @@ evidence for each rule, tests, proofs and gaps separately.
 <details>
 <summary>Already have the CLI? Export its bundled skill offline</summary>
 
-The 0.1.2 CLI exports the skill with guidance on independent checks.
-The 0.1.1 CLI exports its earlier snapshot. Get the latest skill from
+The 0.2.0 CLI exports guidance on property-based tests and independent
+checks. Older CLIs export their own snapshots. Get the latest skill from
 [GitHub](https://github.com/gosuda/verificable/tree/main/skills/verificable).
 
 Run this inside a skills directory your agent supports. The `mkdir`
@@ -231,6 +231,26 @@ On macOS or Linux (including WSL), run this command and follow the prompts.
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 ```
 
+On Linux and macOS, add rustup and Cargo to the current shell. Appending
+missing directories preserves the order of any Cargo installations
+already on `PATH`.
+
+```sh
+for _verificable_bin in "${CARGO_INSTALL_ROOT:+$CARGO_INSTALL_ROOT/bin}" \
+                        "${CARGO_HOME:-$HOME/.cargo}/bin"; do
+  [ -n "$_verificable_bin" ] || continue
+  case ":$PATH:" in
+    *":$_verificable_bin:"*) ;;
+    *) export PATH="${PATH:+$PATH:}$_verificable_bin" ;;
+  esac
+done
+unset _verificable_bin
+command -v cargo
+```
+
+If this prints a system Cargo that does not support `+1.100.1`, move
+your preferred Cargo directory ahead of it on `PATH`.
+
 On native Windows x86-64, use
 [WinGet](https://learn.microsoft.com/en-us/windows/package-manager/winget/)
 in PowerShell to install any missing prerequisites. The Build Tools
@@ -247,8 +267,8 @@ If you already have Build Tools, use Visual Studio Installer to add
 **Desktop development with C++** if needed. Without WinGet, install
 rustup by running [`rustup-init.exe`](https://win.rustup.rs/x86_64).
 
-After installing rustup, open a new terminal so `rustup` and `cargo` are
-on `PATH`. Install the Rust toolchain used in both examples.
+On Windows, open a new PowerShell window after installing rustup.
+On all platforms, install the Rust toolchain used in both examples.
 
 ```sh
 rustup toolchain install 1.100.1 --profile minimal
@@ -260,7 +280,7 @@ Choose **one** way to install Verificable from
 **Official Cargo (default).** Use the Cargo that comes with Rust.
 
 ```sh
-cargo +1.100.1 install --locked --version '=0.1.2' verificable
+cargo +1.100.1 install --locked --version '=0.2.0' verificable
 ```
 
 **[huacnlee/cargo](https://huacnlee.github.io/cargo/) fork (optional).**
@@ -282,14 +302,21 @@ In Windows PowerShell, use this command instead.
 irm https://huacnlee.github.io/cargo/install.ps1 | iex
 ```
 
-Then use the fork to install the same Verificable release.
+If you installed the fork in a separate directory, keep that directory
+before rustup's `bin` on `PATH`. Check that `cargo +1.100.1 --version` names
+`huacnlee/cargo`, then use it to install the same Verificable release.
 
 ```sh
-cargo +1.100.1 install --locked --version '=0.1.2' verificable
+cargo +1.100.1 install --locked --version '=0.2.0' verificable
 ```
 
 **Check the installation.** With either Cargo, `cargo verificable --version`
-should print `verificable 0.1.2`.
+should print `verificable 0.2.0`. Cargo installs `cargo-verificable` and
+`cargo-hax` in `$CARGO_HOME/bin` (normally `$HOME/.cargo/bin`). The shell
+examples also handle `CARGO_INSTALL_ROOT`. If you use a different
+[installation root](https://doc.rust-lang.org/cargo/commands/cargo-install.html#description)
+with `--root` or `install.root`, add its `bin` directory to `PATH` too.
+See [shell startup files](#keep-the-tools-on-path) to keep these settings.
 
 [CI](https://github.com/gosuda/verificable/blob/main/.github/workflows/verify.yml)
 runs the full test suite with the official Cargo and rustc 1.89.0. It builds
@@ -302,7 +329,8 @@ published crate use the official Cargo 1.100.1.
 [elan](https://github.com/leanprover/elan) manages Lean and Lake. If
 `elan` is already on `PATH`, skip its installation.
 
-On Ubuntu, including Ubuntu in WSL, install elan with apt.
+On Ubuntu, including Ubuntu in WSL, install elan with apt. This puts
+`elan` in `/usr/bin`, which is normally already on `PATH`.
 
 ```sh
 sudo apt install -y elan
@@ -313,7 +341,10 @@ installer and add elan to the current shell's `PATH`.
 
 ```sh
 curl https://elan.lean-lang.org/elan-init.sh -sSf | sh
-export PATH="$HOME/.elan/bin:$PATH"
+case ":$PATH:" in
+  *":${ELAN_HOME:-$HOME/.elan}/bin:"*) ;;
+  *) export PATH="${PATH:+$PATH:}${ELAN_HOME:-$HOME/.elan}/bin" ;;
+esac
 ```
 
 To use Lean on native Windows x86-64, run this in PowerShell.
@@ -337,6 +368,9 @@ cargo +1.100.1 install --locked --version '=0.5.1' cargo-hax
 cargo verificable doctor
 ```
 
+On Ubuntu with rustup 1.27.1, run `cargo verificable doctor` as shown.
+Verificable 0.2.0 recognizes the toolchain override that Cargo sets.
+
 Allow several minutes, several GB and network access on first use.
 `cargo-hax` manages Charon and Aeneas for Lean. No separate Charon,
 Aeneas, `hax-driver` or `hax-engine` install is needed. Lake downloads
@@ -356,22 +390,55 @@ export PATH="$tools/bin:$PATH" &&
 cargo verificable doctor
 ```
 
-**Ubuntu with rustup 1.27.1.** Verificable 0.1.2 can report
-`No active Rust toolchain` even when Rust 1.100.1 is the default.
-To check the default toolchain without Cargo's temporary override, run
-the CLI directly.
+This archive example installs `cargo-hax` in a temporary directory.
+For a permanent install, pass a new directory to `ci/install-hax.sh`
+and add that directory to `PATH` in your startup file.
+
+### Keep the tools on PATH
+
+If a new terminal on Linux or macOS cannot find the tools, run this in
+Bash or Zsh. It appends the settings once to Bash's `~/.bashrc` or Zsh's
+`~/.zshrc` (`$ZDOTDIR/.zshrc` if set). The quoted `EOF` keeps `$PATH` literal
+so each new shell uses its own settings. Define any custom `CARGO_HOME`,
+`CARGO_INSTALL_ROOT` or `ELAN_HOME` before the added lines.
 
 ```sh
-env -u RUSTUP_TOOLCHAIN "${CARGO_HOME:-$HOME/.cargo}/bin/cargo-verificable" doctor
+(
+  rc="$HOME/.bashrc"
+  if [ -n "${ZSH_VERSION:-}" ]; then
+    rc="${ZDOTDIR:-$HOME}/.zshrc"
+    mkdir -p "${ZDOTDIR:-$HOME}" || exit 1
+  fi
+  if [ ! -f "$rc" ] || ! grep -Fxq '# Verificable tools' "$rc"; then
+    cat >> "$rc" <<'EOF'
+
+# Verificable tools
+for _verificable_bin in "${CARGO_INSTALL_ROOT:+$CARGO_INSTALL_ROOT/bin}" \
+                        "${CARGO_HOME:-$HOME/.cargo}/bin" \
+                        "${ELAN_HOME:-$HOME/.elan}/bin"; do
+  [ -d "$_verificable_bin" ] || continue
+  case ":$PATH:" in
+    *":$_verificable_bin:"*) ;;
+    *) export PATH="${PATH:+$PATH:}$_verificable_bin" ;;
+  esac
+done
+unset _verificable_bin
+EOF
+  fi
+)
 ```
+
+For a Bash login shell, make sure your login profile sources `~/.bashrc`.
+Open a new terminal and check `command -v cargo`, `cargo verificable --version`
+and, for proofs, `cargo verificable doctor`.
 
 ## Check a function in place
 
 ### Which Rust features can I verify?
 
-`cargo verificable` proves a function with Lean. `cargo verificable test` is new in
-0.2.0 and runs functions that Lean cannot check on many inputs. A passing test is
-not a proof.
+`cargo verificable` proves a function with Lean. For functions outside the
+proof language, `cargo verificable test` runs the code on many inputs.
+A passing test is not a proof.
 
 | Feature | Lean proof | Test in 0.2.0 | Example or limit |
 | --- | --- | --- | --- |
@@ -533,7 +600,7 @@ and [Lean](https://github.com/gosuda/verificable/blob/main/ci/Witness.lean).
 
 ## Test code that Lean cannot check
 
-`cargo verificable test` is new in 0.2.0. It turns `requires` and `ensures`
+In 0.2.0, `cargo verificable test` turns `requires` and `ensures`
 into property-based tests for functions outside the proof language, such as
 loops over slices and vectors. It needs Cargo and rustc, but not hax or Lean.
 Save this as `insert.rs`.
@@ -896,16 +963,17 @@ Cargo settings cannot replace a package or turn overflow checks off.
 ## Run with cargo test
 
 From the package root, register `src/lib.rs` once and commit the generated
-test. Use a direct, non-optional dependency named `verificable`. Tests that
-the 0.1.2 CLI generates require the 0.1.2 library or later. Installing the
-CLI or adding the dependency alone leaves your tests unchanged.
+test. Use a direct, non-optional dependency named `verificable`. With the
+0.2.0 CLI, proof tests from `init` still work with library version 0.1.2
+or later. Property-based tests from `init --test` require 0.2.0 or later.
+Installing the CLI or adding the dependency alone leaves your tests unchanged.
 
 If your package compiles `#[hax_lib::…]` attributes in a normal build, run
 `cargo add 'hax-lib@=0.5.1'` to add a regular dependency. Unannotated Rust
 and standalone files read only as text need no `hax-lib` in your manifest.
 
 ```sh
-cargo add --dev 'verificable@=0.1.2'
+cargo add --dev 'verificable@=0.2.0'
 cargo verificable init
 cargo test --test verificable -- --list
 cargo test
@@ -931,7 +999,7 @@ registration. `--function` stays focused on the named target.
 
 ### What guards a contract change?
 
-| Change | With a 0.1.2 registration | Independent [CI check](#protect-contracts-in-github-actions) |
+| Change | With a 0.2.0 proof registration | Independent [CI check](#protect-contracts-in-github-actions) |
 | --- | --- | --- |
 | Only the body changes | `cargo test` runs the proof again. | Replay the reviewed contract on the proposed body. |
 | `requires` or `ensures` changes or disappears | The registered test warns and fails before invoking Lean. | Report the changed clause and require review. |
@@ -945,10 +1013,10 @@ and never grants CI approval.
 
 ### Review a registration warning
 
-The test generated by 0.1.2 pins the exact attributes and signature through
-the opening brace, including comments and whitespace. A contract edit fails
-`cargo test` with a warning naming the file, function and changed `requires`
-or `ensures` clause. The comparison cannot decide semantic equivalence.
+The test generated by `init` pins the exact attributes and signature
+through the opening brace, including comments and whitespace. A contract
+edit fails `cargo test` with a warning naming the file, function and changed
+`requires` or `ensures` clause. The comparison cannot decide semantic equivalence.
 
 Use a consistent Git line-ending policy for Rust source files across
 platforms. Line endings in pinned source headers count as edits.
@@ -973,28 +1041,28 @@ Never refresh a registration just to clear a failure. With changes to apply,
 only the generated test. Keep the backup private until review is complete.
 Both commands refuse to drop targets or contracts, narrow an unconditional
 target with `requires` or add production exclusions to automatic selection.
-Neither command runs a proof. See [upgrade instructions](#upgrade-to-012)
+Neither command runs a proof. See [upgrade instructions](#upgrade-to-020)
 for older tests.
 
 Cargo runs existing unit tests only for files compiled into a test target.
 Pointing `init` at a standalone file reads its text without registering its
 internal tests. CI needs the same proof prerequisites as your workstation.
 
-### Upgrade to 0.1.2
+### Upgrade to 0.2.0
 
-Install the CLI with the
-[setup command](#install-the-proof-tools). Allow 0.1.2 where the direct
-dependency is declared, preserving its regular or dev-only role. Run
-`cargo update -p verificable --precise 0.1.2` if needed. Check
+[Install the 0.2.0 CLI](#install-the-cli). Update the direct dependency
+to allow 0.2.0 in its existing manifest section. Run
+`cargo update -p verificable --precise 0.2.0` if needed. Check
 `cargo verificable --version` and `cargo tree --locked -i verificable`.
 If a version range also permits an older release, `init` needs a lockfile
 that selects a compatible version. It never updates the lockfile for you.
 
-Tests generated by 0.1.0 still use the original whole-file APIs.
-Registrations from 0.1.1 keep their scope checks. Both compile with 0.1.2.
-To adopt the new protections, re-register once after review. Check the
-manifest and the test's history first. Leave hand-written tests, customized
-files and custom `[[test]]` paths alone. Move only the old, unmodified
+Proof registrations from 0.1.2 already pin contract headers. Keep them
+when upgrading to 0.2.0. Tests generated by 0.1.0 still use the original
+whole-file APIs, and registrations from 0.1.1 keep their scope checks.
+To add header checks to those older tests, re-register once after review.
+Check the manifest and the test's history first. Leave hand-written tests,
+customized files and custom `[[test]]` paths alone. Move only the old, unmodified
 generated `tests/verificable.rs` to a fresh backup outside the package.
 Run `init` with the same path and function selection, compare the new file
 with the backup, confirm one `verify_source` in the test list and rerun
@@ -1053,7 +1121,7 @@ the proposed contracts separately. Neither local approval nor
 
 ## Use the library
 
-Run `cargo add verificable@=0.1.2`, put `packet.rs` in the application root
+Run `cargo add verificable@=0.2.0`, put `packet.rs` in the application root
 and use this `src/main.rs`. The library runs the same external tools.
 
 ```rust
@@ -1123,7 +1191,7 @@ selection and temporary input. Read `hax.log`, `extract.log`, `prove.log`, `audi
 
 `scan --json` includes a `precondition` per target. Before running Lean,
 Verificable checks that each `requires` has a satisfying input and its
-arithmetic is defined whenever evaluated. Version 0.1.2 blocks both
+arithmetic is defined whenever evaluated. Verificable blocks both
 impossible and unresolved conditions in the CLI, registration and proof APIs.
 
 - `absent` means the check has no explicit input assumption.
@@ -1451,7 +1519,7 @@ jobs:
           git diff --quiet HEAD FETCH_HEAD -- tests/verificable.rs
           test "$(git ls-tree FETCH_HEAD -- src/lib.rs | cut -f1 -d' ')" = 100644
           git cat-file blob FETCH_HEAD:src/lib.rs > "$RUNNER_TEMP/proposed.rs"
-          cargo install --locked --root "$RUNNER_TEMP/cli" --version '=0.1.2' verificable
+          cargo install --locked --root "$RUNNER_TEMP/cli" --version '=0.2.0' verificable
           "$RUNNER_TEMP/cli/bin/cargo-verificable" compare --json \
             --baseline src/lib.rs "$RUNNER_TEMP/proposed.rs"
 ```
