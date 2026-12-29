@@ -5,7 +5,8 @@ Check one rule after each step. **Balance + approved refunds = ₩10,000.**
 
 [Watch the 24-second GIF](refunds.gif) or play the [asciicast](refunds.cast)
 locally in a terminal at least 56 columns wide and 13 rows tall.
-Run all commands from the root of this experimental checkout.
+Run the commands from the root of the [0.3.0 checkout](https://github.com/gosuda/verificable/tree/v0.3.0)
+with Rust 1.89 or later, Lean 4.36.0 and Lake.
 
 ```sh
 asciinema play demo/asciinema/refunds/refunds.cast
@@ -25,10 +26,11 @@ B subtracts ₩7,000 from the old ₩10,000 and writes the same ₩3,000
 that A just wrote. The second approval leaves the balance untouched.
 Now ₩3,000 + ₩14,000 = ₩17,000. One debit is missing.
 
-## Run and replay the model
+## Check 14 schedules and replay the first failure
 
-Use Rust 1.89 or later, Lean 4.36.0 and Lake. Choose a new name for
-`first.json` if it already exists. The recorder refuses to overwrite it.
+The first command lists all 14 schedules for the two ₩7,000 requests.
+The next two save and replay the first failure. Use a fresh filename
+for each recording.
 
 ```sh
 cargo run --locked --quiet --example lean_schedule
@@ -36,12 +38,10 @@ cargo run --locked --quiet --example lean_schedule -- record first.json
 cargo run --locked --quiet --example lean_schedule -- replay first.json
 ```
 
-The [Rust scheduler](../../../src/testing/schedule/lean.rs) explores the
-steps that [Lean makes available](../../../examples/lean_schedule/Refund.lean).
-It sends the chosen actions back to Lean, which recomputes each state.
-The two agreed on all 14 paths. The recorder saves the first failure and
-the last command checks it again, including which actions were possible
-at each step.
+The [Rust scheduler](../../../src/testing/schedule/lean.rs) traverses the
+state table that [Lean exports](../../../examples/lean_schedule/Refund.lean).
+Lean executes the chosen actions again. The two agreed on all 14 paths,
+including which actions were possible at each step.
 
 | Update | Both approved / schedules | Retries across all schedules |
 | --- | ---: | ---: |
@@ -53,6 +53,77 @@ With CAS, a stale value forces another read. The losing request now
 fails because only ₩3,000 remains. A mutex puts the check and debit
 in one step, leaving only two possible orders. These counts cover logical
 schedules for this input. They do not estimate real-world race frequencies.
+
+## Vary the inputs and the order together
+
+The [combined example](../../../examples/refund_schedule/main.rs) prepares
+each `(balance, refund A, refund B)` triple once. It runs three Rust
+implementations and a virtual network on the same inputs. For each thread
+schedule, it [compares the Rust and Lean states](../../../examples/refund_schedule/compare.rs)
+after every step, including the balance, approvals and retries.
+
+```sh
+cargo run --locked --quiet --example refund_schedule
+cargo run --locked --quiet --example refund_schedule -- record refunds.json
+cargo run --locked --quiet --example refund_schedule -- replay refunds.json
+```
+
+Seed 0 gives three fixed inputs, `(10000, 7000, 7000)`, `(10000, 7000, 3000)`
+and `(0, 0, 0)`, plus 32 generated inputs. These counts cover the first
+35 inputs, before shrinking.
+
+| Model | Schedules checked | Failures |
+| --- | ---: | ---: |
+| Separate load and store | 196 | 120 |
+| CAS | 196 | 0 |
+| Mutex | 70 | 0 |
+| Virtual network with one decision per refund ID | 175 | 0 |
+
+The generated inputs are a sample. Each Rust or network model gets the
+same seed and limits for a given input, with up to 8 depth-first paths,
+2 additional samples and 32 steps per path. Lean checks every thread
+order. This run covered every modeled order for each tested input, with
+zero sampled schedules and zero interruptions.
+
+The 120 split failures are expected. The example then checks 64 smaller
+inputs, reducing one failure to `(1, 1, 1)`. Both ₩1 refunds succeed
+against a balance of ₩1.
+
+### A wrong rejection can still balance the books
+
+A [faulty CAS](../../../src/testing/threads/tests/batch.rs) declines a
+request as soon as another buyer changes the balance. An isolated call
+never reaches that branch. Even with contention, ₩7,000 plus ₩7,000
+produces the expected one approval. With ₩7,000 plus ₩3,000, **both
+requests fit**. The saved CAS path shows B losing the race, reading the
+remaining ₩3,000 and retrying successfully. Both buyers get a refund
+and the balance reaches zero.
+
+```sh
+cargo test --locked --lib conserving_money_can_hide_a_wrong_rejection_after_a_stale_cas
+```
+
+### A lost reply should never cost a second debit
+
+In the saved [virtual network](../../../examples/refund_schedule/network.rs)
+path for the two ₩7,000 requests, A's first reply is lost. A duplicate
+request arrives at tick 3. A times out at tick 5 and retries with the
+same ID. The server reuses the original decision. A late reply at tick 7
+leaves the balance at ₩3,000 and total approvals at ₩7,000.
+
+### What replay checks
+
+A raw [thread trace](../../../src/testing/threads.rs) records which steps
+were runnable and which one ran. The [recording](../../../examples/refund_schedule/record.rs)
+also saves the inputs, seeds, limits, observations, approval totals and
+virtual network events. `record` runs the batch and keeps one path per
+model for the two positive fixed cases, the original generated failure
+and its smaller version. `replay` checks those paths against the saved
+observations without generating inputs or searching for new schedules.
+
+The thread examples start both calls ready and model sequentially
+consistent atomics or a single lock. Network faults occur in virtual time.
+These runs leave OS scheduling, weak memory and real sockets outside their scope.
 
 ## Check each claim
 
@@ -71,10 +142,11 @@ schedules for this input. They do not estimate real-world race frequencies.
   requests, every valid CAS or mutex step preserves the sum above.
   A separate theorem confirms the split counterexample.
 
-The model assumes atomic CAS and mutex operations. It can approve a zero
-refund. The Rust policy rejects zero and also handles deposits and overflow.
-The proofs leave concurrent Rust code, hardware memory ordering and
-progress outside their scope.
+The Lean model assumes atomic CAS and mutex operations. Both the model
+and the Rust simulation examples can approve a zero refund. The seller's
+Rust policy rejects zero and also handles deposits and overflow. The
+proofs leave concurrent Rust code, the Rust transformation, the network
+and progress outside their scope.
 
 ```sh
 bash demo/seller-balance/reproduce.sh --rust
@@ -85,7 +157,7 @@ bash examples/lean_schedule/check.sh
 The first command needs a Rust target with 64-bit atomics. The second
 adds the [proof tools](../../../README.md#install-the-proof-tools) and
 tests a broken guard before restoring the policy. The third needs GNU
-`timeout`. It compares intermediate states with a Rust model, checks
+`timeout`. It compares intermediate states with transformed Rust code, checks
 axioms and kernel replay, then deliberately breaks CAS in a temporary
 copy. The expected proof failure is part of that check.
 
