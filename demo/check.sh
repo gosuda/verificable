@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Shared by the grid and packet demos. All edits happen in a fresh package.
+# Shared by the grid, packet, refund and seller balance demos. All edits happen in a fresh package.
 set -euo pipefail
 
 start_demo() {

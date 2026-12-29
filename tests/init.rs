@@ -353,6 +353,7 @@ fn requires_a_compatible_version_before_writing_the_test() {
         (">=0.1.2, <0.2", true),
         (">0.1.1", true),
         ("=0.1.3", true),
+        ("=0.2.0", true),
     ] {
         let manifest = format!("autotests=false\n[dev-dependencies]\nverificable='{req}'");
         let dir = package(&manifest);
@@ -368,6 +369,27 @@ fn requires_a_compatible_version_before_writing_the_test() {
                 fs::read_to_string(root.join("Cargo.toml")).unwrap(),
                 format!("{PACKAGE}{manifest}")
             );
+        }
+    }
+}
+
+#[test]
+fn property_test_registration_requires_the_testing_api() {
+    for (req, expected) in [
+        ("=0.1.2", false),
+        ("=0.2.0-rc.1", false),
+        ("=0.2.0", true),
+        ("0.2", true),
+    ] {
+        let dir = package(&format!("[dev-dependencies]\nverificable='{req}'"));
+        let root = dir.path();
+        let result = init(root, &["--test"]);
+        assert_eq!(result.status.success(), expected, "{req}: {result:?}");
+        assert_eq!(root.join("tests/verificable_tested.rs").exists(), expected);
+        assert!(!root.join("Cargo.lock").exists());
+        if !expected {
+            assert_eq!(result.status.code(), Some(2));
+            assert!(String::from_utf8_lossy(&result.stderr).contains("0.2.0 or newer"));
         }
     }
 }
@@ -403,10 +425,10 @@ fn checks_locked_direct_version_without_rewriting_the_lock() {
         assert_eq!(root.join(TEST).exists(), expected);
         if !expected {
             assert_eq!(result.status.code(), Some(2));
-            assert!(
-                String::from_utf8_lossy(&result.stderr)
-                    .contains("cargo update -p verificable --precise 0.1.2")
-            );
+            assert!(String::from_utf8_lossy(&result.stderr).contains(concat!(
+                "cargo update -p verificable --precise ",
+                env!("CARGO_PKG_VERSION")
+            )));
         }
         assert_eq!(fs::read_to_string(lock).unwrap(), contents);
     }

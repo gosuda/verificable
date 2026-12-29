@@ -7,8 +7,7 @@ const TESTED: Slot = Slot {
     name: "verificable_tested",
     path: "tests/verificable_tested.rs",
     directory: "tests/verificable_tested/main.rs",
-    // The first release with this API is the one that writes the test.
-    min_api: env!("CARGO_PKG_VERSION"),
+    min_api: "0.2.0",
     advice: "To replace it, review the change, delete the file and register again",
 };
 

@@ -1,15 +1,33 @@
 ---
 name: verificable
-description: Check Rust functions and methods for panic freedom or hax_lib contracts with Verificable, test loops, unsafe code and async functions with generated inputs, register cargo tests, and diagnose open goals and tool failures.
+description: Turn requirements into Rust tests and contracts. Check Rust functions and methods for panic freedom or hax_lib contracts with Verificable, test loops, unsafe code and async functions with generated inputs, register cargo tests, and diagnose open goals and tool failures.
 ---
 
-# Check Rust with Verificable 0.1.2
+# Check Rust with Verificable 0.2.0
 
 For a Rust project or file, scan individual source files and select supported
 functions and methods in place. Report exclusions and avoid claiming whole-project
 coverage. Keep the implementation and contracts intact for the first run.
 Never weaken a postcondition, strengthen a precondition, drop a target or
 edit generated Lean to get a pass.
+
+## Turn a request into Rust scenarios
+
+You translate prose into Rust. Verificable checks the Rust. Ask the user
+to settle ambiguities before coding. In the [refund demo](https://github.com/gosuda/verificable/blob/main/demo/refund/refund.rs)
+three items cost 10,000 won after a coupon. Which return gets the last won?
+What happens on zero or excess requests?
+
+Once the merchant decides, write independent Rust `#[test]` cases.
+Expect `[1,1,1]` to pay `[3333,3333,3334]`, `[2,1]` to pay `[6666,3334]`
+and `[1,2]` to pay `[3333,6667]`. Check that rejection preserves every field
+and the next payout. Generalize the rule into contracts before implementing
+it. Each payout brings the total to `floor(paid × returned / purchased)`.
+
+Run `cargo test --locked --test refund` (8 passed). With this checkout's
+CLI and proof tools, `cargo verificable test --prove demo/refund/refund.rs`
+reports `verified` for `cumulative` and `OrderLine::record_return`, and
+`tested` for `OrderLine::refund` (1,000 inputs, exit 6).
 
 ## Check what the contract promises
 
@@ -139,7 +157,7 @@ Never silently install WSL or forward code elsewhere.
 ```sh
 rustup toolchain install 1.100.1 --profile minimal
 cli=$(mktemp -d)
-cargo +1.100.1 install --locked --root "$cli" --version '=0.1.2' verificable
+cargo +1.100.1 install --locked --root "$cli" --version '=0.2.0' verificable
 export PATH="$cli/bin:$PATH"
 rustup toolchain install nightly-2026-11-25 --profile minimal --component rustc-dev,rust-src,llvm-tools,miri
 elan toolchain install leanprover/lean4:v4.36.0
@@ -170,8 +188,8 @@ In Windows PowerShell, set `$env:DISABLE_TELEMETRY = '1'` and run
 `npx.cmd skills add gosuda/verificable --skill verificable --global`.
 Choose compatible agents. Alternatively, save [the skill from GitHub](https://raw.githubusercontent.com/gosuda/verificable/main/skills/verificable/SKILL.md)
 or the output of `cargo verificable --print-skill` as `verificable/SKILL.md`
-in a supported skills directory. The 0.1.2 CLI bundles this guidance.
-The 0.1.1 CLI exports its earlier snapshot. Use GitHub for the latest
+in a supported skills directory. The 0.2.0 CLI bundles this guidance.
+Older CLIs export their own snapshots. Use GitHub for the latest
 skill. Preserve existing files. Each Cargo package opts into tests separately.
 
 ## Verify the file
@@ -460,18 +478,20 @@ If a normal build compiles `#[hax_lib::…]` attributes, add the regular
 dependency with `cargo add 'hax-lib@=0.5.1'`. Skip it for unannotated Rust
 or standalone files read only as text.
 
-New 0.1.2 registrations require the 0.1.2 library or later. Confirm the CLI
-and resolved library with `cargo verificable --version` and
+Proof tests from `init` require the 0.1.2 library or later. Property-based
+tests from `init --test` require 0.2.0 or later. Confirm the CLI and
+resolved library with `cargo verificable --version` and
 `cargo tree --locked -i verificable`. When authorized, update an older
 pin in its existing dependency section and run
-`cargo update -p verificable --precise 0.1.2` if needed. Older generated tests
+`cargo update -p verificable --precise 0.2.0` if needed. Keep 0.1.2 proof
+registrations, which already pin contract headers. Older generated tests
 still compile. Version 0.1.0 checks the original file and 0.1.1 also pins
-scope. Both need a one-time, reviewed re-registration for the new checks.
+scope. Both need a one-time, reviewed re-registration to pin headers.
 
 Register one supported file once. Use bare `init` for `src/lib.rs`.
 
 ```sh
-cargo add --dev 'verificable@=0.1.2'
+cargo add --dev 'verificable@=0.2.0'
 cargo verificable init packet.rs
 cargo test --test verificable -- --list
 cargo test

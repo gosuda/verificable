@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       registry:
-        description: Verify the published 0.1.2 instead of installing from the local archive
+        description: Verify the published 0.2.0 instead of installing from the local archive
         type: boolean
         default: false
 permissions:
@@ -66,9 +66,7 @@ jobs:
         run: bash ci/arm/install.sh
       - name: Verify contracts, replay proofs and propagate a regression through cargo test
         run: bash ci/arm/verify.sh
-      # Version 0.1.2 has no test command.
       - name: Test and prove functions of one file together
-        if: ${{ !inputs.registry }}
         run: |
           export PATH="$RUNNER_TEMP/install/bin:$PATH"
           bash ci/tested.sh "$RUNNER_TEMP/tested"
