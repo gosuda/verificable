@@ -1,8 +1,9 @@
 //! Write the test program: the needed part of the user's file, one checker
 //! per function and the shared runtime.
 use super::{
-    analyze::{self, File, Function, Plan},
-    asynchronous, contract,
+    Class,
+    analyze::{self, File, Function, Piece, Plan},
+    asynchronous, contract, names,
     types::{Param, Pass},
 };
 use crate::{
@@ -13,7 +14,7 @@ use crate::{
 };
 use proc_macro2::{TokenStream, TokenTree};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
     fs, io,
     path::{Path, PathBuf},
@@ -30,7 +31,7 @@ const LOCAL: [&str; 4] = [
 /// How the generated program runs a function.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Flavor {
-    /// Call it once per input. The program has no dependencies.
+    /// Call it once per input.
     Direct,
     /// Run overlapping calls of an `async fn` in controlled orders.
     Shuttle,
@@ -102,8 +103,20 @@ dependencies = [
 const DIRECT: &str = r#"version = 4
 
 [[package]]
+name = "verificable-runtime"
+version = "0.0.0"
+
+[[package]]
+name = "verificable-std"
+version = "0.0.0"
+
+[[package]]
 name = "verificable-subject"
 version = "0.0.0"
+dependencies = [
+ "verificable-runtime",
+ "verificable-std",
+]
 "#;
 
 /// Literals often sit next to the inputs where behavior changes.
@@ -140,20 +153,22 @@ fn local(param: &Param) -> String {
     }
 }
 
-/// Bind the contract's names. Arguments passed by value or `&mut` refer to
-/// the initial state, rebuilt from the same choices. A shared reference is
-/// the object the function saw, which it may have changed through a cell.
+/// Bind the contract's names. They refer to the initial state, rebuilt from
+/// the same choices. A shared argument that cannot change is the object that
+/// the function saw, so its address can be compared with the result.
 fn bindings(params: &[Param], post: bool) -> String {
     let mut out = String::from("let verificable_old = verificable_again();\n");
     for (i, param) in params.iter().enumerate() {
         let name = local(param);
         let value = match param.pass {
             Pass::Value => format!("verificable_old.{i}"),
-            Pass::Shared if post => format!("&verificable_live.{i}{}", param.view),
+            Pass::Shared if post && !param.changes => {
+                format!("&verificable_live.{i}{}", param.view)
+            }
             _ => format!("&verificable_old.{i}{}", param.view),
         };
         let _ = writeln!(out, "let {name} = {value};");
-        if post && param.mutable() {
+        if post && param.settles() {
             let _ = writeln!(
                 out,
                 "let verificable_final_{} = &verificable_live.{i}{};",
@@ -269,10 +284,66 @@ pub(super) fn check(function: &Function) -> Result<&Plan, String> {
 
 pub(super) struct Program {
     flavor: Flavor,
-    subject: String,
-    main: String,
-    /// Length of the user's file at the start of `subject`.
+    /// Path below `src` and contents.
+    pub files: Vec<(&'static str, String)>,
+    /// Length of the user's file at the start of each module.
     pub lines: usize,
+}
+
+/// Functions by their position in the program.
+type Group<'a> = Vec<(usize, &'a Function, &'a Plan)>;
+
+/// One module with the needed part of the user's file and the checkers.
+fn module(
+    source: &str,
+    file: &File,
+    group: &Group<'_>,
+    numbers: &mut BTreeSet<u64>,
+    texts: &mut BTreeSet<String>,
+) -> Result<String, Error> {
+    let mut kept = BTreeMap::<usize, BTreeSet<usize>>::new();
+    for (_, _, plan) in group {
+        for (item, parts) in &plan.kept {
+            kept.entry(*item).or_default().extend(parts);
+        }
+    }
+    let mut bytes = file.text.as_bytes().to_vec();
+    let mut imports = String::new();
+    for (i, range) in file.items.iter().enumerate() {
+        let Some(wanted) = kept.get(&i) else {
+            analyze::blank(&mut bytes, range.clone());
+            continue;
+        };
+        // Read the original text, so literals in contracts count.
+        let mut text =
+            source.as_bytes()[range.start + file.offset..range.end + file.offset].to_vec();
+        for (j, part) in file.parts[i].iter().enumerate() {
+            match part {
+                Piece::Import(_) => analyze::blank(&mut bytes, range.clone()),
+                Piece::Method(part) if !wanted.contains(&j) => {
+                    analyze::blank(&mut bytes, part.clone());
+                    analyze::blank(&mut text, part.start - range.start..part.end - range.start);
+                }
+                Piece::Method(_) => {}
+            }
+            if let Piece::Import(text) = part
+                && wanted.contains(&j)
+            {
+                let _ = writeln!(imports, "{text}");
+            }
+        }
+        let text = String::from_utf8(text).unwrap_or_default();
+        literals(text.parse().unwrap_or_default(), numbers, texts);
+    }
+    let text = String::from_utf8(bytes).map_err(|_| Error::Input("invalid source range".into()))?;
+    let declared = kept.keys().filter_map(|&i| file.declares[i].clone());
+    let mut checkers = file.types.implementations(&declared.collect());
+    for (index, function, plan) in group {
+        checkers.push_str(&checker(*index, &function.name, plan).map_err(Error::Input)?);
+    }
+    Ok(format!(
+        "{text}\n\n{imports}\npub mod verificable_tests {{\nuse super::*;\n{checkers}}}\n"
+    ))
 }
 
 pub(super) fn generate(
@@ -281,65 +352,57 @@ pub(super) fn generate(
     functions: &[&Function],
     flavor: Flavor,
 ) -> Result<Program, Error> {
-    let plans: Vec<_> = functions
+    let all = functions
         .iter()
-        .filter_map(|f| Some((f, f.plan.as_ref().ok()?)))
-        .collect();
-    let kept: BTreeSet<usize> = plans
-        .iter()
-        .flat_map(|(_, plan)| plan.items.clone())
-        .collect();
-    let mut bytes = file.text.as_bytes().to_vec();
+        .enumerate()
+        .filter_map(|(i, f)| Some((i, *f, f.plan.as_ref().ok()?)));
+    let (hazardous, safe): (Group<'_>, Group<'_>) =
+        all.partition(|(_, _, plan)| plan.classes.contains(&Class::Unsafe));
+    // The analysis decides from the text which functions need Miri. The
+    // compiler sees more, for example the result of a macro, and stops if
+    // one of the others has unsafe code.
+    let mut modules = match flavor {
+        Flavor::Direct => String::new(),
+        _ => "extern crate verificable_tokio as tokio;\nuse verificable_runtime::tasks;\n".into(),
+    };
     let (mut numbers, mut texts) = (BTreeSet::new(), BTreeSet::new());
-    for (i, range) in file.items.iter().enumerate() {
-        if kept.contains(&i) {
-            // Read the original text, so literals in contracts count.
-            let text = &source[range.start + file.offset..range.end + file.offset];
-            literals(text.parse().unwrap_or_default(), &mut numbers, &mut texts);
-        } else {
-            analyze::blank(&mut bytes, range.clone());
+    let mut files = Vec::new();
+    let mut targets = vec![String::new(); functions.len()];
+    for (name, path, lint, group) in [
+        ("subject", "subject.rs", "#[forbid(unsafe_code)]\n", &safe),
+        ("unsafe_subject", "unsafe_subject.rs", "", &hazardous),
+    ] {
+        if group.is_empty() {
+            continue;
         }
+        let _ = writeln!(modules, "{lint}mod {name};");
+        for (i, _, _) in group {
+            targets[*i] = format!(
+                "rt::Target {{ input: {name}::verificable_tests::input_{i}, run: {name}::verificable_tests::run_{i} }}, "
+            );
+        }
+        let text = module(source, file, group, &mut numbers, &mut texts)?;
+        files.push((path, text));
     }
-    let declared = kept.iter().flat_map(|&i| file.names[i].clone()).collect();
-    let text = String::from_utf8(bytes).map_err(|_| Error::Input("invalid source range".into()))?;
-    let mut checkers = String::new();
-    let mut targets = String::new();
-    for (i, (function, plan)) in plans.iter().enumerate() {
-        checkers.push_str(&checker(i, &function.name, plan).map_err(Error::Input)?);
-        let _ = write!(
-            targets,
-            "rt::Target {{ input: subject::verificable_tests::input_{i}, run: subject::verificable_tests::run_{i} }}, "
-        );
-    }
-    let subject = format!(
-        "{text}\n\n#[allow(warnings, clippy::all)]\npub mod verificable_tests {{\nuse super::*;\n{}{checkers}}}\n",
-        file.types.implementations(&declared),
-    );
     let numbers: Vec<_> = numbers.into_iter().take(256).collect();
     let texts: Vec<_> = texts
         .into_iter()
         .filter(|t| !t.is_empty())
         .take(256)
         .collect();
-    let lines = text.lines().count();
-    let modules = match flavor {
-        Flavor::Direct => "mod choices;\nmod rt;\nmod subject;\n",
-        // Every path to std or tokio in the user's file now leads to the
-        // replacements, also through aliases, macros and core.
-        _ => {
-            "extern crate verificable_std as std;\nextern crate verificable_std as core;\n\
-             extern crate verificable_tokio as tokio;\nuse verificable_runtime::{choices, rt, tasks};\n\
-             mod subject;\n"
-        }
-    };
+    let lines = file.text.lines().count();
+    // Every path to std or tokio in the user's file now leads to the
+    // replacements, also through aliases, macros and core.
     let main = format!(
-        "#![allow(warnings)]\n{modules}\nfn main() {{\n    \
-         rt::main(&[{targets}], choices::Hints {{ numbers: &{numbers:?}, texts: &{texts:?} }}, {lines});\n}}\n",
+        "#![allow(warnings, clippy::all)]\nextern crate verificable_std as std;\n\
+         extern crate verificable_std as core;\nuse verificable_runtime::{{choices, rt}};\n{modules}\n\
+         fn main() {{\n    rt::main(&[{}], choices::Hints {{ numbers: &{numbers:?}, texts: &{texts:?} }}, {lines});\n}}\n",
+        targets.concat(),
     );
+    files.push(("main.rs", main));
     Ok(Program {
         flavor,
-        subject,
-        main,
+        files,
         lines,
     })
 }
@@ -376,7 +439,7 @@ impl Program {
         let arguments = ["metadata", "--locked", "--offline", "--format-version", "1"];
         let metadata = runner.run(&dir, "dependencies", "cargo", &arguments)?;
         let (local, pinned) = match self.flavor {
-            Flavor::Direct => (&LOCAL[..1], Vec::new()),
+            Flavor::Direct => (&LOCAL[..3], Vec::new()),
             Flavor::Shuttle => (&LOCAL[..], registry(SHUTTLE)),
             Flavor::Plain => (&LOCAL[..], Vec::new()),
         };
@@ -399,12 +462,7 @@ impl Program {
     }
 
     fn write(&self, root: &Path) -> io::Result<()> {
-        let choices = include_str!("harness/choices.rs");
-        let rt = include_str!("harness/rt.rs");
-        let mut files = vec![
-            ("src/subject.rs", self.subject.clone()),
-            ("src/main.rs", self.main.clone()),
-        ];
+        let tasks = self.flavor != Flavor::Direct;
         let (lock, flavor, shuttle) = match self.flavor {
             Flavor::Direct => (DIRECT, "", ""),
             Flavor::Shuttle => (
@@ -414,34 +472,56 @@ impl Program {
             ),
             Flavor::Plain => (PLAIN, include_str!("harness/plain.rs"), ""),
         };
-        files.push(("Cargo.lock", lock.into()));
-        if self.flavor == Flavor::Direct {
-            files.push(("Cargo.toml", manifest(NAME, &[]) + PROFILE));
-            files.push(("src/choices.rs", choices.into()));
-            files.push(("src/rt.rs", rt.into()));
-        } else {
-            let runtime = "verificable-runtime = { path = \"../verificable-runtime\" }";
-            let own = LOCAL[1..]
-                .iter()
-                .map(|name| format!("{name} = {{ path = \"{name}\" }}"))
-                .collect::<Vec<_>>();
-            let own: Vec<_> = own.iter().map(String::as_str).collect();
+        let runtime = ["verificable-runtime = { path = \"../verificable-runtime\" }"];
+        let own: Vec<_> = LOCAL[1..if tasks { 4 } else { 3 }]
+            .iter()
+            .map(|name| format!("{name} = {{ path = \"{name}\" }}"))
+            .collect();
+        let own: Vec<_> = own.iter().map(String::as_str).collect();
+        let mut library =
+            "#![allow(warnings)]\npub mod choices;\n#[macro_use]\npub mod rt;\n".to_owned();
+        let mut files: Vec<(&str, String)> = vec![
+            ("Cargo.lock", lock.into()),
+            ("Cargo.toml", manifest(NAME, &own) + PROFILE),
+            (
+                "verificable-runtime/src/choices.rs",
+                include_str!("harness/choices.rs").into(),
+            ),
+            (
+                "verificable-runtime/src/rt.rs",
+                include_str!("harness/rt.rs").into(),
+            ),
+            (
+                "verificable-runtime/Cargo.toml",
+                manifest(LOCAL[1], &[shuttle]),
+            ),
+            (
+                "verificable-std/Cargo.toml",
+                manifest(LOCAL[2], if tasks { &runtime } else { &[] }),
+            ),
+            ("verificable-std/src/lib.rs", names::shim(tasks)),
+        ];
+        if tasks {
+            library.push_str("pub mod flavor;\npub mod tasks;\n");
             files.extend([
-                ("Cargo.toml", manifest(NAME, &own) + PROFILE),
-                ("verificable-runtime/Cargo.toml", manifest(LOCAL[1], &[shuttle])),
-                ("verificable-runtime/src/lib.rs", "#![allow(warnings)]\npub mod choices;\n#[macro_use]\npub mod rt;\npub mod flavor;\npub mod tasks;\n".into()),
-                ("verificable-runtime/src/choices.rs", choices.into()),
-                ("verificable-runtime/src/rt.rs", rt.into()),
-                ("verificable-runtime/src/tasks.rs", include_str!("harness/tasks.rs").into()),
+                (
+                    "verificable-runtime/src/tasks.rs",
+                    include_str!("harness/tasks.rs").into(),
+                ),
                 ("verificable-runtime/src/flavor.rs", flavor.into()),
-                ("verificable-std/Cargo.toml", manifest(LOCAL[2], &[runtime])),
-                ("verificable-std/src/lib.rs", include_str!("harness/std.rs").into()),
-                ("verificable-tokio/Cargo.toml", manifest(LOCAL[3], &[runtime])),
-                ("verificable-tokio/src/lib.rs", include_str!("harness/tokio.rs").into()),
+                ("verificable-tokio/Cargo.toml", manifest(LOCAL[3], &runtime)),
+                (
+                    "verificable-tokio/src/lib.rs",
+                    include_str!("harness/tokio.rs").into(),
+                ),
             ]);
         }
-        for (path, contents) in files {
-            let path = root.join(path);
+        files.push(("verificable-runtime/src/lib.rs", library));
+        let own = self.files.iter();
+        let own = own.map(|(path, contents)| (root.join("src").join(path), contents));
+        let shared = files.iter();
+        let shared = shared.map(|(path, contents)| (root.join(path), contents));
+        for (path, contents) in own.chain(shared) {
             fs::create_dir_all(path.parent().expect("a file below the root"))?;
             fs::write(path, contents)?;
         }

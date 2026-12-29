@@ -1,5 +1,8 @@
 //! Which argument types the generator can build, decided before any build.
-use super::analyze::imports;
+use super::{
+    mentions::{self, Import},
+    names,
+};
 use std::collections::{HashMap, HashSet};
 use syn::{Fields, GenericArgument, Item, PathArguments, Type, spanned::Spanned};
 
@@ -20,6 +23,8 @@ pub(super) struct Param {
     pub storage: String,
     /// Turns the stored place into the borrowed one, for `&[T]` and `&str`.
     pub view: &'static str,
+    /// The call can change it through a shared reference.
+    pub changes: bool,
 }
 
 impl Param {
@@ -30,6 +35,17 @@ impl Param {
     /// True when overlapping calls use the same object.
     pub fn shared(&self) -> bool {
         matches!(self.pass, Pass::Shared | Pass::Counted)
+    }
+
+    /// The caller can see the call change it, so `future(...)` applies.
+    pub fn settles(&self) -> bool {
+        self.mutable() || self.shared() && self.changes
+    }
+
+    /// A contract sees another object with the value from before the call.
+    /// The argument itself does not have that value any more.
+    pub fn copied(&self) -> bool {
+        !self.shared() || self.changes
     }
 }
 
@@ -44,9 +60,11 @@ pub(super) struct Types {
     text: String,
     shapes: HashMap<String, Shape>,
     /// Full paths behind the names that this file imports.
-    pub imports: HashMap<String, Vec<String>>,
-    /// Types, modules, traits and other names this file declares.
+    pub imports: HashMap<String, Vec<Vec<String>>>,
+    /// Types, modules and traits that this file declares.
     pub declared: HashSet<String>,
+    /// Functions, constants and statics that this file declares.
+    pub values: HashSet<String>,
 }
 
 const ATOMICS: [&str; 11] = [
@@ -87,7 +105,9 @@ impl Types {
             shapes: HashMap::new(),
             imports: HashMap::new(),
             declared: HashSet::new(),
+            values: HashSet::new(),
         };
+        let mut imports: Vec<Import> = Vec::new();
         for item in items {
             let (id, shape) = match item {
                 Item::Struct(s) if s.generics.params.is_empty() => {
@@ -108,7 +128,16 @@ impl Types {
                 Item::Type(t) => (&t.ident, Shape::Opaque("is generic")),
                 Item::Union(u) => (&u.ident, Shape::Opaque("is a union")),
                 Item::Use(u) => {
-                    imports(&u.tree, &[], &mut types.imports);
+                    mentions::imports(&u.tree, &[], &mut imports);
+                    continue;
+                }
+                Item::Fn(syn::ItemFn {
+                    sig: syn::Signature { ident, .. },
+                    ..
+                })
+                | Item::Const(syn::ItemConst { ident, .. })
+                | Item::Static(syn::ItemStatic { ident, .. }) => {
+                    types.values.insert(ident.to_string());
                     continue;
                 }
                 Item::Mod(m) => {
@@ -124,17 +153,12 @@ impl Types {
             types.declared.insert(id.to_string());
             types.shapes.insert(id.to_string(), shape);
         }
+        types.imports = names::targets(&imports);
         types
     }
 
     pub fn primitive(&self, name: &str) -> bool {
         NUMBERS.contains(&name) || matches!(name, "bool" | "char" | "str")
-    }
-
-    /// `use std::fmt;` makes `fmt::Debug` a path into std, not into a crate.
-    /// The import itself is checked where it is declared.
-    pub fn imported(&self, name: &str) -> bool {
-        self.imports.contains_key(name)
     }
 
     pub fn source(&self, ty: &Type) -> String {
@@ -143,16 +167,14 @@ impl Types {
 
     /// Follow this file's imports, so an alias still names the real type.
     pub fn path(&self, path: &syn::Path) -> Vec<String> {
-        let mut names: Vec<_> = path.segments.iter().map(|s| s.ident.to_string()).collect();
-        if path.leading_colon.is_none()
-            && let Some(full) = self.imports.get(&names[0])
-        {
-            names.splice(..1, full.iter().cloned());
+        let names: Vec<_> = path.segments.iter().map(|s| s.ident.to_string()).collect();
+        let found = names::resolve(&names, &self.imports, &HashMap::new()).unwrap_or_default();
+        // Without a single meaning, the name as written has no generator.
+        let mut found = found.into_iter();
+        match (found.next(), found.next()) {
+            (Some(path), None) => path,
+            _ => names,
         }
-        if matches!(names[0].as_str(), "core" | "alloc") {
-            names[0] = "std".into();
-        }
-        names
     }
 
     pub fn receiver(&self, receiver: &syn::Receiver, owner: &str) -> Result<Param, String> {
@@ -168,6 +190,7 @@ impl Types {
             pass,
             storage: owner.into(),
             view: "",
+            changes: self.changes(owner),
         })
     }
 
@@ -204,6 +227,7 @@ impl Types {
         Ok(Param {
             name: name.into(),
             pass,
+            changes: self.changes(&storage),
             storage,
             view,
         })
@@ -318,6 +342,14 @@ impl Types {
         self.changes(source) && syn::parse_str(source).is_ok_and(|ty| self.reaches(&ty, &arc))
     }
 
+    /// Whether it has a slice, a vector or a string. The generator limits
+    /// their length.
+    pub fn grows(&self, source: &str) -> bool {
+        let grows =
+            |path: &[&str]| matches!(path, ["Vec" | "String"] | ["std", "vec" | "string", _]);
+        syn::parse_str(source).is_ok_and(|ty| self.reaches(&ty, &grows))
+    }
+
     pub fn tokio_lock(&self, source: &str) -> bool {
         let lock = |path: &[&str]| path == ["tokio", "sync", "Mutex"];
         syn::parse_str(source).is_ok_and(|ty| self.reaches(&ty, &lock))
@@ -341,6 +373,92 @@ impl Types {
         })
     }
 
+    /// A static of this type holds the same value in every run.
+    pub fn constant(&self, ty: &Type) -> bool {
+        self.fixed(ty, &mut Vec::new())
+    }
+
+    fn fixed(&self, ty: &Type, seen: &mut Vec<String>) -> bool {
+        let path = match ty {
+            Type::Paren(p) => return self.fixed(&p.elem, seen),
+            Type::Reference(r) => return r.mutability.is_none() && self.fixed(&r.elem, seen),
+            Type::Slice(s) => return self.fixed(&s.elem, seen),
+            Type::Array(a) => return self.fixed(&a.elem, seen),
+            Type::Tuple(t) => return t.elems.iter().all(|ty| self.fixed(ty, seen)),
+            Type::FnPtr(_) => return true,
+            Type::Path(p) if p.qself.is_none() => &p.path,
+            _ => return false,
+        };
+        if let Some(id) = path.get_ident().map(ToString::to_string)
+            && let Some(shape) = self.shapes.get(&id)
+        {
+            if seen.contains(&id) {
+                return true;
+            }
+            seen.push(id);
+            return match shape {
+                Shape::Struct(fields) => fields.iter().all(|f| self.fixed(&f.ty, seen)),
+                Shape::Enum(variants) => variants
+                    .iter()
+                    .all(|(_, fields)| fields.iter().all(|f| self.fixed(&f.ty, seen))),
+                Shape::Alias(ty) => self.fixed(ty, seen),
+                Shape::Opaque(_) => false,
+            };
+        }
+        let full = self.path(path);
+        let full: Vec<_> = full.iter().map(String::as_str).collect();
+        let known = match full.as_slice() {
+            [name] => {
+                self.primitive(name)
+                    || matches!(*name, "String" | "Vec" | "Box" | "Option" | "Result")
+            }
+            ["std", "time", "Duration"]
+            | ["std", "cmp", "Ordering"]
+            | ["std", "string", "String"]
+            | ["std", "vec", "Vec"]
+            | ["std", "boxed", "Box"]
+            | ["std", "option", "Option"]
+            | ["std", "result", "Result"] => true,
+            _ => false,
+        };
+        known
+            && path
+                .segments
+                .iter()
+                .all(|segment| match &segment.arguments {
+                    PathArguments::None => true,
+                    PathArguments::AngleBracketed(a) => a
+                        .args
+                        .iter()
+                        .all(|a| matches!(a, GenericArgument::Type(ty) if self.fixed(ty, seen))),
+                    PathArguments::Parenthesized(_) => false,
+                })
+    }
+
+    /// The names that a local type name can stand for.
+    pub fn meanings(&self, name: &str) -> HashSet<String> {
+        let mut found = HashSet::new();
+        let mut open = vec![name.to_owned()];
+        while let Some(name) = open.pop() {
+            if !found.insert(name.clone()) {
+                continue;
+            }
+            if let Some(Shape::Alias(ty)) = self.shapes.get(&name) {
+                let tokens = self.source(ty).parse().unwrap_or_default();
+                open.extend(mentions::Mentions::new(tokens).names);
+            }
+            open.extend(
+                self.imports
+                    .get(&name)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .cloned(),
+            );
+        }
+        found
+    }
+
     /// An `Arc` argument stands for state that other calls also hold.
     pub fn counted(&self, ty: &Type) -> bool {
         matches!(ty, Type::Path(p) if self.path(&p.path) == ["std", "sync", "Arc"])
@@ -356,50 +474,64 @@ impl Types {
             .collect();
         names.sort_unstable();
         for name in names {
-            let (build, show) = match self.shapes.get(name) {
+            let (build, show, copy) = match self.shapes.get(name) {
                 Some(Shape::Struct(fields)) if self.named(name, &mut Vec::new()).is_ok() => {
                     let (pattern, text) = pieces(name, name, fields);
-                    (construct(name, fields), format!("{pattern} => {text},"))
+                    (
+                        construct(name, fields, &built),
+                        format!("{pattern} => {text},"),
+                        format!("{pattern} => {},", construct(name, fields, &copied)),
+                    )
                 }
                 Some(Shape::Enum(variants)) if self.named(name, &mut Vec::new()).is_ok() => {
                     let last = variants.len() - 1;
                     let mut build = format!("match s.draw({last}, |_, rng| rng.up_to({last})) {{");
-                    let mut show = String::new();
+                    let (mut show, mut copy) = (String::new(), String::new());
                     for (i, (variant, fields)) in variants.iter().enumerate() {
                         let path = format!("{name}::{variant}");
                         let arm = if i == last { "_".into() } else { i.to_string() };
-                        build.push_str(&format!("{arm} => {},", construct(&path, fields)));
+                        build.push_str(&format!("{arm} => {},", construct(&path, fields, &built)));
                         let (pattern, text) = pieces(&path, &path, fields);
                         show.push_str(&format!("{pattern} => {text},"));
+                        let copied = construct(&path, fields, &copied);
+                        copy.push_str(&format!("{pattern} => {copied},"));
                     }
                     build.push('}');
-                    (build, show)
+                    (build, show, copy)
                 }
                 _ => continue,
             };
             out.push_str(&format!(
                 "impl crate::rt::Arb for {name} {{\n    fn arb(s: &mut crate::choices::Source) -> Self {{ {build} }}\n    \
-                 fn show(&mut self) -> ::std::string::String {{ match self {{ {show} }} }}\n}}\n"
+                 fn show(&mut self) -> ::std::string::String {{ match self {{ {show} }} }}\n    \
+                 fn copy(&self) -> ::std::option::Option<Self> {{ ::std::option::Option::Some(match self {{ {copy} }}) }}\n}}\n"
             ));
         }
         out
     }
 }
 
-const BUILD: &str = "crate::rt::Arb::arb(s)";
+fn built(_: usize) -> String {
+    "crate::rt::Arb::arb(s)".into()
+}
 
-fn construct(path: &str, fields: &Fields) -> String {
+/// The names come from [`pieces`].
+fn copied(i: usize) -> String {
+    format!("crate::rt::Arb::copy(verificable_{i})?")
+}
+
+fn construct(path: &str, fields: &Fields, value: &dyn Fn(usize) -> String) -> String {
+    let all = fields.iter().enumerate();
+    let all: Vec<_> = all
+        .map(|(i, f)| match &f.ident {
+            Some(id) => format!("{id}: {}", value(i)),
+            None => value(i),
+        })
+        .collect();
     match fields {
         Fields::Unit => path.to_owned(),
-        Fields::Unnamed(f) => format!("{path}({})", vec![BUILD; f.unnamed.len()].join(", ")),
-        Fields::Named(f) => {
-            let fields: Vec<_> = f
-                .named
-                .iter()
-                .filter_map(|f| Some(format!("{}: {BUILD}", f.ident.as_ref()?)))
-                .collect();
-            format!("{path} {{ {} }}", fields.join(", "))
-        }
+        Fields::Unnamed(_) => format!("{path}({})", all.join(", ")),
+        Fields::Named(_) => format!("{path} {{ {} }}", all.join(", ")),
     }
 }
 
@@ -431,20 +563,6 @@ fn pieces(path: &str, label: &str, fields: &Fields) -> (String, String) {
     };
     let arguments: String = bound.iter().map(|b| format!(", {}", shown(b))).collect();
     (pattern, format!("::std::format!({template:?}{arguments})"))
-}
-
-/// A static of this type holds the same value in every run.
-pub(super) fn constant(ty: &Type) -> bool {
-    match ty {
-        Type::Reference(r) => r.mutability.is_none() && constant(&r.elem),
-        Type::Slice(s) => constant(&s.elem),
-        Type::Array(a) => constant(&a.elem),
-        Type::Tuple(t) => t.elems.iter().all(constant),
-        Type::Path(p) => p.path.get_ident().is_some_and(|id| {
-            NUMBERS.iter().any(|n| id == n) || id == "bool" || id == "char" || id == "str"
-        }),
-        _ => false,
-    }
 }
 
 pub(super) fn opaque(ty: &Type) -> bool {

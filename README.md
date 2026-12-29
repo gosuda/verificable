@@ -437,7 +437,7 @@ cargo verificable test insert.rs
 ```
 
 ```text
-tested insert line=1 class=loop property=contracts requires=true
+tested insert line=1 class=loop property=contracts requires=true max_length=128
   pbt passed inputs=1000 filtered=918 exhaustive=false
 seed=0 scope=file: 0 proved, 1 tested. Tested means that no tried input failed. It is not a proof
 ```
@@ -458,7 +458,9 @@ cannot run, the function is `incomplete` and the result names it in `missing`.
 
 `pbt` runs 1000 different inputs that satisfy `requires`. `--cases N` changes
 the number. If there are at most 65,536 possible inputs, it runs all of them and
-reports `exhaustive=true`. Inputs that `requires` rejects only count as
+reports `exhaustive=true`. A slice, vector or string has at most 128 elements or
+characters. The result shows this limit as `max_length`, and `exhaustive` stays
+false if the limit left an input out. Inputs that `requires` rejects only count as
 `filtered`. If too few inputs are left, the status is `incomplete` and not
 `tested`. A function without `ensures` has `property=panic_freedom`. The test
 then only looks for panics, arithmetic overflow, crashes and inputs that run
@@ -479,13 +481,33 @@ The generator builds numbers, `bool`, `char`, `String`, `&str`, slices, `Vec`,
 arrays, `Option`, `Result`, `Box`, `Cell`, `RefCell`, `Arc`, `Mutex`, `RwLock`,
 `Condvar`, atomics, tuples of up to four values and structs and enums from the
 same file. It fills private fields too, so state
-a type's invariant in `requires`. In `ensures`, `x` is the value before the
-call and `future(x)` the value behind a `&mut` argument after it.
+a type's invariant in `requires`.
 
-The file must be self-contained. Generic functions, trait implementations,
-functions in modules, `cfg`, other crates, `crate::` paths, raw pointers and
-threads are `unsupported`. The result lists each of these functions with the
-reason. It never skips one silently.
+In `ensures`, `x` is the value before the call and `future(x)` the value after it.
+`future` needs an argument that the caller can see change. That is a `&mut T`, or a
+shared one such as `&Cell<T>`, `&Mutex<T>` or `&AtomicU8`. The `x` of such an
+argument is a copy with another address, so a contract that compares it with
+`ptr::eq` or counts its owners is `unsupported`.
+
+The file must be self-contained, and a test must be able to repeat an input. These
+functions are `unsupported`:
+
+- generic functions, trait implementations and functions in modules
+- functions that a macro creates, or that stand inside another function or constant
+- functions that use `cfg`, another crate, a `crate::` path or a raw pointer argument
+- functions that use threads, files, sockets, child processes, `thread_local!` or a
+  static that can change
+
+The result lists each of them with the reason. It never skips one silently. The
+check covers everything that a function and its contract reach in the file. It
+follows each name to the real item, also through `use ... as`, `*` and the macros of
+the file. If it cannot follow a name, the function is `unsupported` too.
+
+Unsafe code counts wherever it stands, for example in a macro, in a default method
+of a trait or in the contract. Functions without it are compiled with
+`#[forbid(unsafe_code)]`, and the program does not contain the refused parts of the
+standard library. If the check overlooks something, the program does not compile
+and the command exits 3.
 
 ### Test an async function
 
@@ -551,6 +573,13 @@ lock. Taking both locks before the first change passes every method.
 - `cancellation` drops at least one call at the wait that the result names, while
   the others continue. `inputs` only counts runs that dropped an unfinished call.
 
+In `ensures`, a shared argument has the value from the moment when this call
+started. `future(x)` is the current one, which other calls can have changed too.
+Read a tokio `Mutex` in a contract with `try_lock().unwrap()`. If another call holds
+a lock that `ensures` reads, nobody can tell whether it holds. Such a run counts as
+`unchecked` and not as one of the `inputs`. A contract that panics for any other
+reason is a failure.
+
 Compiling your project ignores `cancel_invariant`, because `any()` is never true.
 Write it in exactly this form. Any other `cfg_attr` on a tested function is
 refused, and so is an invariant that uses no `&T`, `&mut T` or `Arc<T>` argument. A name stands
@@ -570,11 +599,9 @@ test program, these are replaced with versions that switch between calls:
 - `Mutex`, `RwLock`, `Condvar` and `atomic` from `std::sync`
 - `tokio::sync::Mutex` and `tokio::task::yield_now`
 
-Everything else in `tokio`, `std::thread` and other types from `std::sync` such as
-`mpsc`, `Barrier` and `OnceLock` make the function `unsupported`. So do statics,
-`thread_local!`, `extern crate`, files, sockets, child processes and macros such
-as `tokio::select!`, which could hide an `.await`. If the check overlooks such a
-type, the test program does not compile and the command exits 3.
+Everything else in `tokio`, all of `std::thread` and other types from `std::sync`
+such as `mpsc`, `Barrier` and `OnceLock` make the function `unsupported`. So do
+`extern crate` and macros such as `tokio::select!`, which could hide an `.await`.
 
 The replacements come from [shuttle](https://github.com/awslabs/shuttle) 0.9.12.
 The first async test downloads it and its dependencies with pinned
@@ -635,18 +662,19 @@ a file can mix contracts that Lean checks with contracts that it cannot.
 
 `cargo verificable init --test` registers `tests/verificable_tested.rs`. That test
 runs the property-based tests and the proofs together and fails if a contract, a
-signature, a required method or the list of functions changes. It accepts
+signature, a required method or the list of functions changes. It also fails if a
+function, type, constant, macro or import that a contract uses changes, because the
+contract can then mean something else. It accepts
 functions that were only tested, so read its output to see which ones are proved.
 
 `--json` prints one result. Each target has `status`, `classes`, `methods`,
-`missing`, `failure` and `notes`. A method has `inputs`, `filtered`, `exhaustive`
-and `orders`. The `order` of a failure names the call that ran at each step.
+`missing`, `failure`, `max_length` and `notes`. A method has `inputs`, `filtered`,
+`unchecked`, `exhaustive` and `orders`. The `order` of a failure names the call that ran at each step.
 `verified` is true only if every selected function was proved.
 
 **The test runs your code.** Only test files that you trust. The program gets a
 private temporary directory and no environment variables, and it shares the
-time limit and the process cleanup of the proof commands. It can still use your
-files and the network. Cargo settings cannot turn overflow checks off. As for
+time limit and the process cleanup of the proof commands. This is not a sandbox. Cargo settings cannot turn overflow checks off. As for
 proofs, settings [above the temporary directory](#reuse-dependencies) and
 replaced packages end the run with exit 3.
 

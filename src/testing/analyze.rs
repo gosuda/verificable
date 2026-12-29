@@ -3,18 +3,20 @@
 //! cannot be tested is reported with a reason. Nothing is skipped silently.
 use super::{
     Class,
-    asynchronous::{self, Overlap},
+    asynchronous::Overlap,
     contract::{self, Contracts},
+    listing::{self, GENERATED, Generators, Search},
+    mentions::{self, Import, Mentions},
+    names,
     types::{self, Param, Pass, Types},
 };
 use crate::Error;
-use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     ops::Range,
 };
 use syn::{
-    Attribute, Block, FnArg, ImplItem, Item, Pat, ReturnType, Signature, UseTree,
+    Attribute, FnArg, ImplItem, Item, Pat, ReturnType, Signature,
     spanned::Spanned,
     visit::{self, Visit},
 };
@@ -29,6 +31,8 @@ pub(super) struct Function {
     /// False for modules, traits and macros, listed because they can hold
     /// functions.
     pub callable: bool,
+    /// The text of whatever else in the file decides what the contract means.
+    pub uses: Vec<String>,
     pub plan: Result<Plan, String>,
 }
 
@@ -40,16 +44,19 @@ pub(super) struct Plan {
     pub unsafe_call: bool,
     /// Set for an `async fn`, and for others that use a replaced type.
     pub overlap: Option<Overlap>,
-    /// Top-level items this function needs, including its own.
-    pub items: BTreeSet<usize>,
+    /// Top-level items this function needs, including its own, and which of
+    /// their parts.
+    pub kept: BTreeMap<usize, BTreeSet<usize>>,
 }
 
 pub(super) struct File {
     /// The source without contracts, at unchanged byte and line positions.
     pub text: String,
     pub items: Vec<Range<usize>>,
-    /// The names each item declares.
-    pub names: Vec<Vec<String>>,
+    /// The parts of each item that only stay if something needs them.
+    pub parts: Vec<Vec<Piece>>,
+    /// The struct or enum that each item declares.
+    pub declares: Vec<Option<String>>,
     pub functions: Vec<Function>,
     pub types: Types,
     /// The byte order mark that syn leaves out of its positions.
@@ -58,378 +65,360 @@ pub(super) struct File {
     pub scan: crate::Scan,
 }
 
-/// What the tokens of a declaration say about how it runs.
-#[derive(Clone, Copy, Default)]
-pub(super) struct Traits {
-    unsafety: bool,
-    loops: bool,
-    pub awaits: bool,
-    concurrent: bool,
-    conditional: bool,
-    /// Names a memory ordering weaker than `SeqCst`.
-    pub weak: bool,
+pub(super) enum Piece {
+    Method(Range<usize>),
+    /// Replaces the `use` that it comes from.
+    Import(String),
 }
 
-impl Traits {
-    fn join(&mut self, other: Self) {
-        self.unsafety |= other.unsafety;
-        self.loops |= other.loops;
-        self.awaits |= other.awaits;
-        self.concurrent |= other.concurrent;
-        self.conditional |= other.conditional;
-        self.weak |= other.weak;
-    }
-}
-
-#[derive(Clone, Default)]
-pub(super) struct Mentions {
-    pub names: HashSet<String>,
-    /// First segments of paths such as `rand::random`.
-    roots: HashSet<String>,
-    /// Paths with several segments, as written.
-    pub paths: HashSet<Vec<String>>,
-    /// Macros that are called, without their path.
-    pub macros: HashSet<String>,
-    pub traits: Traits,
-}
-
-/// Words that can stand before a path or a negation without being part of it.
-const KEYWORDS: [&str; 24] = [
-    "as", "async", "await", "break", "const", "continue", "dyn", "else", "for", "if", "impl", "in",
-    "let", "loop", "match", "move", "mut", "ref", "return", "static", "type", "use", "where",
-    "while",
-];
-
-impl Mentions {
-    fn new(stream: TokenStream) -> Self {
-        let mut mentions = Self::default();
-        mentions.read(stream);
-        mentions
-    }
-
-    // Look inside macro arguments too. They are plain tokens to the parser.
-    fn read(&mut self, stream: TokenStream) {
-        let tokens: Vec<_> = stream.into_iter().collect();
-        let punct = |i: Option<usize>, ch: char| {
-            i.and_then(|i| tokens.get(i))
-                .is_some_and(|t| matches!(t, TokenTree::Punct(p) if p.as_char() == ch))
-        };
-        for (i, token) in tokens.iter().enumerate() {
-            let id = match token {
-                TokenTree::Group(group) => {
-                    let first = group.stream().into_iter().next();
-                    let attribute = group.delimiter() == Delimiter::Bracket
-                        && (punct(i.checked_sub(1), '#')
-                            || punct(i.checked_sub(1), '!') && punct(i.checked_sub(2), '#'));
-                    self.traits.conditional |= attribute
-                        && matches!(first, Some(TokenTree::Ident(id)) if id == "cfg" || id == "cfg_attr");
-                    self.read(group.stream());
-                    continue;
-                }
-                TokenTree::Ident(id) => id.to_string(),
-                _ => continue,
-            };
-            let id = id.trim_start_matches("r#").to_owned();
-            // A macro variable stands for tokens that the call spells out.
-            if punct(i.checked_sub(1), '$') && id != "crate" {
-                continue;
-            }
-            // `a::b` and `Vec::<u8>::new` continue a path. `::std` starts one.
-            let nested = punct(i.checked_sub(1), ':')
-                && punct(i.checked_sub(2), ':')
-                && match i.checked_sub(3).and_then(|i| tokens.get(i)) {
-                    Some(TokenTree::Ident(id)) => !KEYWORDS.iter().any(|k| id == k),
-                    Some(TokenTree::Punct(p)) => p.as_char() == '>',
-                    _ => false,
-                };
-            match id.as_str() {
-                "Relaxed" | "Acquire" | "Release" | "AcqRel" => self.traits.weak = true,
-                "unsafe" => self.traits.unsafety = true,
-                "while" | "loop" => self.traits.loops = true,
-                // for<'a> introduces lifetimes, not iteration.
-                "for" => self.traits.loops |= !punct(Some(i + 1), '<'),
-                "await" => self.traits.awaits = true,
-                "async" => self.traits.concurrent = true,
-                "cfg" => self.traits.conditional |= punct(Some(i + 1), '!'),
-                "spawn" | "scope" | "Builder" => {
-                    self.traits.concurrent |= nested
-                        && (punct(i.checked_sub(4), '$')
-                            || matches!(i.checked_sub(3).and_then(|i| tokens.get(i)),
-                                Some(TokenTree::Ident(id)) if id == "thread"));
-                }
-                _ => {}
-            }
-            if !nested {
-                let mut path = vec![id.clone()];
-                let mut next = i + 1;
-                while punct(Some(next), ':')
-                    && punct(Some(next + 1), ':')
-                    && let Some(TokenTree::Ident(id)) = tokens.get(next + 2)
-                {
-                    path.push(id.to_string().trim_start_matches("r#").to_owned());
-                    next += 3;
-                }
-                if punct(Some(next), '!')
-                    && matches!(tokens.get(next + 1), Some(TokenTree::Group(_)))
-                    && !KEYWORDS.contains(&path[path.len() - 1].as_str())
-                {
-                    self.macros.extend(path.last().cloned());
-                }
-                if punct(Some(i + 1), ':') && punct(Some(i + 2), ':') {
-                    self.roots.insert(id.clone());
-                    self.paths.insert(path);
-                }
-            }
-            self.names.insert(id);
-        }
-    }
-}
-
-/// Local name to full path for every import that is not a glob.
-pub(super) fn imports(tree: &UseTree, prefix: &[String], out: &mut HashMap<String, Vec<String>>) {
-    let joined = |id: &syn::Ident| {
-        let mut path = prefix.to_vec();
-        path.push(id.to_string());
-        path
-    };
-    match tree {
-        UseTree::Path(p) => imports(&p.tree, &joined(&p.ident), out),
-        UseTree::Name(n) if n.ident == "self" => {
-            if let Some(last) = prefix.last() {
-                out.insert(last.clone(), prefix.to_vec());
-            }
-        }
-        UseTree::Name(n) => drop(out.insert(n.ident.to_string(), joined(&n.ident))),
-        UseTree::Rename(r) if r.ident == "self" => {
-            out.insert(r.rename.to_string(), prefix.to_vec());
-        }
-        UseTree::Rename(r) => drop(out.insert(r.rename.to_string(), joined(&r.ident))),
-        UseTree::Group(g) => g.items.iter().for_each(|tree| imports(tree, prefix, out)),
-        UseTree::Glob(_) => {}
-    }
-}
-
-fn roots(tree: &UseTree, out: &mut HashSet<String>) {
-    match tree {
-        UseTree::Path(p) => drop(out.insert(p.ident.to_string())),
-        UseTree::Name(n) => drop(out.insert(n.ident.to_string())),
-        UseTree::Rename(r) => drop(out.insert(r.ident.to_string())),
-        UseTree::Group(g) => g.items.iter().for_each(|tree| roots(tree, out)),
-        UseTree::Glob(_) => {}
-    }
-}
-
-/// The path before every `*` in an import.
-fn globs(tree: &UseTree, prefix: &[String], out: &mut Vec<Vec<String>>) {
-    match tree {
-        UseTree::Glob(_) => out.push(prefix.to_vec()),
-        UseTree::Path(p) => {
-            let mut path = prefix.to_vec();
-            path.push(p.ident.to_string());
-            globs(&p.tree, &path, out);
-        }
-        UseTree::Group(g) => g.items.iter().for_each(|tree| globs(tree, prefix, out)),
-        _ => {}
-    }
-}
-
-/// A function body, macro or initializer that other code can reach by name.
-struct Unit {
-    name: Option<String>,
-    mentions: Mentions,
+/// A method of an inherent impl or one name of a `use`.
+struct Part {
+    name: String,
+    /// Where a method stands. A `use` is written again with the names that
+    /// are needed.
+    range: Range<usize>,
+    code: Mentions,
+    import: Option<Import>,
 }
 
 /// One top-level item and what it takes to keep it in the test program.
-pub(super) struct Node {
-    names: Vec<String>,
-    /// Names or imports that cannot be looked up are always kept.
+struct Node {
+    names: HashSet<String>,
+    /// It can change code that does not name it.
     always: bool,
-    pub mentions: Mentions,
-    roots: HashSet<String>,
-    units: Vec<Unit>,
+    /// Everything outside the parts.
+    frame: Mentions,
+    parts: Vec<Part>,
     foreign: bool,
-    pub kind: Kind,
+    /// A `use`, which only stays for its parts.
+    list: bool,
 }
 
-/// Items that tests of async code treat differently.
-pub(super) enum Kind {
-    /// Full imported paths, and the paths before a `*`.
-    Use(Vec<Vec<String>>, Vec<Vec<String>>),
-    ExternCrate,
-    /// A static that keeps a value from one run to the next.
-    State(String),
-    MacroRules(String),
-    Other,
+struct Reader<'a> {
+    text: &'a str,
+    types: &'a Types,
+    generators: &'a Generators,
+    /// The functions that each trait or module declares.
+    functions: &'a HashMap<String, HashSet<String>>,
 }
 
-fn node(item: &Item, read: &dyn Fn(Range<usize>) -> Mentions) -> Node {
-    let mut names = Vec::new();
-    let mut units = Vec::new();
-    let mut paths = HashSet::new();
-    let (mut always, mut foreign) = (false, false);
-    let mut kind = Kind::Other;
-    let mut whole = read(item.span().byte_range());
-    let body = |sig: &Signature, block: &Block| {
-        read(sig.span().byte_range().start..block.span().byte_range().end)
-    };
-    match item {
-        Item::Fn(f) => {
-            names.push(f.sig.ident.to_string());
-            units.push(Unit {
-                name: Some(f.sig.ident.to_string()),
-                mentions: body(&f.sig, &f.block),
-            });
-        }
-        Item::Impl(block) => {
-            names.extend(read(block.self_ty.span().byte_range()).names);
-            for member in &block.items {
-                if let ImplItem::Fn(f) = member {
-                    // Operators, drops and coercions call trait methods
-                    // without naming them, so those count as reached.
-                    let name = f.sig.ident.to_string();
-                    units.push(Unit {
-                        name: block.trait_.is_none().then_some(name),
-                        mentions: body(&f.sig, &f.block),
+impl Reader<'_> {
+    fn node(&self, item: &Item) -> Node {
+        let whole = item.span().byte_range();
+        let mut names = HashSet::new();
+        let mut parts = Vec::new();
+        let (mut always, mut foreign, mut list) = (false, false, false);
+        match item {
+            Item::Impl(block) => {
+                let range = block.self_ty.span().byte_range();
+                for name in read(self.text, range, &[]).names {
+                    names.extend(self.types.meanings(&name));
+                }
+                if let Some((path, _)) = &block.trait_ {
+                    // `impl PartialEq<Local> for String`
+                    for segment in &path.segments {
+                        let range = segment.arguments.span().byte_range();
+                        names.extend(read(self.text, range, &[]).names);
+                    }
+                    // For another type, only a method call can lead here.
+                    if names.is_disjoint(&self.types.declared) {
+                        let root = &path.segments[0].ident.to_string();
+                        names.extend(self.functions.get(root).into_iter().flatten().cloned());
+                    }
+                    // `<Type as Trait>::Name` can stand for any type.
+                    always = matches!(&*block.self_ty, syn::Type::Path(p) if p.qself.is_some());
+                } else {
+                    for member in &block.items {
+                        if let ImplItem::Fn(f) = member {
+                            let range = f.span().byte_range();
+                            parts.push(Part {
+                                name: f.sig.ident.to_string(),
+                                code: read(self.text, range.clone(), &[]),
+                                range,
+                                import: None,
+                            });
+                        }
+                    }
+                }
+            }
+            Item::Use(u) => {
+                list = true;
+                let mut found = Vec::new();
+                mentions::imports(&u.tree, &[], &mut found);
+                for import in found {
+                    let mut code = Mentions::default();
+                    code.names.extend(import.path.iter().cloned());
+                    parts.push(Part {
+                        name: import.name.clone().unwrap_or_default(),
+                        range: whole.clone(),
+                        code,
+                        import: Some(import),
                     });
                 }
             }
-        }
-        Item::Use(u) => {
-            let mut map = HashMap::new();
-            imports(&u.tree, &[], &mut map);
-            // In `use std::{cell::Cell}`, `cell` is not the root of a path.
-            whole.roots.clear();
-            whole.paths.clear();
-            roots(&u.tree, &mut paths);
-            let mut all = Vec::new();
-            globs(&u.tree, &[], &mut all);
-            always = !all.is_empty();
-            kind = Kind::Use(map.values().cloned().collect(), all);
-            names.extend(map.into_keys());
-        }
-        Item::Macro(m) => match &m.ident {
-            Some(id) => {
-                names.push(id.to_string());
-                kind = Kind::MacroRules(id.to_string());
-                units.push(Unit {
-                    name: Some(id.to_string()),
-                    mentions: whole.clone(),
-                });
-            }
-            // This may declare anything, including functions.
-            None => always = true,
-        },
-        Item::ForeignMod(m) => {
-            foreign = true;
-            for member in &m.items {
-                match member {
-                    syn::ForeignItem::Fn(f) => names.push(f.sig.ident.to_string()),
-                    syn::ForeignItem::Static(s) => names.push(s.ident.to_string()),
-                    _ => always = true,
+            Item::Macro(m) => match &m.ident {
+                Some(id) => drop(names.insert(id.to_string())),
+                None => {
+                    let code = read(self.text, whole.clone(), &[]);
+                    always = !m
+                        .mac
+                        .path
+                        .segments
+                        .iter()
+                        .any(|s| s.ident == "thread_local");
+                    names.extend(code.statics.into_iter().map(|(name, _)| name));
+                }
+            },
+            Item::ForeignMod(m) => {
+                foreign = true;
+                for member in &m.items {
+                    match member {
+                        syn::ForeignItem::Fn(f) => names.insert(f.sig.ident.to_string()),
+                        syn::ForeignItem::Static(s) => names.insert(s.ident.to_string()),
+                        syn::ForeignItem::Type(t) => names.insert(t.ident.to_string()),
+                        _ => {
+                            always = true;
+                            false
+                        }
+                    };
                 }
             }
-        }
-        Item::Const(syn::ItemConst { ident, .. })
-        | Item::Static(syn::ItemStatic { ident, .. })
-        | Item::Trait(syn::ItemTrait { ident, .. }) => {
-            names.push(ident.to_string());
-            if let Item::Static(s) = item
-                && (matches!(s.mutability, syn::StaticMutability::Mut(_))
-                    || !types::constant(&s.ty))
-            {
-                kind = Kind::State(ident.to_string());
+            Item::Const(syn::ItemConst { ident, .. })
+            | Item::Enum(syn::ItemEnum { ident, .. })
+            | Item::Fn(syn::ItemFn {
+                sig: Signature { ident, .. },
+                ..
+            })
+            | Item::Mod(syn::ItemMod { ident, .. })
+            | Item::Static(syn::ItemStatic { ident, .. })
+            | Item::Struct(syn::ItemStruct { ident, .. })
+            | Item::Trait(syn::ItemTrait { ident, .. })
+            | Item::Type(syn::ItemType { ident, .. })
+            | Item::Union(syn::ItemUnion { ident, .. }) => {
+                // Many constants without a use share the name `_`.
+                if ident != "_" {
+                    names.insert(ident.to_string());
+                }
             }
-            units.push(Unit {
-                name: Some(ident.to_string()),
-                mentions: whole.clone(),
-            });
+            // `extern crate` and anything that syn does not know.
+            _ => always = true,
         }
-        Item::Enum(syn::ItemEnum { ident, .. })
-        | Item::Struct(syn::ItemStruct { ident, .. })
-        | Item::Type(syn::ItemType { ident, .. })
-        | Item::Union(syn::ItemUnion { ident, .. }) => names.push(ident.to_string()),
-        Item::Mod(m) => {
-            names.push(m.ident.to_string());
-            units.push(Unit {
-                name: Some(m.ident.to_string()),
-                mentions: whole.clone(),
-            });
+        let holes: Vec<_> = match list {
+            true => vec![match item {
+                Item::Use(u) => u.tree.span().byte_range(),
+                _ => whole.clone(),
+            }],
+            false => parts.iter().map(|part| part.range.clone()).collect(),
+        };
+        let mut frame = read(self.text, whole, &holes);
+        if matches!(item, Item::Verbatim(_) | Item::TraitAlias(_)) {
+            frame.unknown = Some("depends on syntax that this version cannot read".into());
         }
-        Item::ExternCrate(e) => {
-            paths.insert(e.ident.to_string());
-            always = true;
-            kind = Kind::ExternCrate;
+        if list {
+            frame.imports.clear();
+            frame.unknown = None;
         }
-        _ => always = true,
-    }
-    Node {
-        names,
-        always,
-        mentions: whole,
-        roots: paths,
-        units,
-        foreign,
-        kind,
-    }
-}
-
-/// Whatever the kept items name, plus the impls of kept types.
-fn closure(nodes: &[Option<Node>], own: usize, start: &HashSet<String>) -> BTreeSet<usize> {
-    let mut kept = BTreeSet::new();
-    let mut wanted = start.clone();
-    loop {
-        let before = kept.len();
-        for (i, node) in nodes.iter().enumerate() {
-            let Some(node) = node else { continue };
-            let named = i == own || node.always || node.names.iter().any(|n| wanted.contains(n));
-            if named && kept.insert(i) {
-                wanted.extend(node.mentions.names.iter().cloned());
+        // Code inside a function or a module can implement a trait such as
+        // Drop for a type outside.
+        if !matches!(item, Item::Impl(_) | Item::Use(_)) {
+            let search = Search::new(self.generators, false).below(item);
+            for ty in &search.impls {
+                for name in Mentions::new(ty.parse().unwrap_or_default()).names {
+                    names.extend(self.types.meanings(&name));
+                }
             }
+            let hidden =
+                search.generated || !frame.declared.is_empty() && frame.names.contains("impl");
+            let outward = !matches!(item, Item::Mod(_))
+                || ["super", "crate"].iter().any(|r| frame.roots.contains(*r));
+            always |= outward && hidden && !matches!(item, Item::Macro(_));
         }
-        if kept.len() == before {
-            return kept;
+        always |=
+            matches!(item, Item::Mod(m) if m.attrs.iter().any(|a| a.path().is_ident("macro_use")));
+        Node {
+            names,
+            always,
+            frame,
+            parts,
+            foreign,
+            list,
         }
     }
 }
 
-fn reach(nodes: &[Option<Node>], items: &BTreeSet<usize>, start: &Mentions) -> Traits {
-    let mut traits = start.traits;
-    let mut wanted = start.names.clone();
-    let mut seen = HashSet::new();
-    loop {
-        let before = seen.len();
-        for &i in items {
-            for (j, unit) in nodes[i].iter().flat_map(|node| &node.units).enumerate() {
-                let reached = unit.name.as_ref().is_none_or(|name| wanted.contains(name));
-                if reached && seen.insert((i, j)) {
-                    traits.join(unit.mentions.traits);
-                    wanted.extend(unit.mentions.names.iter().cloned());
-                }
-            }
-        }
-        if seen.len() == before {
-            return traits;
+/// The parts of the file that one function needs.
+struct Reached {
+    /// Items and the parts of them that stay.
+    kept: BTreeMap<usize, BTreeSet<usize>>,
+    /// Everything that the kept code says.
+    code: Mentions,
+    imports: Vec<Import>,
+    foreign: bool,
+}
+
+impl Reached {
+    fn keep(&mut self, node: &Node, item: usize, part: Option<usize>) {
+        let kept = self.kept.entry(item).or_insert_with(|| {
+            self.code.join(&node.frame);
+            self.foreign |= node.foreign;
+            BTreeSet::new()
+        });
+        if let Some(index) = part
+            && kept.insert(index)
+        {
+            self.code.join(&node.parts[index].code);
+            self.imports.extend(node.parts[index].import.clone());
         }
     }
 }
 
 struct Site<'a> {
     item: usize,
+    /// The position among the parts of an impl.
+    part: Option<usize>,
     owner: Option<String>,
     attrs: &'a [Attribute],
     sig: &'a Signature,
-    block: &'a Block,
 }
 
 struct Analysis<'a> {
     original: &'a str,
+    /// The original text without contracts.
     text: &'a str,
+    items: &'a [Item],
     nodes: &'a [Option<Node>],
     types: &'a Types,
+    /// Macros that the file declares at the top level.
+    macros: &'a HashSet<String>,
+    functions: &'a HashMap<String, HashSet<String>>,
 }
 
 impl Analysis<'_> {
-    fn plan(&self, site: Site<'_>) -> Result<Plan, String> {
+    /// Whatever the function and its contract name, whatever that names, and
+    /// the impls of every type among it.
+    fn reach(&self, site: Option<&Site<'_>>, contract: &Mentions) -> Reached {
+        let mut reached = Reached {
+            kept: BTreeMap::new(),
+            code: contract.clone(),
+            imports: Vec::new(),
+            foreign: false,
+        };
+        let nodes = || {
+            let all = self.nodes.iter().enumerate();
+            all.filter_map(|(i, node)| Some((i, node.as_ref()?)))
+        };
+        if let Some(site) = site
+            && let Some(own) = &self.nodes[site.item]
+        {
+            reached.keep(own, site.item, site.part);
+        }
+        loop {
+            let before = (reached.kept.len(), reached.code.names.len());
+            for (i, node) in nodes() {
+                let wanted = &reached.code.names;
+                if !node.list && (node.always || !node.names.is_disjoint(wanted)) {
+                    reached.keep(node, i, None);
+                }
+                if !node.list && !reached.kept.contains_key(&i) {
+                    continue;
+                }
+                for (j, part) in node.parts.iter().enumerate() {
+                    let wanted = &reached.code.names;
+                    let needed = match &part.import {
+                        Some(import) => match &import.name {
+                            None => true,
+                            // A trait is used through its methods.
+                            Some(name) => {
+                                name != "_" && wanted.contains(name)
+                                    || import
+                                        .path
+                                        .iter()
+                                        .find(|name| *name != "self")
+                                        .and_then(|root| self.functions.get(root))
+                                        .is_some_and(|all| !all.is_disjoint(wanted))
+                            }
+                        },
+                        None => wanted.contains(&part.name),
+                    };
+                    if needed {
+                        reached.keep(node, i, Some(j));
+                    }
+                }
+            }
+            if before == (reached.kept.len(), reached.code.names.len()) {
+                return reached;
+            }
+        }
+    }
+
+    /// Keep other imports from std in the program, because they can be
+    /// traits. They need no check, because nothing names them.
+    fn keep_traits(&self, reached: &mut Reached, tasks: bool) {
+        for (i, node) in self.nodes.iter().enumerate() {
+            let lists = node
+                .iter()
+                .filter(|n| n.list && !n.frame.traits.conditional);
+            let parts = lists.flat_map(|n| &n.parts);
+            for (j, part) in parts.enumerate() {
+                let root =
+                    |import: &Import| matches!(import.path[0].as_str(), "std" | "core" | "alloc");
+                if let Some(import) = &part.import
+                    && root(import)
+                    && names::harmless(import, &self.types.imports, tasks)
+                {
+                    reached.kept.entry(i).or_default().insert(j);
+                }
+            }
+        }
+    }
+
+    /// Everything in the file that decides what the contract means, without
+    /// the function itself.
+    fn uses(&self, site: &Site<'_>) -> Vec<String> {
+        let Ok(contracts) = contract::parse(site.attrs, self.original) else {
+            return Vec::new();
+        };
+        let mut code = contracts.mentions();
+        if code.names.is_empty() {
+            return Vec::new();
+        }
+        // `self.total()` does not name the type that has the method.
+        let sig = site.sig.span().byte_range();
+        code.names.extend(read(self.text, sig, &[]).names);
+        code.names.extend(site.owner.clone());
+        let mut uses = Vec::new();
+        for (i, kept) in self.reach(None, &code).kept {
+            let node = self.nodes[i].iter().flat_map(|node| &node.parts);
+            let parts: Vec<_> = node.enumerate().filter(|(j, _)| kept.contains(j)).collect();
+            let mut add = |range: Range<usize>| uses.push(self.original[range].to_owned());
+            let own = |part| i == site.item && part == site.part;
+            match &self.items[i] {
+                Item::Use(_) => {
+                    let imports = parts.iter().filter_map(|(_, part)| part.import.as_ref());
+                    uses.extend(imports.map(Import::declaration));
+                }
+                Item::Impl(block) if block.trait_.is_none() => {
+                    let brace = block.brace_token.span.open().byte_range();
+                    add(self.items[i].span().byte_range().start..brace.end);
+                    for member in &block.items {
+                        if !matches!(member, ImplItem::Fn(_)) {
+                            add(member.span().byte_range());
+                        }
+                    }
+                    for (j, part) in parts {
+                        if !own(Some(j)) {
+                            add(part.range.clone());
+                        }
+                    }
+                }
+                item if !own(None) => add(item.span().byte_range()),
+                _ => {}
+            }
+        }
+        uses
+    }
+
+    fn plan(&self, site: &Site<'_>) -> Result<Plan, String> {
         let sig = site.sig;
         if sig.variadic.is_some() {
             return Err("variadic functions have no input generator".into());
@@ -440,19 +429,20 @@ impl Analysis<'_> {
             return Err("generic functions need a concrete type, which cannot be guessed".into());
         }
         let contracts = contract::parse(site.attrs, self.original)?;
-        let body = sig.span().byte_range().start..site.block.span().byte_range().end;
-        let mentions = read(self.text, body);
-        let mut names = mentions.names.clone();
-        names.extend(contracts.names());
-        let items = closure(self.nodes, site.item, &names);
+        // Contracts run too, so what they reach needs the same tests.
+        let mut own = contracts.mentions();
+        let mut reached = self.reach(Some(site), &own);
+        if let Some(node) = &self.nodes[site.item] {
+            own.join(site.part.map_or(&node.frame, |part| &node.parts[part].code));
+        }
         let asynchronous = sig.asyncness.is_some();
-        let kept: Vec<_> = items
-            .iter()
-            .filter_map(|&i| self.nodes[i].as_ref())
-            .collect();
         // Only the program for async functions replaces tokio.
-        let replaced = asynchronous || asynchronous::tokio(&kept);
-        self.self_contained(&items, replaced)?;
+        let tasks = asynchronous || reached.code.names.contains("tokio");
+        if reached.foreign {
+            return Err("depends on a function from another language".into());
+        }
+        let code = &reached.code;
+        names::refuse(code, &reached.imports, self.macros, self.types, tasks)?;
 
         let mut params = Vec::new();
         for arg in &sig.inputs {
@@ -466,7 +456,7 @@ impl Analysis<'_> {
                         let name = id.ident.to_string();
                         let owner = site.owner.as_deref();
                         let mut param = self.types.param(&name, &arg.ty, owner)?;
-                        if sig.asyncness.is_some() && self.types.counted(&arg.ty) {
+                        if asynchronous && self.types.counted(&arg.ty) {
                             param.pass = Pass::Counted;
                         }
                         param
@@ -483,91 +473,85 @@ impl Analysis<'_> {
                 return Err("the result may borrow from a mutable argument".into());
             }
         }
+        contracts.comparable(&params)?;
 
-        // Contracts run too, so unsafe code they reach needs the same tests.
-        let start = Mentions { names, ..mentions };
-        let traits = reach(self.nodes, &items, &start);
         let unsafe_call = matches!(sig.safety, syn::Safety::Unsafe(_));
         let mut classes = Vec::new();
-        if traits.loops {
+        if code.traits.loops {
             classes.push(Class::Loop);
         }
-        if traits.unsafety || unsafe_call {
+        if code.traits.unsafety || unsafe_call {
             classes.push(Class::Unsafe);
         }
-        if replaced {
-            asynchronous::refuse(&kept, self.types)?;
-        }
-        let mut overlap = replaced.then(Overlap::default);
+        let mut overlap = tasks.then(Overlap::default);
         if asynchronous {
             classes.push(Class::Async);
             overlap = Some(Overlap::new(
-                &kept, self.types, &params, &contracts, &start, traits,
+                code,
+                self.macros,
+                self.types,
+                &params,
+                &contracts,
+                &own,
             ));
-        } else if traits.concurrent || traits.awaits {
-            return Err("a synchronous function that starts threads or futures cannot be tested, because their order cannot be controlled".into());
+        } else if code.traits.futures || code.traits.awaits {
+            return Err("a synchronous function that runs futures cannot be tested, because their order cannot be controlled".into());
         } else if contracts.invariant.is_some() {
             return Err("cancel_invariant only applies to an async function".into());
         }
         if classes.is_empty() {
             classes.push(Class::Other);
         }
+        self.keep_traits(&mut reached, tasks);
         Ok(Plan {
             classes,
             params,
-            owner: site.owner,
+            owner: site.owner.clone(),
             contracts,
             unsafe_call,
             overlap,
-            items,
+            kept: reached.kept,
         })
     }
+}
 
-    /// The test program contains this file only.
-    fn self_contained(&self, items: &BTreeSet<usize>, tokio: bool) -> Result<(), String> {
-        for node in items.iter().filter_map(|&i| self.nodes[i].as_ref()) {
-            if node.foreign {
-                return Err("depends on a function from another language".into());
-            }
-            if node.mentions.traits.conditional {
-                return Err("depends on code selected by cfg".into());
-            }
-            // A lowercase root that nothing here declares is a crate.
-            let unknown = node.mentions.roots.iter().filter(|root| {
-                root.starts_with(|c: char| c.is_lowercase()) && !self.types.primitive(root)
-            });
-            for root in node.roots.iter().chain(unknown) {
-                if matches!(root.as_str(), "crate" | "super") {
-                    return Err(
-                        "depends on the enclosing crate, which is not in the test program".into(),
-                    );
-                }
-                let known = matches!(root.as_str(), "std" | "core" | "alloc" | "self")
-                    || tokio && root == "tokio"
-                    || self.types.declared.contains(root)
-                    || self.types.imported(root);
-                if !known {
-                    return Err(format!(
-                        "depends on `{root}`, which is not in the test program"
-                    ));
-                }
-            }
-        }
-        Ok(())
+/// Read a range of the file without the `holes` in it.
+fn read(text: &str, range: Range<usize>, holes: &[Range<usize>]) -> Mentions {
+    let mut bytes = text.as_bytes()[range.clone()].to_vec();
+    for hole in holes {
+        blank(&mut bytes, hole.start - range.start..hole.end - range.start);
+    }
+    match String::from_utf8(bytes).map(|text| text.parse()) {
+        Ok(Ok(tokens)) => Mentions::new(tokens),
+        // The whole file already parsed, so this is not expected.
+        _ => Mentions {
+            unknown: Some("depends on code that this version cannot read".into()),
+            ..Mentions::default()
+        },
     }
 }
 
-fn read(text: &str, range: Range<usize>) -> Mentions {
-    // The whole file already parsed, so any whole declaration does too.
-    Mentions::new(text[range].parse().unwrap_or_default())
-}
-
+/// Attributes that the test program must not have.
 #[derive(Default)]
 struct Removable(Vec<Range<usize>>);
 
 impl<'ast> Visit<'ast> for Removable {
     fn visit_attribute(&mut self, attr: &'ast Attribute) {
-        if contract::removable(attr) {
+        // A lint that ends the build could fire because the program only
+        // holds a part of the file. The program decides about unsafe code,
+        // and two copies of an exported macro would collide.
+        let lint = |names: &[&str]| names.iter().any(|name| attr.path().is_ident(name));
+        let about_unsafe = || match &attr.meta {
+            syn::Meta::List(list) => {
+                let names = Mentions::new(list.tokens.clone()).names;
+                names.contains("unsafe_code")
+            }
+            _ => false,
+        };
+        if contract::removable(attr)
+            || lint(&["deny", "forbid", "macro_export"])
+            || lint(&["allow", "expect", "warn"]) && about_unsafe()
+        {
             self.0.push(attr.span().byte_range());
         }
         visit::visit_attribute(self, attr);
@@ -579,6 +563,191 @@ pub(super) fn blank(text: &mut [u8], range: Range<usize>) {
     for byte in &mut text[range] {
         if !matches!(byte, b'\n' | b'\r') {
             *byte = b' ';
+        }
+    }
+}
+
+/// Everything in the file that is or can hold a function.
+struct Listing<'a> {
+    original: &'a str,
+    offset: usize,
+    scan: &'a crate::Scan,
+    functions: Vec<Function>,
+}
+
+impl Listing<'_> {
+    fn add(
+        &mut self,
+        name: String,
+        span: proc_macro2::Span,
+        callable: bool,
+        (plan, uses): (Result<Plan, String>, Vec<String>),
+    ) {
+        let (line, range) = (span.start().line, span.byte_range());
+        let start = range.start + self.offset;
+        let outside_proof = if self.scan.targets.iter().any(|t| t.start == start) {
+            None
+        } else {
+            let excluded = self.scan.excluded.iter();
+            let reason = excluded
+                .clone()
+                .find(|e| e.line == line && (e.name == name || e.kind == "impl"))
+                .map_or("outside the proof language", |e| e.reason.as_str());
+            Some(reason.to_owned())
+        };
+        self.functions.push(Function {
+            name,
+            line,
+            range: start..range.end + self.offset,
+            outside_proof,
+            callable,
+            uses,
+            plan,
+        });
+    }
+
+    fn refuse(&mut self, name: String, span: proc_macro2::Span, reason: &str) {
+        self.add(name, span, false, (Err(reason.to_owned()), Vec::new()));
+    }
+
+    /// Every entry of its own that `search` found, below the name `at`.
+    fn hidden(&mut self, search: Search<'_>, at: Option<&str>) {
+        match at {
+            // One entry for the whole constant says enough.
+            Some(name) => {
+                if let Some(first) = search.found.first() {
+                    self.refuse(name.to_owned(), first.span, first.reason);
+                }
+            }
+            None => {
+                for hidden in search.found {
+                    self.refuse(hidden.name, hidden.span, hidden.reason);
+                }
+            }
+        }
+    }
+
+    fn item(&mut self, index: usize, item: &Item, analysis: &Analysis<'_>, makes: &Generators) {
+        let span = item.span();
+        let inside = |constant| Search::new(makes, constant).below(item);
+        let (kind, ident) = match item {
+            Item::Fn(f) => {
+                let site = Site {
+                    item: index,
+                    part: None,
+                    owner: None,
+                    attrs: &f.attrs,
+                    sig: &f.sig,
+                };
+                let plan = (analysis.plan(&site), analysis.uses(&site));
+                self.add(f.sig.ident.to_string(), span, true, plan);
+                self.hidden(inside(false), None);
+                return;
+            }
+            Item::Impl(block) => return self.methods(index, block, analysis, makes),
+            Item::Mod(m) => {
+                let reason = "functions inside a module are not selected";
+                return self.refuse(format!("mod {}", m.ident), span, reason);
+            }
+            Item::Macro(m) if m.ident.is_none() => {
+                return self.refuse(listing::called(&m.mac), span, GENERATED);
+            }
+            // A macro only holds functions where it is called, and the
+            // functions of a foreign block are not in this file.
+            Item::Macro(_) | Item::ForeignMod(_) | Item::Use(_) | Item::ExternCrate(_) => return,
+            Item::Trait(t) => {
+                if let Some(reason) = listing::default_methods(t) {
+                    return self.refuse(format!("trait {}", t.ident), span, reason);
+                }
+                ("trait", &t.ident)
+            }
+            Item::Const(i) => ("const", &i.ident),
+            Item::Enum(i) => ("enum", &i.ident),
+            Item::Static(i) => ("static", &i.ident),
+            Item::Struct(i) => ("struct", &i.ident),
+            Item::Type(i) => ("type", &i.ident),
+            Item::Union(i) => ("union", &i.ident),
+            _ => {
+                let reason = "this version cannot read this syntax, which can hold functions";
+                return self.refuse("item".into(), span, reason);
+            }
+        };
+        let name = format!("{kind} {ident}");
+        // `const _: () = { impl ... };` is a place, not a value.
+        self.hidden(inside(true), (ident != "_").then_some(&name));
+        if !listing::attributes(item)
+            .iter()
+            .all(|a| listing::builtin(&a.meta))
+        {
+            let reason = "an attribute macro or a derive can add functions that cannot be listed";
+            self.refuse(name, span, reason);
+        }
+    }
+
+    fn methods(
+        &mut self,
+        index: usize,
+        block: &syn::ItemImpl,
+        analysis: &Analysis<'_>,
+        makes: &Generators,
+    ) {
+        let owner = match &*block.self_ty {
+            syn::Type::Path(p) if p.qself.is_none() => p.path.get_ident(),
+            _ => None,
+        };
+        let shown = owner.map_or_else(
+            || self.original[block.self_ty.span().byte_range()].to_owned(),
+            ToString::to_string,
+        );
+        let mut parts = 0..;
+        for member in &block.items {
+            let span = member.span();
+            let f = match member {
+                ImplItem::Fn(f) => f,
+                ImplItem::Const(c) => {
+                    let mut search = Search::new(makes, true);
+                    search.visit_impl_item(member);
+                    self.hidden(search, Some(&format!("{shown}::{}", c.ident)));
+                    continue;
+                }
+                ImplItem::Type(_) => continue,
+                ImplItem::Macro(m) => {
+                    let name = format!("{shown}::{}", listing::called(&m.mac));
+                    self.refuse(name, span, GENERATED);
+                    continue;
+                }
+                _ => {
+                    let reason = "this version cannot read this syntax, which can hold functions";
+                    self.refuse(format!("{shown}::item"), span, reason);
+                    continue;
+                }
+            };
+            let part = parts.next();
+            let site = Site {
+                item: index,
+                part,
+                owner: Some(shown.clone()),
+                attrs: &f.attrs,
+                sig: &f.sig,
+            };
+            let plan = if block.trait_.is_some() {
+                Err("trait implementations are not selected. Test the function they call".into())
+            } else if owner.is_none() || !block.generics.params.is_empty() {
+                Err("methods need a plain type from this file".into())
+            } else if !block
+                .attrs
+                .iter()
+                .all(|a| contract::removable(a) || a.path().is_ident("doc"))
+            {
+                Err("its impl block has an unsupported attribute".into())
+            } else {
+                analysis.plan(&site)
+            };
+            let plan = (plan, analysis.uses(&site));
+            self.add(format!("{shown}::{}", f.sig.ident), span, true, plan);
+            let mut search = Search::new(makes, false);
+            search.visit_block(&f.block);
+            self.hidden(search, None);
         }
     }
 }
@@ -610,139 +779,85 @@ pub(super) fn analyze(source: &str) -> Result<File, Error> {
     }
     let text = String::from_utf8(bytes).map_err(|_| Error::Input("invalid source range".into()))?;
     let types = Types::new(&text, &file.items);
-    let nodes: Vec<_> = file
-        .items
-        .iter()
-        .map(|item| {
-            (!crate::input::test_module(item)).then(|| node(item, &|range| read(&text, range)))
-        })
-        .collect();
-    let analysis = Analysis {
-        original,
-        text: &text,
-        nodes: &nodes,
-        types: &types,
-    };
-    let mut functions: Vec<Function> = Vec::new();
-    let mut add = |name: String, line, range: Range<usize>, callable, plan| {
-        let start = range.start + offset;
-        let outside_proof = if scan.targets.iter().any(|t| t.start == start) {
-            None
-        } else {
-            let reason = scan
-                .excluded
-                .iter()
-                .find(|e| e.line == line && (e.name == name || e.kind == "impl"))
-                .map_or("outside the proof language", |e| e.reason.as_str());
-            Some(reason.to_owned())
-        };
-        functions.push(Function {
-            name,
-            line,
-            range: start..range.end + offset,
-            outside_proof,
-            callable,
-            plan,
-        });
-    };
-    for (i, item) in file.items.iter().enumerate() {
-        let span = item.span();
-        let (line, range) = (span.start().line, span.byte_range());
+    let mut macros = Vec::new();
+    let mut functions = HashMap::new();
+    for item in &file.items {
+        let code = || read(&text, item.span().byte_range(), &[]);
         match item {
-            Item::Fn(f) => {
-                let plan = analysis.plan(Site {
-                    item: i,
-                    owner: None,
-                    attrs: &f.attrs,
-                    sig: &f.sig,
-                    block: &f.block,
-                });
-                add(f.sig.ident.to_string(), line, range, true, plan);
-            }
-            Item::Impl(block) => {
-                let owner = match &*block.self_ty {
-                    syn::Type::Path(p) if p.qself.is_none() => p.path.get_ident(),
-                    _ => None,
-                };
-                let shown = owner.map_or_else(
-                    || original[block.self_ty.span().byte_range()].to_owned(),
-                    |id| id.to_string(),
-                );
-                for member in &block.items {
-                    let ImplItem::Fn(f) = member else { continue };
-                    let span = f.span();
-                    let plan = if block.trait_.is_some() {
-                        Err(
-                            "trait implementations are not selected. Test the function they call"
-                                .into(),
-                        )
-                    } else if owner.is_none() || !block.generics.params.is_empty() {
-                        Err("methods need a plain type from this file".into())
-                    } else if !block
-                        .attrs
-                        .iter()
-                        .all(|a| contract::removable(a) || a.path().is_ident("doc"))
-                    {
-                        Err("its impl block has an unsupported attribute".into())
-                    } else {
-                        analysis.plan(Site {
-                            item: i,
-                            owner: Some(shown.clone()),
-                            attrs: &f.attrs,
-                            sig: &f.sig,
-                            block: &f.block,
-                        })
-                    };
-                    let name = format!("{shown}::{}", f.sig.ident);
-                    add(name, span.start().line, span.byte_range(), true, plan);
-                }
-            }
-            // These can hold functions that the loop above never sees.
-            Item::Mod(m) if !crate::input::test_module(item) => {
-                let reason = "functions inside a module are not selected".to_owned();
-                add(format!("mod {}", m.ident), line, range, false, Err(reason));
-            }
-            Item::Trait(t)
-                if t.items
-                    .iter()
-                    .any(|m| matches!(m, syn::TraitItem::Fn(f) if f.default.is_some())) =>
-            {
-                let reason = "default trait methods need a concrete type".to_owned();
-                add(
-                    format!("trait {}", t.ident),
-                    line,
-                    range,
-                    false,
-                    Err(reason),
-                );
-            }
-            Item::Macro(m) if m.ident.is_none() => {
-                let name = original[m.mac.path.span().byte_range()].to_owned();
-                let reason = "functions generated by a macro cannot be listed".to_owned();
-                add(format!("{name}!"), line, range, false, Err(reason));
+            Item::Macro(syn::ItemMacro {
+                ident: Some(ident), ..
+            }) => macros.push((ident.to_string(), code())),
+            Item::Trait(syn::ItemTrait { ident, .. }) | Item::Mod(syn::ItemMod { ident, .. }) => {
+                functions.insert(ident.to_string(), code().functions);
             }
             _ => {}
         }
     }
+    let makes = Generators::new(&macros);
+    let macros = macros.into_iter().map(|(name, _)| name).collect();
+    let reader = Reader {
+        text: &text,
+        types: &types,
+        generators: &makes,
+        functions: &functions,
+    };
+    let nodes: Vec<_> = file
+        .items
+        .iter()
+        .map(|item| (!crate::input::test_module(item)).then(|| reader.node(item)))
+        .collect();
+    let analysis = Analysis {
+        original,
+        text: &text,
+        items: &file.items,
+        nodes: &nodes,
+        types: &types,
+        macros: &macros,
+        functions: &functions,
+    };
+    let mut listing = Listing {
+        original,
+        offset,
+        scan: &scan,
+        functions: Vec::new(),
+    };
+    for (i, item) in file.items.iter().enumerate() {
+        if !crate::input::test_module(item) {
+            listing.item(i, item, &analysis, &makes);
+        }
+    }
+    let mut functions = listing.functions;
     let mut names = HashSet::new();
     for function in &mut functions {
-        if !names.insert(function.name.clone()) {
+        if !names.insert(function.name.clone()) && function.callable {
             function.plan = Err("another function has the same name".into());
         }
     }
-    let items = file
-        .items
-        .iter()
-        .map(|item| item.span().byte_range())
-        .collect();
-    let names = nodes
+    let items = file.items.iter().map(|item| item.span().byte_range());
+    let items = items.collect();
+    let parts = nodes
         .into_iter()
-        .map(|node| node.map_or_else(Vec::new, |node| node.names))
+        .map(|node| {
+            let parts = node.map_or_else(Vec::new, |node| node.parts);
+            let piece = |part: Part| match part.import {
+                Some(import) => Piece::Import(import.declaration()),
+                None => Piece::Method(part.range),
+            };
+            parts.into_iter().map(piece).collect()
+        })
         .collect();
+    let declares = file.items.iter().map(|item| match item {
+        Item::Struct(syn::ItemStruct { ident, .. }) | Item::Enum(syn::ItemEnum { ident, .. }) => {
+            Some(ident.to_string())
+        }
+        _ => None,
+    });
+    let declares = declares.collect();
     Ok(File {
         text,
         items,
-        names,
+        parts,
+        declares,
         functions,
         types,
         offset,

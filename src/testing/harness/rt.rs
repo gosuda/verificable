@@ -20,6 +20,17 @@ pub trait Arb: Sized {
     fn arb(s: &mut Source) -> Self;
     /// Exclusive access can read a lock without locking it.
     fn show(&mut self) -> String;
+    /// Another object with the current value and no shared parts. None if a
+    /// lock inside is held, because its value cannot be read then.
+    fn copy(&self) -> Option<Self>;
+}
+
+macro_rules! plain {
+    () => {
+        fn copy(&self) -> Option<Self> {
+            Some(self.clone())
+        }
+    };
 }
 
 macro_rules! unsigned {
@@ -31,6 +42,7 @@ macro_rules! unsigned {
             fn show(&mut self) -> String {
                 self.to_string()
             }
+            plain!();
         }
     )*};
 }
@@ -53,6 +65,7 @@ macro_rules! signed {
             fn show(&mut self) -> String {
                 self.to_string()
             }
+            plain!();
         }
     )*};
 }
@@ -69,6 +82,7 @@ impl Arb for u128 {
     fn show(&mut self) -> String {
         self.to_string()
     }
+    plain!();
 }
 
 impl Arb for i128 {
@@ -84,6 +98,7 @@ impl Arb for i128 {
     fn show(&mut self) -> String {
         self.to_string()
     }
+    plain!();
 }
 
 impl Arb for bool {
@@ -93,6 +108,7 @@ impl Arb for bool {
     fn show(&mut self) -> String {
         self.to_string()
     }
+    plain!();
 }
 
 impl Arb for char {
@@ -112,6 +128,7 @@ impl Arb for char {
     fn show(&mut self) -> String {
         format!("{self:?}")
     }
+    plain!();
 }
 
 // Small whole numbers come first. Every other bit pattern follows, including
@@ -152,6 +169,7 @@ macro_rules! float {
             fn show(&mut self) -> String {
                 format!("{self:?}")
             }
+            plain!();
         }
     };
 }
@@ -163,6 +181,7 @@ impl Arb for () {
     fn show(&mut self) -> String {
         "()".into()
     }
+    plain!();
 }
 
 impl Arb for String {
@@ -190,6 +209,7 @@ impl Arb for String {
     fn show(&mut self) -> String {
         format!("{self:?}")
     }
+    plain!();
 }
 
 impl<T: Arb> Arb for Vec<T> {
@@ -204,6 +224,9 @@ impl<T: Arb> Arb for Vec<T> {
     fn show(&mut self) -> String {
         list(self.iter_mut())
     }
+    fn copy(&self) -> Option<Self> {
+        self.iter().map(T::copy).collect()
+    }
 }
 
 fn list<'a, T: Arb + 'a>(items: impl Iterator<Item = &'a mut T>) -> String {
@@ -217,6 +240,10 @@ impl<T: Arb, const N: usize> Arb for [T; N] {
     fn show(&mut self) -> String {
         list(self.iter_mut())
     }
+    fn copy(&self) -> Option<Self> {
+        let all: Option<Vec<T>> = self.iter().map(T::copy).collect();
+        all?.try_into().ok()
+    }
 }
 
 impl<T: Arb> Arb for Option<T> {
@@ -228,6 +255,12 @@ impl<T: Arb> Arb for Option<T> {
             Some(value) => format!("Some({})", value.show()),
             None => "None".into(),
         }
+    }
+    fn copy(&self) -> Option<Self> {
+        Some(match self {
+            Some(value) => Some(value.copy()?),
+            None => None,
+        })
     }
 }
 
@@ -245,6 +278,12 @@ impl<T: Arb, E: Arb> Arb for Result<T, E> {
             Err(value) => format!("Err({})", value.show()),
         }
     }
+    fn copy(&self) -> Option<Self> {
+        Some(match self {
+            Ok(value) => Ok(value.copy()?),
+            Err(value) => Err(value.copy()?),
+        })
+    }
 }
 
 impl<T: Arb> Arb for Box<T> {
@@ -253,6 +292,9 @@ impl<T: Arb> Arb for Box<T> {
     }
     fn show(&mut self) -> String {
         (**self).show()
+    }
+    fn copy(&self) -> Option<Self> {
+        (**self).copy().map(Box::new)
     }
 }
 
@@ -263,6 +305,14 @@ impl<T: Arb> Arb for Cell<T> {
     fn show(&mut self) -> String {
         format!("Cell::new({})", self.get_mut().show())
     }
+    fn copy(&self) -> Option<Self> {
+        // A cell only gives its value away. Put the simplest one there
+        // meanwhile, because nothing else runs now.
+        let value = self.replace(T::arb(&mut Source::replay(Vec::new())));
+        let copy = value.copy();
+        self.set(value);
+        copy.map(Cell::new)
+    }
 }
 
 impl<T: Arb> Arb for RefCell<T> {
@@ -271,6 +321,9 @@ impl<T: Arb> Arb for RefCell<T> {
     }
     fn show(&mut self) -> String {
         format!("RefCell::new({})", self.get_mut().show())
+    }
+    fn copy(&self) -> Option<Self> {
+        self.try_borrow().ok()?.copy().map(RefCell::new)
     }
 }
 
@@ -284,10 +337,13 @@ impl<T: Arb> Arb for Arc<T> {
             None => "Arc::new(<shared>)".into(),
         }
     }
+    fn copy(&self) -> Option<Self> {
+        (**self).copy().map(Arc::new)
+    }
 }
 
 macro_rules! lock {
-    ($($t:ident)*) => {$(
+    ($($t:ident $lock:ident)*) => {$(
         impl<T: Arb> Arb for $t<T> {
             fn arb(s: &mut Source) -> Self {
                 $t::new(T::arb(s))
@@ -295,6 +351,14 @@ macro_rules! lock {
             fn show(&mut self) -> String {
                 let value = self.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner);
                 format!(concat!(stringify!($t), "::new({})"), value.show())
+            }
+            fn copy(&self) -> Option<Self> {
+                let value = match self.$lock() {
+                    Ok(value) => value,
+                    Err(std::sync::TryLockError::Poisoned(value)) => value.into_inner(),
+                    Err(std::sync::TryLockError::WouldBlock) => return None,
+                };
+                value.copy().map($t::new)
             }
         }
     )*};
@@ -308,6 +372,9 @@ macro_rules! atomic {
             fn show(&mut self) -> String {
                 let $value = self;
                 format!(concat!(stringify!($t), "::new({})"), $read)
+            }
+            fn copy(&self) -> Option<Self> {
+                Some(Self::new(self.load(atomic::Ordering::SeqCst)))
             }
         }
     )*};
@@ -325,8 +392,11 @@ macro_rules! synchronized {
                 fn show(&mut self) -> String {
                     "Condvar::new()".into()
                 }
+                fn copy(&self) -> Option<Self> {
+                    Some(Self::new())
+                }
             }
-            lock!(Mutex RwLock);
+            lock!(Mutex try_lock RwLock try_read);
             atomic!($value => $read; AtomicBool AtomicU8 AtomicU16 AtomicU32 AtomicU64
                 AtomicUsize AtomicI8 AtomicI16 AtomicI32 AtomicI64 AtomicIsize);
         };
@@ -342,6 +412,9 @@ macro_rules! tuple {
             }
             fn show(&mut self) -> String {
                 format!("({},)", [$(self.$i.show()),+].join(", "))
+            }
+            fn copy(&self) -> Option<Self> {
+                Some(($(self.$i.copy()?,)+))
             }
         }
     };
@@ -383,6 +456,8 @@ pub struct Observed {
     /// The run did not do what the method is about, for example because no
     /// call was dropped. It must not count as a tested input.
     pub idle: bool,
+    /// `ensures` could not be evaluated, so the run shows nothing about it.
+    pub unchecked: bool,
     pub cancelled: bool,
     /// The order of the calls, if they overlapped.
     pub order: Option<Vec<usize>>,
@@ -462,16 +537,19 @@ enum Sink {
 
 static SINK: Mutex<Option<Sink>> = Mutex::new(None);
 static CURRENT: Mutex<Option<(Instant, String)>> = Mutex::new(None);
-/// Inputs that ran and inputs that `requires` rejected.
+/// Inputs that ran, inputs that `requires` rejected and inputs whose
+/// `ensures` could not be evaluated.
 static INPUTS: AtomicU64 = AtomicU64::new(0);
 static FILTERED: AtomicU64 = AtomicU64::new(0);
+static UNCHECKED: AtomicU64 = AtomicU64::new(0);
 
 fn counts() -> String {
     let count = |n: &AtomicU64| n.load(Ordering::Relaxed);
     format!(
-        "\"inputs\":{},\"filtered\":{}",
+        "\"inputs\":{},\"filtered\":{},\"unchecked\":{}",
         count(&INPUTS),
-        count(&FILTERED)
+        count(&FILTERED),
+        count(&UNCHECKED)
     )
 }
 
@@ -542,12 +620,13 @@ impl Program {
     /// arguments decide which call runs next.
     fn explore(&self, cases: usize, limit: usize, fixed: &[u64], scheduled: bool) {
         let all = choices::enumerate(fixed, limit, |s| drop((self.target.input)(s)));
-        let exhaustive = all.is_some();
+        let finite = all.is_some();
+        let complete = all.as_ref().is_some_and(|all| all.complete);
         let mut rng = choices::Rng::new(self.seed);
         let mut seen = HashSet::new();
         let mut orders = HashSet::new();
         let (mut cancelled, mut idle, mut local) = (0u64, 0u64, false);
-        let mut pending = all.map(Vec::into_iter);
+        let mut pending = all.map(|all| all.inputs.into_iter());
         for attempt in 0.. {
             let choices = match &mut pending {
                 Some(all) => match all.next() {
@@ -569,14 +648,16 @@ impl Program {
                     choices
                 }
             };
-            if !exhaustive && !seen.insert(choices.clone()) {
+            if !finite && !seen.insert(choices.clone()) {
                 continue;
             }
             match self.run(&choices) {
                 (Verdict::Pass(run), _) => {
                     local |= run.local;
                     orders.extend(run.order);
-                    if run.idle {
+                    if run.unchecked {
+                        UNCHECKED.fetch_add(1, Ordering::Relaxed);
+                    } else if run.idle {
                         idle += 1;
                     } else {
                         cancelled += u64::from(run.cancelled);
@@ -591,6 +672,7 @@ impl Program {
                 }
             }
         }
+        let exhaustive = complete && UNCHECKED.load(Ordering::Relaxed) == 0;
         event(&format!(
             "{{\"event\":\"done\",{},\"exhaustive\":{exhaustive},\"orders\":{},\
              \"cancelled\":{cancelled},\"idle\":{idle},\"local\":{local}}}",
@@ -709,14 +791,15 @@ pub fn main(targets: &[Target], hints: Hints, lines: u32) {
             )
         }
     });
-    remember_panics(lines);
     // Cargo settings outside this program can turn the checks off. Test the
     // program that will really run instead of trusting its build flags.
+    std::panic::set_hook(Box::new(|_| {}));
     let checked = guard(|| std::hint::black_box(u8::MAX) + std::hint::black_box(1)).is_err();
     if !checked || !cfg!(debug_assertions) {
         event("{\"event\":\"unchecked\"}");
         return;
     }
+    remember_panics(lines);
     let decode = |text: &String| choices::decode(text).expect("a replay token");
     match (command.as_str(), rest) {
         ("explore", [cases, limit, fixed, scheduled]) => {
@@ -728,6 +811,10 @@ pub fn main(targets: &[Target], hints: Hints, lines: u32) {
             for token in tokens {
                 let choices = decode(token);
                 match program.run(&choices).0 {
+                    // Miri looks for undefined behavior, not at contracts.
+                    Verdict::Pass(run) if run.unchecked && !cfg!(miri) => {
+                        UNCHECKED.fetch_add(1, Ordering::Relaxed)
+                    }
                     Verdict::Pass(_) => INPUTS.fetch_add(1, Ordering::Relaxed),
                     Verdict::Filtered => FILTERED.fetch_add(1, Ordering::Relaxed),
                     Verdict::Fail(first) => {

@@ -289,7 +289,8 @@ cargo verificable test --json src/search.rs
 `verified` means that Lean proved the function for every allowed input. `tested`
 means that no input that ran failed. Never report `tested` as a proof or as
 correct for all inputs. Say which functions were only tested, with `methods`,
-`inputs`, `filtered`, `exhaustive` and `seed`.
+`inputs`, `filtered`, `unchecked`, `exhaustive`, `max_length` and `seed`. No slice,
+vector or string is longer than `max_length`.
 
 | Class | Required methods |
 | --- | --- |
@@ -303,7 +304,12 @@ Miri to find undefined behavior behind a correct result. Without the pinned
 nightly and its `miri` and `rust-src` components, unsafe code stays `incomplete`
 with `missing: ["miri"]`. Install them only when authorized. Never report unsafe
 code as tested without Miri. State the safety conditions of an `unsafe fn` in
-`requires`, from its safety comment.
+`requires`, from its safety comment. Unsafe code in a macro, a trait or the contract
+counts too.
+
+In `ensures`, `x` is the value before the call and `future(x)` the value after it.
+Use `future` for a `&mut T` argument and for a shared one that can change, such as
+`&Cell<T>`, `&Mutex<T>` or an atomic.
 
 A method that is `not_applicable` has a `reason` and is not required. Report the
 `notes` of a function. They say what its result does not cover.
@@ -345,7 +351,9 @@ When a type has an invariant that its private fields must satisfy, state it in
 
 `cargo verificable init --test` registers `tests/verificable_tested.rs`. It runs the
 tests and proves the provable functions, so it needs the proof tools if
-the file has any. Review a changed header, then delete that file and register again.
+the file has any. It fails if a header changes, or a function, type, constant, macro
+or import that a contract uses. Review that change as a change of the contract, then
+delete the file and register again.
 
 ### Test an async function
 
@@ -367,6 +375,10 @@ A name means the state after every call ended or was dropped. `old(...)` means t
 state before the first call. Only `&T`, `&mut T` and `Arc<T>` arguments can appear.
 Read a tokio `Mutex` with `try_lock().unwrap()`, because no call holds it then.
 
+In `ensures`, a shared argument has the value from the start of this call, and
+`future(x)` is the current one, which other calls can have changed. If another call
+holds a lock that `ensures` reads, the run counts as `unchecked` and not as an input.
+
 Derive the invariant from the requirements, not from the code.
 
 1. Find what a caller may still rely on after a timeout, in the docs, issues
@@ -385,8 +397,9 @@ program replaces `Mutex`, `RwLock`, `Condvar` and `atomic` from `std::sync`,
 pinned shuttle. If that fails, `schedules` and `cancellation` are missing.
 
 Other parts of `tokio`, `std::thread`, other `std::sync` types such as `mpsc`,
-`Barrier` and `OnceLock`, statics, `thread_local!`, `extern crate`, files, sockets,
-child processes and macros such as `tokio::select!` make the function `unsupported`.
+`Barrier` and `OnceLock`, `extern crate` and macros such as `tokio::select!` make the
+function `unsupported`. In any function, so do threads, files, sockets, child
+processes, `thread_local!`, statics that can change and macros of other crates.
 Report the reason. Do not replace a type only to make the test run. If such code
 is wrapped around a part that you can move into its own `async fn`, propose
 that and test the part.

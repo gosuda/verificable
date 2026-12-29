@@ -44,9 +44,10 @@ fn contents(
         let header = super::header_of(&source[target.start..target.end])
             .ok_or_else(|| format!("cannot locate the original header of {}", target.name))?;
         pins.push_str(&format!(
-            "        Pin {{ name: {:?}, methods: &[{}], header: {header:?} }},\n",
+            "        Pin {{ name: {:?}, methods: &[{}], header: {header:?}, uses: &{:?} }},\n",
             target.name,
-            methods.trim_end_matches(", ")
+            methods.trim_end_matches(", "),
+            target.uses,
         ));
     }
     Ok(format!(

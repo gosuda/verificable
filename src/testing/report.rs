@@ -1,6 +1,10 @@
 //! What the tests found, as values, JSON and text. Neither format ever
 //! uses the words of a proof result for a function that was only tested.
-use super::analyze::{self, Function};
+use super::{
+    analyze::{self, Function},
+    harness::choices::MAX_LENGTH,
+    types::Param,
+};
 use crate::{Error, Precondition, Scope};
 use serde_json::{Value, json};
 use std::fmt;
@@ -154,6 +158,9 @@ pub struct MethodRun {
     pub inputs: u64,
     /// Different inputs that `requires` rejected.
     pub filtered: u64,
+    /// Inputs whose `ensures` could not be evaluated, because another call
+    /// held a lock that it reads. They are not part of `inputs`.
+    pub unchecked: u64,
     /// True when the inputs are all possible ones.
     pub exhaustive: bool,
     /// Different orders in which calls overlapped. Only for async methods.
@@ -169,6 +176,7 @@ impl MethodRun {
             status: MethodStatus::Missing,
             inputs: 0,
             filtered: 0,
+            unchecked: 0,
             exhaustive: false,
             orders: None,
             reason: None,
@@ -178,7 +186,7 @@ impl MethodRun {
     fn json(&self) -> Value {
         json!({
             "name": self.method.as_str(), "status": self.status.as_str(), "inputs": self.inputs,
-            "filtered": self.filtered, "exhaustive": self.exhaustive, "orders": self.orders,
+            "filtered": self.filtered, "unchecked": self.unchecked, "exhaustive": self.exhaustive, "orders": self.orders,
             "reason": self.reason,
         })
     }
@@ -242,6 +250,9 @@ pub struct TestTarget {
     pub property: &'static str,
     /// True when `requires` limited the inputs.
     pub requires: bool,
+    /// The longest slice, vector or string that a test tries. None if no
+    /// argument has one.
+    pub max_length: Option<usize>,
     /// Static analysis of `requires`, only for the proof language.
     pub precondition: Option<Precondition>,
     /// Why the proof commands exclude this function.
@@ -252,6 +263,9 @@ pub struct TestTarget {
     pub failure: Option<Failure>,
     /// Why the function was not tested or proved.
     pub reason: Option<String>,
+    /// The exact text of the other items in the file that decide what the
+    /// contract means, for [`Pin`](super::Pin). Not part of the output.
+    pub uses: Vec<String>,
     /// Limits of the result, for example how memory orderings were treated.
     pub notes: Vec<String>,
 }
@@ -282,6 +296,7 @@ impl TestTarget {
         json!({
             "name": self.name, "line": self.line, "start": self.start, "end": self.end, "status": self.status.as_str(),
             "classes": classes, "property": self.property, "requires": self.requires,
+            "max_length": self.max_length,
             "precondition": self.precondition.as_ref().map(Precondition::json),
             "outside_proof": self.outside_proof, "methods": methods, "missing": missing,
             "failure": self.failure.as_ref().map(Failure::json), "reason": self.reason,
@@ -300,6 +315,9 @@ impl fmt::Display for TestTarget {
         if self.status != Status::Unsupported {
             write!(f, " property={} requires={}", self.property, self.requires)?;
         }
+        if let Some(length) = self.max_length {
+            write!(f, " max_length={length}")?;
+        }
         if let Some(precondition) = &self.precondition {
             write!(f, " {precondition}")?;
         }
@@ -317,6 +335,9 @@ impl fmt::Display for TestTarget {
                     " inputs={} filtered={} exhaustive={}",
                     run.inputs, run.filtered, run.exhaustive
                 )?;
+            }
+            if run.unchecked > 0 {
+                write!(f, " unchecked={}", run.unchecked)?;
             }
             if let Some(orders) = run.orders {
                 write!(f, " orders={orders}")?;
@@ -492,11 +513,13 @@ pub(super) fn target(function: &Function, file: &analyze::File) -> TestTarget {
         classes: Vec::new(),
         property: "panic_freedom",
         requires: false,
+        max_length: None,
         precondition: None,
         outside_proof: function.outside_proof.clone(),
         methods: Vec::new(),
         failure: None,
         reason: None,
+        uses: function.uses.clone(),
         notes: Vec::new(),
     };
     let contracts = |explicit| {
@@ -529,6 +552,8 @@ pub(super) fn target(function: &Function, file: &analyze::File) -> TestTarget {
     };
     target.classes = plan.classes.clone();
     target.requires = plan.contracts.requires.is_some();
+    let grows = |p: &Param| file.types.grows(&p.storage);
+    target.max_length = plan.params.iter().any(grows).then_some(MAX_LENGTH);
     target.property =
         contracts(plan.contracts.ensures.is_some() || plan.contracts.invariant.is_some());
     for method in plan.classes.iter().flat_map(|class| class.methods()) {

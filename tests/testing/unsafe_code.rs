@@ -300,3 +300,55 @@ fn miri_output_without_a_result_is_never_a_pass() {
         "{reason}"
     );
 }
+
+/// Miri can print its last input and still stop with an error, for example
+/// in a destructor that runs when the program ends.
+#[cfg(unix)]
+#[test]
+fn an_error_after_the_last_event_of_miri_is_a_failure() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let sources = dir.path().join("lib/rustlib/src/rust/library/std");
+    std::fs::create_dir_all(&sources).unwrap();
+    std::fs::write(sources.join("Cargo.toml"), "").unwrap();
+    let rustup = dir.path().join("rustup");
+    let install = |ending: &str| {
+        let script = format!(
+            r#"#!/bin/sh
+case "$*" in
+  *sysroot*) echo "{}" ;;
+  *"miri run"*)
+    printf '\n@verificable-event %s\n' '{{"event":"case","replay":"v1-","inputs":0,"filtered":0}}'
+    printf '\n@verificable-event %s\n' '{{"event":"done","inputs":1,"filtered":0,"exhaustive":false}}'
+    {ending} ;;
+esac
+"#,
+            dir.path().display()
+        );
+        std::fs::write(&rustup, script).unwrap();
+        std::fs::set_permissions(&rustup, std::fs::Permissions::from_mode(0o700)).unwrap();
+    };
+    let path = std::env::var("PATH").unwrap();
+    let path = format!("{}:{path}", dir.path().display());
+    let source = "pub fn read(x: &u8) -> u8 { unsafe { *(x as *const u8) } }";
+    let check = || {
+        let limits = ["--cases", "5", "--miri-cases", "1"];
+        let value = json(command(&limits).env("PATH", &path), source);
+        target(&value, "read").clone()
+    };
+    install("exit 0");
+    assert_eq!(check()["status"], "tested");
+    install(r"printf '\nerror: Undefined Behavior: %s\n' 'using freed memory'; exit 1");
+    let read = check();
+    assert_eq!(read["status"], "failed", "{read}");
+    assert_eq!(
+        (&read["failure"]["kind"], &read["failure"]["method"]),
+        (&"undefined_behavior".into(), &"miri".into())
+    );
+    let message = read["failure"]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("using freed memory, after the last input"),
+        "{message}"
+    );
+}

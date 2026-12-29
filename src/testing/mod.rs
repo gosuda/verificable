@@ -8,6 +8,9 @@ mod analyze;
 mod asynchronous;
 mod contract;
 mod execute;
+mod listing;
+mod mentions;
+mod names;
 mod program;
 mod prove;
 mod report;
@@ -31,10 +34,11 @@ pub use report::{
 };
 
 use crate::{Error, Scope, Verifier};
-use std::time::Instant;
+use std::{collections::BTreeSet, time::Instant};
 
 /// Test controls. The program runs in a private temporary workspace with an
-/// empty environment. It can still use the file system and the network.
+/// empty environment. Functions that use files or the network are refused,
+/// but this is not a sandbox.
 #[derive(Debug, Clone)]
 pub struct Tester {
     /// Different inputs each function must run after `requires`. Default 1000.
@@ -74,6 +78,8 @@ pub struct Pin<'a> {
     pub methods: &'a [Method],
     /// The original attributes and signature through the opening brace.
     pub header: &'a str,
+    /// What the contract depends on, as reported in [`TestTarget::uses`].
+    pub uses: &'a [&'a str],
 }
 
 impl Tester {
@@ -191,6 +197,24 @@ impl Tester {
             };
             if !pins.iter().any(header) {
                 return changed(format!("the contract or signature of {}", target.name));
+            }
+        }
+        for target in &plan.targets {
+            let pin = pins.iter().find(|pin| pin.name == target.name);
+            let pinned: BTreeSet<&str> = pin.iter().flat_map(|pin| pin.uses).copied().collect();
+            let uses: BTreeSet<&str> = target.uses.iter().map(String::as_str).collect();
+            // Prefer the new text over one that is not needed any more.
+            let mut differing = uses.difference(&pinned).chain(pinned.difference(&uses));
+            if let Some(text) = differing.next() {
+                let lines = text.lines().map(str::trim);
+                let first = lines
+                    .clone()
+                    .find(|l| !l.starts_with("//") && !l.starts_with('#'));
+                let shown = first.or(lines.clone().next()).unwrap_or_default();
+                return changed(format!(
+                    "the contract of {}, which uses `{shown}`,",
+                    target.name
+                ));
             }
         }
         if plan.targets.len() != pins.len() {

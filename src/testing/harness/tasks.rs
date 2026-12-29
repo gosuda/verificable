@@ -7,7 +7,7 @@ use crate::{
     rt::{self, Failure, Input, Observed, Verdict},
 };
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     future::Future,
     ops::Range,
     pin::Pin,
@@ -18,15 +18,22 @@ use std::{
 pub type Running = Pin<Box<dyn Future<Output = ()>>>;
 
 /// The generated parts of one function: `S` holds the arguments that all
-/// calls share, `V` the ones passed by value and `M` the mutable ones.
-pub struct Function<S: 'static, V: 'static, M: 'static> {
+/// calls share, `V` the ones passed by value and `M` the mutable ones. `B`
+/// holds copies of the shared ones that `ensures` compares.
+pub struct Function<S: 'static, V: 'static, M: 'static, B: 'static> {
     pub shared: fn(&mut Source) -> S,
     pub own: fn(&mut Source) -> (V, M),
     pub show_shared: fn(&mut S) -> Input,
     pub show_own: fn(&mut (V, M)) -> Input,
     pub requires: Option<fn(&S, (V, M)) -> bool>,
-    pub call: fn(Call<(V, M)>, &'static S, V, &'static mut M) -> Running,
+    pub call: fn(Call<(V, M), B>, &'static S, V, &'static mut M) -> Running,
     pub invariant: Option<fn(&S, &M, &S, (V, M)) -> bool>,
+    /// None if a call holds one of the locks.
+    pub before: fn(&S) -> Option<B>,
+    /// Whether the locks that `requires` reads, and the ones that `ensures`
+    /// reads inside `future(...)`, are free.
+    pub before_free: fn(&S) -> bool,
+    pub after_free: fn(&S) -> bool,
 }
 
 /// The first choice of an input: make one call, make calls that overlap, or
@@ -93,7 +100,8 @@ struct Run {
     begun: Vec<usize>,
     ended: Vec<usize>,
     dropped: usize,
-    /// An `ensures` that could not be evaluated while other calls ran.
+    /// Another call held a lock that `ensures` reads, so nobody knows
+    /// whether it holds.
     unchecked: bool,
     local: bool,
     failure: Option<Failure>,
@@ -112,7 +120,7 @@ pub fn quiet(quiet: bool) -> bool {
 }
 
 /// Evaluate a contract without switching to another call.
-fn contract(check: impl FnOnce() -> bool) -> Result<bool, String> {
+fn contract<T>(check: impl FnOnce() -> T) -> Result<T, String> {
     let before = quiet(true);
     let result = rt::guard(check);
     quiet(before);
@@ -184,12 +192,15 @@ fn panicked(message: String) {
 }
 
 /// What the generated code of one call reports.
-pub struct Call<O> {
+pub struct Call<O, B> {
     id: usize,
     again: Rc<dyn Fn() -> O>,
+    /// The shared state when the call started.
+    before: Rc<Cell<Option<B>>>,
+    after_free: Box<dyn Fn() -> bool>,
 }
 
-impl<O> Call<O> {
+impl<O, B> Call<O, B> {
     /// The call's own arguments, rebuilt from the same choices.
     pub fn again(&self) -> O {
         (self.again)()
@@ -202,15 +213,19 @@ impl<O> Call<O> {
         });
     }
 
-    pub fn ensures(&self, shown: Option<String>, check: impl FnOnce() -> bool) {
-        match contract(check) {
+    pub fn ensures(&self, shown: Option<String>, check: impl FnOnce(&B) -> bool) {
+        let Some(before) = self.before.take() else {
+            return with(|run| run.unchecked = true);
+        };
+        // A contract can only try a lock. If another call holds it, a panic
+        // says nothing about this call.
+        let alone = with(|run| run.begun.len() == run.ended.len() + 1);
+        let free = alone || contract(&self.after_free) == Ok(true);
+        match contract(|| check(&before)) {
             Ok(true) => {}
             Ok(false) => fail("ensures_violated", String::new(), shown),
-            // Another call can hold a lock that the contract only tries.
-            Err(message) => match with(|run| run.begun.len() > run.ended.len() + 1) {
-                true => with(|run| run.unchecked = true),
-                false => fail("ensures_panicked", message, shown),
-            },
+            Err(message) if free => fail("ensures_panicked", message, shown),
+            Err(_) => with(|run| run.unchecked = true),
         }
     }
 }
@@ -232,8 +247,9 @@ impl<T> Local for Sent<'_, T> {}
 struct Task {
     id: usize,
     inner: Option<Running>,
-    /// Repeats `requires` if another call may have changed the state.
-    allowed: Box<dyn Fn() -> bool>,
+    /// Whether the call can start in the current state. False for the first
+    /// one skips `requires`, which already held for it.
+    begin: Box<dyn Fn(bool) -> bool>,
     waits: u64,
     drop_at: u64,
 }
@@ -257,9 +273,10 @@ impl Future for Task {
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
         let id = self.id;
         if !with(|run| run.begun.contains(&id)) {
-            let first = with(|run| run.begun.is_empty());
-            // The caller of a later call must meet `requires` at that time.
-            if !first && contract(&self.allowed) != Ok(true) {
+            // The caller of a later call must meet `requires` at that time,
+            // because another call may have changed the state.
+            let later = with(|run| !run.begun.is_empty());
+            if !(self.begin)(later) {
                 self.inner = None;
                 return Poll::Ready(());
             }
@@ -295,7 +312,7 @@ impl Future for Task {
 }
 
 /// Build and print every argument. Nothing here runs the function.
-pub fn input<S, V, M>(s: &mut Source, f: &Function<S, V, M>) -> Input {
+pub fn input<S, V, M, B>(s: &mut Source, f: &Function<S, V, M, B>) -> Input {
     let method = Method::draw(s);
     let mut shared = (f.shared)(s);
     let mut calls = method.calls(s, f.own);
@@ -317,9 +334,9 @@ pub fn input<S, V, M>(s: &mut Source, f: &Function<S, V, M>) -> Input {
     input
 }
 
-pub fn run<S: 'static, V: 'static, M: 'static>(
+pub fn run<S: 'static, V: 'static, M: 'static, B: 'static>(
     s: &mut Source,
-    f: &'static Function<S, V, M>,
+    f: &'static Function<S, V, M, B>,
 ) -> Verdict {
     RUN.set(Some(Run {
         source: Source::replay(Vec::new()),
@@ -363,9 +380,9 @@ pub fn run<S: 'static, V: 'static, M: 'static>(
     }
 }
 
-fn calls<S: 'static, V: 'static, M: 'static>(
+fn calls<S: 'static, V: 'static, M: 'static, B: 'static>(
     s: &mut Source,
-    f: &'static Function<S, V, M>,
+    f: &'static Function<S, V, M, B>,
 ) -> Verdict {
     let method = Method::draw(s);
     let start = s.position();
@@ -416,16 +433,36 @@ fn calls<S: 'static, V: 'static, M: 'static>(
     let mut tasks: Vec<Running> = Vec::new();
     for (id, drop_at, again, value, mutable) in started {
         let mutable = Box::into_raw(Box::new(mutable));
+        let before = Rc::new(Cell::new(None));
         let call = Call {
             id,
             again: again.clone(),
+            before: before.clone(),
+            after_free: Box::new(|| (f.after_free)(live)),
         };
         let inner = (f.call)(call, live, value, unsafe { &mut *mutable });
         kept.push((again.clone(), mutable));
         tasks.push(Box::pin(Task {
             id,
             inner: Some(inner),
-            allowed: Box::new(move || f.requires.is_none_or(|requires| requires(live, again()))),
+            begin: Box::new(move |later| {
+                if let Some(requires) = f.requires.filter(|_| later) {
+                    match contract(|| requires(live, again())) {
+                        Ok(true) => {}
+                        Ok(false) => return false,
+                        Err(message) => {
+                            // Without the lock, nobody knows whether the
+                            // caller could make this call now.
+                            if contract(|| (f.before_free)(live)) == Ok(true) {
+                                fail("requires_panicked", message, None);
+                            }
+                            return false;
+                        }
+                    }
+                }
+                before.set(contract(|| (f.before)(live)).ok().flatten());
+                true
+            }),
             waits: 0,
             drop_at,
         }));
@@ -462,9 +499,9 @@ fn calls<S: 'static, V: 'static, M: 'static>(
         }
         let overlapped = (1..run.order.len()).any(|i| run.order[..i].contains(&run.order[i]));
         Verdict::Pass(Observed {
-            idle: run.unchecked
-                || method == Method::Overlap && !overlapped
+            idle: method == Method::Overlap && !overlapped
                 || method == Method::Drop && run.dropped == 0,
+            unchecked: run.unchecked,
             cancelled: run.dropped > 0,
             order: overlapped.then(|| run.order.clone()),
             local: run.local,

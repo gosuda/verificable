@@ -248,5 +248,8 @@ pub mod sync {
         fn show(&mut self) -> String {
             format!("Mutex::new({})", self.get_mut().show())
         }
+        fn copy(&self) -> Option<Self> {
+            self.try_lock().ok()?.copy().map(Self::new)
+        }
     }
 }

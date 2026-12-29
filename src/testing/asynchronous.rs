@@ -1,12 +1,13 @@
-//! Decide what overlapping calls of an `async fn` can show, refuse code
-//! whose order cannot be controlled, and write its checker.
+//! Decide what overlapping calls of an `async fn` can show, and write its
+//! checker.
 use super::{
     Class, Method, MethodStatus,
-    analyze::{Kind, Mentions, Node, Plan, Traits},
+    analyze::Plan,
     contract::{self, Contracts},
+    mentions::Mentions,
     types::{Param, Pass, Types},
 };
-use std::fmt::Write as _;
+use std::{collections::HashSet, fmt::Write as _};
 
 /// How the methods for overlapping calls apply to one function.
 #[derive(Default)]
@@ -19,205 +20,22 @@ pub(super) struct Overlap {
     pub notes: Vec<String>,
 }
 
-/// Std macros that expand to nothing but calls of the function's own tokens.
-const MACROS: [&str; 26] = [
-    "assert",
-    "assert_eq",
-    "assert_ne",
-    "concat",
-    "dbg",
-    "debug_assert",
-    "debug_assert_eq",
-    "debug_assert_ne",
-    "eprint",
-    "eprintln",
-    "format",
-    "format_args",
-    "line",
-    "matches",
-    "panic",
-    "pin",
-    "print",
-    "println",
-    "ready",
-    "stringify",
-    "todo",
-    "unimplemented",
-    "unreachable",
-    "vec",
-    "write",
-    "writeln",
-];
-
-const SYNC: [&str; 14] = [
-    "Arc",
-    "Weak",
-    "Mutex",
-    "MutexGuard",
-    "RwLock",
-    "RwLockReadGuard",
-    "RwLockWriteGuard",
-    "Condvar",
-    "WaitTimeoutResult",
-    "LockResult",
-    "PoisonError",
-    "TryLockError",
-    "TryLockResult",
-    "atomic",
-];
-
-/// Only these paths of std::sync and tokio have a replacement.
-fn replaced(path: &[String], glob: bool) -> Result<(), String> {
-    let names: Vec<_> = path.iter().map(String::as_str).collect();
-    let known = match names.as_slice() {
-        ["std", "thread", ..] => {
-            return Err("uses std::thread, whose order cannot be controlled".into());
-        }
-        ["std", "fs" | "os", ..]
-        | ["std", "net", "TcpListener" | "TcpStream" | "UdpSocket", ..]
-        | ["std", "process", "Command", ..] => {
-            return Err(format!(
-                "uses {}, whose effects outside the arguments are not checked after other calls or a drop",
-                path.join("::")
-            ));
-        }
-        ["std", "net" | "process"] => !glob,
-        ["std"] | ["std", "sync"] => !glob,
-        ["std", "sync", name, ..] => SYNC.contains(name),
-        ["tokio", rest @ ..] => {
-            let known = matches!(
-                rest,
-                [] | ["sync"]
-                    | ["sync", "Mutex", ..]
-                    | ["sync", "MutexGuard"]
-                    | ["task"]
-                    | ["task", "yield_now"]
-            );
-            known && !glob
-        }
-        _ => true,
-    };
-    match known {
-        true => Ok(()),
-        false => Err(format!(
-            "uses {}{}, which has no replacement that controls the order. Replaced are Arc, Mutex, RwLock, Condvar and atomic from std::sync, tokio::sync::Mutex and tokio::task::yield_now",
-            path.join("::"),
-            if glob { "::*" } else { "" }
-        )),
-    }
-}
-
-/// Follow imports, so that an alias still names the real item.
-fn resolve(path: &[String], types: &Types) -> Vec<String> {
-    let mut path = path.to_vec();
-    for _ in 0..4 {
-        match types.imports.get(&path[0]) {
-            Some(full) if full[0] != path[0] => drop(path.splice(..1, full.iter().cloned())),
-            Some(full) if full.len() > 1 => {
-                path.splice(..1, full.iter().cloned());
-                break;
-            }
-            _ => break,
-        }
-    }
-    if matches!(path[0].as_str(), "core" | "alloc") {
-        path[0] = "std".into();
-    }
-    path
-}
-
-/// Why the order of this code cannot be controlled. The test program also
-/// replaces std and tokio as a whole, so anything overlooked here does not
-/// compile there. It never runs with the original types.
-pub(super) fn refuse(kept: &[&Node], types: &Types) -> Result<(), String> {
-    let local: Vec<_> = kept
-        .iter()
-        .filter_map(|node| match &node.kind {
-            Kind::MacroRules(name) => Some(name.as_str()),
-            _ => None,
-        })
-        .collect();
-    for node in kept {
-        match &node.kind {
-            Kind::ExternCrate => {
-                return Err("uses `extern crate`, which can bring in unreplaced types".into());
-            }
-            Kind::State(name) => {
-                return Err(format!(
-                    "uses the static {name}, whose value would carry over from one input to the next"
-                ));
-            }
-            Kind::Use(paths, globs) => {
-                for path in paths {
-                    replaced(&resolve(path, types), false)?;
-                }
-                for path in globs {
-                    replaced(&resolve(path, types), true)?;
-                }
-                continue;
-            }
-            _ => {}
-        }
-        let mentions = &node.mentions;
-        if mentions.names.contains("use") {
-            return Err("has a `use` inside another item, which cannot be followed".into());
-        }
-        if mentions.names.contains("thread_local") {
-            return Err("uses thread_local!, which has no replacement".into());
-        }
-        for name in &mentions.macros {
-            if !MACROS.contains(&name.as_str()) && !local.contains(&name.as_str()) {
-                return Err(format!(
-                    "calls {name}!, which cannot be expanded here and could hide an .await or a lock"
-                ));
-            }
-        }
-        let mut paths: Vec<_> = mentions.paths.iter().collect();
-        paths.sort_unstable();
-        for path in paths {
-            replaced(&resolve(path, types), false)?;
-        }
-    }
-    let tokio = tokio(kept);
-    for name in [
-        "blocking_lock",
-        "lock_owned",
-        "try_lock_owned",
-        "blocking_lock_owned",
-    ] {
-        if tokio && kept.iter().any(|node| node.mentions.names.contains(name)) {
-            return Err(format!(
-                "uses {name} of a tokio Mutex, which has no replacement"
-            ));
-        }
-    }
-    Ok(())
-}
-
-pub(super) fn tokio(kept: &[&Node]) -> bool {
-    kept.iter()
-        .any(|node| node.mentions.names.contains("tokio"))
-}
-
 impl Overlap {
     pub fn new(
-        kept: &[&Node],
+        reached: &Mentions,
+        macros: &HashSet<String>,
         types: &Types,
         params: &[Param],
         contracts: &Contracts,
         own: &Mentions,
-        reached: Traits,
     ) -> Self {
-        let changes = params
-            .iter()
-            .any(|p| p.shared() && types.changes(&p.storage));
-        let mentions = |name: &str| kept.iter().any(|node| node.mentions.names.contains(name));
+        let changes = params.iter().any(|p| p.shared() && p.changes);
         // Only these can return Pending. A hand-written future names Poll.
-        let waits = tokio(kept) || ["Poll", "poll_fn", "pending"].iter().any(|n| mentions(n));
-        let hidden = kept
+        let waits = ["tokio", "Poll", "poll_fn", "pending"]
             .iter()
-            .any(|node| matches!(&node.kind, Kind::MacroRules(name) if own.macros.contains(name)));
-        let awaits = own.traits.awaits || hidden && reached.awaits;
+            .any(|name| reached.names.contains(*name));
+        let hidden = macros.iter().any(|name| own.names.contains(name));
+        let awaits = own.traits.awaits || hidden && reached.traits.awaits;
         let mut skipped = Vec::new();
         let mut skip = |method, status, reason: &str| skipped.push((method, status, reason.into()));
         // The caller can keep a copy of an Arc inside such an argument.
@@ -269,11 +87,7 @@ impl Overlap {
             );
         }
         let mut notes = Vec::new();
-        if reached.weak
-            && kept
-                .iter()
-                .any(|n| n.mentions.names.iter().any(|n| n.starts_with("Atomic")))
-        {
+        if reached.traits.weak && reached.names.iter().any(|n| n.starts_with("Atomic")) {
             notes.push("weaker memory orderings were tested as SeqCst".into());
         }
         if params.iter().any(|p| types.tokio_lock(&p.storage)) {
@@ -313,22 +127,33 @@ fn local(param: &Param) -> &str {
 }
 
 /// Bind the names in a contract. As in hax, an argument stands for the state
-/// before the call. Shared state is always the current one.
-fn bindings(params: &[Param], post: bool) -> String {
+/// before the call. For shared state that changes, that is the state when
+/// this call started. `copies` holds it in `ensures`.
+fn bindings(params: &[Param], copies: Option<&[usize]>) -> String {
     let mut out = String::new();
-    for (group, i, param) in places(params) {
+    for (at, (group, i, param)) in places(params).into_iter().enumerate() {
         let view = param.view;
-        let value = match (group, param.pass) {
-            (_, Pass::Counted) => format!("verificable_shared.{i}.clone()"),
-            ('s', _) => format!("&verificable_shared.{i}{view}"),
-            ('v', _) => format!("verificable_own.0.{i}"),
+        let copy = copies.and_then(|copies| copies.iter().position(|copy| *copy == at));
+        let value = match (group, param.pass, copy) {
+            (_, Pass::Counted, Some(i)) => format!("verificable_before.{i}.clone()"),
+            (_, Pass::Counted, None) => format!("verificable_shared.{i}.clone()"),
+            ('s', _, Some(i)) => format!("&verificable_before.{i}{view}"),
+            ('s', _, None) => format!("&verificable_shared.{i}{view}"),
+            ('v', ..) => format!("verificable_own.0.{i}"),
             _ => format!("&verificable_own.1.{i}{view}"),
         };
-        let _ = writeln!(out, "let {} = {value};", local(param));
-        if post && param.mutable() {
+        let unused = group == 's' && param.changes && copies.is_some() && copy.is_none();
+        if !unused {
+            let _ = writeln!(out, "let {} = {value};", local(param));
+        }
+        if copies.is_some() && param.settles() {
+            let place = match group {
+                's' => "verificable_shared",
+                _ => "verificable_mutable",
+            };
             let _ = writeln!(
                 out,
-                "let verificable_final_{} = &verificable_mutable.{i}{view};",
+                "let verificable_final_{} = &{place}.{i}{view};",
                 param.name
             );
         }
@@ -411,21 +236,52 @@ pub(super) fn checker(index: usize, name: &str, plan: &Plan) -> Result<String, S
     if !plan.classes.contains(&Class::Async) {
         call = format!("async {{ {call} }}");
     }
+    // Which shared arguments a contract reads. Their locks must be free.
+    let shared = |names: &HashSet<String>| -> Vec<usize> {
+        let all = places.iter().enumerate();
+        all.filter(|(_, (group, _, p))| *group == 's' && p.changes && names.contains(&p.name))
+            .map(|(at, _)| at)
+            .collect()
+    };
+    let copy = |at: &usize| {
+        format!(
+            "crate::rt::Arb::copy(&verificable_shared.{})?, ",
+            places[*at].1
+        )
+    };
+    let free = |all: Vec<usize>| -> String {
+        let one = |at: &usize| {
+            let i = places[*at].1;
+            format!(" && crate::rt::Arb::copy(&verificable_shared.{i}).is_some()")
+        };
+        let all: String = all.iter().map(one).collect();
+        format!("|verificable_shared| true{all}")
+    };
+    let (mut before, mut after) = (Vec::new(), Vec::new());
     let mut check = String::new();
     if let Some((pattern, body)) = &plan.contracts.ensures {
+        let names = contract::states(body);
+        (before, after) = (shared(&names.0), shared(&names.1));
         let condition = contract::rewrite(body.clone(), &plan.params, owner, true)?;
         let _ = write!(
             check,
             "let verificable_shown = crate::rt::guard(|| crate::rt::Shown(&verificable_result).text())\
              .unwrap_or(::std::option::Option::None);\n\
              let verificable_own = verificable_call.again();\n\
-             verificable_call.ensures(verificable_shown, || -> bool {{\n{}let {pattern} = verificable_result;\n{condition}\n}});\n",
-            bindings(&plan.params, true),
+             verificable_call.ensures(verificable_shown, |verificable_before| -> bool {{\n{}let {pattern} = verificable_result;\n{condition}\n}});\n",
+            bindings(&plan.params, Some(&before)),
         );
     }
+    let kinds: String = before
+        .iter()
+        .map(|at| places[*at].2.storage.clone() + ", ")
+        .collect();
+    let copies: String = before.iter().map(copy).collect();
     let _ = write!(
         out,
-        "fn call_{index}(verificable_call: crate::tasks::Call<(Value{index}, Mutable{index})>, verificable_shared: &'static Shared{index}, \
+        "type Before{index} = ({kinds});\n\
+         fn before_{index}(verificable_shared: &Shared{index}) -> ::std::option::Option<Before{index}> {{ ::std::option::Option::Some(({copies})) }}\n\
+         fn call_{index}(verificable_call: crate::tasks::Call<(Value{index}, Mutable{index}), Before{index}>, verificable_shared: &'static Shared{index}, \
          verificable_value: Value{index}, verificable_mutable: &'static mut Mutable{index}) -> crate::tasks::Running {{\n\
          ::std::boxed::Box::pin(async move {{\n\
          use crate::{{rt::NoDebug as _, tasks::Local as _}};\n\
@@ -434,12 +290,14 @@ pub(super) fn checker(index: usize, name: &str, plan: &Plan) -> Result<String, S
          let verificable_result = verificable_future.await;\n{check}}})\n}}\n",
     );
     let mut requires = "::std::option::Option::None".to_owned();
+    let mut needed = Vec::new();
     if let Some(body) = &plan.contracts.requires {
+        needed = shared(&contract::states(body).0);
         let condition = contract::rewrite(body.clone(), &plan.params, owner, false)?;
         let _ = write!(
             out,
             "fn requires_{index}(verificable_shared: &Shared{index}, verificable_own: (Value{index}, Mutable{index})) -> bool {{\n{}{condition}\n}}\n",
-            bindings(&plan.params, false),
+            bindings(&plan.params, None),
         );
         requires = format!("::std::option::Option::Some(requires_{index})");
     }
@@ -457,11 +315,14 @@ pub(super) fn checker(index: usize, name: &str, plan: &Plan) -> Result<String, S
     }
     let _ = write!(
         out,
-        "const FUNCTION_{index}: crate::tasks::Function<Shared{index}, Value{index}, Mutable{index}> = crate::tasks::Function {{\n\
+        "const FUNCTION_{index}: crate::tasks::Function<Shared{index}, Value{index}, Mutable{index}, Before{index}> = crate::tasks::Function {{\n\
          shared: shared_{index}, own: own_{index}, show_shared: show_shared_{index}, show_own: show_own_{index},\n\
-         requires: {requires}, call: call_{index}, invariant: {invariant} }};\n\
+         requires: {requires}, call: call_{index}, invariant: {invariant},\n\
+         before: before_{index}, before_free: {}, after_free: {} }};\n\
          pub fn input_{index}(s: &mut crate::choices::Source) -> crate::rt::Input {{ crate::tasks::input(s, &FUNCTION_{index}) }}\n\
          pub fn run_{index}(s: &mut crate::choices::Source) -> crate::rt::Verdict {{ crate::tasks::run(s, &FUNCTION_{index}) }}\n",
+        free(needed),
+        free(after),
     );
     Ok(out)
 }

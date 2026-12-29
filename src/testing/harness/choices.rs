@@ -45,6 +45,8 @@ pub struct Source {
     rng: Option<Rng>,
     hints: Hints,
     pub shape: Shape,
+    /// A collection reached [`MAX_LENGTH`], so longer ones were left out.
+    pub capped: bool,
 }
 
 /// How the numbers in one collection relate. Independent values almost never
@@ -64,6 +66,7 @@ impl Source {
             rng: Some(Rng::new(seed)),
             hints,
             shape: Shape::Independent,
+            capped: false,
         }
     }
 
@@ -83,6 +86,7 @@ impl Source {
             rng: None,
             hints: Hints::default(),
             shape: Shape::Independent,
+            capped: false,
         }
     }
 
@@ -191,6 +195,7 @@ impl Source {
             element(self, n);
             n += 1;
         }
+        self.capped |= n == MAX_LENGTH;
         self.shape = outer;
     }
 
@@ -207,7 +212,14 @@ impl Source {
     }
 }
 
+/// The longest slice, vector or string.
 pub const MAX_LENGTH: usize = 128;
+
+pub struct All {
+    pub inputs: Vec<Vec<u64>>,
+    /// False if [`MAX_LENGTH`] left some out.
+    pub complete: bool,
+}
 
 /// All inputs in order when there are at most `limit`, otherwise None.
 /// `generate` must draw every choice that makes up one input, starting with
@@ -217,18 +229,22 @@ pub fn enumerate(
     fixed: &[u64],
     limit: usize,
     mut generate: impl FnMut(&mut Source),
-) -> Option<Vec<Vec<u64>>> {
-    let mut all = Vec::new();
+) -> Option<All> {
+    let mut all = All {
+        inputs: Vec::new(),
+        complete: true,
+    };
     let mut prefix = fixed.to_vec();
     let mut draws = limit.saturating_mul(16);
     loop {
         let mut source = Source::replay(prefix);
         generate(&mut source);
-        if all.len() == limit || draws < source.used.len() {
+        if all.inputs.len() == limit || draws < source.used.len() {
             return None;
         }
         draws -= source.used.len();
-        all.push(source.choices());
+        all.inputs.push(source.choices());
+        all.complete &= !source.capped;
         let last = source.used.iter().rposition(|&(value, max)| value < max);
         let Some(last) = last.filter(|last| *last >= fixed.len()) else {
             return Some(all);

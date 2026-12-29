@@ -423,10 +423,10 @@ fn code_whose_order_cannot_be_controlled_is_refused() {
             format!("use std::sync::*;\n{}", body("Barrier::new(1);")),
             "std::sync::*",
         ),
-        (body("use std::sync::Barrier; Barrier::new(1);"), "`use` inside"),
+        (body("use std::sync::Barrier; Barrier::new(1);"), "std::sync::Barrier"),
         (
             format!("extern crate std as other;\n{}", body("other::sync::Barrier::new(1);")),
-            "`other`",
+            "uses `extern crate std as other`",
         ),
         (
             format!("extern crate alloc;\n{}", body("alloc::vec::Vec::<u8>::new();")),
@@ -434,6 +434,13 @@ fn code_whose_order_cannot_be_controlled_is_refused() {
         ),
         (body("std::sync::OnceLock::<u8>::new();"), "std::sync::OnceLock"),
         (body("std::thread::yield_now();"), "std::thread"),
+        (
+            format!(
+                "macro_rules! make {{ ($name:ident) => {{ std::sync::$name::new(1) }} }}\n{}",
+                body("make!(Barrier);")
+            ),
+            "completes a path that starts with std::sync in a macro",
+        ),
         // The parts of tokio without a replacement.
         (body("tokio::spawn(async {});"), "tokio::spawn"),
         (
@@ -471,24 +478,6 @@ fn code_whose_order_cannot_be_controlled_is_refused() {
         let text = target["reason"].as_str().unwrap();
         assert!(text.contains(reason), "{source}: {text}");
     }
-}
-
-/// The analysis reads tokens, so a macro can still assemble a path that it
-/// does not see. The test program has no original types to fall back on.
-#[test]
-fn an_overlooked_type_does_not_compile() {
-    let source = r"
-macro_rules! make { ($name:ident) => { std::sync::$name::new(1) } }
-pub async fn f(x: &std::sync::atomic::AtomicU8) -> bool { make!(Barrier).wait().is_leader() }
-";
-    let value = json(&mut command(&["--cases", "10"]), source);
-    assert_eq!(value["exit_code"], 3, "{value}");
-    assert_eq!(value["error"]["stage"], "test-build");
-    assert_eq!(
-        target(&value, "f")["missing"],
-        object!(["pbt", "schedules"]),
-        "{value}"
-    );
 }
 
 #[test]
@@ -653,6 +642,77 @@ fn init_registers_async_functions_with_the_methods_that_apply() {
     assert_eq!(refused.status.code(), Some(2));
     let message = String::from_utf8(refused.stderr).unwrap();
     assert!(message.contains("cancel_invariant"), "{message}");
+}
+
+/// A contract that cannot be evaluated is a failure of the function or an
+/// input that does not count. It is never a silent pass.
+#[test]
+fn a_panicking_contract_fails_while_other_calls_wait() {
+    let source = r"
+use std::{cell::Cell, sync::atomic::{AtomicU32, Ordering::SeqCst}};
+use tokio::{sync::Mutex, task::yield_now};
+/// A call that overlaps another one returns None.
+#[hax_lib::ensures(|r| r.unwrap() == x)]
+#[cfg_attr(any(), verificable::cancel_invariant(line.try_lock().is_ok()))]
+pub async fn enter(line: &Mutex<()>, x: u32) -> Option<u32> {
+    let Ok(_guard) = line.try_lock() else { return None };
+    yield_now().await;
+    Some(x)
+}
+
+/// The first call leaves a zero for the second one.
+#[hax_lib::requires(100 / n.load(SeqCst) >= x)]
+pub async fn divide(n: &AtomicU32, x: u32) { n.store(0, SeqCst); }
+
+/// Both states of a lock are only known while no other call holds it.
+#[hax_lib::requires(*n.try_lock().unwrap() < u32::MAX - 9)]
+#[hax_lib::ensures(|r| r >= *n.try_lock().unwrap() && *future(n).try_lock().unwrap() > r)]
+#[cfg_attr(any(), verificable::cancel_invariant(*n.try_lock().unwrap() >= old(*n.try_lock().unwrap())))]
+pub async fn next(n: &Mutex<u32>) -> u32 {
+    let mut n = n.lock().await;
+    yield_now().await;
+    *n += 1;
+    *n - 1
+}
+
+#[hax_lib::ensures(|r| r == n.get())]
+#[cfg_attr(any(), verificable::cancel_invariant(n.get() == n.get()))]
+pub async fn fetch(n: &Cell<u8>) -> u8 {
+    let before = n.replace(n.get().wrapping_add(1));
+    yield_now().await;
+    before
+}
+
+/// The value at the start of a call includes what other calls did before.
+#[hax_lib::ensures(|r| r > n.load(SeqCst))]
+#[hax_lib::requires(n.load(SeqCst) < u32::MAX - 9)]
+pub async fn raise(n: &AtomicU32) -> u32 { n.fetch_add(1, SeqCst) + 1 }
+";
+    let value = json(&mut command(&["--cases", "300"]), source);
+    let failure = |name: &str| {
+        let target = target(&value, name);
+        assert_eq!(target["status"], "failed", "{target}");
+        target["failure"].clone()
+    };
+    let enter = failure("enter");
+    assert_eq!(
+        (&enter["kind"], &enter["method"], &enter["result"]),
+        (
+            &"ensures_panicked".into(),
+            &"schedules".into(),
+            &"None".into()
+        )
+    );
+    assert_eq!(failure("divide")["kind"], "requires_panicked");
+    for name in ["next", "fetch", "raise"] {
+        assert_eq!(target(&value, name)["status"], "tested", "{value}");
+    }
+    // Such a run is shown and does not count as a passed input.
+    let next = method(target(&value, "next"), "schedules");
+    assert!(next["unchecked"].as_u64() > Some(0), "{next}");
+    assert_eq!(next["inputs"], 300);
+    let raise = target(&value, "raise");
+    assert_eq!(method(raise, "schedules")["unchecked"], 0, "{raise}");
 }
 
 /// Nothing asks the user to add the scheduler to a project.

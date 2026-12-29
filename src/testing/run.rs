@@ -80,11 +80,13 @@ impl Record {
 enum End {
     /// It wrote a final event.
     Reported(Value),
-    /// It stopped without one while running the input in this event.
+    /// It failed while running the input in this event, or after it.
     Died {
         case: Value,
         kind: Kind,
         message: String,
+        /// Every input had finished. The counts in `case` include them all.
+        finished: bool,
     },
     /// Miri cannot interpret an operation the function needs.
     Refused(String),
@@ -124,6 +126,7 @@ impl Finding {
     fn count(&mut self, event: &Value) {
         self.run.inputs += event["inputs"].as_u64().unwrap_or_default();
         self.run.filtered += event["filtered"].as_u64().unwrap_or_default();
+        self.run.unchecked += event["unchecked"].as_u64().unwrap_or_default();
     }
 }
 
@@ -205,6 +208,7 @@ impl Executable<'_> {
             true => Record::read(output.lines()),
             false => Record::read(output.lines().filter_map(|l| l.strip_prefix(MARK))),
         };
+        let succeeded = result.is_ok();
         let (kind, message) = match result {
             Ok(()) => (Kind::Crashed, "exited before it finished".to_owned()),
             Err(Error::Tool {
@@ -216,7 +220,9 @@ impl Executable<'_> {
                     Some((Some(kind), message)) => (kind, message),
                     Some((None, message)) => return Ok((End::Refused(message), Vec::new())),
                     None => {
-                        let detail = diagnostic.lines().rev().find(|l| !l.trim().is_empty());
+                        // An earlier input can have panicked and passed.
+                        let mut lines = diagnostic.lines().rev();
+                        let detail = lines.find(|l| !l.trim().is_empty() && !l.starts_with(PANIC));
                         let detail: String = detail.unwrap_or_default().chars().take(300).collect();
                         (Kind::Crashed, format!("{status}. {detail}"))
                     }
@@ -229,8 +235,32 @@ impl Executable<'_> {
                 Error::Evidence("the test program was built without overflow checks or debug assertions. A Cargo setting outside the workspace turned them off".into()),
                 None,
             )),
+            // Code can still run after the last input, for example when a
+            // thread drops its values. A program that dies there did not pass.
+            (Some(event), Some(case))
+                if !succeeded
+                    && matches!(event["event"].as_str(), Some("done" | "survived")) =>
+            {
+                let mut last = event;
+                last["replay"] = case["replay"].clone();
+                let end = End::Died {
+                    case: last,
+                    kind,
+                    message: format!("{message}, after the last input had finished"),
+                    finished: true,
+                };
+                Ok((end, record.accepted))
+            }
             (Some(event), _) => Ok((End::Reported(event), record.accepted)),
-            (None, Some(case)) => Ok((End::Died { case, kind, message }, record.accepted)),
+            (None, Some(case)) => {
+                let end = End::Died {
+                    case,
+                    kind,
+                    message,
+                    finished: false,
+                };
+                Ok((end, record.accepted))
+            }
             (None, None) => Err((Error::Evidence(format!("{LOST} ({message})")), None)),
         }
     }
@@ -340,6 +370,8 @@ impl Executable<'_> {
                 let mut arguments = vec!["try"];
                 arguments.extend(batch.iter().map(String::as_str));
                 match self.start(method, index, &arguments) {
+                    // Every candidate of this batch finished.
+                    Ok((End::Reported(_) | End::Died { finished: true, .. }, _)) => {}
                     Ok((
                         End::Died {
                             case, kind: next, ..
@@ -349,7 +381,6 @@ impl Executable<'_> {
                         replay = text(&case, "replay");
                         continue 'again;
                     }
-                    Ok((End::Reported(_), _)) => {}
                     _ => return (replay, false),
                 }
             }
@@ -388,14 +419,19 @@ impl Executable<'_> {
             _ => "ran",
         };
         if !run.exhaustive && inputs < cases as u64 {
-            let idle = finding.idle;
-            finding.missing(format!(
-                "only {inputs} of {cases} required inputs {what}. requires rejected {filtered} others{}",
-                match method {
-                    Method::Pbt => String::new(),
-                    _ => format!(" and {idle} ran without it"),
-                }
-            ));
+            let mut reason = format!(
+                "only {inputs} of {cases} required inputs {what}. requires rejected {filtered} others"
+            );
+            if method != Method::Pbt {
+                reason.push_str(&format!(" and {} ran without it", finding.idle));
+            }
+            if run.unchecked > 0 {
+                reason.push_str(&format!(
+                    ". ensures could not be checked in {}, because another call held a lock that it reads",
+                    run.unchecked
+                ));
+            }
+            finding.missing(reason);
         } else if inputs == 0 {
             finding.missing(format!("requires rejected all {filtered} possible inputs"));
         } else if method == Method::Schedules && run.orders < Some(2) {
@@ -459,6 +495,9 @@ impl Executable<'_> {
         self.conclude(index, &["run", "0", token], false, &mut finding);
         if finding.run.status == MethodStatus::Passed {
             finding.missing(match finding.run.inputs {
+                0 if finding.run.unchecked > 0 => {
+                    "ensures could not be checked for the replayed input, because another call held a lock that it reads".into()
+                }
                 0 => "requires now rejects the replayed input".into(),
                 _ => "the replayed input passes. Run without --replay to test the function".into(),
             });
@@ -543,15 +582,21 @@ impl Executable<'_> {
                 case,
                 kind,
                 message,
+                finished,
             } => {
                 finding.count(&case);
                 // The input that killed the program ran too.
-                finding.run.inputs += 1;
+                finding.run.inputs += u64::from(!finished);
                 finding.run.status = MethodStatus::Failed;
                 failure.kind = kind;
                 failure.message = message;
                 failure.replay = text(&case, "replay");
-                if shrink {
+                if finished {
+                    // Nobody knows which input caused it. Try the last one.
+                    let last = ["run", "0", failure.replay.as_str()];
+                    let again = self.start(method, index, &last);
+                    failure.reproduced = matches!(again, Ok((End::Died { .. }, _)));
+                } else if shrink {
                     (failure.replay, failure.shrunk) =
                         self.reduce(method, index, failure.replay, kind);
                     // The simpler input can break another line.

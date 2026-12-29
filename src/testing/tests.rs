@@ -1,15 +1,21 @@
 //! The generator decides what a passing test means, so check it directly.
-use super::harness::{
-    choices::{self, Hints, Shape, Source},
-    rt::Arb,
+use super::{
+    analyze,
+    harness::{
+        choices::{self, Hints, Shape, Source},
+        rt::Arb,
+    },
+    program::{self, Flavor},
 };
+use crate::{Error, Verifier};
 use proptest::prelude::*;
 use std::{
     collections::HashSet,
     sync::{
         Arc, Condvar, Mutex, RwLock,
-        atomic::{AtomicBool, AtomicI16},
+        atomic::{AtomicBool, AtomicI16, Ordering::SeqCst},
     },
+    time::Instant,
 };
 
 const HINTS: Hints = Hints {
@@ -30,6 +36,8 @@ fn round_trip<T: Arb>(seed: u64) -> Result<String, TestCaseError> {
     let mut replay = Source::replay(choices.clone());
     prop_assert_eq!(&show::<T>(&mut replay), &value);
     prop_assert_eq!(replay.choices(), choices.clone());
+    let copy = T::arb(&mut Source::replay(choices.clone())).copy();
+    prop_assert_eq!(copy.map(|mut copy| copy.show()), Some(value.clone()));
     let mut resumed = Source::resume(choices.clone(), seed ^ 1, HINTS);
     prop_assert_eq!(&show::<T>(&mut resumed), &value);
     prop_assert_eq!(resumed.choices(), choices);
@@ -101,6 +109,27 @@ proptest! {
     }
 }
 
+/// `ensures` compares a copy with what the function left behind.
+#[test]
+fn a_copy_keeps_its_value_and_a_held_lock_has_none() {
+    let shared = Arc::new((Mutex::new(vec![1]), RwLock::new(AtomicI16::new(2))));
+    let copy = shared.copy().unwrap();
+    shared.0.lock().unwrap().push(3);
+    shared.1.read().unwrap().store(4, SeqCst);
+    assert_eq!(*copy.0.lock().unwrap(), [1]);
+    assert_eq!(copy.1.read().unwrap().load(SeqCst), 2);
+    assert_eq!(shared.1.read().unwrap().load(SeqCst), 4);
+
+    let read = shared.1.read().unwrap();
+    assert!(shared.copy().is_some());
+    drop(read);
+    let write = shared.1.write().unwrap();
+    assert!(shared.copy().is_none());
+    drop(write);
+    let _held = shared.0.lock().unwrap();
+    assert!(shared.copy().is_none() && Some(shared.clone()).copy().is_none());
+}
+
 #[test]
 fn a_vector_shrinks_to_the_failing_element() {
     let build = |c: &[u64]| Vec::<u8>::arb(&mut Source::replay(c.to_vec()));
@@ -126,8 +155,11 @@ fn shrinking_stops_at_the_attempt_limit() {
 }
 
 fn all<T: Arb>(limit: usize) -> Option<HashSet<String>> {
-    let count = choices::enumerate(&[], limit, |s| drop(T::arb(s)))?.len();
-    let values: HashSet<_> = choices::enumerate(&[], limit, |s| drop(T::arb(s)))?
+    let all = choices::enumerate(&[], limit, |s| drop(T::arb(s)))?;
+    assert!(all.complete);
+    let count = all.inputs.len();
+    let values: HashSet<_> = all
+        .inputs
         .into_iter()
         .map(|c| show::<T>(&mut Source::replay(c)))
         .collect();
@@ -161,4 +193,131 @@ fn generation_reaches_the_inputs_that_loops_depend_on() {
     assert!(count(&sorted) >= 50);
     assert!(count(&run) >= 5);
     assert!(count(&|v| v.contains(&255)) >= 50);
+}
+
+/// If the analysis overlooks one of these, the program must not build.
+#[test]
+fn the_compiler_refuses_what_the_analysis_must_not_allow() {
+    let build = |flavor, signature: &str, codes: &[(&str, &str)]| {
+        let source = format!("{signature} {{ here(); }}\nfn here() {{}}\n");
+        let file = analyze::analyze(&source).unwrap();
+        let functions: Vec<_> = file.functions.iter().take(1).collect();
+        let result = Verifier::default().workspace(Instant::now(), |runner| {
+            for (code, expected) in codes {
+                let mut program = program::generate(&source, &file, &functions, flavor)?;
+                assert!(program.files[0].1.contains("here(); }"));
+                program.files[0].1 = program.files[0]
+                    .1
+                    .replace("here(); }", &format!("{code} }}"));
+                program.prepare(runner)?.unwrap();
+                match program.compile(runner) {
+                    Ok(_) => assert_eq!(*expected, "", "{code} was built"),
+                    Err(Error::Tool { diagnostic, .. }) => {
+                        assert!(diagnostic.contains(expected), "{code}: {diagnostic}");
+                        assert_ne!(*expected, "", "{code}: {diagnostic}");
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            Ok(())
+        });
+        result.unwrap();
+    };
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let codes = [
+                ("std::thread::yield_now(); std::process::id();", ""),
+                ("std::thread::spawn(|| {});", "`spawn`"),
+                ("core::thread::spawn(|| {});", "`spawn`"),
+                ("std::fs::read(\"a\");", "`read`"),
+                ("std::net::TcpStream::connect(\"a\");", "TcpStream"),
+                ("std::process::Command::new(\"a\");", "Command"),
+                ("std::os::fd::RawFd::default();", "`fd`"),
+                (
+                    "macro_rules! m { () => { unsafe { std::hint::unreachable_unchecked() } } } m!();",
+                    "usage of an `unsafe` block",
+                ),
+                (
+                    "impl Hidden { unsafe fn f() {} } struct Hidden;",
+                    "implementation of an `unsafe` method",
+                ),
+                (
+                    "#[allow(unsafe_code)] unsafe { std::hint::unreachable_unchecked() }",
+                    "allow(unsafe_code) incompatible with previous forbid",
+                ),
+            ];
+            build(Flavor::Direct, "pub fn f(x: u8)", &codes);
+        });
+        scope.spawn(|| {
+            let codes = [
+                (
+                    "std::sync::Mutex::new(1); tokio::task::yield_now().await;",
+                    "",
+                ),
+                ("std::sync::Barrier::new(1);", "Barrier"),
+                ("core::sync::Barrier::new(1);", "Barrier"),
+                ("std::sync::OnceLock::<u8>::new();", "OnceLock"),
+                ("std::thread::yield_now();", "`yield_now`"),
+                ("tokio::spawn(async {});", "`spawn`"),
+                ("std::fs::read(\"a\");", "`read`"),
+                (
+                    "unsafe { std::hint::unreachable_unchecked() }",
+                    "usage of an `unsafe` block",
+                ),
+            ];
+            let signature = "pub async fn f(x: &std::sync::atomic::AtomicU8)";
+            build(Flavor::Plain, signature, &codes);
+        });
+    });
+}
+
+/// A program can report its results and die afterwards, for example when a
+/// thread drops its values or when Miri still finds something.
+#[cfg(unix)]
+#[test]
+fn a_program_that_dies_after_its_last_event_did_not_pass() {
+    use super::{Kind, Method, MethodStatus, run::Executable};
+    use std::os::unix::fs::PermissionsExt;
+
+    for (ending, status, kind) in [
+        ("exit 0", MethodStatus::Passed, None),
+        ("exit 1", MethodStatus::Failed, Some(Kind::Crashed)),
+        ("kill -s ABRT $$", MethodStatus::Failed, Some(Kind::Crashed)),
+    ] {
+        let script = format!(
+            r#"#!/bin/sh
+printf '%s\n' '{{"event":"case","replay":"v1-","inputs":0,"filtered":0}}' >> "$2"
+printf '%s\n' '{{"event":"done","inputs":1,"filtered":0,"exhaustive":true}}' >> "$2"
+{ending}
+"#
+        );
+        let result = Verifier::default().workspace(Instant::now(), |runner| {
+            std::fs::create_dir(runner.dir.join("run"))?;
+            let program = runner.dir.join("program");
+            std::fs::write(&program, script)?;
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700))?;
+            let executable = Executable {
+                runner,
+                dir: runner.dir.into(),
+                program,
+                overlapping: false,
+                seed: 0,
+                lines: 1,
+                miri: Default::default(),
+            };
+            Ok(executable.explore(Method::Pbt, 0, 1000))
+        });
+        let finding = result.unwrap();
+        assert_eq!(finding.run.status, status, "{ending}");
+        assert_eq!(finding.run.inputs, 1, "{ending}");
+        assert_eq!(finding.failure.as_ref().map(|f| f.kind), kind, "{ending}");
+        if let Some(failure) = finding.failure {
+            assert!(
+                failure
+                    .message
+                    .contains("after the last input had finished")
+            );
+            assert!(failure.reproduced && !failure.shrunk);
+        }
+    }
 }

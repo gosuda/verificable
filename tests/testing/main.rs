@@ -10,6 +10,7 @@ use std::{
 use verificable::testing::{Method, MethodStatus, Pin, Status, Tester};
 
 mod asynchronous;
+mod refusals;
 mod unsafe_code;
 
 fn command(args: &[&str]) -> Command {
@@ -258,7 +259,7 @@ fn text_output_shows_the_input_the_seed_and_a_replay_command() {
     assert_eq!(output.status.code(), Some(7));
     let text = String::from_utf8(output.stdout).unwrap();
     for part in [
-        "failed sum line=12 class=loop property=panic_freedom requires=false\n  pbt failed inputs=",
+        "failed sum line=12 class=loop property=panic_freedom requires=false max_length=128\n  pbt failed inputs=",
         "  failure function_panicked method=pbt\n    data = [",
         "    message: attempt to add with overflow (line 14)\n",
         "    replay: cargo verificable test --function sum --replay v1-",
@@ -526,7 +527,7 @@ fn a_paths_override_cannot_replace_the_tested_code() {
 #[test]
 fn the_program_sees_a_private_directory_and_no_variables() {
     let source = r#"
-pub fn environment(a: bool) {
+pub fn environment(_a: bool) {
     for (name, _) in std::env::vars() {
         let name = name.to_ascii_uppercase();
         let known = ["HOME", "USERPROFILE", "TMPDIR", "TMP", "TEMP", "SYSTEMROOT"];
@@ -536,7 +537,6 @@ pub fn environment(a: bool) {
     let here = std::env::current_dir().unwrap().canonicalize().unwrap();
     assert_eq!(std::env::temp_dir().canonicalize().unwrap(), here);
     assert_eq!(here.file_name().unwrap(), "run");
-    std::fs::write("mark", if a { "a" } else { "b" }).unwrap();
 }
 "#;
     let dir = tempfile::tempdir().unwrap();
@@ -546,7 +546,6 @@ pub fn environment(a: bool) {
         source,
     );
     assert_eq!(value["exit_code"], 6, "{value}");
-    assert!(keep.join("run/mark").is_file());
     assert!(
         fs::read_to_string(keep.join("direct/src/subject.rs"))
             .unwrap()
@@ -813,6 +812,7 @@ fn a_registered_test_notices_every_change_of_scope() {
         name: "zeros",
         methods: &[Method::Pbt],
         header: PINNED,
+        uses: &[],
     };
     let report = registered(&source, &[pin]).unwrap();
     assert_eq!(
@@ -859,6 +859,97 @@ fn a_registered_test_notices_every_change_of_scope() {
     rejects(&source, &[Pin { header: "", ..pin }]);
 }
 
+/// A contract means what the code that it calls says.
+#[test]
+fn a_registered_test_notices_a_change_below_the_contract() {
+    let source = r"
+use std::cmp::Ordering as Order;
+/// The largest value that counts.
+const LIMIT: u8 = 9;
+macro_rules! low { ($b:expr) => { *$b <= LIMIT } }
+fn small(b: &u8) -> bool { low!(b) && b.cmp(&0) != Order::Less }
+fn unrelated() -> u8 { 1 }
+pub struct Data { bytes: Vec<u8> }
+impl Data {
+    const START: usize = 0;
+    fn all(&self) -> usize { self.bytes[Self::START..].iter().filter(|b| small(b)).count() }
+    pub fn other(&self) -> u8 { unrelated() }
+    #[hax_lib::ensures(|n| n == self.all())]
+    pub fn count(&self) -> usize {
+        let mut n = 0;
+        for b in &self.bytes { if *b < 10 { n += 1 } }
+        n
+    }
+}
+";
+    let count = |source: &str| {
+        let tester = Tester {
+            cases: 50,
+            ..Tester::default()
+        };
+        let name = Some("Data::count");
+        let plan = tester.plan(source, name).unwrap();
+        let uses = plan.targets[0].uses.clone();
+        move |changed: &str| {
+            let uses: Vec<_> = uses.iter().map(String::as_str).collect();
+            let pin = Pin {
+                name: "Data::count",
+                methods: &[Method::Pbt],
+                header: "#[hax_lib::ensures(|n| n == self.all())]\n    pub fn count(&self) -> usize {",
+                uses: &uses,
+            };
+            tester.check_registered(changed, name, &[pin])
+        }
+    };
+    let check = count(source);
+    assert_eq!(check(source).unwrap().exit_code(), 6);
+    for (from, to, shown) in [
+        ("LIMIT: u8 = 9", "LIMIT: u8 = 255", "const LIMIT: u8 = "),
+        (
+            "low!(b) &&",
+            "b.cmp(b) == Order::Equal ||",
+            "fn small(b: &u8) -> bool",
+        ),
+        ("*$b <= LIMIT", "*$b <= *$b", "macro_rules! low"),
+        (
+            "Ordering as Order",
+            "Ordering as Order2",
+            "use std::cmp::Ordering as Order",
+        ),
+        ("|b| small(b)", "|_| true", "fn all(&self) -> usize"),
+        (
+            "START: usize = 0",
+            "START: usize = 1",
+            "const START: usize = ",
+        ),
+        (
+            "bytes: Vec<u8> }",
+            "bytes: Vec<u8>, rest: u8 }",
+            "pub struct Data {",
+        ),
+    ] {
+        assert!(source.contains(from), "{from}");
+        let error = check(&source.replace(from, to)).unwrap_err().to_string();
+        assert!(
+            error.contains("the contract of Data::count, which uses `")
+                && error.contains(shown)
+                && error.contains("changed after registration"),
+            "{from}: {error}"
+        );
+    }
+    // The body and code that the contract does not reach can change, and
+    // items can move.
+    for (from, to) in [
+        ("*b < 10", "*b <= 9"),
+        ("-> u8 { 1 }", "-> u8 { 2 }"),
+        ("unrelated() }", "3 }"),
+        ("fn unrelated", "\n\nfn unrelated"),
+    ] {
+        let report = check(&source.replace(from, to)).unwrap();
+        assert_eq!(report.exit_code(), 6, "{from}");
+    }
+}
+
 fn init(root: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_cargo-verificable"))
         .args(["verificable", "init", "--test"])
@@ -892,13 +983,13 @@ fn init_registers_tested_and_proved_functions_together() {
     let test = fs::read_to_string(root.join("tests/verificable_tested.rs")).unwrap();
     assert!(
         test.contains(&format!(
-            "Pin {{ name: \"zeros\", methods: &[Method::Pbt], header: {PINNED:?} }}"
+            "Pin {{ name: \"zeros\", methods: &[Method::Pbt], header: {PINNED:?}, uses: &[] }}"
         )),
         "{test}"
     );
     assert!(
         test.contains(
-            "Pin { name: \"half\", methods: &[], header: \"pub fn half(x: u8) -> u8 {\" }"
+            "Pin { name: \"half\", methods: &[], header: \"pub fn half(x: u8) -> u8 {\", uses: &[] }"
         ),
         "{test}"
     );
@@ -908,11 +999,13 @@ fn init_registers_tested_and_proved_functions_together() {
             name: "zeros",
             methods: &[Method::Pbt],
             header: PINNED,
+            uses: &[],
         },
         Pin {
             name: "half",
             methods: &[],
             header: "pub fn half(x: u8) -> u8 {",
+            uses: &[],
         },
     ];
     let empty = Tester {
