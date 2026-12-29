@@ -221,7 +221,7 @@ pub(super) fn checker(index: usize, name: &str, plan: &Plan) -> Result<String, S
     };
     let storage = |_: usize, _: usize, p: &Param| p.storage.clone();
     let built = |at: usize, _: usize, _: &Param| format!("verificable_{at}");
-    let build = |at: usize, _: usize, _: &Param| format!("crate::rt::Arb::arb(s.argument({at}))");
+    let build = |at: usize, _: usize, _: &Param| objects.argument(at);
     let show = |prefix: &str, wanted| {
         list(wanted, &|_, i, p| {
             format!(

@@ -228,7 +228,7 @@ fn checker(index: usize, name: &str, plan: &Plan) -> Result<String, String> {
     let types = plan.params.iter().map(|p| format!("{}, ", p.storage));
     let types = types.collect::<String>() + &objects.kind();
     let build: String = (0..plan.params.len())
-        .map(|i| format!("crate::rt::Arb::arb(s.argument({i})), "))
+        .map(|i| objects.argument(i) + ", ")
         .collect();
     let build = build + &objects.build();
     let shown: String = plan

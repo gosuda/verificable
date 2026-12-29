@@ -264,7 +264,7 @@ fn all<T: Arb>(limit: usize) -> Option<HashSet<String>> {
     let values: HashSet<_> = all
         .inputs
         .into_iter()
-        .map(|c| show::<T>(&mut Source::replay(c)))
+        .map(|c| show::<T>(&mut Source::replay(c.choices)))
         .collect();
     assert_eq!(values.len(), count, "an input was counted twice");
     Some(values)
