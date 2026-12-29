@@ -126,11 +126,14 @@ fn discover(items: &[Item]) -> Calls {
 pub(super) struct Call {
     function: String,
     pub name: String,
-    args: Vec<GenericArgument>,
+    args: Result<Vec<GenericArgument>, String>,
 }
 
 impl Call {
     fn check(&self, items: &[Item]) -> Result<(), Error> {
+        self.args
+            .as_ref()
+            .map_err(|reason| Error::Input(reason.clone()))?;
         let mut functions = items.iter().filter_map(|item| match item {
             Item::Fn(f) if f.sig.ident == self.function => Some(&f.sig),
             _ => None,
@@ -163,8 +166,20 @@ impl Call {
         }
         let function = segment.ident.to_string();
         let args: Vec<_> = arguments.args.iter().cloned().collect();
-        let names = args.iter().map(argument).collect::<Result<Vec<_>, _>>()?;
-        let name = format!("{function}::<{}>", names.join(", "));
+        let names = args.iter().map(argument).collect::<Result<Vec<_>, _>>();
+        // A file can contain both supported and unsupported calls. Preserve
+        // one unsupported row for the declaration in the latter case. Never
+        // feed unvalidated text from the rejected call to the checker.
+        let (name, args) = match names {
+            Ok(names) => (format!("{function}::<{}>", names.join(", ")), Ok(args)),
+            Err(reason) => (
+                function.clone(),
+                Err(format!(
+                    "explicit call on line {}: {reason}",
+                    path.span().start().line
+                )),
+            ),
+        };
         Ok(Self {
             function,
             name,
@@ -261,20 +276,21 @@ impl Bindings {
             }
             return Ok(bindings);
         };
+        let args = call.args.as_ref().map_err(String::clone)?;
         let params = sig
             .generics
             .params
             .iter()
             .filter(|p| !matches!(p, GenericParam::Lifetime(_)));
         let count = params.clone().count();
-        if count != call.args.len() {
+        if count != args.len() {
             return Err(format!(
                 "{} expects {count} type or const arguments, got {}",
                 sig.ident,
-                call.args.len()
+                args.len()
             ));
         }
-        for (param, arg) in params.zip(&call.args) {
+        for (param, arg) in params.zip(args) {
             let value = argument(arg)?;
             let declaration = &mut bindings.declarations;
             let name = match param {
