@@ -1,0 +1,235 @@
+//! Deterministic simulation tests shared by Cargo and the project checker.
+//!
+//! Add Verificable as a dev-dependency and write one [`crate::dst_test!`] per
+//! scenario at the top level of `tests/verificable_dst.rs`. Cargo discovers the
+//! generated tests normally. Project mode builds just that target and runs only
+//! those tests. Existing `init --test` registrations keep checking their pinned
+//! source files. A file argument to the CLI still checks just that file.
+//!
+//! Only use trusted projects, including their build scripts, dependencies and
+//! test code. Compilation and test execution are not sandboxed. The CLI uses
+//! a private target directory, Cargo's frozen resolution and a private working
+//! directory for the tests. Use `include_str!` for a thread source, not a path
+//! relative to the current directory.
+//!
+//! A replay token includes the concrete input, so keep it private. Use small
+//! inputs with a lossless JSON encoding and stable, complete Debug output for
+//! decisions, failures and observations. Checksums detect accidental changes,
+//! not malicious scenarios or records.
+mod model;
+mod replay;
+mod thread;
+
+pub use model::model;
+pub(super) use replay::Replay;
+pub use thread::threads;
+
+use super::{
+    Edition,
+    cases::{Batch, Cases, Report, Status},
+};
+use crate::Error;
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use std::{env, fs::File, path::Path};
+
+/// Register a scenario as an ordinary Cargo integration test. No generated
+/// registry, additional `init` or hand-written test wrapper is needed.
+///
+/// `model` takes [`Cases`], a constructor for any [`super::schedule::Model`]
+/// (including [`super::network::Simulation`]) and an observation function.
+/// Report violations through the model's error type. `threads` takes [`Cases`],
+/// supported scoped-thread Rust source, an input mapping and an independent
+/// `fn(&threads::Input, &threads::Execution) -> Result<(), String>` property.
+/// It checks every completed execution, including rejected operations.
+///
+/// ```
+/// use verificable::testing::{cases::Cases, network::*};
+///
+/// struct Receiver { value: u8, seen: bool }
+/// impl Protocol for Receiver {
+///     type Payload = u8;
+///     type Failure = &'static str;
+///     fn on_event(&mut self, e: Event<u8>, net: &mut Network<u8>) -> Result<(), Self::Failure> {
+///         match e {
+///             Event::Start => net.request(1, 2, 1, self.value),
+///             Event::Message(m) if m.payload != self.value => return Err("wrong payload"),
+///             Event::Message(_) => self.seen = true,
+///             Event::Timer { .. } => {}
+///         }
+///         Ok(())
+///     }
+///     fn finished(&self) -> bool { true } // loss is allowed
+/// }
+///
+/// verificable::dst_test!(delivery, model, Cases::any::<u8>().seed(42),
+///     |&value| Simulation::new(Receiver { value, seen: false }),
+///     |s| (s.now(), s.protocol.seen));
+/// ```
+///
+/// Use direct, unconditional invocations with simple names in
+/// `tests/verificable_dst.rs`. The CLI compares them to the compiled tests.
+/// `cargo test` fails for incomplete searches and violations. The CLI reports
+/// exit 6 for tested scenarios, 7 for violations and 8 for incomplete searches.
+/// Both print the same `cargo verificable test --dst-replay TOKEN` for a
+/// violation. Replay checks just that path, with the current admission rules.
+#[macro_export]
+macro_rules! dst_test {
+    ($name:ident, $engine:ident, $($arg:expr),+ $(,)?) => {
+        mod $name {
+            #[allow(unused_imports)]
+            use super::*;
+
+            #[test]
+            fn __verificable_dst() -> ::std::result::Result<(), ::std::string::String> {
+                $crate::testing::dst::run(
+                    env!("CARGO_PKG_NAME"), env!("CARGO_MANIFEST_DIR"),
+                    stringify!($name), stringify!($engine),
+                    |ctx| $crate::testing::dst::$engine(ctx, $($arg),+),
+                )
+            }
+        }
+    };
+}
+
+pub(super) const CONTROLS: &str = "VERIFICABLE_DST_V1";
+pub(super) const RECEIPT: &str = "dst-result.json";
+
+/// Explicit CLI controls. Omitted flags leave the scenario's config intact.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct Options {
+    pub seed: Option<u64>,
+    pub cases: Option<usize>,
+    pub replay: Option<String>,
+}
+
+#[doc(hidden)]
+pub struct Context<'a> {
+    package: &'a str,
+    root: &'a Path,
+    name: &'a str,
+    engine: &'a str,
+    seed: Option<u64>,
+    count: Option<usize>,
+    replay: Option<Replay>,
+    edition: Option<Edition>,
+}
+
+impl Context<'_> {
+    fn prepare<'a, C: Serialize + DeserializeOwned + Eq>(
+        &self,
+        cases: Cases<'a, C>,
+    ) -> Result<Batch<'a, C>, Error> {
+        let input = self.replay.as_ref().map(Replay::input).transpose()?;
+        let seed = self.replay.as_ref().map(|r| r.seed).or(self.seed);
+        let batch = cases.for_dst(seed, self.count, input);
+        if self.replay.is_some() && batch.plans().len() != 1 {
+            return Err(replay::changed());
+        }
+        Ok(batch)
+    }
+}
+
+fn result<F>(report: &Report<F>, failure: Option<Value>) -> Value {
+    let status = match report.status {
+        Status::Passed | Status::Sampled if report.steps == 0 => "empty",
+        Status::Passed => "passed",
+        Status::Sampled => "sampled",
+        Status::Empty => "empty",
+        Status::Exhausted => "exhausted",
+        Status::Interrupted => "interrupted",
+        Status::Error => "error",
+        Status::Failed => "failed",
+    };
+    json!({
+        "status": status, "seed": report.seed, "inputs": report.inputs,
+        "attempts": report.attempts, "rejected": report.rejected, "duplicates": report.duplicates,
+        "exhausted": report.exhausted, "paths": report.paths, "samples": report.samples,
+        "steps": report.steps, "interrupted": report.interrupted, "failures": report.failures,
+        "failure": failure, "error": report.error,
+        "interruption": report.interruption.as_ref().map(|why| format!("{why:?}")),
+    })
+}
+
+fn reproduced(seed: u64, steps: usize, failure: Value) -> Value {
+    json!({
+        "status":"failed", "seed":seed, "inputs":1, "attempts":1,
+        "rejected":0, "duplicates":0, "exhausted":false, "paths":1, "samples":0,
+        "steps":steps, "interruption":null, "interrupted":false, "failures":1, "failure":failure, "error":null,
+    })
+}
+
+#[doc(hidden)]
+pub fn run(
+    package: &str,
+    root: &str,
+    name: &str,
+    engine: &str,
+    check: impl FnOnce(&Context<'_>) -> Result<Value, Error>,
+) -> Result<(), String> {
+    let controls = env::var_os(CONTROLS);
+    let request: (Option<u64>, Option<usize>, Option<String>, Option<String>) =
+        match controls.as_ref() {
+            None => Default::default(),
+            Some(text) => serde_json::from_str(text.to_str().ok_or("invalid DST request")?)
+                .map_err(|_| "invalid DST request")?,
+        };
+    let (seed, count, token, edition) = request;
+    let replay = token
+        .as_deref()
+        .map(Replay::decode)
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    if let Some(r) = &replay
+        && (r.package != package || r.name != name || r.engine != engine)
+    {
+        return Err("DST replay selected the wrong scenario".into());
+    }
+    let ctx = Context {
+        package,
+        root: Path::new(root),
+        name,
+        engine,
+        seed,
+        count,
+        replay,
+        edition: edition.as_deref().and_then(Edition::named),
+    };
+    let mut event = check(&ctx).unwrap_or_else(|err| {
+        let (status, reason) = match err {
+            Error::Input(_) | Error::Syntax(_) => ("input_error", err.to_string()),
+            Error::Timeout(_) => ("timeout", err.to_string()),
+            _ => {
+                eprintln!("{err}");
+                ("error", "DST tool or evidence error".to_owned())
+            }
+        };
+        json!({"status": status, "error": reason})
+    });
+    event["package"] = json!(package);
+    event["name"] = json!(name);
+    event["engine"] = json!(engine);
+    event["protocol"] = json!(1);
+    if controls.is_some() {
+        // The CLI gives each test its own fresh working directory. stdout
+        // and stderr are user-controlled and cannot certify a test result.
+        let file = File::create_new(RECEIPT).map_err(|e| e.to_string())?;
+        serde_json::to_writer(file, &event).map_err(|e| e.to_string())?;
+    } else {
+        println!("verificable dst {event}");
+        if let Some(token) = event["failure"]["replay"].as_str() {
+            println!("    replay: cargo verificable test --dst-replay {token}");
+        }
+    }
+    match event["status"].as_str() {
+        Some("passed" | "sampled") => Ok(()),
+        _ => Err(format!(
+            "DST {name} {}",
+            event["error"]
+                .as_str()
+                .or(event["status"].as_str())
+                .unwrap_or("missing result")
+        )),
+    }
+}

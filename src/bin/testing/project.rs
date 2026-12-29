@@ -113,16 +113,17 @@ fn print_file(path: &str, report: &TestReport) {
 
 pub(super) fn run(
     tester: &Tester,
+    dst: super::Options,
     json: bool,
     file_option: Option<&str>,
 ) -> Result<(), (u8, String)> {
     let mut total = Summary::default();
     let mut files = Vec::new();
-    let mut check = || {
+    let check = || {
         if let Some(flag) = file_option {
             return Err(Error::Input(format!("{flag} requires a file")));
         }
-        for (path, report) in tester.project_files(Path::new("."))? {
+        for (path, report) in tester.project_checks(Path::new("."), dst)? {
             let path = path_text(&path);
             let code = total.record(&report);
             if json {

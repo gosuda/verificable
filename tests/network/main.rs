@@ -1,4 +1,5 @@
 mod limits;
+mod recording;
 mod seeded;
 
 use verificable::testing::{

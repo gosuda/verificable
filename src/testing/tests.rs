@@ -69,6 +69,28 @@ const HINTS: Hints = Hints {
     texts: &["ok", "a b"],
 };
 
+#[test]
+fn a_small_first_choice_visits_every_value_before_repeating() {
+    let mut deck = choices::Deck::default();
+    let mut rng = choices::Rng::new(42);
+    for max in [0, 1, 9998, u64::from(u16::MAX)] {
+        let mut seen = HashSet::new();
+        for n in 0..=max {
+            let edge = match n {
+                0 => Some(0),
+                1 => Some(max),
+                _ => None,
+            };
+            let picked = deck.pick(max, edge, |n| rng.up_to(n));
+            assert!(picked <= max && seen.insert(picked));
+        }
+    }
+    for _ in 0..2 {
+        assert_eq!(deck.pick(7, Some(7), |_| unreachable!()), 7);
+    }
+    assert_eq!(deck.pick(u64::MAX, None, |n| n), u64::MAX);
+}
+
 fn show<T: Arb>(source: &mut Source) -> String {
     T::arb(source).show()
 }

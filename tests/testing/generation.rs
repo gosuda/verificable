@@ -1,0 +1,249 @@
+//! Exercise the generated program. Each condition is also the Rust oracle:
+//! a body that runs on a bad input must fail, even if the planner accepted it.
+use super::{Method, Pin, command, json, registered, run, target};
+use serde_json::json as object;
+use std::{collections::BTreeSet, fs};
+use verificable::{Workspace, testing::Generation};
+
+const SPLIT: &str = r"#[hax_lib::requires((1..=9999).contains(&a) && (1..=9999).contains(&b) && a + b == 10000)]
+#[hax_lib::ensures(|sum| sum == 10000)]
+pub fn split(a: u64, b: u64) -> u64 {";
+
+#[test]
+fn many_different_splits_from_the_same_registered_contract() {
+    let source = format!("{SPLIT} for _ in 0..1 {{}} a + b }}");
+    let value = json(&mut command(&["--cases", "1024", "--seed", "0"]), &source);
+    let split = target(&value, "split");
+    assert_eq!(value["exit_code"], 6, "{value}");
+    assert_eq!(split["generation"], "direct");
+    let run = &split["methods"][0];
+    assert_eq!(run["inputs"], 1024);
+    assert_eq!(run["exhaustive"], false);
+    assert_eq!(run["duplicates"], 0);
+    assert!(run["guided"].as_u64().unwrap() >= 1024);
+    assert!((1024..=1050).contains(&run["attempts"].as_u64().unwrap()));
+    // Includes independent boundary controls outside the narrow domain.
+    assert!(run["filtered"].as_u64().unwrap() > 0);
+
+    let pin = Pin {
+        name: "split",
+        methods: &[Method::Pbt],
+        header: SPLIT,
+        uses: &[],
+    };
+    let report = registered(&source, &[pin]).unwrap();
+    assert_eq!(report.exit_code(), 6, "{report:?}");
+    let split = &report.targets[0];
+    assert_eq!(split.generation, Some(Generation::Direct));
+    assert_eq!(split.methods[0].inputs, 50);
+    assert!(split.methods[0].guided >= 50);
+}
+
+#[test]
+fn ranges_dependencies_and_reversed_parameters_run_as_rust() {
+    let source = r"
+#[hax_lib::requires(10_000 < a && a <= 20_000 && a == b && c > b)]
+pub fn ordered(c: u64, b: u64, a: u64) {
+    for _ in 0..1 { assert!(10_000 < a && a <= 20_000 && a == b && b < c); }
+}
+#[hax_lib::requires(i128::MIN + 500 <= x && x < i128::MIN + 1500)]
+pub fn negative(x: i128) { assert!((500..1500).contains(&(x - i128::MIN))); }
+#[hax_lib::requires(u128::MAX - 1200 < x && x <= u128::MAX - 200)]
+pub fn positive(x: u128) { assert!((200..1200).contains(&(u128::MAX - x))); }
+#[hax_lib::requires(a > 0 && b > 0 && a <= u64::MAX - b && a + b == balance)]
+pub fn guarded(a: u64, balance: u64, b: u64) {
+    for _ in 0..1 { assert!(a > 0 && b > 0 && a + b == balance); }
+}
+#[hax_lib::requires(a > 0 && b > 0 && u128::from(balance) == u128::from(a) + u128::from(b))]
+pub fn widened(balance: u64, a: u64, b: u64) {
+    for _ in 0..1 { assert!(a > 0 && b > 0 && a + b == balance); }
+}
+#[hax_lib::requires(returned <= paid && refund <= paid - returned)]
+pub fn remaining(refund: u64, returned: u64, paid: u64) {
+    for _ in 0..1 { assert!(returned + refund <= paid); }
+}
+type Amount = u64;
+#[hax_lib::requires(*returned <= *paid && *refund <= *paid - *returned)]
+pub fn borrowed(paid: &Amount, returned: &Amount, refund: &mut Amount) {
+    *refund += *returned;
+    assert!(*refund <= *paid);
+}
+#[hax_lib::requires(!items.is_empty() && i < items.len())]
+pub fn slice(i: usize, items: &[u8]) -> u8 { items[i] }
+#[hax_lib::requires(items.len() > i && !items.is_empty())]
+pub fn vector(items: Vec<u8>, i: usize) -> u8 { items[i] }
+#[hax_lib::requires(!items.is_empty() && i == items.len() - 1)]
+pub async fn last(i: usize, items: &[u8]) -> u8 { items[i] }
+";
+    let value = json(&mut command(&["--cases", "80", "--seed", "7"]), source);
+    assert_eq!(value["exit_code"], 6, "{value}");
+    for name in [
+        "ordered",
+        "negative",
+        "positive",
+        "guarded",
+        "widened",
+        "remaining",
+        "borrowed",
+        "slice",
+        "vector",
+        "last",
+    ] {
+        let t = target(&value, name);
+        assert_eq!(t["generation"], "direct", "{t}");
+        let pbt = &t["methods"][0];
+        assert_eq!(pbt["inputs"], 80, "{pbt}");
+        assert_eq!(pbt["exhaustive"], false);
+        assert!(pbt["attempts"].as_u64().unwrap() < 110, "{pbt}");
+        assert!(pbt["guided"].as_u64().unwrap() >= 70, "{pbt}");
+    }
+}
+
+#[test]
+fn related_arguments_shrink_together_and_replay_as_ordinary_choices() {
+    let source = r"
+#[hax_lib::requires(a > 0 && b > 0 && a <= 9999 && b <= 9999 && a + b == 10000)]
+#[hax_lib::ensures(|r| r == a)]
+pub fn broken(a: u64, b: u64) -> u64 {
+    for _ in 0..1 {}
+    if a >= 2718 { a + 1 } else { a }
+}
+#[hax_lib::requires(a > 0 && b > 0 && a <= 9999 && b <= 9999 && a + b == 10000)]
+#[hax_lib::ensures(|r| r == a)]
+pub fn reversed(b: u64, a: u64) -> u64 {
+    for _ in 0..1 {}
+    if a >= 2718 { a + 1 } else { a }
+}
+#[hax_lib::requires(a > 0 && a == b)]
+#[hax_lib::ensures(|r| r == a)]
+pub fn same(a: u64, b: u64) -> u64 {
+    for _ in 0..1 {}
+    if a >= 2027 { a - 1 } else { a }
+}
+#[hax_lib::requires(!items.is_empty() && items.len() > i)]
+#[hax_lib::ensures(|r| r == items[i])]
+pub fn at(i: usize, items: &[u8]) -> u8 {
+    if i >= 4 { items[i] ^ 1 } else { items[i] }
+}
+";
+    let value = json(&mut command(&["--cases", "32"]), source);
+    assert_eq!(value["exit_code"], 7, "{value}");
+    for (name, input) in [
+        ("broken", object!({"a": "2718", "b": "7282"})),
+        ("reversed", object!({"a": "2718", "b": "7282"})),
+        ("same", object!({"a": "2027", "b": "2027"})),
+        ("at", object!({"i": "4", "items": "[0, 0, 0, 0, 0]"})),
+    ] {
+        let failure = &target(&value, name)["failure"];
+        assert_eq!(failure["kind"], "ensures_violated", "{failure}");
+        assert_eq!(failure["input"], input);
+        assert_eq!(failure["shrunk"], true);
+        assert_eq!(failure["reproduced"], true);
+    }
+    // Pre-existing v1 inputs contain the two raw arguments, even when the
+    // current generator would reject or construct them differently.
+    let replay = |token: &str| {
+        json(
+            &mut command(&["--function", "broken", "--replay", token]),
+            source,
+        )
+    };
+    let failure = &target(&value, "broken")["failure"];
+    assert_eq!(failure["replay"], "v1-9e15f238");
+    let again = replay("v1-9e15f238");
+    assert_eq!(
+        target(&again, "broken")["failure"]["input"],
+        failure["input"]
+    );
+    let rejected = replay("v1-0101");
+    assert_eq!(rejected["exit_code"], 8);
+    assert_eq!(target(&rejected, "broken")["methods"][0]["filtered"], 1);
+}
+
+#[test]
+fn no_bound_past_an_effect_or_overflow_can_hide_a_panic() {
+    let source = r"
+#[hax_lib::requires(a > 0 && b > 0 && a + b == balance)]
+pub fn add(a: u64, b: u64, balance: u64) { for _ in 0..1 {} }
+#[hax_lib::requires(refund <= paid - returned && returned <= paid)]
+pub fn sub(returned: u64, refund: u64, paid: u64) { for _ in 0..1 {} }
+#[hax_lib::requires(returned <= paid && refund <= paid - returned)]
+pub fn signed(paid: i64, returned: i64, refund: i64) { for _ in 0..1 {} }
+#[hax_lib::requires(items[0] == 0 && !items.is_empty())]
+pub fn empty(items: &[u8]) { for _ in 0..1 {} }
+#[hax_lib::requires(a == 12345 && b + 1 > 0 && b < u64::MAX)]
+pub fn late(a: u64, b: u64) { for _ in 0..1 {} }
+#[hax_lib::requires(check(a) && a < u64::MAX)]
+pub fn effect(a: u64) { for _ in 0..1 {} }
+fn check(a: u64) -> bool { assert!(a != u64::MAX); true }
+";
+    let value = json(&mut command(&["--cases", "1"]), source);
+    assert_eq!(value["exit_code"], 7, "{value}");
+    for (name, mode) in [
+        ("add", "partial"),
+        ("sub", "filter"),
+        ("signed", "partial"),
+        ("empty", "filter"),
+        ("late", "partial"),
+        ("effect", "filter"),
+    ] {
+        let t = target(&value, name);
+        assert_eq!(t["generation"], mode, "{t}");
+        assert_eq!(t["failure"]["kind"], "requires_panicked", "{t}");
+        assert!(t["notes"].as_array().is_some_and(|notes| !notes.is_empty()));
+    }
+    let add = target(&value, "add");
+    assert_eq!(add["methods"][0]["inputs"], 0, "{add}");
+    assert_eq!(target(&value, "sub")["failure"]["input"]["paid"], "0");
+    assert_eq!(target(&value, "empty")["failure"]["input"]["items"], "[]");
+    assert_eq!(
+        target(&value, "effect")["failure"]["input"]["a"],
+        u64::MAX.to_string()
+    );
+}
+
+#[test]
+fn each_candidate_reaches_an_opaque_predicate_once_in_source_order() {
+    let source = r#"
+fn keep(x: u64) -> bool { println!("predicate {x}"); x % 2 == 0 }
+#[hax_lib::requires(10_000 <= x && x < 20_000 && keep(x))]
+pub fn effect(x: u64) { for _ in 0..1 {} println!("called {x}"); }
+"#;
+    let dir = Workspace::create(None).unwrap();
+    let execute = |name: &str| {
+        let keep = dir.dir().join(name);
+        let mut cmd = command(&[
+            "--function",
+            "effect",
+            "--cases",
+            "32",
+            "--seed",
+            "22",
+            "--keep",
+            keep.to_str().unwrap(),
+        ]);
+        let output = run(&mut cmd, source);
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(6), "{text}");
+        assert!(
+            text.contains("generation=partial") && text.contains("guided="),
+            "{text}"
+        );
+        fs::read_to_string(keep.join("test.log")).unwrap()
+    };
+    let log = execute("first");
+    assert_eq!(log, execute("again"));
+    let mut evaluated = BTreeSet::new();
+    let mut called = 0;
+    let mut lines = log.lines();
+    while let Some(line) = lines.next() {
+        let x: u64 = line.strip_prefix("predicate ").unwrap().parse().unwrap();
+        assert!((10_000..20_000).contains(&x) && evaluated.insert(x));
+        if x.is_multiple_of(2) {
+            assert_eq!(lines.next().unwrap(), format!("called {x}"));
+            called += 1;
+        }
+    }
+    assert_eq!(called, 32);
+    assert!(evaluated.len() > called);
+}

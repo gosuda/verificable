@@ -1,5 +1,6 @@
 //! Which argument types the generator can build, decided before any build.
 use super::{
+    generation::Kind,
     mentions::{self, Import},
     names,
 };
@@ -161,6 +162,35 @@ impl Types {
 
     pub fn primitive(&self, name: &str) -> bool {
         NUMBERS.contains(&name) || matches!(name, "bool" | "char" | "str")
+    }
+
+    /// A slice is stored as a Vec. Do not treat a user's type, or a
+    /// collection inside another type, as a primitive argument.
+    pub fn kind(&self, param: &Param) -> Kind {
+        let Ok(ty) = syn::parse_str::<Type>(&param.storage) else {
+            return Kind::Other;
+        };
+        self.argument_kind(&ty)
+    }
+
+    fn argument_kind(&self, ty: &Type) -> Kind {
+        let path = match ty {
+            Type::Paren(inner) => return self.argument_kind(&inner.elem),
+            Type::Path(ty) => self.path(&ty.path),
+            _ => return Kind::Other,
+        };
+        let names: Vec<_> = path.iter().map(String::as_str).collect();
+        match names.as_slice() {
+            ["std", "vec", "Vec"] => Kind::Length,
+            [name] => match self.shapes.get(*name) {
+                // buildable already rejected cycles.
+                Some(Shape::Alias(inner)) => self.argument_kind(inner),
+                Some(_) => Kind::Other,
+                None if *name == "Vec" => Kind::Length,
+                None => Kind::integer(name).unwrap_or(Kind::Other),
+            },
+            _ => Kind::Other,
+        }
     }
 
     pub fn source(&self, ty: &Type) -> String {

@@ -3,13 +3,22 @@
 //! tried. It is never a proof, and a function that Lean could prove is
 //! reported as [`Status::ProofRequired`] instead of being tested.
 //!
+//! A Rust `#[hax_lib::requires(...)]` can guide input generation. Integer
+//! comparisons, guarded sums and differences, and indices bounded by a
+//! slice or vector length can be drawn together. A call or possible panic
+//! stops the analysis. The original predicate still runs on every input.
+//! Only a full enumeration of the original argument types can give
+//! [`MethodRun::exhaustive`], even when only one value satisfies a bound.
+//!
 //! Unlike a proof, a test executes the code. Only test sources you trust.
 mod analyze;
 mod asynchronous;
 pub mod cases;
 mod contract;
+pub mod dst;
 mod edition;
 mod execute;
+mod generation;
 mod listing;
 mod mentions;
 mod names;
@@ -32,10 +41,15 @@ mod harness {
     #[allow(dead_code)]
     pub mod choices;
     #[cfg(test)]
+    use super::generation::plan as generation;
+    #[cfg(test)]
+    pub mod guidance;
+    #[cfg(test)]
     #[allow(dead_code, clippy::all)]
     pub mod rt;
 }
 
+pub use generation::Generation;
 pub use report::{
     Class, Edition, Failure, Kind, Method, MethodRun, MethodStatus, Status, TestReport, TestTarget,
 };

@@ -5,6 +5,7 @@ use super::{
     Class,
     asynchronous::Overlap,
     contract::{self, Contracts},
+    generation,
     listing::{self, GENERATED, Generators, MODULE, Search},
     mentions::{self, Import, Mentions},
     names,
@@ -41,6 +42,7 @@ pub(super) struct Plan {
     pub params: Vec<Param>,
     pub owner: Option<String>,
     pub contracts: Contracts,
+    pub generation: Option<generation::Plan>,
     pub unsafe_call: bool,
     /// Reaches a destructor of this file, which must work for every input.
     /// `requires` could reject a value that it does not work for.
@@ -545,6 +547,16 @@ impl Analysis<'_> {
             }
         }
         contracts.comparable(&params)?;
+        let generation = if let Some(condition) = &contracts.requires {
+            let args: Vec<_> = params
+                .iter()
+                .map(|p| (p.name.as_str(), self.types.kind(p)))
+                .collect();
+            let expr = syn::parse2(condition.clone()).map_err(|e| format!("requires: {e}"))?;
+            Some(generation::analyze(&expr, &args))
+        } else {
+            None
+        };
 
         let unsafe_call = matches!(sig.safety, syn::Safety::Unsafe(_));
         let mut classes = Vec::new();
@@ -604,6 +616,7 @@ impl Analysis<'_> {
             params,
             owner: site.owner.clone(),
             contracts,
+            generation,
             unsafe_call,
             destructor,
             overlap,

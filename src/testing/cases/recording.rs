@@ -1,6 +1,6 @@
 use super::super::schedule::{self, Decision, Mismatch, Model, Outcome};
 use crate::dependencies::sha256;
-use serde_core::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 
 /// A trace with concrete input, all observations and its failure kind.
 /// Use stable, complete observations. A difference invisible to both
@@ -219,7 +219,7 @@ impl<C, I, E, S> Failure<C, I, E, S> {
     }
 }
 
-pub(super) struct Observed<'a, M, S> {
+pub(in crate::testing) struct Observed<'a, M, S> {
     model: M,
     observe: &'a dyn Fn(&M) -> S,
     pub states: Vec<S>,

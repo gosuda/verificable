@@ -10,12 +10,13 @@ use std::{
     io::{self, Read},
     time::Duration,
 };
-use verificable::testing::{Edition, Tester};
+use verificable::testing::{Edition, Tester, dst::Options};
 
-const USAGE: &str = "usage: cargo verificable test [--json] [--prove] [--function NAME] [--cases N] [--miri-cases N] [--seed N] [--edition YEAR] [--replay TOKEN] [--timeout SECONDS] [--keep NEW_DIR] [--no-cache] [--verbose] [--] [FILE.rs]";
+const USAGE: &str = "usage: cargo verificable test [--json] [--prove] [--function NAME] [--cases N] [--miri-cases N] [--seed N] [--edition YEAR] [--replay TOKEN] [--dst-replay TOKEN] [--timeout SECONDS] [--keep NEW_DIR] [--no-cache] [--verbose] [--] [FILE.rs]";
 
 struct Request {
     tester: Tester,
+    dst: Options,
     function: Option<String>,
     path: Option<OsString>,
     file_option: Option<String>,
@@ -23,6 +24,7 @@ struct Request {
 
 fn parse(args: Vec<OsString>) -> Option<Request> {
     let mut tester = Tester::default();
+    let mut dst = Options::default();
     let mut function = None;
     let mut path = None;
     let mut seen = Vec::new();
@@ -49,13 +51,18 @@ fn parse(args: Vec<OsString>) -> Option<Request> {
             Some("--cases") => {
                 let cases = number(args.next()).filter(|n| (1..=10_000_000).contains(n))?;
                 tester.cases = cases as usize;
+                dst.cases = Some(tester.cases);
             }
             Some("--miri-cases") => {
                 let cases = number(args.next()).filter(|n| (1..=1_000_000).contains(n))?;
                 tester.miri_cases = cases as usize;
             }
             Some("--edition") => tester.edition = Edition::named(args.next()?.to_str()?)?,
-            Some("--seed") => tester.seed = number(args.next())?,
+            Some("--seed") => {
+                tester.seed = number(args.next())?;
+                dst.seed = Some(tester.seed);
+            }
+            Some("--dst-replay") => dst.replay = Some(args.next()?.into_string().ok()?),
             Some("--replay") => tester.replay = Some(args.next()?.into_string().ok()?),
             Some("--keep") => tester.verifier.keep = Some(args.next()?.into()),
             Some("--timeout") => {
@@ -67,8 +74,20 @@ fn parse(args: Vec<OsString>) -> Option<Request> {
             _ => return None,
         }
     }
+    if dst.replay.is_some()
+        && (path.is_some()
+            || seen.iter().any(|flag| {
+                !matches!(
+                    flag.as_str(),
+                    "--dst-replay" | "--json" | "--verbose" | "--timeout" | "--no-cache"
+                )
+            }))
+    {
+        return None;
+    }
     Some(Request {
         tester,
+        dst,
         function,
         path,
         file_option: seen.into_iter().find(|flag| {
@@ -94,6 +113,7 @@ pub(super) fn run(args: Vec<OsString>) -> Result<(), (u8, String)> {
     };
     let Some(Request {
         tester,
+        dst,
         function,
         path,
         file_option,
@@ -102,7 +122,7 @@ pub(super) fn run(args: Vec<OsString>) -> Result<(), (u8, String)> {
         return reject("usage", USAGE.into());
     };
     let Some(file) = path else {
-        return project::run(&tester, json, file_option.as_deref());
+        return project::run(&tester, dst, json, file_option.as_deref());
     };
     let source = if file == "-" {
         let mut text = String::new();
