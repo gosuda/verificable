@@ -106,7 +106,8 @@ struct Run {
     order: Vec<usize>,
     begun: Vec<usize>,
     ended: Vec<usize>,
-    dropped: usize,
+    /// The number of the wait at which each dropped call stopped.
+    dropped: Vec<u64>,
     /// How often each call waited, with the place of its [`Stop`].
     waits: Vec<(usize, u64)>,
     /// Another call held a lock that `ensures` reads, so nobody knows
@@ -288,7 +289,7 @@ impl Future for Task {
             return self.end();
         }
         if self.stop.wait > 0 && self.waits == self.stop.wait {
-            with(|run| run.dropped += 1);
+            with(|run| run.dropped.push(self.waits));
             return self.end();
         }
         with(|run| run.pinned = (run.local).then_some(id));
@@ -348,7 +349,7 @@ pub fn run<S: 'static, V: 'static, M: 'static, B: 'static>(
         order: Vec::new(),
         begun: Vec::new(),
         ended: Vec::new(),
-        dropped: 0,
+        dropped: Vec::new(),
         waits: Vec::new(),
         unchecked: false,
         local: false,
@@ -508,15 +509,15 @@ fn calls<S: 'static, V: 'static, M: 'static, B: 'static>(
         let overlapped = (1..run.order.len()).any(|i| run.order[..i].contains(&run.order[i]));
         Verdict::Pass(Observed {
             idle: method == Method::Overlap && !overlapped
-                || method == Method::Drop && run.dropped == 0,
+                || method == Method::Drop && run.dropped.is_empty(),
             unchecked: run.unchecked,
-            cancelled: run.dropped > 0,
             order: overlapped.then(|| run.order.clone()),
             local: run.local,
-            waits: match method == Method::Drop && run.dropped == 0 {
+            waits: match method == Method::Drop && run.dropped.is_empty() {
                 true => std::mem::take(&mut run.waits),
                 false => Vec::new(),
             },
+            dropped: std::mem::take(&mut run.dropped),
         })
     })
 }

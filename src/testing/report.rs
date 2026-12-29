@@ -176,10 +176,16 @@ pub struct MethodRun {
     /// Inputs whose `ensures` could not be evaluated, because another call
     /// held a lock that it reads. They are not part of `inputs`.
     pub unchecked: u64,
-    /// True when the inputs are all possible ones.
+    /// True when the inputs are all possible arguments of one call. Never
+    /// true for schedules and cancellation, which only try some of the orders
+    /// and of the waits at which a call can be dropped.
     pub exhaustive: bool,
     /// Different orders in which calls overlapped. Only for async methods.
     pub orders: Option<u64>,
+    /// The most waits of one call. Only for cancellation.
+    pub waits: Option<u64>,
+    /// At how many of these waits a call was dropped at least once.
+    pub dropped_waits: Option<u64>,
     /// Why the method did not pass, unless it found a failure.
     pub reason: Option<String>,
 }
@@ -194,6 +200,8 @@ impl MethodRun {
             unchecked: 0,
             exhaustive: false,
             orders: None,
+            waits: None,
+            dropped_waits: None,
             reason: None,
         }
     }
@@ -202,7 +210,7 @@ impl MethodRun {
         json!({
             "name": self.method.as_str(), "status": self.status.as_str(), "inputs": self.inputs,
             "filtered": self.filtered, "unchecked": self.unchecked, "exhaustive": self.exhaustive, "orders": self.orders,
-            "reason": self.reason,
+            "waits": self.waits, "dropped_waits": self.dropped_waits, "reason": self.reason,
         })
     }
 }
@@ -358,6 +366,9 @@ impl fmt::Display for TestTarget {
             }
             if let Some(orders) = run.orders {
                 write!(f, " orders={orders}")?;
+            }
+            if let (Some(waits), Some(dropped)) = (run.waits, run.dropped_waits) {
+                write!(f, " dropped_waits={dropped}/{waits}")?;
             }
             match &run.reason {
                 Some(reason) => write!(f, ": {reason}")?,

@@ -476,7 +476,8 @@ pub struct Observed {
     pub idle: bool,
     /// `ensures` could not be evaluated, so the run shows nothing about it.
     pub unchecked: bool,
-    pub cancelled: bool,
+    /// The number of the wait at which each dropped call stopped.
+    pub dropped: Vec<u64>,
     /// The order of the calls, if they overlapped.
     pub order: Option<Vec<usize>>,
     /// The future is not Send, so calls never overlap between awaits.
@@ -623,18 +624,34 @@ fn watch(limit: Duration) {
 }
 
 /// Choose a wait for at least one of the calls. Each entry of `waits` is the
-/// position of the choice for one call and the number of its waits.
-fn drops(choices: &[u64], waits: &[(usize, u64)], rng: &mut choices::Rng) -> Option<Vec<u64>> {
+/// position of the choice for one call and the number of its waits. Often
+/// choose the last one, and otherwise one that is not among the `tried`. After
+/// all of them, start again, because other arguments can matter there.
+fn drops(
+    choices: &[u64],
+    waits: &[(usize, u64)],
+    tried: &mut HashSet<u64>,
+    rng: &mut choices::Rng,
+) -> Option<Vec<u64>> {
     let waits: Vec<_> = waits.iter().filter(|(_, count)| *count > 0).collect();
     let certain = rng.up_to(waits.len().checked_sub(1)? as u64) as usize;
     let mut choices = choices.to_vec();
     for (i, (place, count)) in waits.into_iter().enumerate() {
         if i == certain || rng.up_to(2) == 0 {
-            choices[*place] = match rng.up_to(3) {
+            let wait = match rng.up_to(3) {
                 0 => *count,
-                1 => 1 + rng.up_to((*count).min(3) - 1),
-                _ => 1 + rng.up_to(count - 1),
+                near => {
+                    let few = if near == 1 { 3 } else { u64::MAX };
+                    let start = rng.up_to(few.min(*count) - 1);
+                    let mut all = (0..*count).map(|i| 1 + (start + i) % count);
+                    all.find(|wait| !tried.contains(wait)).unwrap_or_else(|| {
+                        tried.retain(|wait| wait > count);
+                        1 + start
+                    })
+                }
             };
+            tried.insert(wait);
+            choices[*place] = wait;
         }
     }
     Some(choices)
@@ -668,7 +685,8 @@ impl Program {
         let mut rng = choices::Rng::new(self.seed);
         let mut seen = HashSet::new();
         let mut orders = HashSet::new();
-        let (mut cancelled, mut idle, mut local, mut steps) = (0u64, 0u64, false, 0);
+        let (mut tried, mut dropped, mut waits) = (HashSet::new(), HashSet::new(), 0);
+        let (mut idle, mut local, mut steps) = (0u64, false, 0);
         let mut pending = all.map(|all| all.inputs.into_iter());
         for attempt in 0.. {
             let choices = match &mut pending {
@@ -699,9 +717,10 @@ impl Program {
             // Now the number of waits is known. Repeat the same order and
             // drop at least one call at one of them.
             if let (Verdict::Pass(run), _) = &result
-                && let Some(dropped) = drops(&choices, &run.waits, &mut rng)
+                && let Some(next) = drops(&choices, &run.waits, &mut tried, &mut rng)
             {
-                result = self.run(&dropped);
+                waits = run.waits.iter().fold(waits, |most, (_, n)| most.max(*n));
+                result = self.run(&next);
             }
             match result {
                 (Verdict::Pass(run), source) => {
@@ -717,7 +736,7 @@ impl Program {
                     } else if run.idle {
                         idle += 1;
                     } else {
-                        cancelled += u64::from(run.cancelled);
+                        dropped.extend(run.dropped);
                         INPUTS.fetch_add(1, Ordering::Relaxed);
                     }
                 }
@@ -732,9 +751,10 @@ impl Program {
         let exhaustive = complete && UNCHECKED.load(Ordering::Relaxed) == 0;
         event(&format!(
             "{{\"event\":\"done\",{},\"exhaustive\":{exhaustive},\"orders\":{},\
-             \"cancelled\":{cancelled},\"idle\":{idle},\"local\":{local}}}",
+             \"waits\":{waits},\"dropped\":{},\"idle\":{idle},\"local\":{local}}}",
             counts(),
             orders.len(),
+            dropped.len(),
         ));
     }
 

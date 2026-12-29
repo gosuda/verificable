@@ -805,6 +805,66 @@ pub async fn late_race(busy: &AtomicBool) -> bool {
     assert!(token.len() < 60, "{token}");
 }
 
+/// The waits at which a call is dropped are a sample. The result must not
+/// look as if all of them were tried because all arguments were.
+#[test]
+fn the_result_says_at_how_many_waits_a_call_was_dropped() {
+    let source: String = [("right", 999), ("early", 9), ("middle", 150), ("late", 287)]
+        .map(|(name, wrong)| {
+            format!(
+                "#[cfg_attr(any(), verificable::cancel_invariant(*flag == old(*flag)))]
+                 pub async fn {name}(flag: &mut bool) {{
+                     let start = *flag;
+                     for i in 0..300 {{
+                         if i == {wrong} {{ *flag = !start; }}
+                         tokio::task::yield_now().await;
+                         *flag = start;
+                     }}
+                 }}\n"
+            )
+        })
+        .concat();
+    let value = json(&mut command(&[]), &source);
+    let right = target(&value, "right");
+    assert_eq!(right["status"], "tested", "{right}");
+    let (pbt, cancellation) = (method(right, "pbt"), method(right, "cancellation"));
+    assert_eq!(
+        (&pbt["inputs"], &pbt["exhaustive"], &pbt["waits"]),
+        (&2.into(), &true.into(), &Value::Null),
+        "{right}"
+    );
+    assert_eq!(
+        (
+            &cancellation["exhaustive"],
+            &cancellation["waits"],
+            &cancellation["dropped_waits"]
+        ),
+        (&false.into(), &300.into(), &300.into()),
+        "{right}"
+    );
+    // With enough inputs, it does not matter where the wrong wait is.
+    for (name, wait) in [("early", 10), ("middle", 151), ("late", 288)] {
+        let failure = &target(&value, name)["failure"];
+        assert_eq!(
+            failure["input"]["dropped"],
+            format!("at wait {wait}"),
+            "{value}"
+        );
+    }
+
+    let few = ["--cases", "40", "--function", "right"];
+    let output = run(&mut command(&few), &source);
+    let text = String::from_utf8(output.stdout).unwrap();
+    let all = "\n  pbt passed inputs=2 filtered=0 exhaustive=true\n";
+    assert!(text.contains(all), "{text}");
+    let (_, dropped) = text.split_once(" dropped_waits=").expect("a count");
+    let (dropped, _) = dropped.split_once("/300\n").expect("the waits");
+    assert!(
+        (20..100).contains(&dropped.parse::<u32>().unwrap()),
+        "{text}"
+    );
+}
+
 /// Nothing asks the user to add the scheduler to a project.
 #[test]
 fn the_crate_does_not_depend_on_the_scheduler() {

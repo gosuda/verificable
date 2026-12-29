@@ -585,6 +585,10 @@ impl Executable<'_> {
                 if matches!(method, Method::Schedules | Method::Cancellation) {
                     finding.run.orders = event["orders"].as_u64();
                 }
+                if method == Method::Cancellation {
+                    finding.run.waits = event["waits"].as_u64();
+                    finding.run.dropped_waits = event["dropped"].as_u64();
+                }
                 failure.replay = text(&event, "replay");
                 match event["event"].as_str() {
                     Some("done") => {
