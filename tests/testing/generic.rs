@@ -301,3 +301,20 @@ fn const_only_calls_in_a_file_run_their_own_predicates() {
     assert_eq!(row["property"], "contracts");
     assert_eq!(target(&value, "wrapped")["methods"][0]["inputs"], 2);
 }
+
+#[test]
+fn one_supported_call_cannot_hide_an_unsupported_explicit_call() {
+    let source = r"
+        #[hax_lib::ensures(|r| r == x && std::mem::size_of::<T>() == 1)]
+        fn keep<T: Copy + PartialEq>(x: T) -> T { x }
+        fn byte(x: u8) -> u8 { keep::<u8>(x) }
+        fn text(x: &str) -> &str { keep::<&str>(x) }
+    ";
+    let value = json(&mut command(&["--cases", "8", "--prove"]), source);
+    assert_eq!(value["exit_code"], 8, "{value}");
+    assert_eq!(target(&value, "keep::<u8>")["status"], "tested");
+    let unresolved = target(&value, "keep");
+    assert_eq!(unresolved["status"], "unsupported");
+    assert!(unresolved["reason"].as_str().unwrap().contains("line 5"));
+    assert_eq!(target(&value, "text")["property"], "panic_freedom");
+}
