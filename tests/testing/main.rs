@@ -13,10 +13,14 @@ mod asynchronous;
 mod dst;
 mod edition;
 mod generation;
+mod generic;
 mod limits;
 mod objects;
 mod project;
+mod proofs;
 mod refusals;
+mod tokio_generic;
+mod tokio_pbt;
 mod unsafe_code;
 
 fn command(args: &[&str]) -> Command {

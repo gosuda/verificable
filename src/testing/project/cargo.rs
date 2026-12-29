@@ -3,6 +3,7 @@
 use super::{
     super::{Edition, edition},
     dst::Suite,
+    modules::Root,
 };
 use crate::{Error, process::Runner, workspace::canonical};
 use serde_json::Value;
@@ -41,8 +42,31 @@ fn packages<'a>(data: &'a Value, manifest: &Path) -> Result<Vec<&'a Value>, Erro
 }
 
 pub(super) struct Project {
-    pub roots: Vec<(PathBuf, Edition)>,
+    pub roots: Vec<Root>,
     pub suites: Vec<Suite>,
+}
+
+/// Cargo can give an unrelated crate the name `tokio`. The isolated
+/// checker must never silently substitute the registry crate for it.
+fn shadows_tokio(package: &Value, target: &Value) -> bool {
+    let dev = matches!(
+        target["kind"][0].as_str(),
+        Some("example" | "bench" | "test")
+    );
+    package["dependencies"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|dependency| {
+            let name = dependency["name"].as_str();
+            let binding = dependency["rename"].as_str().or(name);
+            let visible = dependency["kind"].is_null() || dev && dependency["kind"] == "dev";
+            visible
+                && binding == Some("tokio")
+                && (name != Some("tokio")
+                    || dependency["source"]
+                        != "registry+https://github.com/rust-lang/crates.io-index")
+        })
 }
 
 pub(super) fn roots(dir: &Path, runner: &Runner<'_>) -> Result<Project, Error> {
@@ -87,10 +111,11 @@ pub(super) fn roots(dir: &Path, runner: &Runner<'_>) -> Result<Project, Error> {
         if let Some(suite) = Suite::discover(package, edition)? {
             suites.push(suite);
         }
-        for target in package["targets"].as_array().ok_or_else(missing)? {
+        for target in edition::test_targets(package).ok_or_else(missing)? {
             match target["kind"][0].as_str() {
                 Some("lib" | "rlib" | "dylib" | "cdylib" | "staticlib" | "proc-macro" | "bin") => {}
-                Some("test" | "example" | "bench" | "custom-build") => continue,
+                // Suite::discover checks the registered integration test separately.
+                Some("test") => continue,
                 _ => return Err(missing()),
             }
             let path = target["src_path"].as_str().ok_or_else(missing)?;
@@ -100,7 +125,11 @@ pub(super) fn roots(dir: &Path, runner: &Runner<'_>) -> Result<Project, Error> {
                     "target {path} uses Rust {target_year} but its package uses {year}"
                 )));
             }
-            roots.push((PathBuf::from(path), edition));
+            roots.push(Root {
+                path: PathBuf::from(path),
+                edition,
+                shadows_tokio: shadows_tokio(package, target),
+            });
         }
     }
     Ok(Project { roots, suites })

@@ -264,7 +264,7 @@ fn all<T: Arb>(limit: usize) -> Option<HashSet<String>> {
     let values: HashSet<_> = all
         .inputs
         .into_iter()
-        .map(|c| show::<T>(&mut Source::replay(c)))
+        .map(|c| show::<T>(&mut Source::replay(c.choices)))
         .collect();
     assert_eq!(values.len(), count, "an input was counted twice");
     Some(values)
@@ -280,6 +280,57 @@ fn enumeration_covers_small_types_completely() {
     assert_eq!(all::<(bool, Option<bool>)>(5), None);
     assert_eq!(all::<()>(1).unwrap().len(), 1);
     assert_eq!(all::<Vec<u8>>(10_000), None);
+}
+
+#[test]
+fn one_recording_per_call_covers_the_same_values_sharing_and_clones() {
+    use super::harness::rt::{keep, object_value, select_object};
+
+    // Two interleaved groups, with variable-size values and caller clones.
+    let build = |s: &mut Source| {
+        object_value::<bool>(s, 0);
+        object_value::<Option<bool>>(s, 1);
+        object_value::<bool>(s, 2);
+        object_value::<Option<bool>>(s, 3);
+        object_value::<bool>(s, 4);
+        select_object(s, &[0, 2, 4]);
+        select_object(s, &[1, 3]);
+        select_object(s, &[2, 0, 4]);
+        select_object(s, &[3, 1]);
+        select_object(s, &[4, 0, 2]);
+        keep(s, 1);
+        keep(s, 3);
+    };
+    let all = choices::enumerate(&[], 65_536, build).unwrap();
+    let mut expected: HashSet<_> = all.inputs.into_iter().map(|c| c.key.unwrap()).collect();
+    let count = (2 + 3 * 4 + 8) * (6 + 36);
+    assert_eq!(expected.len(), count);
+    assert!(choices::enumerate(&[], count - 1, build).is_none());
+    let smaller = choices::enumerate(&[], count, build).unwrap();
+    assert_eq!(smaller.inputs.len(), count);
+    for input in smaller.inputs {
+        let mut s = Source::replay(input.choices);
+        build(&mut s);
+        assert!(expected.remove(&s.candidate().key.unwrap()));
+    }
+    assert!(expected.is_empty());
+}
+
+#[test]
+fn constant_tags_have_a_separate_storage_limit() {
+    let enumerate = |tags| {
+        choices::enumerate(&[0], 2, |s| {
+            s.number(2); // Fixed method.
+            for _ in 0..tags {
+                s.number(0);
+            }
+            s.number(1);
+        })
+    };
+    let all = enumerate(16).unwrap();
+    assert_eq!(all.inputs.len(), 2);
+    assert_eq!(all.inputs[1].choices, [vec![0; 17], vec![1]].concat());
+    assert!(enumerate(17).is_none());
 }
 
 /// Loops often fail only at a bound, on sorted data or on a long run.
@@ -375,6 +426,51 @@ fn the_compiler_refuses_what_the_analysis_must_not_allow() {
     });
 }
 
+/// Check the actual crates visible to the subject, independently of the
+/// source check that normally rejects these names.
+#[test]
+fn real_tokio_keeps_the_compiler_guards_on_the_subject() {
+    let source = "pub async fn f() { tokio::spawn(async {}); }";
+    let file = analyze::analyze(source).unwrap();
+    let mut program = program::generate(
+        source,
+        &file,
+        &[&file.functions[0]],
+        Flavor::Tokio,
+        Edition::default(),
+    )
+    .unwrap();
+    program.files[0].1.push_str(
+        r#"
+fn forbidden() {
+    tokio::task::spawn_blocking(|| {});
+    tokio::runtime::Builder::new_current_thread();
+    std::thread::spawn(|| {});
+    std::fs::read("a");
+    unsafe { std::hint::unreachable_unchecked() }
+}
+"#,
+    );
+    Verifier::default()
+        .workspace(Instant::now(), |runner| {
+            program.prepare(runner)?.unwrap();
+            let Err(Error::Tool { diagnostic, .. }) = program.compile(runner) else {
+                panic!("the isolated Tokio program should fail to compile")
+            };
+            for reason in [
+                "`spawn_blocking`",
+                "`runtime`",
+                "`spawn`",
+                "`read`",
+                "usage of an `unsafe` block",
+            ] {
+                assert!(diagnostic.contains(reason), "{reason}: {diagnostic}");
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
 /// Run a shell script in place of the test program.
 #[cfg(unix)]
 fn explore(script: &str) -> super::run::Finding {
@@ -438,9 +534,19 @@ fn a_failure_is_only_reproduced_if_a_new_process_repeats_it() {
     let done = r#"{"event":"done","inputs":1,"filtered":0,"exhaustive":false}"#;
     let survived = r#"{"event":"survived"}"#;
     let fail = r#"{"event":"fail","replay":"v1-","kind":"function_panicked","message":"m","input":{},"order":[],"shrunk":true,"reproduced":true,"inputs":1,"filtered":0}"#;
+    let different_kind = fail.replace("function_panicked", "ensures_violated");
+    let different_input = fail.replace("v1-", "v1-01");
+    let unconfirmed = fail.replace("true", "false");
+    let unavailable = r#"{"event":"unavailable","reason":"runtime setup failed"}"#;
     for (first, second, reproduced) in [
         (fail, fail, true),
         (fail, done, false),
+        (fail, &different_kind, false),
+        (fail, &different_input, false),
+        (fail, &unconfirmed, false),
+        (fail, unavailable, false),
+        (fail, "dies", false),
+        ("dies", fail, false),
         ("dies", "dies", true),
         ("dies", done, false),
     ] {

@@ -107,8 +107,11 @@ fn native_windows_never_attests_or_forwards_inputs() {
     for log in [
         "hax.log",
         "extract.log",
+        "correspondence.log",
         "prove.log",
         "audit.log",
+        "correspondence-replay.log",
+        "spec-replay.log",
         "replay.log",
     ] {
         assert!(!keep.join(log).exists());

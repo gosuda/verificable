@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tarfile
 import tomllib
 
@@ -26,7 +27,7 @@ def cargo(*args, expected=0):
     return result.stdout, result.stderr
 
 
-version = "0.3.0"
+version = "0.3.1"
 name = f"verificable-{version}"
 registry = os.environ["REGISTRY"]
 check(registry in ("true", "false"), "registry must be a boolean")
@@ -106,13 +107,16 @@ check(not out and "WSL" in err and "cargo verificable doctor" in err,
       "native proof must fail with WSL instructions and no evidence")
 out, _ = cargo("verificable", "--json", "packet.rs", expected=3)
 report = json.loads(out)
-check(report["exit_code"] == 3 and report["status"] == "tool_error"
+check(report["version"] == version and report["exit_code"] == 3 and report["status"] == "tool_error"
       and report["verified"] is False and report["file_verified"] is False
-      and report["replayed"] == 0 and report["theorems"] == [],
+      and type(report["replayed"]) is int and report["replayed"] == 0
+      and report["theorems"] == [] and report["rungs"] == [],
       "a native Windows attempt must not claim a proof in JSON")
 out, err = cargo("run", "--locked", expected=1)
 check(not out and "WSL" in err and "Evidence" in err,
       "the README application must propagate the proof failure")
+subprocess.run([sys.executable, "-B", Path(__file__).resolve().parents[1] / "tokio_consumer.py"],
+               check=True)
 
 # Use a separate project with only a dev-dependency for generated tests.
 project = temp / "registered"

@@ -83,6 +83,17 @@ pub enum Proposal {
     Length(usize),
 }
 
+/// Where a selectable object was initialized, which arguments selected it
+/// (possibly in several calls), and which choice kept a caller's clone.
+pub struct Object {
+    pub index: usize,
+    pub value: std::ops::Range<usize>,
+    /// For a single call, the choice made by this parameter (own object first).
+    pub selector: Option<(usize, &'static [usize])>,
+    pub uses: Vec<usize>,
+    pub keep: Option<usize>,
+}
+
 pub struct Source {
     prefix: Vec<u64>,
     used: Vec<(u64, u64)>,
@@ -90,6 +101,7 @@ pub struct Source {
     hints: Hints,
     /// Per parameter, one proposal for each call, last one first.
     pub proposals: Vec<Vec<Option<Proposal>>>,
+    pub objects: Vec<Object>,
     length: Option<usize>,
     pub shape: Shape,
     /// The current choices are for an element of a collection.
@@ -119,6 +131,7 @@ impl Source {
             rng: Some(Rng::new(seed)),
             hints,
             proposals: Vec::new(),
+            objects: Vec::new(),
             length: None,
             shape: Shape::Independent,
             nested: false,
@@ -144,6 +157,7 @@ impl Source {
             rng: None,
             hints: Hints::default(),
             proposals: Vec::new(),
+            objects: Vec::new(),
             length: None,
             shape: Shape::Independent,
             nested: false,
@@ -202,6 +216,71 @@ impl Source {
 
     pub fn choices(&self) -> Vec<u64> {
         self.used.iter().map(|&(value, _)| value).collect()
+    }
+
+    /// Replay needs all the draws. For equality, number objects in order
+    /// of first use and include only their values and live caller clones.
+    /// Work with draws rather than display strings (e.g. NaN payloads).
+    pub fn candidate(&self) -> Candidate {
+        let choices = self.choices();
+        let key = (!self.objects.is_empty()).then(|| {
+            let mut key = choices.clone();
+            for object in &self.objects {
+                if let Some(at) = object.keep {
+                    key[at] = 0;
+                }
+            }
+            let mut live: Vec<_> = self.objects.iter().filter(|o| !o.uses.is_empty()).collect();
+            live.sort_unstable_by_key(|o| o.uses[0]);
+            for (id, object) in live.iter().enumerate() {
+                for &at in &object.uses {
+                    key[at] = id as u64;
+                }
+                key.push(object.value.len() as u64);
+                key.extend_from_slice(&choices[object.value.clone()]);
+                if let Some(at) = object.keep {
+                    key.push(choices[at]);
+                }
+            }
+            // The stored values precede the selections. Remove them last
+            // so the positions above are still those of the v1 recording.
+            for object in self.objects.iter().rev() {
+                key.drain(object.value.clone());
+            }
+            key
+        });
+        Candidate { choices, key }
+    }
+
+    /// Enumerate one recording per call. A parameter either uses its own
+    /// object or shares the object of an earlier parameter that used its
+    /// own. Only the first initialization of an unused object is needed.
+    fn next_distinct(&self, at: usize, next: u64) -> Option<u64> {
+        for object in &self.objects {
+            if object.keep == Some(at) && object.uses.is_empty() {
+                return None;
+            }
+            let Some((selector, options)) = object.selector else {
+                continue;
+            };
+            if at != selector {
+                continue;
+            }
+            if self.used[object.value.clone()].iter().any(|&(v, _)| v != 0) {
+                return None;
+            }
+            let earlier = |index: &usize| {
+                *index < object.index
+                    && self.objects.iter().any(|o| {
+                        o.index == *index && o.selector.is_some_and(|(i, _)| self.used[i].0 == 0)
+                    })
+            };
+            return options[next as usize..]
+                .iter()
+                .position(earlier)
+                .map(|n| next + n as u64);
+        }
+        Some(next)
     }
 
     /// How many choices were made so far.
@@ -323,19 +402,47 @@ impl Source {
 /// The longest slice, vector or string.
 pub const MAX_LENGTH: usize = 300;
 
+pub struct Candidate {
+    pub choices: Vec<u64>,
+    /// Only needed when different recordings can describe the same call.
+    pub key: Option<Vec<u64>>,
+}
+
 pub struct All {
-    pub inputs: Vec<Vec<u64>>,
+    pub inputs: Vec<Candidate>,
     /// False if [`MAX_LENGTH`] left some out.
     pub complete: bool,
 }
 
 /// All inputs in order when there are at most `limit`, otherwise None.
 /// `generate` must draw every choice that makes up one input, starting with
-/// the `fixed` ones. Long vectors come early in this order, so also give up
-/// after 16 draws per input.
+/// the `fixed` ones. Long vectors come early in this order, so also limit
+/// the work to 16 varying draws per input on average. A singleton enum
+/// tag, like the method prefix, is fixed but still needed for replay.
 pub fn enumerate(
     fixed: &[u64],
     limit: usize,
+    mut generate: impl FnMut(&mut Source),
+) -> Option<All> {
+    if limit == 0 {
+        return None;
+    }
+    let mut shared = false;
+    let all = recordings(fixed, limit, false, |s| {
+        generate(s);
+        shared = !s.objects.is_empty();
+    });
+    // A small set of calls can have far more than `limit` recordings.
+    if all.is_none() && shared {
+        return recordings(fixed, limit, true, generate);
+    }
+    all
+}
+
+fn recordings(
+    fixed: &[u64],
+    limit: usize,
+    distinct: bool,
     mut generate: impl FnMut(&mut Source),
 ) -> Option<All> {
     let mut all = All {
@@ -344,24 +451,62 @@ pub fn enumerate(
     };
     let mut prefix = fixed.to_vec();
     let mut draws = limit.saturating_mul(16);
+    // Bound the space for constant tags separately. An array of singleton
+    // enums can add arbitrarily many words without adding any choices.
+    let mut tags = draws;
     loop {
         let mut source = Source::replay(prefix);
         generate(&mut source);
-        if all.inputs.len() == limit || draws < source.used.len() {
+        if all.inputs.len() == limit {
             return None;
         }
-        draws -= source.used.len();
-        all.inputs.push(source.choices());
+        let arguments = source.used.get(fixed.len()..)?;
+        // Even with one recording per call, every argument can take its
+        // own object. Don't retry an entire large integer range.
+        if arguments.iter().any(|&(_, max)| max >= limit as u64) {
+            return None;
+        }
+        let mut constant = arguments.iter().filter(|(_, max)| *max == 0).count();
+        // In the second pass each sharing pattern already has a single
+        // recording. Charge selectors to storage, like fixed enum tags.
+        if distinct {
+            constant += source
+                .objects
+                .iter()
+                .filter(|o| o.selector.is_some())
+                .count();
+        }
+        tags = tags.checked_sub(constant)?;
+        draws = draws.checked_sub(arguments.len() - constant)?;
+        all.inputs.push(if distinct {
+            Candidate {
+                choices: source.choices(),
+                key: None,
+            }
+        } else {
+            source.candidate()
+        });
         all.complete &= !source.capped;
-        let last = source.used.iter().rposition(|&(value, max)| value < max);
-        let Some(last) = last.filter(|last| *last >= fixed.len()) else {
+        let next = (fixed.len()..source.used.len()).rev().find_map(|at| {
+            let (value, max) = source.used[at];
+            if value == max {
+                return None;
+            }
+            let next = if distinct {
+                source.next_distinct(at, value + 1)?
+            } else {
+                value + 1
+            };
+            Some((at, next))
+        });
+        let Some((last, next)) = next else {
             return Some(all);
         };
         prefix = source.used[..last]
             .iter()
             .map(|&(value, _)| value)
             .collect();
-        prefix.push(source.used[last].0 + 1);
+        prefix.push(next);
     }
 }
 

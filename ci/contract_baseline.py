@@ -99,22 +99,44 @@ def inventory(path):
     # Preserve test modules and other surrounding text independently of body offsets.
     source = path.read_bytes()
     outside = []
-    modes = {}
+    targets = {}
     offset = 0
     for t in sorted(result["targets"], key=lambda x: x["start"]):
         require(offset <= t["start"] < t["end"] <= len(source), "invalid target range")
         outside.append(source[offset:t["start"]])
         offset = t["end"]
-        modes[t["name"]] = t["mode"]
+        require(t["name"] not in targets, "duplicate proof target")
+        targets[t["name"]] = t
     outside.append(source[offset:])
-    return modes, outside
+    return targets, outside
+
+
+def check_theorem(proof, extracted, *, requires, method):
+    """Check the named source equalities independently of the proof count."""
+    source = f"Verificable.Source.{extracted}"
+    expected = {
+        "body": f"{source}.body_eq",
+        "pre": f"{source}.pre_eq" if requires else None,
+        "post": f"{source}.post_eq",
+        "spec": f"subject.{extracted}.spec.correspondence",
+        "layout": f"Verificable.Source.layout_{extracted}" if method else None,
+    }
+    require(proof.get("name") == f"subject.{extracted}.spec.proof"
+            and proof.get("correspondence") == expected,
+            f"missing or mismatched correspondence for {extracted}")
 
 
 def replayed(result, expected):
-    require(result["status"] == "verified" and result["replayed"] == len(expected)
+    require(result["status"] == "verified" and type(result.get("replayed")) is int
+            and result["replayed"] == len(expected)
             and len(result["theorems"]) == len(expected)
-            and {t["target"]: t["mode"] for t in result["theorems"]} == expected,
+            and {t["target"]: t["mode"] for t in result["theorems"]}
+            == {name: t["mode"] for name, t in expected.items()},
             "missing or mismatched replay evidence")
+    for proof in result["theorems"]:
+        target = expected[proof["target"]]
+        check_theorem(proof, target["extracted"], requires=target["requires"],
+                      method=target["method"] is not None)
 
 
 def compare(old, new, replay):
@@ -132,7 +154,8 @@ def compare(old, new, replay):
     if before != after:
         print("Changed surrounding declarations or embedded tests")
     require(previous.keys() == current.keys(), "different target set requires a migration")
-    require(all(mode != "contracts" or current[name] == mode for name, mode in previous.items()),
+    require(all(t["mode"] != "contracts" or current[name]["mode"] == "contracts"
+                for name, t in previous.items()),
             "cannot drop a contract")
     if replay:
         replayed(result["recheck"], previous)

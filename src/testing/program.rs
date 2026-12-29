@@ -38,6 +38,8 @@ pub(super) enum Flavor {
     Shuttle,
     /// Run an `async fn` with the original std types, which Miri can do.
     Plain,
+    /// One call per input on a real Tokio runtime, without a scheduler.
+    Tokio,
 }
 
 impl Flavor {
@@ -48,6 +50,7 @@ impl Flavor {
             Self::Direct => "direct",
             Self::Shuttle => "shuttle",
             Self::Plain => "plain",
+            Self::Tokio => "tokio",
         }
     }
 }
@@ -72,6 +75,7 @@ fn manifest(name: &str, edition: Edition, dependencies: &[&str]) -> String {
 
 /// Pins shuttle and everything below it with checksums.
 const SHUTTLE: &str = include_str!("harness/shuttle.lock");
+const TOKIO: &str = include_str!("harness/tokio.lock");
 const PLAIN: &str = r#"version = 4
 
 [[package]]
@@ -200,6 +204,7 @@ fn bindings(params: &[Param], objects: &Objects, post: bool) -> String {
     for (i, param) in params.iter().enumerate() {
         let name = local(param);
         let value = match param.pass {
+            Pass::Counted => format!("{}.clone()", old.place(i)),
             Pass::Value if param.counted => format!("verificable_arc_{i}"),
             Pass::Value => format!("verificable_old.{i}"),
             Pass::Shared if post && !param.changes => format!("&{}", live.place(i)),
@@ -215,7 +220,8 @@ fn bindings(params: &[Param], objects: &Objects, post: bool) -> String {
 }
 
 fn checker(index: usize, name: &str, plan: &Plan) -> Result<String, String> {
-    if plan.overlap.is_some() {
+    let tokio = plan.real_tokio();
+    if plan.overlap.is_some() && !tokio {
         return asynchronous::checker(index, name, plan);
     }
     let owner = plan.owner.as_deref();
@@ -228,7 +234,7 @@ fn checker(index: usize, name: &str, plan: &Plan) -> Result<String, String> {
     let types = plan.params.iter().map(|p| format!("{}, ", p.storage));
     let types = types.collect::<String>() + &objects.kind();
     let build: String = (0..plan.params.len())
-        .map(|i| format!("crate::rt::Arb::arb(s.argument({i})), "))
+        .map(|i| objects.argument(i) + ", ")
         .collect();
     let build = build + &objects.build();
     let shown: String = plan
@@ -274,8 +280,15 @@ fn checker(index: usize, name: &str, plan: &Plan) -> Result<String, String> {
          use crate::rt::NoDebug as _;\n\
          let mut verificable_live = make_{index}(s);\n\
          let verificable_choices = s.choices();\n\
-         let verificable_again = || make_{index}(&mut crate::choices::Source::replay(verificable_choices.clone()));\n"
+         let verificable_again = || make_{index}(&mut crate::choices::Source::replay(verificable_choices.clone()));\n{}",
+        plan.bindings
     );
+    if tokio {
+        out.push_str(
+            "match ::verificable_runtime::flavor::run(|verificable_runtime| {\n\
+             let mut verificable_live = verificable_live;\n",
+        );
+    }
     if let Some(requires) = &plan.contracts.requires {
         let condition = contract::rewrite(requires.clone(), &plan.params, owner, false)?;
         let _ = write!(
@@ -294,7 +307,8 @@ fn checker(index: usize, name: &str, plan: &Plan) -> Result<String, String> {
         .enumerate()
         .map(|(i, param)| match param.pass {
             Pass::Value if param.counted => format!("verificable_arc_{i}"),
-            Pass::Value | Pass::Counted => live.place(i),
+            Pass::Value => live.place(i),
+            Pass::Counted => format!("{}.clone()", live.place(i)),
             Pass::Shared => format!("&{}", live.place(i)),
             Pass::Mutable => format!("&mut {}", live.place(i)),
         })
@@ -302,6 +316,15 @@ fn checker(index: usize, name: &str, plan: &Plan) -> Result<String, String> {
     let mut call = format!("super::{name}({})", arguments.join(", "));
     if plan.unsafe_call {
         call = format!("unsafe {{ {call} }}");
+    }
+    if tokio {
+        call = format!("verificable_runtime.block_on({call})");
+    }
+    if plan.contracts.invariant.is_some() {
+        // The controlled checker drops the return value before it checks
+        // the invariant. Do the same even when an ensures pattern such as
+        // `_` leaves the value (and possibly a lock guard) in place.
+        out.push_str("{\n");
     }
     let _ = write!(
         out,
@@ -331,14 +354,64 @@ fn checker(index: usize, name: &str, plan: &Plan) -> Result<String, String> {
             fail("ensures_panicked", "e", "verificable_shown"),
         );
     }
-    out.push_str("crate::rt::Verdict::Pass(crate::rt::Observed::default())\n}\n");
+    if let Some(invariant) = &plan.contracts.invariant {
+        // The invariant applies after normal completion too. No cancellation
+        // point is selected or credited on the real runtime.
+        let bind = |tuple| {
+            let stored = Stored {
+                tuple,
+                params: &plan.params,
+                objects: &objects,
+            };
+            plan.params
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.pass != Pass::Value)
+                .map(|(i, p)| format!("let {} = &{};\n", local(p), stored.place(i)))
+                .collect::<String>()
+        };
+        let old = bind("verificable_old");
+        let condition = contract::rewrite_invariant(invariant.clone(), &plan.params, owner, &old)?;
+        out.push_str("}\n");
+        let _ = write!(
+            out,
+            "match crate::rt::guard(|| -> bool {{\n\
+             let verificable_old = verificable_again();\n{}{condition}\n}}) {{\n\
+             ::std::result::Result::Ok(true) => {{}}\n\
+             ::std::result::Result::Ok(false) => {},\n\
+             ::std::result::Result::Err(e) => {},\n}}\n",
+            bind("verificable_live"),
+            fail(
+                "invariant_violated",
+                "::std::string::String::new()",
+                "::std::option::Option::None"
+            ),
+            fail("invariant_panicked", "e", "::std::option::Option::None"),
+        );
+    }
+    out.push_str("crate::rt::Verdict::Pass(crate::rt::Observed::default())\n");
+    if tokio {
+        let _ = write!(
+            out,
+            "}}) {{\n::std::result::Result::Ok(verdict) => verdict,\n\
+             ::std::result::Result::Err(e) => {},\n}}\n",
+            fail("function_panicked", "e", "::std::option::Option::None"),
+        );
+    }
+    out.push_str("}\n");
     Ok(out)
 }
 
 /// Check that every contract can be translated before building anything.
 pub(super) fn check(function: &Function) -> Result<&Plan, String> {
     let plan = function.plan.as_ref().map_err(String::clone)?;
-    checker(0, &function.name, plan)?;
+    checker(0, &function.name, plan).map_err(|reason| {
+        if plan.classes.contains(&Class::Async) {
+            asynchronous::advise(reason)
+        } else {
+            reason
+        }
+    })?;
     Ok(plan)
 }
 
@@ -426,6 +499,7 @@ pub(super) fn generate(
     // one of the others has unsafe code.
     let mut modules = match flavor {
         Flavor::Direct => String::new(),
+        Flavor::Tokio => "extern crate verificable_tokio as tokio;\n".into(),
         _ => "extern crate verificable_tokio as tokio;\nuse verificable_runtime::tasks;\n".into(),
     };
     let (mut numbers, mut texts) = (BTreeSet::new(), BTreeSet::new());
@@ -489,7 +563,7 @@ pub(super) fn generate(
 
 impl Program {
     pub fn overlapping(&self) -> bool {
-        self.flavor != Flavor::Direct
+        matches!(self.flavor, Flavor::Shuttle | Flavor::Plain)
     }
 
     pub fn dir(&self, runner: &Runner<'_>) -> PathBuf {
@@ -501,10 +575,15 @@ impl Program {
     pub fn prepare(&self, runner: &Runner<'_>) -> Result<Result<(), String>, Error> {
         let dir = self.dir(runner);
         self.write(&dir)?;
-        if self.flavor == Flavor::Shuttle {
+        let lock = match self.flavor {
+            Flavor::Tokio => Some(TOKIO),
+            Flavor::Shuttle => Some(SHUTTLE),
+            _ => None,
+        };
+        if let Some(lock) = lock {
             // A setting that stops proofs also ends this run.
             check_parents(&dir, cargo_home().as_deref())?;
-            match dependencies::pin(runner, &dir, SHUTTLE, cargo_home()) {
+            match dependencies::pin(runner, &dir, lock, cargo_home()) {
                 Ok(()) => {}
                 Err(Error::Tool { diagnostic, .. }) => {
                     let line = diagnostic.lines().find_map(|l| l.strip_prefix("error: "));
@@ -518,11 +597,11 @@ impl Program {
         // a package without changing Cargo.lock.
         let arguments = ["metadata", "--locked", "--offline", "--format-version", "1"];
         let metadata = runner.run(&dir, "dependencies", "cargo", &arguments)?;
-        let (local, pinned) = match self.flavor {
-            Flavor::Direct => (&LOCAL[..3], Vec::new()),
-            Flavor::Shuttle => (&LOCAL[..], registry(SHUTTLE)),
-            Flavor::Plain => (&LOCAL[..], Vec::new()),
+        let local = match self.flavor {
+            Flavor::Direct => &LOCAL[..3],
+            _ => &LOCAL[..],
         };
+        let pinned = lock.map(registry).unwrap_or_default();
         check_dependencies(&metadata, &dir, local, &pinned)?;
         Ok(Ok(()))
     }
@@ -544,7 +623,7 @@ impl Program {
     fn write(&self, root: &Path) -> io::Result<()> {
         let tasks = self.flavor != Flavor::Direct;
         let own_edition = Edition::Rust2024;
-        let (lock, flavor, shuttle) = match self.flavor {
+        let (lock, flavor, dependency) = match self.flavor {
             Flavor::Direct => (DIRECT, "", ""),
             Flavor::Shuttle => (
                 SHUTTLE,
@@ -552,6 +631,11 @@ impl Program {
                 "shuttle = \"=0.9.12\"",
             ),
             Flavor::Plain => (PLAIN, include_str!("harness/plain.rs"), ""),
+            Flavor::Tokio => (
+                TOKIO,
+                include_str!("harness/tokio_pbt.rs"),
+                r#"tokio = { version = "=1.55.1", default-features = false, features = ["rt", "sync", "time", "macros", "test-util"] }"#,
+            ),
         };
         let runtime = ["verificable-runtime = { path = \"../verificable-runtime\" }"];
         let own: Vec<_> = LOCAL[1..if tasks { 4 } else { 3 }]
@@ -587,7 +671,7 @@ impl Program {
             ),
             (
                 "verificable-runtime/Cargo.toml",
-                manifest(LOCAL[1], own_edition, &[shuttle]),
+                manifest(LOCAL[1], own_edition, &[dependency]),
             ),
             (
                 "verificable-std/Cargo.toml",
@@ -595,22 +679,26 @@ impl Program {
             ),
             ("verificable-std/src/lib.rs", names::shim(tasks)),
         ];
+        if self.overlapping() {
+            library.push_str("pub mod tasks;\n");
+            files.push((
+                "verificable-runtime/src/tasks.rs",
+                include_str!("harness/tasks.rs").into(),
+            ));
+        }
         if tasks {
-            library.push_str("pub mod flavor;\npub mod tasks;\n");
+            library.push_str("pub mod flavor;\n");
+            let tokio = match self.flavor {
+                Flavor::Tokio => "pub use verificable_runtime::flavor::subject::*;\n",
+                _ => include_str!("harness/tokio.rs"),
+            };
             files.extend([
-                (
-                    "verificable-runtime/src/tasks.rs",
-                    include_str!("harness/tasks.rs").into(),
-                ),
                 ("verificable-runtime/src/flavor.rs", flavor.into()),
                 (
                     "verificable-tokio/Cargo.toml",
                     manifest(LOCAL[3], own_edition, &runtime),
                 ),
-                (
-                    "verificable-tokio/src/lib.rs",
-                    include_str!("harness/tokio.rs").into(),
-                ),
+                ("verificable-tokio/src/lib.rs", tokio.into()),
             ]);
         }
         files.push(("verificable-runtime/src/lib.rs", library));

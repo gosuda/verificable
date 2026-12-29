@@ -230,7 +230,7 @@ impl MethodRun {
     }
 }
 
-/// A failing input. Pass `replay` back to run exactly this case again.
+/// A failing input. Pass a nonempty `replay` back to run this case again.
 #[derive(Debug, Clone)]
 pub struct Failure {
     /// What went wrong.
@@ -245,12 +245,13 @@ pub struct Failure {
     pub result: Option<String>,
     /// Which call ran at each step, starting at one. Empty for one call.
     pub order: Vec<u64>,
-    /// The recorded choices behind this input.
+    /// The recorded choices behind this input. Empty if the registered
+    /// failure could not fit in a replay command.
     pub replay: String,
     /// True when no simpler variant fails.
     pub shrunk: bool,
-    /// False when the same input passed in a new process, for example because
-    /// the result depends on an earlier input.
+    /// Whether replay confirmed the failure kind for this input. On a real
+    /// Tokio runtime the order and timing can differ between runs.
     pub reproduced: bool,
 }
 
@@ -358,6 +359,13 @@ impl TestTarget {
         });
         if let Some(dst) = &self.dst {
             value["dst"] = dst.clone();
+            if let Some(failure) = &self.failure {
+                let available = !failure.replay.is_empty();
+                value["failure"]["replay_available"] = json!(available);
+                if !available {
+                    value["failure"]["replay"] = Value::Null;
+                }
+            }
         }
         value
     }
@@ -371,13 +379,27 @@ impl fmt::Display for TestTarget {
             write!(f, " class={}", classes.join(","))?;
         }
         if let Some(dst) = &self.dst {
-            write!(f, " dst={}", dst["engine"].as_str().unwrap_or_default())?;
-            if dst["seed"].is_u64() {
+            let engine = dst["engine"].as_str().unwrap_or_default();
+            if engine == "tokio" {
                 write!(
                     f,
-                    " seed={} paths={} samples={} steps={} probes={}",
+                    " runtime=tokio seed={} probes={} schedule_controlled=false",
+                    dst["seed"], dst["probes"]
+                )?;
+            } else if dst["seed"].is_u64() {
+                write!(
+                    f,
+                    " dst={engine} seed={} paths={} samples={} steps={} probes={}",
                     dst["seed"], dst["paths"], dst["samples"], dst["steps"], dst["probes"]
                 )?;
+            } else {
+                write!(f, " dst={engine}")?;
+            }
+            if let Some(mode) = dst["replay_mode"].as_str() {
+                write!(f, " replay_mode={mode}")?;
+            }
+            if let Some(outcome) = dst["replay_outcome"].as_str() {
+                write!(f, " replay_outcome={outcome}")?;
             }
         } else if self.status != Status::Unsupported {
             write!(f, " property={} requires={}", self.property, self.requires)?;
@@ -432,8 +454,8 @@ impl fmt::Display for TestTarget {
     }
 }
 
-impl fmt::Display for Failure {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Failure {
+    fn write_details(&self, f: &mut impl fmt::Write) -> fmt::Result {
         write!(f, "  failure {} method={}", self.kind, self.method)?;
         for (name, value) in &self.input {
             write!(f, "\n    {name} = {value}")?;
@@ -448,7 +470,17 @@ impl fmt::Display for Failure {
         if !self.message.is_empty() {
             write!(f, "\n    message: {}", self.message)?;
         }
-        if self.method == Method::Dst {
+        Ok(())
+    }
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.write_details(f)?;
+        if self.method == Method::Dst
+            || self.replay.starts_with("dst1-")
+            || self.replay.starts_with("dst2-")
+        {
             return Ok(());
         }
         if !self.shrunk {
@@ -457,7 +489,7 @@ impl fmt::Display for Failure {
         if !self.reproduced {
             write!(
                 f,
-                "\n    the same input passed in a new process, so the result also depends on something else"
+                "\n    could not reproduce this failure on the same input in isolation"
             )?;
         }
         Ok(())
@@ -478,8 +510,8 @@ pub struct TestReport {
     pub targets: Vec<TestTarget>,
     /// A tool failure or timeout that stopped the run. Earlier results stay.
     pub error: Option<Error>,
-    /// True only when Lean proved every function and the file has no other
-    /// items, exactly as for the proof commands.
+    /// True only when Lean proved and replayed every target in a whole-file
+    /// selection, with no production items excluded from the original file.
     pub file_verified: bool,
 }
 
@@ -543,7 +575,7 @@ impl TestReport {
         let code = self.exit_code();
         let mut value = json!({
             "status": self.status(), "exit_code": code, "verified": code == 0,
-            "file_verified": code == 0 && self.file_verified,
+            "file_verified": self.file_verified,
             "version": env!("CARGO_PKG_VERSION"), "scope": self.scope.to_string(),
             "seed": self.seed, "edition": self.edition.as_str(), "error": null,
             "targets": self.targets.iter().map(TestTarget::json).collect::<Vec<_>>(),
@@ -554,8 +586,8 @@ impl TestReport {
         value
     }
 
-    /// Readable results. `file` only appears in the commands that replay a
-    /// failure.
+    /// Readable results. Pass the original file name. Replay commands quote
+    /// it for PowerShell on Windows and for a POSIX shell elsewhere.
     pub fn text(&self, file: &str) -> String {
         self.text_with_edition(file, self.edition != Edition::default())
     }
@@ -564,6 +596,7 @@ impl TestReport {
     #[doc(hidden)]
     pub fn text_with_edition(&self, file: &str, explicit: bool) -> String {
         let mut out = String::new();
+        let file = replay_path(file);
         let edition = match explicit {
             true => format!(" --edition {}", self.edition),
             false => String::new(),
@@ -571,16 +604,34 @@ impl TestReport {
         for target in &self.targets {
             out.push_str(&format!("{target}\n"));
             if let Some(failure) = &target.failure {
-                if failure.method == Method::Dst {
-                    out.push_str(&format!(
-                        "{failure}\n    replay: cargo verificable test --dst-replay {}\n",
-                        failure.replay
-                    ));
+                if target.dst.is_some() {
+                    failure.write_details(&mut out).unwrap();
+                    out.push('\n');
+                    let action = if target.property == "tokio" {
+                        "retry input only"
+                    } else {
+                        "replay"
+                    };
+                    if failure.replay.is_empty() {
+                        out.push_str(&format!(
+                            "    {action} unavailable (recording exceeds the command limit)\n"
+                        ));
+                    } else {
+                        out.push_str(&format!(
+                            "    {action}: cargo verificable test --dst-replay {}\n",
+                            failure.replay
+                        ));
+                    }
                     continue;
                 }
+                let name = if target.name.contains("::<") {
+                    format!("'{}'", target.name)
+                } else {
+                    target.name.clone()
+                };
                 out.push_str(&format!(
                     "{failure}\n    replay: cargo verificable test{edition} --function {} --replay {} -- {file}\n",
-                    target.name, failure.replay
+                    name, failure.replay
                 ));
             }
         }
@@ -621,6 +672,19 @@ impl TestReport {
             124 => format!("{} timed out", count(Status::TimedOut)),
             _ => "a tool failed, so the results are incomplete".into(),
         }
+    }
+}
+
+fn replay_path(path: &str) -> String {
+    if path
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"/_-.+:".contains(&b))
+    {
+        path.into()
+    } else if cfg!(windows) {
+        format!("'{}'", path.replace('\'', "''"))
+    } else {
+        format!("'{}'", path.replace('\'', "'\\''"))
     }
 }
 

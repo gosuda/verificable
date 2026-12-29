@@ -124,6 +124,47 @@ fn statuses(target: &Value) -> Vec<(&str, &str)> {
 const TOKIO: &str = "every tokio lock().await can wait";
 
 #[test]
+fn a_single_async_call_enumerates_all_sixteen_flags() {
+    let source = r"
+#[hax_lib::requires(taken[7])]
+pub async fn first_free(taken: [bool; 16]) -> usize {
+    taken.iter().position(|slot| !slot).unwrap()
+}
+#[hax_lib::requires(taken[7])]
+pub async fn occupied(taken: [bool; 16]) {
+    assert!(taken.contains(&true));
+}
+pub enum Slots { Reserved([bool; 16]) }
+pub async fn wrapped(slots: Slots) {
+    let Slots::Reserved(taken) = slots;
+    assert!(taken.contains(&false));
+}
+pub async fn larger(taken: [bool; 17]) {}
+";
+    let value = json(&mut command(&["--cases", "1"]), source);
+    assert_eq!(value["exit_code"], 7, "{value}");
+    let failure = &target(&value, "first_free")["failure"];
+    assert_eq!(failure["kind"], "function_panicked");
+    assert_eq!(failure["method"], "pbt");
+    assert_eq!(failure["replay"], "v1-00_01x16_");
+    assert_eq!(failure["reproduced"], true);
+    // The method and the sole enum variant each have a replay word.
+    let wrapped = &target(&value, "wrapped")["failure"];
+    assert_eq!(wrapped["kind"], "function_panicked", "{wrapped}");
+    assert_eq!(wrapped["replay"], "v1-0000_01x16_");
+    assert_eq!(wrapped["reproduced"], true);
+    let passed = method(target(&value, "occupied"), "pbt");
+    assert_eq!(passed["status"], "passed");
+    assert_eq!(passed["exhaustive"], true);
+    assert_eq!(passed["attempts"], 65_536);
+    assert_eq!(passed["inputs"], 32_768);
+    assert_eq!(passed["filtered"], 32_768);
+    let sampled = method(target(&value, "larger"), "pbt");
+    assert_eq!(sampled["exhaustive"], false);
+    assert_eq!(sampled["inputs"], 1);
+}
+
+#[test]
 fn each_method_finds_what_the_others_cannot() {
     let value = json(&mut command(&["--cases", "400"]), SOURCE);
     assert_eq!(value["exit_code"], 7, "{value}");
@@ -398,15 +439,15 @@ fn a_paths_override_does_not_replace_shuttle() {
 }
 
 #[test]
-fn code_whose_order_cannot_be_controlled_is_refused() {
+fn code_outside_both_isolated_async_harnesses_is_refused() {
     let body = |code: &str| format!("pub async fn f(x: &std::sync::atomic::AtomicU8) {{ {code} }}");
     let cases = [
         // Macros of other crates could hide an await or a lock.
-        (body("tokio::select! { _ = g() => {} } "), "select!"),
+        (body("tokio::select! { _ = external::g() => {} } "), "`external`"),
         (body("futures::join!(g(), g());"), "`futures`"),
         (
-            format!("use tokio::join;\n{}", body("join!(g(), g());")),
-            "tokio::join",
+            format!("use tokio::join;\n{}", body("join!(g(), tokio::fs::read(\"a\"));")),
+            "tokio::fs",
         ),
         (body("std::thread_local! { static A: u8 = 0; }"), "thread_local"),
         // The replaced type would wait forever.
@@ -453,19 +494,20 @@ fn code_whose_order_cannot_be_controlled_is_refused() {
             ),
             "completes a path that starts with std::sync in a macro",
         ),
-        // The parts of tokio without a replacement.
-        (body("tokio::spawn(async {});"), "tokio::spawn"),
+        // The Tokio PBT harness cannot create independent blocking threads
+        // or runtimes. Its dependency does not enable I/O.
+        (body("tokio::task::spawn_blocking(|| {});"), "tokio::task::spawn_blocking"),
         (
-            body("tokio::time::sleep(std::time::Duration::ZERO).await;"),
-            "tokio::time::sleep",
+            body("tokio::time::sleep(std::time::Duration::ZERO).await; std::fs::read(\"a\");"),
+            "std::fs::read",
         ),
         (
-            format!("use tokio::sync::RwLock;\n{}", body("RwLock::new(1).read().await;")),
-            "tokio::sync::RwLock",
+            format!("use tokio::runtime::Builder;\n{}", body("Builder::new_current_thread();")),
+            "tokio::runtime",
         ),
         (
-            "use std::sync::Arc;\npub async fn f(x: Arc<tokio::sync::Mutex<u8>>) { x.lock_owned().await; }".into(),
-            "lock_owned",
+            "pub async fn f(x: tokio::sync::mpsc::Sender<u8>) { x.send(1).await.unwrap(); }".into(),
+            "no input generator",
         ),
         // Effects that no invariant about the arguments can see.
         (

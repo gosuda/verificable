@@ -56,6 +56,124 @@ fn called(value: &Value, name: &str) -> Value {
 }
 
 #[test]
+fn a_sample_counts_only_the_objects_passed_to_the_function() {
+    let source = r#"
+use std::cell::Cell;
+
+#[hax_lib::requires(n == 11 && !left.get() && std::ptr::eq(left, right))]
+pub fn shared(n: u64, left: &Cell<bool>, right: &Cell<bool>) {
+    println!("shared");
+}
+
+#[hax_lib::requires(n == 11 && !left.get() && !std::ptr::eq(left, right))]
+pub fn distinct(n: u64, left: &Cell<bool>, right: &Cell<bool>) {
+    println!("distinct {}", right.get());
+}
+"#;
+    let dir = verificable::Workspace::create(None).unwrap();
+    for (name, expected) in [
+        ("shared", vec!["shared"]),
+        ("distinct", vec!["distinct false", "distinct true"]),
+    ] {
+        let keep = dir.dir().join(name);
+        let value = json(
+            command(&["--cases", "3", "--seed", "0", "--function", name, "--keep"]).arg(&keep),
+            source,
+        );
+        assert_eq!(value["exit_code"], 8, "{value}");
+        let t = target(&value, name);
+        assert_eq!(t["status"], "incomplete", "{t}");
+        let run = &t["methods"][0];
+        let count = expected.len() as u64;
+        assert_eq!(run["exhaustive"], false);
+        assert_eq!(run["inputs"], count);
+        assert_eq!(run["attempts"], 60);
+        let rejected = run["filtered"].as_u64().unwrap();
+        let repeated = run["duplicates"].as_u64().unwrap();
+        assert_eq!(count + rejected + repeated, 60);
+        let log = fs::read_to_string(keep.join("test.log")).unwrap();
+        let mut calls: Vec<_> = log.lines().collect();
+        calls.sort_unstable();
+        assert_eq!(calls, expected);
+    }
+}
+
+#[test]
+fn exhaustive_calls_preserve_aliases_values_and_live_owners() {
+    let source = r"
+use std::{cell::Cell, sync::Arc};
+
+pub fn pair(a: &Cell<bool>, b: &Cell<bool>) {}
+pub fn three(a: &Cell<bool>, b: &Cell<bool>, c: &Cell<bool>) {}
+pub fn mixed(a: &Cell<Option<bool>>, flag: bool, b: &Cell<Option<bool>>) {}
+pub fn owners(a: Arc<bool>, b: Arc<bool>) {}
+#[hax_lib::requires(std::ptr::eq(a, b) && a.get())]
+pub fn one(a: &Cell<bool>, b: &Cell<bool>) {}
+";
+    let value = json(&mut command(&["--cases", "1"]), source);
+    assert_eq!(value["exit_code"], 6, "{value}");
+    // With d values, a pair has d shared and d*d distinct inputs. Each
+    // selected Arc also has two possibilities for a live caller clone.
+    for (name, attempts, inputs, filtered) in [
+        ("pair", 16, 2 + 4, 0),
+        ("three", 216, 2 + 3 * 4 + 8, 0),
+        ("mixed", 72, 2 * (3 + 9), 0),
+        ("owners", 64, 4 + 16, 0),
+        ("one", 16, 1, 5),
+    ] {
+        let run = &target(&value, name)["methods"][0];
+        assert_eq!(run["exhaustive"], true, "{run}");
+        assert_eq!(run["attempts"], attempts);
+        assert_eq!(run["inputs"], inputs, "{name}: {run}");
+        assert_eq!(run["filtered"], filtered);
+        assert_eq!(run["duplicates"], attempts - inputs - filtered);
+    }
+}
+
+#[test]
+fn the_exhaustive_limit_counts_calls_even_when_they_have_many_recordings() {
+    let source = r"
+use std::cell::Cell;
+
+pub fn within(a: &Cell<bool>, b: &Cell<bool>, mask: [bool; 13]) {}
+pub fn larger(a: &Cell<bool>, b: &Cell<bool>, mask: [bool; 14]) {}
+";
+    let value = json(&mut command(&["--cases", "1"]), source);
+    assert_eq!(value["exit_code"], 6, "{value}");
+    // 16 recordings for the two cells describe just six possible calls.
+    let within = &target(&value, "within")["methods"][0];
+    assert_eq!(within["exhaustive"], true, "{within}");
+    assert_eq!(within["inputs"], 6 * (1 << 13));
+    let larger = &target(&value, "larger")["methods"][0];
+    assert_eq!(larger["exhaustive"], false, "{larger}");
+    assert_eq!(larger["inputs"], 1);
+}
+
+#[test]
+fn a_v1_replay_keeps_the_unused_object_and_the_original_selection() {
+    let source = r"
+use std::cell::Cell;
+pub fn toggle(a: &Cell<bool>, b: &Cell<bool>) {
+    if std::ptr::eq(a, b) { assert!(a.get()); }
+}
+";
+    // The first object is true and the second false. Both arguments use
+    // the second object, so the assertion sees false.
+    let token = "v1-01000100";
+    let value = json(
+        &mut command(&["--function", "toggle", "--replay", token]),
+        source,
+    );
+    assert_eq!(value["exit_code"], 7, "{value}");
+    let failure = &target(&value, "toggle")["failure"];
+    assert_eq!(failure["reproduced"], true);
+    assert_eq!(failure["replay"], token);
+    assert_eq!(failure["input"]["a"], "Cell::new(true)");
+    assert_eq!(failure["input"]["b"], "Cell::new(false)");
+    assert_eq!(called(&value, "toggle"), "toggle(&b, &b)");
+}
+
+#[test]
 fn arguments_of_one_type_can_be_the_same_object() {
     let value = json(&mut command(&["--cases", "300"]), DIRECT);
     for (name, call) in [

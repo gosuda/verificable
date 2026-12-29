@@ -36,17 +36,23 @@ generalize and generalize --all-tests preview ordinary Rust tests without writin
 generalize --all-tests --write adds property tests beside the originals.
 generalize --all-tests --replace keeps each example as a regression in place.
 Both changes run Cargo tests first. Only use them on trusted projects.
+Shared files and edits that change init's production exclusions need review.
 test runs contracts as property-based tests on functions that cannot be proved.
+Use test --function 'id::<u8>' id.rs to test one concrete generic function.
+File tests using tokio::select! run on Tokio. --replay retries the input only.
+Shuttle still checks supported uses of tokio::sync::Mutex and yield_now.
 Without FILE.rs, test follows modules from Cargo library and binary targets.
 It compiles each file separately and can call main. Only test trusted code.
 Project mode also runs direct dst_test! scenarios in tests/verificable_dst.rs.
+Enable the tokio feature for dst_test! with tokio (inputs) or sim (controlled paths).
 Only use trusted projects and dependencies. Cargo builds this test with --frozen.
-Use --dst-replay TOKEN alone to repeat a recorded scenario failure.
+When a token is available, use --dst-replay TOKEN without a file or --prove.
+It replays a controlled path or retries only the input on real Tokio.
 For test, --function, --replay, --keep and --edition require a file.
-Async functions also need overlapping calls and calls dropped at an .await.
-The first async test downloads a pinned scheduler.
+Async tests check overlapping calls and cancellation when the model applies.
+The first run may download pinned crates.
 It executes your code. tested means that no tried input failed. It is not a proof.
---prove also proves the functions that Lean can check in the same file.
+--prove attempts eligible proofs after the required tests in each file pass.
 compare checks contracts and scope against a reviewed file without running proofs.
 --recheck asks Lean to prove the baseline contracts on the current implementation.
 Exit 5 means the comparison needs independent review, even after a successful recheck.
@@ -119,7 +125,8 @@ fn run() -> Result<(), (u8, String)> {
     }
     if args.peek().is_some_and(|a| a == "init") {
         args.next();
-        let register = if args.peek().is_some_and(|arg| arg == "--test") {
+        let tested = args.peek().is_some_and(|arg| arg == "--test");
+        let register = if tested {
             args.next();
             init::register_tested
         } else {
@@ -127,7 +134,12 @@ fn run() -> Result<(), (u8, String)> {
         };
         let function = if args.peek().is_some_and(|arg| arg == "--function") {
             args.next();
-            Some(function_name(args.next()).ok_or_else(usage)?)
+            let name = if tested {
+                testing::function_name
+            } else {
+                function_name
+            };
+            Some(name(args.next()).ok_or_else(usage)?)
         } else {
             None
         };
@@ -286,7 +298,7 @@ fn verify_source(
     }
     for (theorem, target) in report.theorems.iter().zip(&scan.targets) {
         println!(
-            "verified {} goals={} axioms={} {} closed_by={} mode={}",
+            "verified {} goals={} axioms={} {} correspondence=proved closed_by={} mode={}",
             theorem.name,
             theorem.conditions,
             theorem.axioms.join(","),

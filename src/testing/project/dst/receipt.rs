@@ -1,8 +1,8 @@
 //! A passing libtest exit alone can mean that the filter selected no tests.
 //! Require a matching completion record and consistent non-empty coverage.
 use super::{
-    Error, Method, MethodStatus, Options, Path, Replay, Runner, SUFFIX, Status, Suite, TestTarget,
-    Value, build, fs, input, missing,
+    Error, MethodStatus, Options, Path, Replay, Runner, SUFFIX, Status, Suite, TestTarget, Value,
+    build, fs, input, missing,
 };
 use crate::testing::{
     Failure, Generation, Kind,
@@ -26,6 +26,43 @@ struct Counts {
     steps: u64,
     interrupted: bool,
     failures: u64,
+}
+
+// New engines must identify both what was controlled and what a retry
+// observed. The original model and threads receipts predate these fields.
+fn async_receipt(engine: &str, event: &Value, counts: &Counts, retry: bool) -> bool {
+    let real = engine == "tokio";
+    if !real && engine != "sim" {
+        return true;
+    }
+    if real
+        && (counts.paths != 0
+            || counts.samples != 0
+            || counts.steps != 0
+            || counts.failures > counts.inputs.min(1)
+            || event["status"] == "passed")
+    {
+        return false;
+    }
+    let outcome = if retry && event["status"] == "failed" {
+        if real && event["failure"]["reproduced"] == false {
+            json!("different_failure")
+        } else {
+            json!("same_failure")
+        }
+    } else if retry && real && event["status"] == "not_reproduced" {
+        json!("passed")
+    } else {
+        Value::Null
+    };
+    let mode = if real {
+        "input_only"
+    } else {
+        "controlled_path"
+    };
+    event["schedule_controlled"] == !real
+        && event["replay_mode"] == mode
+        && event.get("replay_outcome") == Some(&outcome)
 }
 
 impl Suite {
@@ -80,6 +117,12 @@ impl Suite {
     ) -> Result<(), Error> {
         let status = event["status"].as_str().ok_or_else(missing)?;
         let passed = matches!(status, "passed" | "sampled");
+        let real = target.property == "tokio";
+        let run_error = if real {
+            "Tokio property test failed to run"
+        } else {
+            "DST simulation failed to run"
+        };
         if event["protocol"] != 1
             || event["name"] != target.name
             || event["package"] != self.package
@@ -97,7 +140,7 @@ impl Suite {
             "timeout" => return Err(Error::Timeout(stage.unwrap_or("dst-test"))),
             "error" if event.get("seed").is_none() => {
                 return Err(Error::Evidence(stage.map_or_else(
-                    || "DST simulation failed to run".to_owned(),
+                    || run_error.to_owned(),
                     |stage| format!("DST simulation failed during {stage}"),
                 )));
             }
@@ -121,17 +164,31 @@ impl Suite {
             ),
             None => return Err(missing()),
         };
-        if options.seed.is_some_and(|s| s != counts.seed)
-            || options.replay.is_some()
-                && (status != "failed"
+        let retry = options.replay.is_some();
+        if let Some(token) = &options.replay
+            && (real || target.property == "sim")
+            && (counts.attempts != 1
+                || counts.exhausted
+                || counts.interrupted
+                // A failure carries a checked token. A successful retry
+                // has no failure record to cross-check against the seed.
+                || status == "not_reproduced"
+                    && Replay::decode(token).map_err(|_| missing())?.seed != counts.seed)
+        {
+            return Err(missing());
+        }
+        if !async_receipt(target.property, &event, &counts, retry)
+            || options.seed.is_some_and(|s| s != counts.seed)
+            || retry
+                && (status != "failed" && !(real && status == "not_reproduced")
                     || counts.inputs != 1
-                    || counts.paths != 1
+                    || counts.paths != u64::from(!real)
                     || counts.probes > 0)
             || generation.is_none() && (counts.rejected > 0 || counts.probes > 0)
             || counts.inputs > expected
-            || counts.inputs > counts.paths
+            || !real && counts.inputs > counts.paths
             || counts.samples > counts.paths
-            || counts.failures > counts.paths
+            || !real && counts.failures > counts.paths
             || counts.interrupted != interruption.is_string()
             || !counts.interrupted && !interruption.is_null()
             || !matches!(status, "failed" | "error")
@@ -171,12 +228,12 @@ impl Suite {
             "error" => {
                 run.reason = Some(event["error"].as_str().ok_or_else(missing)?.to_owned());
                 target.dst = Some(event);
-                return Err(Error::Evidence("DST simulation failed to run".into()));
+                return Err(Error::Evidence(run_error.into()));
             }
             "passed" | "sampled"
                 if counts.inputs == expected
                     && counts.inputs > 0
-                    && counts.steps > 0
+                    && (real || counts.steps > 0)
                     && !counts.interrupted
                     && !counts.exhausted
                     && (status != "passed" || counts.samples == 0) =>
@@ -188,9 +245,15 @@ impl Suite {
                 target.status = Status::Failed;
                 run.status = MethodStatus::Failed;
             }
+            "not_reproduced" if real && retry => {
+                target.reason =
+                    Some("Tokio input passed on retry, recorded failure was not reproduced".into());
+                run.reason = target.reason.clone();
+            }
             "empty" | "exhausted" | "interrupted" => {
                 let cause = interruption.as_str().unwrap_or(status);
-                target.reason = Some(format!("DST {cause}"));
+                let test = if real { "Tokio property test" } else { "DST" };
+                target.reason = Some(format!("{test} {cause}"));
                 run.reason = target.reason.clone();
             }
             _ => return Err(missing()),
@@ -206,33 +269,66 @@ impl Suite {
         seed: u64,
         bad: &Value,
     ) -> Result<Failure, Error> {
-        let token = bad["replay"].as_str().ok_or_else(missing)?;
-        let replay = Replay::decode(token).map_err(|_| missing())?;
-        if replay.package != self.package
-            || replay.name != target.name
-            || replay.engine != target.property
-            || replay.seed != seed
-            || !replay.matches(bad)
-            || options.replay.as_ref().is_some_and(|saved| saved != token)
-            || bad["reproduced"] != options.replay.is_some()
-        {
-            return Err(missing());
-        }
-        let case = if bad.get("input_encoding").is_some() {
+        let reproduced = bad["reproduced"].as_bool().ok_or_else(missing)?;
+        let token = match bad["replay"].as_str() {
+            Some(token) => {
+                let replay = Replay::decode(token).map_err(|_| missing())?;
+                if let Some(saved) = &options.replay
+                    && saved != token
+                    && !replay.different_failure(&Replay::decode(saved).map_err(|_| missing())?)
+                {
+                    return Err(missing());
+                }
+                if replay.package != self.package
+                    || replay.name != target.name
+                    || replay.engine != target.property
+                    || replay.seed != seed
+                    || !replay.matches(bad)
+                    || reproduced != (options.replay.as_deref() == Some(token))
+                {
+                    return Err(missing());
+                }
+                token
+            }
+            None if Replay::matches_unavailable(
+                &self.package,
+                &target.name,
+                target.property,
+                seed,
+                bad,
+                options.replay.as_deref(),
+            ) =>
+            {
+                ""
+            }
+            None => return Err(missing()),
+        };
+        let case = if bad["input_truncated"] == true {
+            format!(
+                "{}… ({} JSON bytes, truncated)",
+                bad["input"].as_str().ok_or_else(missing)?,
+                bad["input_bytes"].as_u64().ok_or_else(missing)?
+            )
+        } else if bad.get("input_encoding").is_some() {
             bad["input"].as_str().ok_or_else(missing)?.to_owned()
         } else {
             bad["input"].to_string()
         };
+        let message = bad["reason"].as_str().ok_or_else(missing)?;
         Ok(Failure {
-            kind: Kind::InvariantViolated,
-            method: Method::Dst,
-            message: bad["reason"].as_str().ok_or_else(missing)?.into(),
+            kind: if target.property == "tokio" && message.starts_with("panic: ") {
+                Kind::FunctionPanicked
+            } else {
+                Kind::InvariantViolated
+            },
+            method: target.methods[0].method,
+            message: message.into(),
             input: vec![("case".into(), case)],
             result: None,
             order: vec![],
             replay: token.into(),
             shrunk: false,
-            reproduced: options.replay.is_some(),
+            reproduced,
         })
     }
 }

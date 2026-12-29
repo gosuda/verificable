@@ -211,7 +211,9 @@ mod tests {
         let trace = "VERIFICABLE GOALS walk 1\nVERIFICABLE CLOSED walk hax_mvcgen 1 1 vrml\n\
                      [vrml.ladder] discharged by grind\n";
         let check = |records: &str| {
-            let audit = format!("VERIFICABLE CHECKED subject.walk.spec.proof propext\n{records}");
+            let audit = format!(
+                "VERIFICABLE CHECKED subject.walk.spec.proof propext\nVERIFICABLE SPEC subject.walk\nVERIFICABLE CORRESPONDENCE subject.walk\n{records}"
+            );
             proof::checked(input.mode, &input.targets, trace, &audit).is_ok()
         };
         let record = "VERIFICABLE LOOP subject.walk\n";

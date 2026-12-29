@@ -2,7 +2,7 @@
 //! for a function that was only tested.
 mod project;
 
-use super::{function_name, output};
+use super::output;
 use serde_json::{Value, json};
 use std::{
     ffi::OsString,
@@ -20,6 +20,17 @@ struct Request {
     function: Option<String>,
     path: Option<OsString>,
     file_option: Option<String>,
+}
+
+/// Only test commands accept instantiations. Tester parses and validates
+/// them before generating code or a registration.
+pub(super) fn function_name(arg: Option<OsString>) -> Option<String> {
+    let arg = arg?;
+    if arg.to_str()?.contains('<') {
+        arg.into_string().ok()
+    } else {
+        super::function_name(Some(arg))
+    }
 }
 
 fn parse(args: Vec<OsString>) -> Option<Request> {

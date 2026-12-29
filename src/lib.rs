@@ -3,6 +3,9 @@
 //! Use [`scan`] without proof tools, then [`verify_selected`] or [`verify_pinned`]
 //! for source selections. [`verify`] and [`verify_contracts`] keep their strict
 //! whole-file semantics. Windows users run proofs inside Linux using WSL.
+//! Every successful proof run also checks the extracted functions and
+//! predicates against a separate interpretation of the selected Rust
+//! syntax, checks how hax assembled each spec and replays all three modules.
 //!
 //! Use [`testing::Tester`] for property-based tests. Generate inputs with
 //! [`testing::cases`] or [`requires!`] and explore deterministic schedules
@@ -25,6 +28,7 @@
 //! # Ok::<_, verificable::Error>(())
 //! ```
 mod boolean_contracts;
+mod correspondence;
 mod dependencies;
 mod environment;
 mod guard;
@@ -113,13 +117,17 @@ pub enum Error {
 }
 
 /// A theorem accepted by Lean, audited and replayed by leanchecker.
+/// Verification also requires unconditional equalities for the body and
+/// contracts, and a proof of the meaning of the extracted spec.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Theorem {
     /// Fully qualified Lean declaration.
     pub name: String,
     /// Goals remaining immediately after hax_mvcgen.
     pub conditions: usize,
-    /// Transitive dependencies reported by Lean.collectAxioms.
+    /// Transitive dependencies of this contract proof reported by
+    /// Lean.collectAxioms. Correspondence proofs are audited separately
+    /// against the same allowlist.
     pub axioms: Vec<String>,
 }
 
@@ -225,12 +233,13 @@ impl Verifier {
                 "explicit hax_lib::ensures contracts required".into(),
             ));
         }
-        self.run(start, &input, None)
+        self.run(start, source, &input, None)
     }
 
     fn run(
         &self,
         start: Instant,
+        original: &str,
         input: &input::Input<'_>,
         scope: Option<&Scan>,
     ) -> Result<Report, Error> {
@@ -238,7 +247,7 @@ impl Verifier {
             if let Some(scan) = scope {
                 fs::write(runner.dir.join("selection.json"), scan.json().to_string())?;
             }
-            project::verify(runner, input, self.reuse_dependencies, scope)
+            project::verify(runner, original, input, self.reuse_dependencies, scope)
         })
     }
 

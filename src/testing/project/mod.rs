@@ -100,6 +100,7 @@ impl Tester {
             };
             if start.elapsed() >= tester.verifier.timeout && report.exit_code() != 124 {
                 report.error = Some(Error::Timeout("project"));
+                report.file_verified = false;
             }
             (path, report)
         });

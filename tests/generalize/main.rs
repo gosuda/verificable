@@ -2,6 +2,7 @@
 mod discovery;
 mod failures;
 mod properties;
+mod registration;
 mod resolution;
 
 use std::{
@@ -249,20 +250,57 @@ fn write_then_replace_preserves_regression_and_filters_and_is_repeatable() {
         "{list}"
     );
     assert!(list.lines().any(|s| s == "capped: test"), "{list}");
-    generalize(root, &["--all-tests", "--write"], 0);
-    assert_eq!(read(root, path), written);
-    generalize(root, &["--all-tests", "--replace"], 0);
+    let lock = read(root, "Cargo.lock");
+    for args in [&[][..], &["--all-tests", "--write"]] {
+        let unchanged = generalize(root, args, 0);
+        assert!(
+            unchanged.lines().any(
+                |line| line.contains("function=verificable_generalized_capped ")
+                    && line.contains("action=unchanged proposal=keep")
+            ),
+            "{unchanged}"
+        );
+        assert_eq!(read(root, path), written);
+    }
+    let report = generalize(root, &["--all-tests", "--replace"], 0);
+    let mut sibling = report
+        .lines()
+        .filter(|line| line.contains("function=verificable_generalized_capped "));
+    assert!(
+        sibling
+            .next()
+            .is_some_and(|line| line.contains("action=merge proposal=merge into capped ")),
+        "{report}"
+    );
+    assert_eq!(sibling.next(), None, "{report}");
+    assert!(
+        report.lines().any(|line| line.contains("function=capped ")
+            && line.contains("action=convert proposal=replace capped ")),
+        "{report}"
+    );
     let replaced = read(root, path);
+    assert_ne!(written, replaced);
     assert!(!replaced.contains("fn verificable_generalized_capped"));
     assert!(replaced.contains("fn capped()"));
     assert!(replaced.contains("let paid = 10u8;"));
     assert!(replaced.contains("assert_eq!(amount, 10);"));
     assert!(replaced.contains("assert!(amount <= paid);"));
     assert!(replaced.ends_with(REFUND.split_once("fn example_only").unwrap().1));
+    let list = cargo(root, &["--locked", "--test", "refund", "--", "--list"], 0);
+    assert!(list.lines().any(|line| line == "capped: test"), "{list}");
+    assert!(
+        !list.contains("verificable_generalized_capped: test"),
+        "{list}"
+    );
     for mode in ["--replace", "--write"] {
-        generalize(root, &[mode, "--all-tests"], 0);
+        let unchanged = generalize(root, &[mode, "--all-tests"], 0);
+        assert!(
+            unchanged.contains("No changes needed") && !unchanged.contains("action=merge"),
+            "{unchanged}"
+        );
         assert_eq!(read(root, path), replaced);
     }
+    assert_eq!(read(root, "Cargo.lock"), lock);
     assert_eq!(read(root, "src/lib.rs"), original);
     assert_eq!(read(root, "Cargo.toml"), manifest);
     cargo(root, &[], 0);
@@ -286,4 +324,26 @@ fn write_then_replace_preserves_regression_and_filters_and_is_repeatable() {
     let failure = cargo(root, filtered, 101);
     assert!(failure.contains("input=(0, 0)"), "{failure}");
     assert!(cargo(root, filtered, 101).contains("input=(0, 0)"));
+}
+
+#[test]
+fn a_matching_sibling_before_its_example_is_reported_as_merged() {
+    let dir = package();
+    let root = dir.path();
+    let file = "tests/limit.rs";
+    let example = "#[test] fn bound() { let n = 2; assert!(shop::refund(n, 1) <= n); }";
+    put(root, file, example);
+    generalize(root, &["--all-tests", "--write"], 0);
+    let written = read(root, file);
+    let sibling = written.strip_prefix(example).unwrap().trim();
+    put(root, file, &format!("{sibling}\n\n{example}"));
+    let report = generalize(root, &["--all-tests", "--replace"], 0);
+    assert!(
+        report.lines().any(
+            |line| line.contains("function=verificable_generalized_bound ")
+                && line.contains("action=merge proposal=merge into bound ")
+        ),
+        "{report}"
+    );
+    assert!(!read(root, file).contains("fn verificable_generalized_bound"));
 }

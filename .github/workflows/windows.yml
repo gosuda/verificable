@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       registry:
-        description: Verify the published 0.3.0 instead of installing from the local archive
+        description: Verify the published 0.3.1 instead of installing from the local archive
         type: boolean
         default: false
 permissions:
@@ -70,10 +70,15 @@ jobs:
           cargo test --locked --no-fail-fast -- --show-output | Tee-Object -FilePath "$env:RUNNER_TEMP\stable.log"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python ci/repository.py "$env:RUNNER_TEMP\stable.log"
+      - name: Test Tokio properties and replay the refund simulation
+        run: |
+          cargo test --locked --features tokio --lib -- testing::sim:: testing::dst::
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo run --locked --features tokio --example tokio_refund
       - name: Package the candidate
         run: cargo package --locked
       - name: Compare archive contents with the Git tree
-        run: python ci/package.py target/package/verificable-0.3.0.crate "$env:RUNNER_TEMP\consumer"
+        run: python ci/package.py target/package/verificable-0.3.1.crate "$env:RUNNER_TEMP\consumer"
       - name: Test installed CLI, library, registration and failure propagation
         run: python ci/windows/consumer.py
       - name: Save dependency downloads

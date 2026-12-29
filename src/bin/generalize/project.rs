@@ -16,6 +16,30 @@ pub(super) struct Project {
     pub manifests: BTreeMap<PathBuf, String>,
     pub files: BTreeMap<PathBuf, Source>,
     pub packages: Vec<Package>,
+    unresolved: Vec<UnresolvedInclude>,
+}
+
+struct UnresolvedInclude {
+    package: String,
+    file_name: Option<String>,
+    reason: String,
+}
+
+impl Project {
+    pub fn possible_include(&self, package: &Package, path: &Path) -> Option<&str> {
+        let name = path.file_name().and_then(|n| n.to_str());
+        self.unresolved
+            .iter()
+            .find(|site| {
+                site.package != package.name
+                    && site
+                        .file_name
+                        .as_deref()
+                        .zip(name)
+                        .is_none_or(|(a, b)| a.eq_ignore_ascii_case(b))
+            })
+            .map(|site| site.reason.as_str())
+    }
 }
 
 pub(super) struct Source {
@@ -88,6 +112,15 @@ pub(super) fn cfg_test(attr: &Attribute) -> bool {
             .is_ok_and(|flag| flag == "test")
 }
 
+// An empty disjunction is false for every target and feature selection.
+fn inactive(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        attr.path().is_ident("cfg")
+            && matches!(attr.parse_args::<Meta>(), Ok(Meta::List(list))
+                if list.path.is_ident("any") && list.tokens.is_empty())
+    })
+}
+
 fn module_guard(attrs: &[Attribute]) -> Option<String> {
     for a in attrs {
         if cfg_test(a)
@@ -105,20 +138,153 @@ fn module_guard(attrs: &[Attribute]) -> Option<String> {
     None
 }
 
+fn literal_path(meta: &Meta) -> Option<String> {
+    if meta.path().is_ident("path")
+        && let Meta::NameValue(value) = meta
+        && let Expr::Lit(lit) = &value.value
+        && let Lit::Str(text) = &lit.lit
+    {
+        return Some(text.value());
+    }
+    None
+}
+
 fn explicit_path(attrs: &[Attribute]) -> Result<Option<String>, String> {
     let mut path = None;
     for attr in attrs.iter().filter(|a| a.path().is_ident("path")) {
-        if path.is_none()
-            && let Meta::NameValue(value) = &attr.meta
-            && let Expr::Lit(lit) = &value.value
-            && let Lit::Str(text) = &lit.lit
-        {
-            path = Some(text.value());
-        } else {
+        if path.is_some() {
             return Err("expected one literal #[path]".into());
         }
+        path = Some(literal_path(&attr.meta).ok_or("expected one literal #[path]")?);
     }
     Ok(path)
+}
+
+// Any literal alternative can make another target an owner. Discovery does
+// not evaluate the cfg predicate or try to expand arbitrary Rust macros.
+fn conditional_paths(meta: &Meta, paths: &mut BTreeSet<String>) {
+    if let Meta::List(list) = meta
+        && list.path.is_ident("cfg_attr")
+        && let Ok(args) = list
+            .parse_args_with(syn::punctuated::Punctuated::<Meta, syn::Token![,]>::parse_terminated)
+    {
+        for attr in args.iter().skip(1) {
+            if let Some(path) = literal_path(attr) {
+                paths.insert(path);
+            } else {
+                conditional_paths(attr, paths);
+            }
+        }
+    }
+}
+
+fn macro_args<T: syn::parse::Parse>(
+    mac: &syn::Macro,
+) -> Option<syn::punctuated::Punctuated<T, syn::Token![,]>> {
+    mac.parse_body_with(syn::punctuated::Punctuated::parse_terminated)
+        .ok()
+}
+
+fn builtin_name<'a>(mac: &'a syn::Macro, prior: &[Item]) -> Option<&'a syn::Ident> {
+    let path = &mac.path.segments;
+    match path.len() {
+        1 => {
+            let name = &path[0].ident;
+            let shadowed = prior
+                .iter()
+                .any(|item| matches!(item, Item::Macro(rule) if rule.ident.as_ref() == Some(name)));
+            (!shadowed).then_some(name)
+        }
+        2 if path[0].ident == "std" || path[0].ident == "core" => Some(&path[1].ident),
+        _ => None,
+    }
+}
+
+// Recognize only complete static strings. Never expand user macros, consult
+// the invoking process's environment or guess the value of a missing piece.
+fn include_string(expr: &Expr, manifest_dir: &Path, prior: &[Item]) -> Option<String> {
+    match expr {
+        Expr::Lit(syn::ExprLit {
+            lit: Lit::Str(s), ..
+        }) => Some(s.value()),
+        Expr::Paren(p) => include_string(&p.expr, manifest_dir, prior),
+        Expr::Group(g) => include_string(&g.expr, manifest_dir, prior),
+        Expr::Macro(call) => {
+            let name = builtin_name(&call.mac, prior)?;
+            if name == "concat" {
+                return macro_args::<Expr>(&call.mac)?
+                    .iter()
+                    .map(|part| include_string(part, manifest_dir, prior))
+                    .collect();
+            }
+            if name == "env" {
+                let args = macro_args::<syn::LitStr>(&call.mac)?;
+                if args.len() == 1 && args[0].value() == "CARGO_MANIFEST_DIR" {
+                    return Some(manifest_dir.to_str()?.to_owned());
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn is_include(item: &syn::ItemMacro) -> bool {
+    item.mac
+        .path
+        .segments
+        .last()
+        .is_some_and(|s| s.ident == "include")
+}
+
+// The only local form we read is a single () => { "path" } in this
+// module, before the call. No argument substitution or branch selection.
+fn literal_rule(expr: &Expr, prior: &[Item]) -> Option<String> {
+    let Expr::Macro(call) = expr else { return None };
+    let name = call.mac.path.get_ident()?;
+    if !call.attrs.is_empty() || !call.mac.tokens.is_empty() || names::opaque(prior).is_some() {
+        return None;
+    }
+    let mut rules = prior.iter().filter_map(|item| match item {
+        Item::Macro(rule) if rule.ident.as_ref() == Some(name) => Some(rule),
+        _ => None,
+    });
+    let rule = rules.next()?;
+    if !rule.mac.path.is_ident("macro_rules") || !rule.attrs.is_empty() || rules.next().is_some() {
+        return None;
+    }
+    rule.mac
+        .parse_body_with(|input: syn::parse::ParseStream| {
+            let matcher;
+            syn::parenthesized!(matcher in input);
+            input.parse::<syn::Token![=>]>()?;
+            let body;
+            syn::braced!(body in input);
+            let path: syn::LitStr = body.parse()?;
+            input.parse::<Option<syn::Token![;]>>()?;
+            Ok((matcher.is_empty() && body.is_empty() && input.is_empty()).then(|| path.value()))
+        })
+        .ok()
+        .flatten()
+}
+
+// A literal final component in concat!(..., "/generated.rs") rules out
+// differently named files without reading an environment variable.
+fn fixed_file_name(expr: &Expr, prior: &[Item]) -> Option<String> {
+    let Expr::Macro(call) = expr else { return None };
+    if builtin_name(&call.mac, prior)? != "concat" {
+        return None;
+    }
+    let args = macro_args::<Expr>(&call.mac)?;
+    let Expr::Lit(syn::ExprLit {
+        lit: Lit::Str(s), ..
+    }) = args.last()?
+    else {
+        return None;
+    };
+    let value = s.value();
+    let (_, name) = value.rsplit_once(std::path::is_separator)?;
+    (!matches!(name, "" | "." | "..") && name.is_ascii()).then(|| name.to_owned())
 }
 
 // In foo.rs an ordinary mod bar looks in foo/, while a #[path] is
@@ -129,6 +295,13 @@ struct Directory {
 }
 
 impl Directory {
+    fn at(base: PathBuf) -> Self {
+        Self {
+            ordinary: base.clone(),
+            explicit: base,
+        }
+    }
+
     fn child(&self, name: &str, path: Option<PathBuf>) -> Result<(PathBuf, Self), String> {
         let flat = self.ordinary.join(format!("{name}.rs"));
         let nested = self.ordinary.join(name).join("mod.rs");
@@ -152,13 +325,24 @@ impl Directory {
 }
 
 struct Search<'a> {
+    workspace: &'a Path,
     root: &'a Path,
+    manifest_dir: &'a Path,
+    package: &'a str,
+    unresolved: &'a mut Vec<UnresolvedInclude>,
     files: &'a mut BTreeMap<PathBuf, Source>,
     active: BTreeSet<PathBuf>,
     target: &'a mut Target,
 }
 
 impl Search<'_> {
+    fn reference(&mut self, path: PathBuf) {
+        if let Some(base) = path.parent() {
+            let dir = Directory::at(base.to_owned());
+            let _ = self.file(&path, String::new(), dir, None, false, false);
+        }
+    }
+
     fn file(
         &mut self,
         path: &Path,
@@ -166,18 +350,25 @@ impl Search<'_> {
         dir: Directory,
         hold: Option<String>,
         test_only: bool,
+        visible: bool,
     ) -> Result<(), String> {
         let real = path.canonicalize().map_err(|e| e.to_string())?;
-        if !real.starts_with(self.root) {
+        if !real.starts_with(self.workspace) {
             return Err("source is outside this package".into());
         }
-        if path
+        // A rejected module can still load editable workspace files, including
+        // its children. Count those loads without offering the module for edits.
+        let rejected = if !real.starts_with(self.root) {
+            Some("source is outside this package")
+        } else if path
             .ancestors()
             .take_while(|p| *p != self.root)
             .any(Path::is_symlink)
         {
-            return Err("refusing to edit through a symbolic link".into());
-        }
+            Some("refusing to edit through a symbolic link")
+        } else {
+            None
+        };
         if self.active.contains(&real) || self.active.len() >= 64 {
             return Err("recursive or excessively deep module tree".into());
         }
@@ -213,21 +404,76 @@ impl Search<'_> {
             items: file.items,
             hold: hold.or_else(|| module_guard(&file.attrs)),
         };
-        self.items(module, dir);
+        if !inactive(&file.attrs) {
+            self.items(module, dir, visible && rejected.is_none());
+        }
         self.active.remove(&real);
-        Ok(())
+        match rejected {
+            Some(reason) => Err(reason.into()),
+            None => Ok(()),
+        }
     }
 
-    fn items(&mut self, mut module: Module, dir: Directory) {
-        if let Some(reason) = names::opaque(&module.items) {
+    fn includes(&mut self, module: &Module) {
+        for (index, item) in module.items.iter().enumerate() {
+            let Item::Macro(item) = item else { continue };
+            if !is_include(item) || inactive(&item.attrs) {
+                continue;
+            }
+            let args = macro_args::<Expr>(&item.mac).filter(|args| args.len() == 1);
+            let arg = args.as_ref().and_then(|args| args.first());
+            let prior = &module.items[..index];
+            let mut path = arg
+                .and_then(|e| include_string(e, self.manifest_dir, prior))
+                .filter(|path| !path.is_empty());
+            if path.is_none() && item.attrs.is_empty() {
+                path = arg.and_then(|e| literal_rule(e, prior));
+            }
+            // include! is relative to the containing source, even inside
+            // inline modules whose ordinary mod declarations use a subdir.
+            if let Some(path) = path {
+                self.reference(module.path.with_file_name(path));
+                continue;
+            }
+            let path = module
+                .path
+                .strip_prefix(self.workspace)
+                .unwrap_or(&module.path);
+            let line = item.mac.bang_token.span.start().line;
+            self.unresolved.push(UnresolvedInclude {
+                package: self.package.to_owned(),
+                file_name: arg.and_then(|e| fixed_file_name(e, prior)),
+                reason: format!(
+                    "unresolved include! at {}:{line} in another workspace member may load this file",
+                    path.display()
+                ),
+            });
+        }
+    }
+
+    fn items(&mut self, mut module: Module, dir: Directory, visible: bool) {
+        if visible && let Some(reason) = names::opaque(&module.items) {
             self.target
                 .exclusions
                 .push(format!("{}: {reason}", module.path.display()));
             module.hold.get_or_insert(reason);
         }
+        self.includes(&module);
         let mut children = Vec::new();
         for item in &mut module.items {
             let Item::Mod(child) = item else { continue };
+            if inactive(&child.attrs) {
+                continue;
+            }
+            if child.content.is_none() {
+                let mut alternatives = BTreeSet::new();
+                for attr in &child.attrs {
+                    conditional_paths(&attr.meta, &mut alternatives);
+                }
+                for path in alternatives {
+                    self.reference(dir.explicit.join(path));
+                }
+            }
             let ident = child.ident.to_string();
             let plain = ident.trim_start_matches("r#");
             let name = if module.name.is_empty() {
@@ -249,18 +495,15 @@ impl Search<'_> {
                             items,
                             hold,
                         },
-                        Directory {
-                            ordinary: base.clone(),
-                            explicit: base,
-                        },
+                        Directory::at(base),
                     ));
                     Ok(())
                 } else {
                     let (file, child_dir) = dir.child(plain, path)?;
-                    self.file(&file, name, child_dir, hold, test_only)
+                    self.file(&file, name, child_dir, hold, test_only, visible)
                 }
             });
-            if let Err(reason) = result {
+            if visible && let Err(reason) = result {
                 self.target.exclusions.push(format!(
                     "{}:{} mod {ident}: {reason}",
                     module.path.display(),
@@ -268,9 +511,11 @@ impl Search<'_> {
                 ));
             }
         }
-        self.target.modules.push(module);
+        if visible {
+            self.target.modules.push(module);
+        }
         for (child, dir) in children {
-            self.items(child, dir);
+            self.items(child, dir, visible);
         }
     }
 }
@@ -332,10 +577,14 @@ pub(super) fn discover(filter: Option<&str>) -> Result<Project, String> {
         manifests: BTreeMap::new(),
         files: BTreeMap::new(),
         packages: Vec::new(),
+        unresolved: Vec::new(),
     };
-    let members = data["workspace_default_members"]
+    let defaults = data["workspace_default_members"]
         .as_array()
         .ok_or("missing Cargo default members")?;
+    let members = data["workspace_members"]
+        .as_array()
+        .ok_or("missing Cargo workspace members")?;
     let packages = data["packages"]
         .as_array()
         .ok_or("missing Cargo packages")?;
@@ -344,13 +593,12 @@ pub(super) fn discover(filter: Option<&str>) -> Result<Project, String> {
         let package = packages
             .iter()
             .find(|p| p["id"] == *id)
-            .ok_or("missing default package")?;
+            .ok_or("missing workspace package")?;
+        let default = defaults.contains(id);
         let manifest = Path::new(field(package, "manifest_path")?);
-        let root = manifest
-            .parent()
-            .ok_or("missing package directory")?
-            .canonicalize()
-            .map_err(|e| e.to_string())?;
+        // Keep Cargo's spelling for env!("CARGO_MANIFEST_DIR") inside concat!.
+        let manifest_dir = manifest.parent().ok_or("missing package directory")?;
+        let root = manifest_dir.canonicalize().map_err(|e| e.to_string())?;
         let contents = fs::read_to_string(manifest).map_err(|e| e.to_string())?;
         let doc: toml::Table = contents
             .parse()
@@ -368,21 +616,25 @@ pub(super) fn discover(filter: Option<&str>) -> Result<Project, String> {
                 Some("lib" | "rlib" | "dylib" | "cdylib" | "staticlib" | "proc-macro") => "lib",
                 Some("bin") => "bin",
                 Some("test") => "test",
-                Some("example") if t["test"] == true => "example",
-                Some("bench") if t["test"] == true => "bench",
+                Some("example") => "example",
+                Some("bench") => "bench",
+                Some("custom-build") => "custom-build",
                 _ => continue,
             };
             let name = field(t, "name")?;
-            let selected = filter.is_none_or(|pick| kind == "test" && pick == name);
-            // Apply --test only to the report. Other targets may load the
-            // same source or define the function behind a test's assertion.
+            // Selection only limits the report. Even non-default packages and
+            // targets outside cargo test may load a selected test's source.
+            let visible = default
+                && match kind {
+                    "example" | "bench" => t["test"] == true,
+                    "custom-build" => false,
+                    _ => true,
+                };
+            let selected = visible && filter.is_none_or(|pick| kind == "test" && pick == name);
             matched |= selected;
             let path = PathBuf::from(field(t, "src_path")?);
             let base = path.parent().ok_or("missing target directory")?.to_owned();
-            let dir = Directory {
-                ordinary: base.clone(),
-                explicit: base,
-            };
+            let dir = Directory::at(base);
             let mut target = Target {
                 kind,
                 extern_prelude: matches!(t["edition"].as_str(), Some("2018" | "2021" | "2024")),
@@ -394,19 +646,27 @@ pub(super) fn discover(filter: Option<&str>) -> Result<Project, String> {
                 exclusions: Vec::new(),
             };
             let mut search = Search {
+                workspace: &project.root,
                 root: &root,
+                manifest_dir,
+                package: &found.name,
+                unresolved: &mut project.unresolved,
                 files: &mut project.files,
                 active: BTreeSet::new(),
                 target: &mut target,
             };
-            if let Err(reason) = search.file(&path, String::new(), dir, None, false) {
+            if let Err(reason) = search.file(&path, String::new(), dir, None, false, visible) {
                 target
                     .exclusions
                     .push(format!("{}: {reason}", path.display()));
             }
-            found.targets.push(target);
+            if visible {
+                found.targets.push(target);
+            }
         }
-        project.packages.push(found);
+        if default {
+            project.packages.push(found);
+        }
     }
     if let Some(name) = filter
         && !matched

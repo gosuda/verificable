@@ -10,6 +10,37 @@ const SPLIT: &str = r"#[hax_lib::requires((1..=9999).contains(&a) && (1..=9999).
 pub fn split(a: u64, b: u64) -> u64 {";
 
 #[test]
+fn ordinary_flags_are_independent_of_guided_integer_offsets() {
+    let source = r"
+#[hax_lib::requires(n > 0 && flag == (n % 2 == 1))]
+pub fn odd(n: u64, flag: bool) { assert_eq!(flag, n & 1 != 0); }
+#[hax_lib::requires(n > 0 && flag == (n % 2 == 1))]
+pub fn odd_first(flag: bool, n: u64) { assert_eq!(flag, n & 1 != 0); }
+#[hax_lib::requires(n > 0 && flag == (n % 2 == 0))]
+pub fn even(n: u64, flag: bool) { assert_eq!(flag, n & 1 == 0); }
+#[hax_lib::requires(n > 0 && flag == (n % 2 == 0))]
+pub fn even_first(flag: bool, n: u64) { assert_eq!(flag, n & 1 == 0); }
+";
+    for seed in ["0", "1", "7", "42", "1234"] {
+        let value = json(&mut command(&["--cases", "32", "--seed", seed]), source);
+        assert_eq!(value["exit_code"], 6, "{value}");
+        for name in ["odd", "odd_first", "even", "even_first"] {
+            let t = target(&value, name);
+            assert_eq!(t["generation"], "partial", "{t}");
+            let run = &t["methods"][0];
+            assert_eq!(run["inputs"], 32, "seed {seed}, {name}: {run}");
+            assert_eq!(run["exhaustive"], false);
+            let attempts = run["attempts"].as_u64().unwrap();
+            assert!(attempts <= 32 * 20);
+            assert_eq!(
+                attempts,
+                32 + run["filtered"].as_u64().unwrap() + run["duplicates"].as_u64().unwrap()
+            );
+        }
+    }
+}
+
+#[test]
 fn many_different_splits_from_the_same_registered_contract() {
     let source = format!("{SPLIT} for _ in 0..1 {{}} a + b }}");
     let value = json(&mut command(&["--cases", "1024", "--seed", "0"]), &source);

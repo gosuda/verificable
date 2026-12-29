@@ -17,6 +17,14 @@ cargo verificable generalize --all-tests --write   add property tests beside the
 cargo verificable generalize --all-tests --replace keep the original name and fixed regression
 
 Preview follows Cargo's default members, unit tests and integration tests.
+Other workspace targets also count when checking for shared sources.
+Discovery follows item-level include! paths built from string literals,
+concat! and env!(\"CARGO_MANIFEST_DIR\"). A simple macro_rules! declared
+earlier in the same module can supply a single literal without arguments.
+An unresolved include! holds edits in other members. A final literal such
+as \"/cases.rs\" in concat! limits that hold to matching file names.
+Check macro-generated include! calls by hand.
+Edits that change production exclusions pinned by init are held for review.
 Only scalar examples with an explicit relation or an independent hax_lib
 postcondition can become property tests. A fixed answer alone supplies no rule.
 Unresolved names and item macros may need manual review. Threads or network

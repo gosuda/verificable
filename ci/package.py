@@ -19,11 +19,11 @@ def check(condition, reason):
 
 
 archive = Path(sys.argv[1])
-release = "0.3.0"
+release = "0.3.1"
 prefix = f"verificable-{release}/"
 tracked = git("ls-tree", "-r", "--name-only", "HEAD", "--", "src", "tests", "lean",
               "cases", "examples/network.rs", "examples/lean_schedule",
-              "examples/refund_schedule", "skills/verificable",
+              "examples/refund_schedule", "examples/tokio_refund.rs", "skills/verificable",
               "demo/quota/quota.rs", "demo/quota/reproduce.sh",
               "demo/check.sh", "demo/grid", "demo/packet", "demo/refund", "demo/seller-balance",
               "README.md", "Cargo.lock", "LICENSE", "NOTICE").decode().splitlines()
@@ -36,6 +36,24 @@ with tarfile.open(archive, "r:gz") as package:
         check(member.mode & 0o111 == 0,
               f"{member.name} has executable bits that Windows packages cannot preserve")
     names = [m.name[len(prefix):] for m in members]
+    # An inventory derived only from HEAD cannot catch a module missing from
+    # both the commit and the crate. Keep these proof inputs mandatory.
+    correspondence = {
+        "lean/Source.lean", "lean/SpecAudit.lean", "lean/CorrespondenceAudit.lean",
+        "src/correspondence.rs", "src/correspondence/eval.rs", "src/correspondence/types.rs",
+        "src/correspondence/state.rs", "src/correspondence/state/layout.rs",
+        "src/correspondence/state/tests.rs", "src/selection/semantics.rs",
+    }
+    nonempty = {m.name[len(prefix):] for m in members if m.size}
+    missing = correspondence - nonempty
+    check(not missing, f"missing or empty source correspondence modules: {sorted(missing)}")
+    testing = {
+        "src/testing/harness/shuttle.lock", "src/testing/harness/tokio.rs",
+        "src/testing/harness/tokio.lock", "src/testing/harness/tokio_pbt.rs",
+        "src/testing/dst/runtime.rs", "src/testing/sim/mod.rs", "src/testing/sim/select.rs",
+        "examples/tokio_refund.rs",
+    }
+    check(testing <= nonempty, f"missing or empty testing files: {sorted(testing - nonempty)}")
     expected = tracked + [".cargo_vcs_info.json", "Cargo.toml.orig", "Cargo.toml"]
     check(sorted(names) == sorted(expected), f"archive inventory mismatch: {set(names) ^ set(expected)}")
 
@@ -54,6 +72,10 @@ with tarfile.open(archive, "r:gz") as package:
           and metadata["description"] == "Lean 4 + property-based testing + deterministic simulation testing for Rust. Replay failures with the exact inputs, thread schedules, and network faults. Start with zero configuration."
           and metadata["license"] == "Apache-2.0" and metadata["build"] is False,
           "unexpected package metadata")
+    lock = tomllib.loads(read("Cargo.lock").decode())
+    roots = [p for p in lock["package"] if p["name"] == "verificable"]
+    check(len(roots) == 1 and roots[0]["version"] == release and "source" not in roots[0],
+          "Cargo.lock must identify the packaged Verificable release")
     check(manifest["lib"]["path"] == "src/lib.rs" and len(manifest["bin"]) == 1
           and manifest["bin"][0]["path"] == "src/bin/cargo-verificable.rs", "unexpected targets")
     tests = {t["name"]: t["path"] for t in manifest["test"]}
@@ -68,8 +90,16 @@ with tarfile.open(archive, "r:gz") as package:
           and examples.get("refund_schedule") == "examples/refund_schedule/main.rs"
           and all(path in names for path in examples.values()),
           "missing network, Lean or refund example or packaged example source")
+    check(any(e["name"] == "tokio_refund" and e["path"] == "examples/tokio_refund.rs"
+              and e.get("required-features") == ["tokio"] for e in manifest["example"]),
+          "expected the Tokio refund example behind the tokio feature")
     check(manifest["dependencies"]["hax-lib"]["version"] == "=0.5.1",
           "the evidence contracts require the pinned hax-lib dependency")
+    features = manifest.get("features", {})
+    tokio = manifest["dependencies"].get("tokio", {})
+    check(features.get("tokio") == ["dep:tokio"] and "tokio" not in features.get("default", [])
+          and tokio.get("optional") is True and tokio.get("version") == "1.26",
+          "expected Tokio 1.26 or compatible as an opt-in dependency")
     check("proptest" not in manifest["dependencies"]
           and manifest["dev-dependencies"]["proptest"]["default-features"] is False
           and manifest["dev-dependencies"]["proptest"]["features"] == ["std"],
@@ -149,6 +179,19 @@ with tarfile.open(archive, "r:gz") as package:
     # tests/documentation.rs runs the examples for loops and async functions.
     plain, reading, sample, insert, bank, consumer = re.findall(
         r"^```rust\n(.*?)^```$", readme, flags=re.S | re.M)
+    snippets = re.findall(r"^~~~rust\n(.*?)^~~~$", readme, flags=re.S | re.M)
+    echo, = (s for s in snippets if "pub async fn echo(" in s)
+    identity, = (s for s in snippets if "pub fn id<T" in s)
+    replies, = (s for s in snippets if "live_reply" in s and "sim_reply" in s)
+    refund = "cargo run --locked --features tokio --example tokio_refund"
+    check("tokio::select!" in echo and "cargo verificable test --json echo.rs" in readme
+          and "cargo verificable test --function 'id::<u8>' id.rs" in readme
+          and refund in readme,
+          "missing the Tokio, concrete generic or refund example command")
+    check(any(tomllib.loads(block).get("dev-dependencies", {}).get("verificable")
+              == {"version": f"={release}", "features": ["tokio"]}
+              for block in re.findall(r"^```toml\n(.*?)^```$", readme, flags=re.S | re.M)),
+          "missing opt-in Tokio dev-dependency in README")
     check(plain.encode() == read("cases/plain.rs").split(b"\n#[cfg(test)]")[0],
           "README plain function drifted from tested source")
     check(reading.encode() == read("cases/reading.rs"), "README getter drifted from tested source")
@@ -160,15 +203,17 @@ with tarfile.open(archive, "r:gz") as package:
     check(f"]({link})" in readme and f"]({link}#benchmark)" in readme
           and b"## Benchmark" in read(seller), "missing seller demo or benchmark link")
     skill = read("skills/verificable/SKILL.md").decode()
-    for doc in (readme, skill):
-        check(f"--version '={release}' verificable" in doc and f"verificable@={release}" in doc,
-              "install commands must target the packaged release")
+    for name, doc in (("README", readme), ("skill", skill)):
+        for pattern in (r"--version '=([^']+)' verificable\b", r"verificable@=([\w.+-]+)",
+                        r"cargo update -p verificable --precise ([\w.+-]+)"):
+            check(set(re.findall(pattern, doc)) == {release},
+                  f"{name} install and upgrade commands must target {release}")
         check("demo/refund/refund.rs" in doc and "cargo test --locked --test refund" in doc,
               "missing refund scenarios or their Cargo command")
     check(f"# Check Rust with Verificable {release}\n" in skill
           and "Rust project or file" in skill and "scan individual source files" in skill,
           "missing skill guidance on file-by-file project scope")
-    check("cargo run --locked --example network" in skill
+    check("cargo run --locked --example network" in skill and refund in skill
           and "cargo run --locked --example lean_schedule -- replay" in skill
           and all(f"{command} -- {op} refunds.json" in skill for op in ("record", "replay"))
           and "testing::threads::compile" in skill and "schedule::replay" in skill,
@@ -196,6 +241,9 @@ with tarfile.open(archive, "r:gz") as package:
         (dest / "packet.rs").write_text(sample)
         (dest / "plain.rs").write_text(plain)
         (dest / "insert.rs").write_text(insert)
+        (dest / "echo.rs").write_text(echo)
+        (dest / "id.rs").write_text(identity)
+        (dest / "tokio.rs").write_text(replies)
         (dest / "src/main.rs").write_text(consumer)
 print("verified", len(names), "files at", vcs["git"]["sha1"])
 print("archive sha256", hashlib.sha256(archive.read_bytes()).hexdigest())

@@ -130,6 +130,8 @@ pub(super) fn shim(tasks: bool) -> String {
 
 enum Verdict {
     Allowed,
+    /// Present only in the pinned Tokio runtime for single calls.
+    RealTokio,
     /// A module with items that are refused.
     Partly,
     Refused(String),
@@ -159,10 +161,28 @@ fn judge(path: &[String], tasks: bool) -> Verdict {
         ["std", "sync"] if tasks => return Verdict::Partly,
         ["std", "sync", name, ..] if tasks => SYNC.contains(name),
         ["tokio"] | ["tokio", "sync" | "task"] => return Verdict::Partly,
-        ["tokio", rest @ ..] => matches!(
-            rest,
-            ["sync", "Mutex", ..] | ["sync", "MutexGuard"] | ["task", "yield_now"]
-        ),
+        // Keep the original modeled mutex, including trait methods such as
+        // Mutex::from and Mutex::default. Owned and blocking locks are
+        // recognized below, including calls with method syntax.
+        ["tokio", "sync", "Mutex", ..]
+        | ["tokio", "sync", "MutexGuard"]
+        | ["tokio", "task", "yield_now"] => true,
+        ["tokio", "time", ..]
+        | ["tokio", "sync", _, ..]
+        | ["tokio", "spawn" | "select" | "join" | "try_join" | "pin"]
+        | [
+            "tokio",
+            "task",
+            "spawn" | "JoinHandle" | "JoinError" | "AbortHandle",
+            ..,
+        ] => {
+            return Verdict::RealTokio;
+        }
+        ["tokio", ..] => {
+            return Verdict::Refused(format!(
+                "uses {shown}, which is outside the isolated Tokio runtime"
+            ));
+        }
         _ => true,
     };
     Verdict::Refused(match names.as_slice() {
@@ -267,7 +287,7 @@ pub(super) fn harmless(import: &Import, file: &Targets, tasks: bool) -> bool {
             && match judge(path, tasks) {
                 Verdict::Allowed => true,
                 Verdict::Partly => import.name.is_some(),
-                Verdict::Refused(_) => false,
+                Verdict::RealTokio | Verdict::Refused(_) => false,
             }
     })
 }
@@ -286,13 +306,17 @@ struct Check<'a> {
     file: &'a Targets,
     inner: Targets,
     tasks: bool,
+    real_tokio: Option<String>,
 }
 
 impl Check<'_> {
-    fn path(&self, path: &[String], place: Place) -> Result<(), String> {
+    fn path(&mut self, path: &[String], place: Place) -> Result<(), String> {
         for path in resolve(path, self.file, &self.inner)? {
             match (judge(&path, self.tasks), place) {
                 (Verdict::Allowed, _) | (Verdict::Partly, Place::Import) => {}
+                (Verdict::RealTokio, _) => {
+                    self.real_tokio.get_or_insert_with(|| path.join("::"));
+                }
                 (Verdict::Refused(reason), _) => return Err(reason),
                 (Verdict::Partly, Place::Glob) => {
                     return Err(format!(
@@ -311,7 +335,7 @@ impl Check<'_> {
         Ok(())
     }
 
-    fn macros(&self, code: &Mentions, own: &HashSet<String>) -> Result<(), String> {
+    fn macros(&mut self, code: &Mentions, own: &HashSet<String>) -> Result<(), String> {
         for path in &code.macros {
             let name = path.last().expect("a name");
             if own.contains(name) && path.len() == 1 {
@@ -323,6 +347,14 @@ impl Check<'_> {
                     && (path.len() == 1 || path[0] == "std")
             };
             if targets.iter().all(std) {
+                continue;
+            }
+            if targets.iter().all(|path| {
+                path.len() == 2
+                    && path[0] == "tokio"
+                    && matches!(path[1].as_str(), "select" | "join" | "try_join" | "pin")
+            }) {
+                self.path(path, Place::Code)?;
                 continue;
             }
             if targets.iter().any(|t| t[t.len() - 1] == "thread_local") {
@@ -351,15 +383,15 @@ impl Check<'_> {
     }
 }
 
-/// Why this code cannot run in a test program, if anything in it is unknown
-/// or outside the control of a test. `own` names the macros of the file.
+/// Check every path, even after finding an operation that needs real Tokio.
+/// A successful check names the first such operation, if any.
 pub(super) fn refuse(
     code: &Mentions,
     imports: &[Import],
     own: &HashSet<String>,
     types: &Types,
     tasks: bool,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     if code.traits.conditional {
         return Err("depends on code selected by cfg".into());
     }
@@ -377,11 +409,23 @@ pub(super) fn refuse(
             ));
         }
     }
-    let check = Check {
+    let mut check = Check {
         file: &types.imports,
         inner: targets(&code.imports),
         tasks,
+        real_tokio: None,
     };
+    if code.names.contains("tokio")
+        && (code.traits.local_tokio
+            || types.declared.contains("tokio")
+            || [check.file, &check.inner].iter().any(|imports| {
+                imports
+                    .get("tokio")
+                    .is_some_and(|paths| paths.iter().any(|path| path.as_slice() != ["tokio"]))
+            }))
+    {
+        return Err("a local declaration or import shadows the Tokio crate".into());
+    }
     // A lowercase root that nothing here declares is a crate.
     let known = |root: &str| {
         matches!(root, "std" | "core" | "alloc" | "self")
@@ -436,11 +480,10 @@ pub(super) fn refuse(
         };
         check.path(&import.path, place)?;
     }
-    let renamed = |name: &&String| {
-        types.imports.contains_key(*name) || check.inner.contains_key(*name) || external(name)
-    };
-    for name in code.loose.iter().filter(renamed) {
-        check.path(std::slice::from_ref(name), Place::Code)?;
+    for name in &code.loose {
+        if types.imports.contains_key(name) || check.inner.contains_key(name) || external(name) {
+            check.path(std::slice::from_ref(name), Place::Code)?;
+        }
     }
     for name in [
         "blocking_lock",
@@ -449,10 +492,10 @@ pub(super) fn refuse(
         "blocking_lock_owned",
     ] {
         if code.names.contains("tokio") && code.names.contains(name) {
-            return Err(format!(
-                "uses {name} of a tokio Mutex, which has no replacement"
-            ));
+            check
+                .real_tokio
+                .get_or_insert_with(|| format!("tokio::sync::Mutex::{name}"));
         }
     }
-    Ok(())
+    Ok(check.real_tokio)
 }

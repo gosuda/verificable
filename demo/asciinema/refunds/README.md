@@ -5,7 +5,7 @@ Check one rule after each step. **Balance + approved refunds = ₩10,000.**
 
 [Watch the 24-second GIF](refunds.gif) or play the [asciicast](refunds.cast)
 locally in a terminal at least 56 columns wide and 13 rows tall.
-Run the commands from the root of the [0.3.0 checkout](https://github.com/gosuda/verificable/tree/v0.3.0)
+Run the commands from the root of the [0.3.1 checkout](https://github.com/gosuda/verificable/tree/v0.3.1)
 with Rust 1.89 or later, Lean 4.36.0 and Lake.
 
 ```sh
@@ -139,8 +139,10 @@ These runs leave OS scheduling, weak memory and real sockets outside their scope
   both buyers read before either writes. The split update approves two
   refunds. CAS and the mutex each approve one. All three leave ₩3,000.
 - **Rust contract.** Check the LLM's [draft](../../seller-balance/policy.rs)
-  against the seller's rules. Verificable closed 21 goals for the pure
-  `next_balance` calculation. Lean replayed one theorem with no precondition.
+  against the seller's rules. The pure `next_balance` calculation has
+  21 goals and one contract theorem with no precondition. Verificable 0.3.1
+  also [checks the translation](../../../README.md#how-lean-checks-the-translation)
+  of the body and postcondition against a model of the original Rust.
 - **Property tests.** The [Rust wrappers](../../seller-balance/balance.rs)
   each passed 1,000 generated inputs with seed 0. Each call checks the
   decision and resulting balance in isolation. The CLI reports `tested`
@@ -155,6 +157,14 @@ and the Rust simulation examples can approve a zero refund. The seller's
 Rust policy rejects zero and also handles deposits and overflow. The
 proofs leave concurrent Rust code, the Rust transformation, the network
 and progress outside their scope.
+
+To inspect the policy proof, run
+`cargo verificable --json demo/seller-balance/policy.rs` with the
+[proof tools](../../../README.md#install-the-proof-tools).
+In `theorems[0].correspondence`, `body`, `post` and `spec` name proofs.
+`pre` and `layout` are `null` for this unconditional free function.
+The [kernel replays](../../../README.md#inspect-the-proof-evidence)
+are separate from replaying a saved refund schedule.
 
 ```sh
 bash demo/seller-balance/reproduce.sh --rust

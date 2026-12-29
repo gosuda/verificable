@@ -355,6 +355,7 @@ fn requires_a_compatible_version_before_writing_the_test() {
         ("=0.1.3", true),
         ("=0.2.0", true),
         ("=0.3.0", true),
+        ("=0.3.1", true),
     ] {
         let manifest = format!("autotests=false\n[dev-dependencies]\nverificable='{req}'");
         let dir = package(&manifest);
@@ -381,6 +382,7 @@ fn property_test_registration_requires_the_testing_api() {
         ("=0.2.0-rc.1", false),
         ("=0.2.0", true),
         ("=0.3.0", true),
+        ("=0.3.1", true),
         ("0.2", true),
     ] {
         let dir = package(&format!("[dev-dependencies]\nverificable='{req}'"));

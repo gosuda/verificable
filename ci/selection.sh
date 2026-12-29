@@ -30,12 +30,12 @@ grep -Fx 'replayed 1 theorem(s) vrml=unused' requested.txt
 code=0
 cargo verificable --json --keep discovered tx.rs > discovered.json || code=$?
 test "$code" = 4
-python3 "$GITHUB_WORKSPACE/ci/results.py" mixed discovered.json
+python3 -B "$GITHUB_WORKSPACE/ci/results.py" mixed discovered.json
 for dir in named discovered; do
   grep -Fx 'VERIFICABLE GOALS create_tx_sequence 0' "$dir/prove.log"
   grep -Fx 'VERIFICABLE CLOSED create_tx_sequence hax_mvcgen 1 0 hax_mvcgen' "$dir/prove.log"
   grep '^VERIFICABLE CHECKED subject.create_tx_sequence.spec.proof ' "$dir/audit.log"
-  grep -Fx 'replaying VerificableProof' "$dir/replay.log"
+  python3 -B "$GITHUB_WORKSPACE/ci/results.py" logs "$dir" create_tx_sequence
   if grep -q 'vrml.ladder' "$dir/prove.log"; then exit 1; fi
 done
 python3 - <<'PY'
@@ -87,5 +87,5 @@ assert f"VERIFICABLE CHECKED subject.{wrapper}.spec.proof " in audit
 print("The full struct, both enums and const getter match the original bytes.")
 PY
 grep '^VERIFICABLE ' lease/{prove,audit}.log
-grep -Fx 'replaying VerificableProof' lease/replay.log
+python3 -B "$GITHUB_WORKSPACE/ci/results.py" logs lease LeaseEntry::floor
 sha256sum -c sha256

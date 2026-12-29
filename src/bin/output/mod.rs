@@ -109,6 +109,20 @@ fn write_error(mut value: Value, failure: Failure<'_>) -> (u8, String) {
     (code, message.into())
 }
 
+// Called only for theorems in a report that has passed all three kernel
+// replays. Keep the original public Report and Theorem layouts intact.
+pub(super) fn correspondence(target: &verificable::Selected) -> Value {
+    let name = &target.extracted;
+    let source = format!("Verificable.Source.{name}");
+    json!({
+        "body": format!("{source}.body_eq"),
+        "pre": target.requires.then(|| format!("{source}.pre_eq")),
+        "post": format!("{source}.post_eq"),
+        "spec": format!("subject.{name}.spec.correspondence"),
+        "layout": target.method.as_ref().map(|_| format!("Verificable.Source.layout_{name}")),
+    })
+}
+
 pub(super) fn verified(strict: bool, selection: &SelectionReport) -> Result<(), (u8, String)> {
     let SelectionReport { report, scan } = selection;
     let mut value = base(strict, Some(scan));
@@ -123,6 +137,7 @@ pub(super) fn verified(strict: bool, selection: &SelectionReport) -> Result<(), 
             "goals": theorem.conditions,
             "closed_by": closer(theorem),
             "axioms": theorem.axioms,
+            "correspondence": correspondence(target),
         }));
     }
     value["theorems"] = Value::Array(theorems);

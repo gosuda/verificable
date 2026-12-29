@@ -2,7 +2,7 @@
 //! dependencies. The parent process reads the events and never trusts a
 //! program that exits without a final one.
 use super::{
-    choices::{self, Hints, Source},
+    choices::{self, Candidate, Hints, Object, Source},
     generation::Plan,
     guidance::Guide,
 };
@@ -254,13 +254,47 @@ impl<T: Arb> Arb for Vec<T> {
 
 /// Which of `count` objects of the same type an argument is, counted from its
 /// own one. Usually it has its own.
-pub fn select(s: &mut Source, count: usize) -> usize {
+fn select(s: &mut Source, count: usize) -> usize {
     let last = count as u64 - 1;
     let pick = |_: &mut Source, rng: &mut choices::Rng| match rng.up_to(3) {
         0 => 1 + rng.up_to(last - 1),
         _ => 0,
     };
     s.draw(last, pick) as usize
+}
+
+pub fn object_value<T: Arb>(s: &mut Source, index: usize) -> T {
+    let start = s.position();
+    let value = T::arb(s.argument(index));
+    s.objects.push(Object {
+        index,
+        value: start..s.position(),
+        selector: None,
+        uses: Vec::new(),
+        keep: None,
+    });
+    value
+}
+
+pub fn select_object(s: &mut Source, objects: &'static [usize]) -> usize {
+    let at = s.position();
+    let selected = select(s, objects.len());
+    if let Some(own) = s.objects.iter_mut().find(|o| o.index == objects[0]) {
+        own.selector = Some((at, objects));
+    }
+    // A replay of just one call's own arguments has no shared objects.
+    if let Some(object) = s.objects.iter_mut().find(|o| o.index == objects[selected]) {
+        object.uses.push(at);
+    }
+    selected
+}
+
+pub fn keep(s: &mut Source, index: usize) -> usize {
+    let at = s.position();
+    if let Some(object) = s.objects.iter_mut().find(|o| o.index == index) {
+        object.keep = Some(at);
+    }
+    select(s, 2)
 }
 
 fn list<'a, T: Arb + 'a>(items: impl Iterator<Item = &'a mut T>) -> String {
@@ -619,6 +653,16 @@ fn event(line: &str) {
     }
 }
 
+/// A failure to start the checker says nothing about its input.
+pub(crate) fn unavailable(reason: &str) -> ! {
+    event(&format!(
+        "{{\"event\":\"unavailable\",\"reason\":{},{}}}",
+        quote(reason),
+        counts()
+    ));
+    std::process::exit(0)
+}
+
 // Record the input before running it. If the program dies, the parent knows
 // which input was running.
 fn begin(choices: &[u64]) {
@@ -716,6 +760,9 @@ impl Program {
         let probes = guide.as_ref().map_or(0, Guide::probes);
         let mut deck = choices::Deck::default();
         let mut rng = choices::Rng::new(self.seed);
+        // Start the offset seeds half a SplitMix64 period away. Sharing
+        // a seed would tie the first ordinary flag to an offset's low bit.
+        let mut offset_seeds = choices::Rng::new(self.seed ^ (1 << 63));
         let mut seen = HashSet::new();
         let mut orders = HashSet::new();
         let (mut tried, mut dropped, mut waits) = (HashSet::new(), HashSet::new(), 0);
@@ -724,7 +771,7 @@ impl Program {
         let mut repeated = false;
         for attempt in 0.. {
             let mut offsets = None;
-            let choices = match &mut pending {
+            let Candidate { choices, key } = match &mut pending {
                 Some(all) => match all.next() {
                     Some(choices) => choices,
                     None => break,
@@ -735,28 +782,40 @@ impl Program {
                     {
                         break;
                     }
-                    let seed = rng.next();
-                    let mut source = Source::resume(fixed.to_vec(), seed, self.hints);
+                    let mut source = Source::resume(fixed.to_vec(), rng.next(), self.hints);
                     if let Some(guide) = &guide {
                         // Keep ordinary draws for independent checks, also
                         // when a tiny constructed domain keeps repeating.
                         let ordinary = repeated || attempt % 128 == 127;
-                        offsets = guide.prepare(&mut source, attempt, ordinary, seed, &mut deck);
+                        offsets = guide.prepare(
+                            &mut source,
+                            attempt,
+                            ordinary,
+                            &mut offset_seeds,
+                            &mut deck,
+                        );
                     }
                     drop((self.target.input)(&mut source));
-                    let mut choices = source.choices();
+                    let mut candidate = source.candidate();
                     if scheduled {
                         let few = rng.up_to(7) < 3;
-                        choices.push(choices::order(&mut rng, steps, few));
+                        let order = choices::order(&mut rng, steps, few);
+                        candidate.choices.push(order);
+                        if let Some(key) = &mut candidate.key {
+                            key.push(order);
+                        }
                     }
-                    choices
+                    candidate
                 }
             };
             ATTEMPTS.fetch_add(1, Ordering::Relaxed);
             if offsets.is_some() {
                 GUIDED.fetch_add(1, Ordering::Relaxed);
             }
-            repeated = !finite && !seen.insert(choices.clone());
+            repeated = match key {
+                Some(key) => !seen.insert(key),
+                None => !finite && !seen.insert(choices.clone()),
+            };
             if repeated {
                 DUPLICATES.fetch_add(1, Ordering::Relaxed);
                 continue;
@@ -884,7 +943,7 @@ impl Program {
             };
             (choices, shrunk) = shrink(next);
         }
-        self.report(&choices, first, related && shrunk && !late());
+        self.report(&choices, first, source, related && shrunk && !late());
     }
 
     /// The choices without the ones that only decide the order.
@@ -906,14 +965,9 @@ impl Program {
         (input, choices::encode(&all))
     }
 
-    // A user function that is not deterministic can pass on the last run.
-    // Report the failure that was seen rather than losing it.
-    fn report(&self, choices: &[u64], first: Failure, shrunk: bool) {
-        let (verdict, used) = self.run(choices);
-        let (failure, reproduced) = match verdict {
-            Verdict::Fail(again) => (again, true),
-            _ => (first, false),
-        };
+    fn report(&self, choices: &[u64], first: Failure, original: Source, shrunk: bool) {
+        let (failure, used, reproduced) = witness(first, original, self.run(choices));
+        let shrunk = shrunk && reproduced;
         let (_, token) = self.input(&used.choices());
         event(&format!(
             "{{\"event\":\"fail\",\"kind\":{},\"message\":{},\"input\":{},\"result\":{},\
@@ -926,6 +980,42 @@ impl Program {
             quote(&token),
             counts(),
         ));
+    }
+}
+
+// A timer or a task can behave differently on the last run. Keep the
+// original evidence and its own token if the candidate no longer fails in
+// the same way.
+fn witness(first: Failure, original: Source, last: (Verdict, Source)) -> (Failure, Source, bool) {
+    match last {
+        (Verdict::Fail(again), used) if again.kind == first.kind => (again, used, true),
+        _ => (first, original, false),
+    }
+}
+
+#[test]
+fn an_unconfirmed_reduction_keeps_the_original_input_and_choices_together() {
+    let failure = |kind, value: u64| Failure {
+        kind,
+        input: vec![("x".into(), value.to_string())],
+        ..Failure::default()
+    };
+    let recorded = |value| {
+        let mut s = Source::replay(vec![value]);
+        s.number(255);
+        s
+    };
+    for (verdict, expected) in [
+        (Verdict::Pass(Observed::default()), 8),
+        (Verdict::Filtered, 8),
+        (Verdict::Fail(failure("function_panicked", 2)), 8),
+        (Verdict::Fail(failure("ensures_violated", 2)), 2),
+    ] {
+        let first = failure("ensures_violated", 8);
+        let (kept, source, confirmed) = witness(first, recorded(8), (verdict, recorded(2)));
+        assert_eq!(kept, failure("ensures_violated", expected));
+        assert_eq!(source.choices(), vec![expected]);
+        assert_eq!(confirmed, expected == 2);
     }
 }
 

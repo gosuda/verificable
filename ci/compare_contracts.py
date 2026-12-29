@@ -5,6 +5,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from contract_baseline import check_theorem
+
 
 original = (Path(__file__).resolve().parents[1] / "demo/quota/quota.rs").read_text()
 reserve, cancel = "Quota::try_reserve", "Quota::cancel"
@@ -43,6 +45,10 @@ def replay(case, proof, status):
             or [t["target"] for t in proof["theorems"]] != expected
             or any(t["mode"] != "contracts" for t in proof["theorems"])):
         raise SystemExit(f"{case}: expected {status} for {expected}: {proof}")
+    for theorem in proof["theorems"]:
+        method = theorem["target"].removeprefix("Quota::")
+        check_theorem(theorem, f"verificable_method_51756f7461_{method}",
+                      requires=False, method=True)
     print(f"{case}: {status}, replayed={proof['replayed']}", flush=True)
 
 

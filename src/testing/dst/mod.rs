@@ -1,4 +1,5 @@
-//! Deterministic simulation tests shared by Cargo and the project checker.
+//! Registered simulations and async property tests shared by Cargo and the
+//! project checker.
 //!
 //! Add Verificable as a dev-dependency and write one [`crate::dst_test!`] per
 //! scenario at the top level of `tests/verificable_dst.rs`. Cargo discovers the
@@ -16,10 +17,18 @@
 //! JSON summaries with `seed_scope` set to `default` retain the project seed.
 //! Read `targets[].dst.seed` for each scenario. A single replay reports its
 //! original seed at every level.
-//! If a number could lose integer precision outside the `i64`/`u64` range,
-//! `dst.failure.input` holds the entire original JSON text and
-//! `dst.failure.input_encoding` is `"json-text"`. The project's
-//! `failure.input.case` contains that same text without extra quotes.
+//! Replay sorts JSON object keys and preserves integer digits. If a number
+//! could lose precision outside the `i64`/`u64` range, `dst.failure.input`
+//! holds the JSON text and `dst.failure.input_encoding` is `"json-text"`.
+//! The project's `failure.input.case` contains that text without extra quotes.
+//!
+//! A failure counts even when no command fits. `dst.failure.replay_available`
+//! indicates whether `replay` holds a token of at most 24,000 characters.
+//! A missing command leaves `replay` null and records the choices separately.
+//! For inputs or choices over 512 KiB the receipt keeps a prefix, the byte
+//! count and a SHA-256 digest. A partial input has encoding `"json-prefix"`.
+//! `details_truncated` marks previews of long traces, states or reasons.
+//! Each preview fits in 16 KiB. Replay still checks the full observations.
 //!
 //! Only use trusted projects, including their build scripts, dependencies and
 //! test code. Compilation and test execution are not sandboxed. The CLI uses
@@ -33,13 +42,23 @@
 //! not malicious scenarios or records.
 mod model;
 mod replay;
+#[cfg(feature = "tokio")]
+mod runtime;
 mod thread;
 
 #[cfg(test)]
 mod tests;
+#[cfg(all(test, feature = "tokio"))]
+mod tests_runtime;
 
+/// The Tokio runtime used by registered property tests. A project can
+/// enable additional features on a compatible Tokio 1.x dependency.
+#[cfg(feature = "tokio")]
+pub use ::tokio;
 pub use model::model;
 pub(super) use replay::Replay;
+#[cfg(feature = "tokio")]
+pub use runtime::{sim, tokio};
 pub use thread::threads;
 
 use super::{
@@ -60,6 +79,47 @@ use std::{env, fs::File, path::Path};
 /// supported scoped-thread Rust source, an input mapping and an independent
 /// `fn(&threads::Input, &threads::Execution) -> Result<(), String>` property.
 /// It checks every completed execution, including rejected operations.
+///
+/// Enable the `tokio` feature on the Verificable dev-dependency to pass an
+/// owned case to an async property. Return `()` or `Result<(), String>`.
+/// `tokio` starts a fresh current-thread runtime with paused Tokio time and
+/// all available I/O drivers for each input. Await task handles to check
+/// their results. Only failures observed by the property count. Timeouts
+/// on the paused clock can elapse before external I/O completes. Call
+/// `tokio::time::resume()` when the property needs wall time.
+///
+/// ```
+/// # #[cfg(feature = "tokio")]
+/// # mod example {
+/// use verificable::testing::{cases::Cases, dst::tokio};
+///
+/// verificable::dst_test!(joined, tokio, Cases::any::<u8>().seed(42),
+///     |n| async move {
+///         let task = tokio::spawn(async move { n });
+///         assert_eq!(task.await.unwrap(), n);
+///     });
+/// # }
+/// ```
+///
+/// Use `sim` with the same feature for a controlled property. Build the
+/// body with `verificable::testing::sim` operations and record any additional
+/// state relevant to the property with `sim::observe`. A replay must match
+/// the decisions, observed events and failure on that path.
+///
+/// ```
+/// # #[cfg(feature = "tokio")]
+/// # mod example {
+/// use verificable::testing::{cases::Cases, sim};
+///
+/// verificable::dst_test!(scheduled, sim, Cases::fixed([1u8, 3]),
+///     |n| async move {
+///         let task = sim::spawn(async move { n });
+///         let result = task.await.unwrap();
+///         sim::observe(result.to_string());
+///         assert_eq!(result, n);
+///     });
+/// # }
+/// ```
 ///
 /// ```
 /// use verificable::testing::{cases::Cases, network::*};
@@ -89,8 +149,17 @@ use std::{env, fs::File, path::Path};
 /// `tests/verificable_dst.rs`. The CLI compares them to the compiled tests.
 /// `cargo test` fails for incomplete searches and violations. The CLI reports
 /// exit 6 for tested scenarios, 7 for violations and 8 for incomplete searches.
-/// Both print the same `cargo verificable test --dst-replay TOKEN` for a
-/// violation. Replay checks just that path, with the current admission rules.
+/// When a replay token is available, both print the same
+/// `cargo verificable test --dst-replay TOKEN`. Replay checks the current
+/// admission rules. The `sim` engine also checks the declared seed and
+/// restores the effective seed, including an original CLI override.
+///
+/// Real Tokio retries only the input. It cannot reproduce scheduling,
+/// I/O or clock decisions. A retry compares the observed failure kind and
+/// message. Non-text panic payloads share one marker. The JSON field
+/// `dst.replay_outcome` is `same_failure` or `different_failure` when the
+/// retry fails (exit 7). A passing retry reports `passed` and leaves the
+/// recorded failure unconfirmed (exit 8).
 #[macro_export]
 macro_rules! dst_test {
     ($name:ident, $engine:ident, $($arg:expr),+ $(,)?) => {
@@ -258,7 +327,12 @@ pub fn run(
     } else {
         println!("verificable dst {event}");
         if let Some(token) = event["failure"]["replay"].as_str() {
-            println!("    replay: cargo verificable test --dst-replay {token}");
+            let action = if engine == "tokio" {
+                "retry input only"
+            } else {
+                "replay"
+            };
+            println!("    {action}: cargo verificable test --dst-replay {token}");
         }
     }
     match event["status"].as_str() {

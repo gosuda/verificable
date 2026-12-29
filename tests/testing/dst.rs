@@ -2,6 +2,9 @@
 use super::*;
 use std::path::PathBuf;
 
+#[cfg(feature = "tokio")]
+mod async_scenarios;
+
 const SUITE: &str = "tests/verificable_dst.rs";
 const SETUP: &str = include_str!("dst/scenarios.rs");
 const LOCKED: &str = include_str!("../../examples/refund_schedule/mutex.rs");
@@ -26,12 +29,16 @@ fn stage(output: &Output) -> &'static str {
 
 impl Consumer {
     fn new() -> Self {
+        Self::with_features(&[])
+    }
+
+    fn with_features(features: &[&str]) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("user project");
         fs::create_dir_all(root.join("src")).unwrap();
         fs::create_dir_all(root.join("tests/fixtures")).unwrap();
         let manifest = format!(
-            "[package]\nname='consumer'\nversion='0.1.0'\nedition='2021'\n[dev-dependencies]\nverificable={{path={DEP:?}}}\n"
+            "[package]\nname='consumer'\nversion='0.1.0'\nedition='2021'\n[dev-dependencies]\nverificable={{path={DEP:?},features={features:?}}}\n"
         );
         fs::write(root.join("Cargo.toml"), manifest).unwrap();
         fs::write(root.join("src/lib.rs"), LIB).unwrap();
@@ -155,7 +162,12 @@ fn agree(log: &str, project: &Value, count: usize) {
     for record in records {
         let item = target(file, record["name"].as_str().unwrap());
         assert_eq!(item["dst"], record);
-        assert_eq!(item["methods"][0]["name"], "dst");
+        let method = if record["engine"] == "tokio" {
+            "pbt"
+        } else {
+            "dst"
+        };
+        assert_eq!(item["methods"][0]["name"], method);
     }
 }
 
@@ -262,12 +274,24 @@ fn both_failures_offer_the_same_exact_replay_and_reject_changes() {
         r#"{broken}
 verificable::dst_test!(wide, model, Cases::fixed([(u128::MAX, i128::MIN)]),
     |_| start(&1), observe);
+verificable::dst_test!(large, model, Cases::fixed(["x".repeat(4 * 1024 * 1024)]).seed(31),
+    |_| start(&1), observe);
 "#
     ));
     fs::write(app.root.join("tests/fixtures/withdraw.rs"), RACY).unwrap();
     let bare = app.cargo(&["test"], false);
     let failed = app.project(&["--prove"], 7);
-    agree(&bare, &failed, 3);
+    agree(&bare, &failed, 4);
+    let large = target(dst(&failed), "large");
+    assert_eq!(large["status"], "failed");
+    assert_eq!(large["dst"]["seed"], 31);
+    assert_eq!(large["dst"]["inputs"], 1);
+    assert_eq!(large["dst"]["failure"]["input_bytes"], 4 * 1024 * 1024 + 2);
+    assert_eq!(large["dst"]["failure"]["input_truncated"], true);
+    for failure in [&large["failure"], &large["dst"]["failure"]] {
+        assert_eq!(failure.get("replay"), Some(&Value::Null));
+        assert_eq!(failure["replay_available"], false);
+    }
     let wide = target(dst(&failed), "wide");
     let text = format!("[{},{}]", u128::MAX, i128::MIN);
     assert_eq!(wide["dst"]["failure"]["input"], text);
