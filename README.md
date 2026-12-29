@@ -287,8 +287,29 @@ published crate use the official Cargo 1.100.1.
 
 ### Set up hax and Lean
 
-For proofs on Linux (including WSL) or macOS, put
-[elan](https://github.com/leanprover/elan) on `PATH` and run these commands.
+[elan](https://github.com/leanprover/elan) manages Lean and Lake. If
+`elan` is already on `PATH`, skip its installation.
+
+On Ubuntu, including Ubuntu in WSL, install elan with apt.
+
+```sh
+sudo apt install -y elan
+```
+
+On macOS or a Linux distribution other than Ubuntu, run the official
+installer and add elan to the current shell's `PATH`.
+
+```sh
+curl https://elan.lean-lang.org/elan-init.sh -sSf | sh
+export PATH="$HOME/.elan/bin:$PATH"
+```
+
+To use Lean on native Windows x86-64, download and extract the
+[elan ZIP](https://github.com/leanprover/elan/releases/latest/download/elan-x86_64-pc-windows-msvc.zip)
+and run `elan-init.exe`. For Verificable proofs, install elan inside WSL
+using the Linux instructions above.
+
+With `elan` on `PATH`, run these commands on Linux (including WSL) or macOS.
 
 ```sh
 rustup toolchain install nightly-2026-11-25 --profile minimal --component rustc-dev,rust-src,llvm-tools,miri
@@ -314,6 +335,15 @@ tools=$(mktemp -d) &&
 bash ci/install-hax.sh "$tools/bin" &&
 export PATH="$tools/bin:$PATH" &&
 cargo verificable doctor
+```
+
+**Ubuntu with rustup 1.27.1.** Verificable 0.1.2 can report
+`No active Rust toolchain` even when Rust 1.100.1 is the default.
+To check the default toolchain without Cargo's temporary override, run
+the CLI directly.
+
+```sh
+env -u RUSTUP_TOOLCHAIN cargo-verificable doctor
 ```
 
 ## Check a function in place
