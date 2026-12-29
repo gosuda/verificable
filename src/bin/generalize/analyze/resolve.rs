@@ -48,7 +48,7 @@ fn imports(tree: &UseTree, prefix: &mut Vec<String>, first: &str, out: &mut Vec<
             imports(&p.tree, prefix, first, out);
             prefix.pop();
         }
-        UseTree::Glob(_) if !prefix.first().is_some_and(|p| p == first) => add(None),
+        UseTree::Glob(_) if prefix.first().is_none_or(|p| p != first) => add(None),
         _ => {}
     }
 }
