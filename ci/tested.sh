@@ -121,6 +121,33 @@ grep -q '^verified cap ' ../registered.txt
 grep -q '^tested spaces ' ../registered.txt
 grep -q '^seed=0 edition=2021 ' ../registered.txt
 grep -Fq 'test result: ok. 1 passed' ../registered.txt
+
+# Read the public Rust field after real proofs, including a one-target selection
+# that proves every selected function but does not cover the original file.
+cat > tests/report.rs <<'RUST'
+use verificable::testing::Tester;
+
+#[test]
+fn only_a_replayed_whole_file_is_verified() {
+    let tester = Tester { prove: true, ..Tester::default() };
+    let check = |source: &str, function: Option<&str>, code: u8, whole_file: bool| {
+        let report = tester.test(source, function).unwrap();
+        assert_eq!(report.exit_code(), code, "{report:?}");
+        assert_eq!(report.file_verified, whole_file, "{report:?}");
+        let json = report.json();
+        assert_eq!(json["verified"], code == 0);
+        assert_eq!(json["file_verified"], report.file_verified);
+    };
+    let proved = include_str!("../../proved.rs");
+    check(proved, None, 0, true);
+    check(proved, Some("cap"), 0, false);
+    check(&format!("const UNUSED: u8 = 0;\n{proved}"), None, 0, false);
+    check(&proved.replace("{ 9 }", "{ 10 }"), None, 1, false);
+    check(include_str!("../../mixed.rs"), None, 6, false);
+}
+RUST
+cargo test --test report
+
 rejected() {
   local name=$1 edit=$2 reason=$3 status=0
   sed "$edit" ../mixed.rs > src/lib.rs

@@ -16,6 +16,7 @@ mod generation;
 mod limits;
 mod objects;
 mod project;
+mod proofs;
 mod refusals;
 mod unsafe_code;
 

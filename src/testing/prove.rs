@@ -5,7 +5,7 @@ use super::{
     Status, TestReport, Tester,
     analyze::{self, File},
 };
-use crate::{Error, Scan, Verifier};
+use crate::{Error, Scan, Scope, Verifier};
 use std::time::Instant;
 
 /// Blank the excluded functions. The proof targets must not change at all,
@@ -81,10 +81,12 @@ impl Tester {
         }
         let left = self.verifier.timeout.saturating_sub(start.elapsed());
         let stopped = report.error.is_some()
-            || report
-                .targets
-                .iter()
-                .any(|t| matches!(t.status, Status::Failed | Status::TimedOut));
+            || report.targets.iter().any(|t| {
+                matches!(
+                    t.status,
+                    Status::Failed | Status::Incomplete | Status::TimedOut
+                )
+            });
         if stopped {
             let reason = "the proof did not start, because a test did not pass";
             return conclude(report, Status::ProofRequired, Some(reason.into()));
@@ -108,6 +110,10 @@ impl Tester {
                         target.reason = None;
                     }
                 }
+                // A projection can cover its entire input after omitting tested functions.
+                report.file_verified = file.scan.scope == Scope::File
+                    && proof.scan.scope == Scope::File
+                    && report.exit_code() == 0;
             }
             Err(error) => {
                 let (status, reason) = match &error {
