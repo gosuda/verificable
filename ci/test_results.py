@@ -3,9 +3,30 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from contract_baseline import replayed
 from results import check_logs, check_open, check_result
+from tokio_consumer import check_pbt
+
+
+class PropertyResults(unittest.TestCase):
+    def test_exhaustive_boolean_inputs_do_not_establish_a_proof_or_schedule_coverage(self):
+        pbt = dict(name="pbt", status="passed", inputs=2, exhaustive=True)
+        skipped = dict(status="not_applicable", inputs=0, reason="outside the controlled model",
+                       orders=None, dropped_waits=None)
+        schedules = dict(skipped, name="schedules")
+        cancel = dict(skipped, name="cancellation")
+        target = dict(name="echo", property="contracts", status="tested", failure=None, missing=[],
+                      methods=[pbt, schedules, cancel])
+        report = dict(status="tested", exit_code=6, verified=False, file_verified=False,
+                      targets=[target], error=None)
+        check_pbt(report, "echo", 2)
+        for item, field, value in ((report, "verified", True), (pbt, "inputs", 0), (pbt, "inputs", 2.0),
+                                   (schedules, "status", "passed"), (cancel, "dropped_waits", 1)):
+            with self.subTest(field=field), patch.dict(item, {field: value}):
+                with self.assertRaises(ValueError):
+                    check_pbt(report, "echo", 2)
 
 
 class ProofResults(unittest.TestCase):

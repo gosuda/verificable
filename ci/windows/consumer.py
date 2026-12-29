@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tarfile
 import tomllib
 
@@ -114,6 +115,8 @@ check(report["version"] == version and report["exit_code"] == 3 and report["stat
 out, err = cargo("run", "--locked", expected=1)
 check(not out and "WSL" in err and "Evidence" in err,
       "the README application must propagate the proof failure")
+subprocess.run([sys.executable, "-B", Path(__file__).resolve().parents[1] / "tokio_consumer.py"],
+               check=True)
 
 # Use a separate project with only a dev-dependency for generated tests.
 project = temp / "registered"
