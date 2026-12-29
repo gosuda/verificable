@@ -462,7 +462,7 @@ impl fmt::Display for Failure {
         if !self.message.is_empty() {
             write!(f, "\n    message: {}", self.message)?;
         }
-        if self.method == Method::Dst {
+        if self.method == Method::Dst || self.replay.starts_with("dst1-") {
             return Ok(());
         }
         if !self.shrunk {
@@ -585,9 +585,14 @@ impl TestReport {
         for target in &self.targets {
             out.push_str(&format!("{target}\n"));
             if let Some(failure) = &target.failure {
-                if failure.method == Method::Dst {
+                if target.dst.is_some() {
+                    let action = if target.property == "tokio" {
+                        "retry input only"
+                    } else {
+                        "replay"
+                    };
                     out.push_str(&format!(
-                        "{failure}\n    replay: cargo verificable test --dst-replay {}\n",
+                        "{failure}\n    {action}: cargo verificable test --dst-replay {}\n",
                         failure.replay
                     ));
                     continue;

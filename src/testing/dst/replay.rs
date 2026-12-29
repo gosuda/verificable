@@ -44,6 +44,10 @@ fn needs_text(value: &Value) -> bool {
 }
 
 impl Replay {
+    pub(in crate::testing) fn same_input(&self, other: &Self) -> bool {
+        self.input == other.input && self.seed == other.seed
+    }
+
     fn displayed_input(&self) -> Result<(Value, Option<Value>), Error> {
         let input = serde_json::from_str(&self.input).map_err(|_| changed())?;
         if needs_text(&input) {
@@ -55,7 +59,21 @@ impl Replay {
 
     /// Cross-check the human-readable result against the concrete replay.
     pub(in crate::testing) fn matches(&self, failure: &Value) -> bool {
-        let fields = ["trace", "states", "reason"].map(|key| failure[key].as_str());
+        let real = self.engine == "tokio";
+        let fields = if real {
+            if self.schedule_seed != 0
+                || self.path_seed.is_some()
+                || !self.choices.is_empty()
+                || ["schedule_seed", "trace", "states"]
+                    .iter()
+                    .any(|&key| failure.get(key) != Some(&Value::Null))
+            {
+                return false;
+            }
+            [Some(""), Some(""), failure["reason"].as_str()]
+        } else {
+            ["trace", "states", "reason"].map(|key| failure[key].as_str())
+        };
         if fields.iter().any(Option::is_none) {
             return false;
         }
@@ -64,7 +82,7 @@ impl Replay {
         };
         failure.get("input") == Some(&input)
             && failure.get("input_encoding") == encoding.as_ref()
-            && failure["schedule_seed"] == self.schedule_seed
+            && (real || failure["schedule_seed"] == self.schedule_seed)
             && failure.get("path_seed") == Some(&json!(self.path_seed))
             && sha256(json!(fields).to_string().as_bytes()) == self.digest
     }
@@ -170,18 +188,24 @@ impl Failure {
             return Err(changed());
         }
         let token = replay.encode()?;
-        if let Some(expected) = &ctx.replay
-            && token != expected.encode()?
-        {
-            return Err(changed());
-        }
+        let reproduced = match &ctx.replay {
+            None => false,
+            Some(expected) if token == expected.encode()? => true,
+            Some(expected) if ctx.engine == "tokio" && expected.same_input(&replay) => false,
+            Some(_) => return Err(changed()),
+        };
         let (input, encoding) = replay.displayed_input()?;
         let mut failure = json!({
             "input": input,
             "schedule_seed": replay.schedule_seed, "path_seed": replay.path_seed,
             "trace": self.trace, "states": self.states, "reason": self.reason,
-            "replay": token, "reproduced": ctx.replay.is_some(),
+            "replay": token, "reproduced": reproduced,
         });
+        if ctx.engine == "tokio" {
+            for key in ["schedule_seed", "trace", "states"] {
+                failure[key] = Value::Null;
+            }
+        }
         if let Some(encoding) = encoding {
             failure["input_encoding"] = encoding;
         }

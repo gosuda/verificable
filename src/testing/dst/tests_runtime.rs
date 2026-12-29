@@ -58,8 +58,12 @@ fn tokio_retries_only_the_admitted_failing_input_and_reports_the_outcome() {
     assert_eq!(event["inputs"], 2);
     assert_eq!(event["failure"]["input"], 9);
     assert_eq!(event["failure"]["reproduced"], false);
+    for key in ["schedule_seed", "path_seed", "trace", "states"] {
+        assert_eq!(event["failure"].get(key), Some(&Value::Null));
+    }
     let token = event["failure"]["replay"].as_str().unwrap();
     ctx.replay = Some(Replay::decode(token).unwrap());
+    assert!(ctx.replay.as_ref().unwrap().matches(&event["failure"]));
     let cases = || Cases::generate(|_| -> u8 { panic!("must not draw") });
     let retry = tokio(&ctx, cases(), check).unwrap();
     assert_eq!(retry["status"], "failed");
@@ -68,6 +72,11 @@ fn tokio_retries_only_the_admitted_failing_input_and_reports_the_outcome() {
     assert_eq!(retry["inputs"], 1);
     assert_eq!(retry["failure"]["replay"], token);
     assert_eq!(retry["failure"]["reproduced"], true);
+    let another = tokio(&ctx, cases(), |_| async { Err("other failure".into()) }).unwrap();
+    assert_eq!(another["status"], "failed");
+    assert_eq!(another["replay_outcome"], "different_failure");
+    assert_ne!(another["failure"]["replay"], token);
+    assert_eq!(another["failure"]["reproduced"], false);
     let now_ok = tokio(&ctx, cases(), |n| async move { assert_eq!(n, 9) }).unwrap();
     assert_eq!(now_ok["status"], "not_reproduced");
     assert_eq!(now_ok["replay_outcome"], "passed");
