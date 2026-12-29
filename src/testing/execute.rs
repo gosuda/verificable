@@ -1,6 +1,6 @@
 //! Build the test programs and run every required method of each function.
 use super::{
-    Failure, Kind, MethodRun, MethodStatus, Status, TestReport, TestTarget, Tester,
+    Failure, Generation, Kind, MethodRun, MethodStatus, Status, TestReport, TestTarget, Tester,
     analyze::{File, Function},
     program::{self, Flavor, Program},
     report::Method,
@@ -200,6 +200,9 @@ impl Tester {
         if local {
             let note = "its future is not Send, so calls only switched at an .await";
             target.notes.push(note.into());
+        }
+        if target.generation.is_some() && target.methods.iter().all(|run| run.guided == 0) {
+            target.generation = Some(Generation::Filter);
         }
         settle(target);
         error.map_or(Ok(()), Err)

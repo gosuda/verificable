@@ -227,7 +227,10 @@ fn checker(index: usize, name: &str, plan: &Plan) -> Result<String, String> {
     };
     let types = plan.params.iter().map(|p| format!("{}, ", p.storage));
     let types = types.collect::<String>() + &objects.kind();
-    let build = "crate::rt::Arb::arb(s), ".repeat(plan.params.len()) + &objects.build();
+    let build: String = (0..plan.params.len())
+        .map(|i| format!("crate::rt::Arb::arb(s.argument({i})), "))
+        .collect();
+    let build = build + &objects.build();
     let shown: String = plan
         .params
         .iter()
@@ -436,9 +439,25 @@ pub(super) fn generate(
             continue;
         }
         let _ = writeln!(modules, "{lint}mod {name};");
-        for (i, _, _) in group {
+        for (i, _, plan) in group {
+            // The only data from the analysis are primitive widths, positions
+            // and integer bounds. No part of a predicate is spliced in here.
+            let generation = plan.generation.as_ref().map_or("None".into(), |p| {
+                format!(
+                    "Some(|| {{ use verificable_runtime::generation::{{Kind::*, Number, Op::*, Plan, Rule, Term::*}}; \
+                     Plan {{ kinds: vec!{:?}, rules: vec!{:?}, complete: {} }} }})",
+                    p.kinds, p.rules, p.complete
+                )
+            });
+            let shared: Vec<_> = plan
+                .params
+                .iter()
+                .enumerate()
+                .filter_map(|(i, param)| param.shared().then_some(i))
+                .collect();
             targets[*i] = format!(
-                "rt::Target {{ input: {name}::verificable_tests::input_{i}, run: {name}::verificable_tests::run_{i} }}, "
+                "rt::Target {{ input: {name}::verificable_tests::input_{i}, run: {name}::verificable_tests::run_{i}, \
+                 generation: {generation}, shared: &{shared:?} }}, "
             );
         }
         let text = module(source, file, group, &mut numbers, &mut texts)?;
@@ -541,7 +560,7 @@ impl Program {
             .collect();
         let own: Vec<_> = own.iter().map(String::as_str).collect();
         let mut library =
-            "#![allow(warnings)]\npub mod choices;\nmod memory;\n#[macro_use]\npub mod rt;\n"
+            "#![allow(warnings)]\npub mod choices;\nuse choices::MAX_LENGTH;\npub mod generation;\nmod guidance;\nmod memory;\n#[macro_use]\npub mod rt;\n"
                 .to_owned();
         let mut files: Vec<(&str, String)> = vec![
             ("Cargo.lock", lock.into()),
@@ -549,6 +568,14 @@ impl Program {
             (
                 "verificable-runtime/src/choices.rs",
                 include_str!("harness/choices.rs").into(),
+            ),
+            (
+                "verificable-runtime/src/generation.rs",
+                include_str!("generation/plan.rs").into(),
+            ),
+            (
+                "verificable-runtime/src/guidance.rs",
+                include_str!("harness/guidance.rs").into(),
             ),
             (
                 "verificable-runtime/src/memory.rs",

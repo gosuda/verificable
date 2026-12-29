@@ -126,6 +126,9 @@ impl Finding {
     fn count(&mut self, event: &Value) {
         self.run.inputs += event["inputs"].as_u64().unwrap_or_default();
         self.run.filtered += event["filtered"].as_u64().unwrap_or_default();
+        self.run.attempts += event["attempts"].as_u64().unwrap_or_default();
+        self.run.duplicates += event["duplicates"].as_u64().unwrap_or_default();
+        self.run.guided += event["guided"].as_u64().unwrap_or_default();
         self.run.unchecked += event["unchecked"].as_u64().unwrap_or_default();
     }
 }
