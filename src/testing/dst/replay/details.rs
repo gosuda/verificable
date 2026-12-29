@@ -1,11 +1,7 @@
 //! Stream the same JSON triple as dst1 through SHA-256. Only the displayed
 //! strings are shortened. A later replay must still match the entire path.
-use super::{Value, bounded::Hash, sha256};
-use std::{
-    cell::RefCell,
-    fmt,
-    io::{BufWriter, Write},
-};
+use super::{Value, bounded::Hash};
+use std::{cell::RefCell, fmt};
 
 const LIMIT: usize = 16 * 1024;
 const ELISION: &str = " … ";
@@ -85,18 +81,11 @@ impl Details {
             preview: RefCell::default(),
         });
         let [trace, states, reason] = &parts;
-        let mut hash = BufWriter::new(Hash::default());
-        serde_json::to_writer(
-            &mut hash,
-            &[
-                format_args!("{trace}"),
-                format_args!("{states}"),
-                format_args!("{reason}"),
-            ],
-        )
-        .expect("writing strings to a digest");
-        hash.flush().unwrap();
-        let digest = hash.into_parts().0.finish();
+        let digest = Hash::json(&[
+            format_args!("{trace}"),
+            format_args!("{states}"),
+            format_args!("{reason}"),
+        ]);
         let mut truncated = false;
         let fields = parts.map(|field| {
             let mut preview = field.preview.into_inner();
@@ -114,7 +103,7 @@ impl Details {
 
 // Bind the clipped display to the original digest without changing old tokens.
 pub(super) fn summary(digest: &str, fields: [&str; 3]) -> String {
-    sha256(&serde_json::to_vec(&(digest, fields)).unwrap())
+    Hash::json(&(digest, fields))
 }
 
 pub(super) fn matches(bad: &Value, digest: &str, input_only: bool) -> bool {
@@ -141,10 +130,7 @@ pub(super) fn matches(bad: &Value, digest: &str, input_only: bool) -> bool {
                 && fields.iter().any(|s| s.contains(ELISION))
                 && bad["summary_digest"] == summary(digest, fields)
         }
-        None => {
-            bad.get("summary_digest").is_none()
-                && sha256(&serde_json::to_vec(&fields).unwrap()) == digest
-        }
+        None => bad.get("summary_digest").is_none() && Hash::json(&fields) == digest,
         _ => false,
     }
 }

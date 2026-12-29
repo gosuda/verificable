@@ -8,7 +8,7 @@ mod input;
 mod token;
 
 use super::{Error, Value, json};
-use crate::{dependencies::sha256, testing::schedule::Decision};
+use crate::testing::schedule::Decision;
 use serde::{Serialize, de::DeserializeOwned};
 use std::fmt::{Arguments, Debug};
 
@@ -201,7 +201,7 @@ fn record_digest(package: &str, name: &str, engine: &str, seed: u64, bad: &Value
     let mut fields = bad.clone();
     fields.as_object_mut().unwrap().remove("record_digest");
     fields.sort_all_objects();
-    sha256(&serde_json::to_vec(&(package, name, engine, seed, fields)).unwrap())
+    bounded::Hash::json(&(package, name, engine, seed, fields))
 }
 
 /// Data available for both a fresh failure and its replay.
