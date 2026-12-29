@@ -508,6 +508,66 @@ fn a_tool_error_takes_priority_over_bad_input_and_a_failing_test() {
 }
 
 #[test]
+fn a_single_file_replay_runs_as_printed() {
+    use std::env;
+
+    let dir = tempfile::tempdir().unwrap();
+    let name = "--sample's $value [1].rs";
+    write(dir.path(), name, BAD);
+    let output = command(&["--cases", "4", "--", name])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(7), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    let replay = text
+        .lines()
+        .find_map(|line| line.strip_prefix("    replay: "))
+        .unwrap();
+    let quoted = if cfg!(windows) {
+        "'--sample''s $value [1].rs'"
+    } else {
+        r"'--sample'\''s $value [1].rs'"
+    };
+    assert_eq!(
+        replay,
+        format!("cargo verificable test --function size --replay v1-00 -- {quoted}")
+    );
+
+    // Run the printed command with this build of cargo-verificable.
+    let bin = Path::new(env!("CARGO_BIN_EXE_cargo-verificable"))
+        .parent()
+        .unwrap();
+    let path = env::var_os("PATH").unwrap();
+    let dirs = std::iter::once(bin.to_owned()).chain(env::split_paths(&path));
+    let mut shell = if cfg!(windows) {
+        let mut shell = Command::new("powershell.exe");
+        shell
+            .args(["-NoProfile", "-NonInteractive", "-Command"])
+            .arg(format!("{replay}\nexit $LASTEXITCODE"));
+        shell
+    } else {
+        let mut shell = Command::new("sh");
+        shell.args(["-c", replay]);
+        shell
+    };
+    let again = shell
+        .env("PATH", env::join_paths(dirs).unwrap())
+        .env("CARGO_HOME", dir.path().join("home"))
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(again.status.code(), Some(7), "{again:?}");
+    let repeated = String::from_utf8(again.stdout).unwrap();
+    for part in ["failure function_panicked", "data = []", replay] {
+        assert!(
+            text.contains(part) && repeated.contains(part),
+            "{text}\n{repeated}"
+        );
+    }
+}
+
+#[test]
 fn replay_quotes_the_path_and_includes_even_the_default_edition() {
     let dir = project("#[path=\"other file.rs\"] mod part;");
     package(dir.path(), "sample", "edition='2024'");
