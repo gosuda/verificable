@@ -3,12 +3,7 @@ use super::*;
 fn shop_with_contract(attrs: &str) -> TempDir {
     let dir = package();
     let root = dir.path();
-    let manifest = read(root, "Cargo.toml");
-    put(
-        root,
-        "Cargo.toml",
-        &format!("{manifest}\n[dependencies]\nhax-lib='=0.5.1'\n"),
-    );
+    add_hax(root);
     put(
         root,
         "src/lib.rs",
@@ -216,6 +211,53 @@ mod custom_derive {
     ] {
         let preview = generalize(root, args, 0);
         assert!(!preview.contains("action=convert"), "{preview}");
+        assert_eq!(read(root, "tests/scopes.rs"), source);
+    }
+}
+
+#[test]
+fn explicit_globs_and_test_only_modules_do_not_lend_the_wrong_contract() {
+    let dir = shop_with_contract(
+        "#[hax_lib::requires(paid > 0)]\n#[hax_lib::ensures(|amount| amount <= paid)]",
+    );
+    let root = dir.path();
+    let contracted = read(root, "src/lib.rs");
+    let library = format!(
+        r#"
+{contracted}
+pub mod shop {{
+    pub fn refund(paid: u8, requested: u8) -> u8 {{
+        if paid == 0 {{ 1 }} else {{ paid.min(requested) }}
+    }}
+}}
+mod exports {{
+    pub mod refunds {{
+        pub fn refund(paid: u8, requested: u8) -> u8 {{ paid.min(requested) }}
+    }}
+}}
+pub use exports::*;
+#[cfg(test)]
+pub mod refunds {{ {contracted} }}
+"#
+    );
+    put(root, "src/lib.rs", &library);
+    let source = r#"
+use ::shop::*;
+#[test] fn from_glob() { assert_eq!(shop::refund(7, 9), 7); }
+#[test] fn from_library() { assert_eq!(::shop::refunds::refund(7, 9), 7); }
+#[test] fn capped() {
+    let paid = 7;
+    let requested = 9;
+    assert!(shop::refund(paid, requested) <= paid);
+}
+"#;
+    put(root, "tests/scopes.rs", source);
+    let preview = generalize(root, &["--test", "scopes"], 0);
+    assert!(!preview.contains("hax_lib::ensures"), "{preview}");
+    assert_eq!(preview.matches("action=convert").count(), 1, "{preview}");
+    for mode in ["--write", "--replace"] {
+        let failure = generalize(root, &["--all-tests", mode], 3);
+        assert!(failure.contains("seed=0 input=(0, 0)"), "{failure}");
         assert_eq!(read(root, "tests/scopes.rs"), source);
     }
 }

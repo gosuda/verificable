@@ -19,6 +19,17 @@ pub(super) struct Check<'a> {
     pub generated: Vec<String>,
 }
 
+impl Check<'_> {
+    pub fn command(&self) -> String {
+        let mut cmd = format!("cargo test -p {} --{}", self.package, self.target.kind);
+        if self.target.kind != "lib" {
+            cmd.push(' ');
+            cmd.push_str(&self.target.name);
+        }
+        format!("{cmd} -- --exact {}", self.filters.join(" "))
+    }
+}
+
 pub(super) struct Plan<'a> {
     pub changes: BTreeMap<PathBuf, String>,
     pub checks: Vec<Check<'a>>,
@@ -96,7 +107,7 @@ fn property_loop(property: &Property, name: &str, mut body: String) -> String {
     }
     code.push_str("}\n");
     if property.requires.is_some() {
-        code.push_str("::core::assert!(__verificable_distinct, \"requires admitted fewer than two distinct generated inputs\");\n");
+        code.push_str("::std::assert!(__verificable_distinct, \"requires admitted fewer than two distinct generated inputs\");\n");
     }
     code
 }
@@ -273,11 +284,12 @@ pub(super) fn plan(project: &Project, mode: Mode) -> Result<Plan<'_>, String> {
                         report(&location, "unchanged", "keep", "already generalized");
                         continue;
                     }
-                    if let Some(reason) = target.hold.as_deref().or(module.hold.as_deref()) {
+                    let decision = if let Some(effects) = context.effects(test) {
+                        effects
+                    } else if let Some(reason) = target.hold.as_deref().or(module.hold.as_deref()) {
                         report(&location, "hold", "review the target", reason);
                         continue;
-                    }
-                    if source.shared {
+                    } else if source.shared {
                         report(
                             &location,
                             "hold",
@@ -285,8 +297,10 @@ pub(super) fn plan(project: &Project, mode: Mode) -> Result<Plan<'_>, String> {
                             "multiple Cargo targets or modules load this file",
                         );
                         continue;
-                    }
-                    let properties = match context.decide(test) {
+                    } else {
+                        context.decide(test)
+                    };
+                    let properties = match decision {
                         Decision::Hold(reason) => {
                             report(&location, "hold", "keep", reason);
                             continue;

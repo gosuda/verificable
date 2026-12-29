@@ -9,7 +9,6 @@ fn max(ty: &str) -> u64 {
         "u8" | "i8" => u8::MAX.into(),
         "u16" | "i16" => u16::MAX.into(),
         "u32" | "i32" => u32::MAX.into(),
-        "usize" | "isize" => usize::MAX as u64,
         _ => u64::MAX,
     }
 }
@@ -22,7 +21,19 @@ fn literal(ty: &str, draw: u64) -> String {
         // Same signed ordering as the property harness: 0, -1, 1, -2, ...
         let n = (draw >> 1) as i64;
         let signed = if draw & 1 == 0 { n } else { -n - 1 };
-        format!("{signed}{ty}")
+        // Keep source generated on a 64-bit host compilable on 32-bit
+        // targets and retain the target's actual extrema.
+        match (ty, signed) {
+            ("isize", i64::MIN) => "isize::MIN".into(),
+            ("isize", i64::MAX) => "isize::MAX".into(),
+            ("isize", n) => format!("{n}i64 as isize"),
+            _ => format!("{signed}{ty}"),
+        }
+    } else if ty == "usize" {
+        match draw {
+            u64::MAX => "usize::MAX".into(),
+            n => format!("{n}u64 as usize"),
+        }
     } else {
         format!("{draw}{ty}")
     }

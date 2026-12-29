@@ -93,9 +93,8 @@ fn verify(dir: &Path, check: &Check<'_>) -> Result<(), String> {
             )
         };
         return Err(format!(
-            "cargo test -p {} {flag} {} failed ({reason}). No changes installed.\n{stdout}{}",
-            check.package,
-            target.name,
+            "{} failed in the validation copy ({reason}). No changes installed.\n{stdout}{}",
+            check.command(),
             String::from_utf8_lossy(&output.stderr)
         ));
     }

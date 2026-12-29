@@ -49,13 +49,18 @@ struct Call<'a> {
     args: Vec<String>,
 }
 
+struct Inputs {
+    names: Vec<String>,
+    types: Vec<String>,
+    arguments: String,
+}
+
 impl Call<'_> {
-    fn invoke(&self) -> String {
-        let args = (0..self.args.len())
+    fn independent_arguments(&self) -> String {
+        (0..self.args.len())
             .map(|i| format!("__verificable_input.{i}"))
             .collect::<Vec<_>>()
-            .join(", ");
-        format!("{}({args})", self.path)
+            .join(", ")
     }
 
     fn contract(&self) -> Option<Property> {
@@ -64,8 +69,9 @@ impl Call<'_> {
             types: self.function.types.clone(),
             requires: self.function.requires.clone(),
             check: format!(
-                "let __verificable_value = {};\n::core::assert!({post});",
-                self.invoke()
+                "let __verificable_value = {}({});\n::std::assert!({post});",
+                self.path,
+                self.independent_arguments()
             ),
             reason: format!(
                 "{} has an independent hax_lib::ensures postcondition",
@@ -74,11 +80,7 @@ impl Call<'_> {
         })
     }
 
-    fn relation(&self, expected: &Expr, op: &str, code: &str, reversed: bool) -> Option<Property> {
-        let used = variables(expected)?;
-        if used.is_empty() || !used.iter().all(|n| self.args.contains(n)) {
-            return None;
-        }
+    fn inputs(&self) -> Inputs {
         // Only vary named example inputs. Preserve constants and repeated
         // arguments such as f(x, x, 1) rather than assuming independence.
         let mut names = Vec::new();
@@ -96,27 +98,54 @@ impl Call<'_> {
                 args.push(arg.clone());
             }
         }
-        if types.is_empty() || (self.function.requires.is_some() && types.len() != self.args.len())
-        {
+        if names.is_empty() {
+            // A separate reference function may specify a rule even when
+            // both calls are made with literals, e.g. f(7, 9) == model(7, 9).
+            return Inputs {
+                names,
+                types: self.function.types.clone(),
+                arguments: self.independent_arguments(),
+            };
+        }
+        Inputs {
+            names,
+            types,
+            arguments: args.join(", "),
+        }
+    }
+
+    fn relation(&self, expected: &Expr, op: &str, code: &str, reversed: bool) -> Option<Property> {
+        let used = variables(expected)?;
+        let Inputs {
+            names,
+            types,
+            arguments,
+        } = self.inputs();
+        if used.is_empty() || !used.iter().all(|n| names.contains(n)) {
             return None;
         }
+        let requires = self.function.requires.as_ref().map(|predicate| {
+            if types.len() == self.args.len() {
+                return predicate.clone();
+            }
+            // A precondition sees the full typed call, not the smaller
+            // tuple of independent inputs.
+            let signature = self.function.types.join(", ");
+            format!("{{ let __verificable_input: ({signature},) = ({arguments},); {predicate} }}")
+        });
         let expected = text(code, expected);
         let condition = if reversed {
             format!("({expected}) {op} __verificable_value")
         } else {
             format!("__verificable_value {op} ({expected})")
         };
-        let mut check = format!(
-            "let __verificable_value = {}({});\n",
-            self.path,
-            args.join(", ")
-        );
+        let mut check = format!("let __verificable_value = {}({arguments});\n", self.path);
         for (i, name) in names.iter().enumerate() {
             if used.contains(name) {
                 check.push_str(&format!("let {name} = __verificable_input.{i};\n"));
             }
         }
-        check.push_str(&format!("::core::assert!({condition});"));
+        check.push_str(&format!("::std::assert!({condition});"));
         let direction = if reversed {
             format!("{expected} {op} {}(...)", self.path)
         } else {
@@ -125,7 +154,7 @@ impl Call<'_> {
         Some(Property {
             types,
             check,
-            requires: self.function.requires.clone(),
+            requires,
             reason: format!("explicit assertion {direction}"),
         })
     }
@@ -139,13 +168,15 @@ impl Call<'_> {
         {
             return None;
         }
+        let Inputs {
+            types, arguments, ..
+        } = self.inputs();
         Some(Property {
-            types: self.function.types.clone(),
+            types,
             requires: None,
             check: format!(
-                "::core::assert!({} {op} {});",
-                self.invoke(),
-                other.invoke()
+                "::std::assert!({}({arguments}) {op} {}({arguments}));",
+                self.path, other.path
             ),
             reason: format!(
                 "explicit comparison of {} and {} on the same inputs",
@@ -323,10 +354,11 @@ impl<'a> Context<'a> {
         Some(properties)
     }
 
+    pub fn effects(&self, test: &ItemFn) -> Option<Decision> {
+        scheduling(text(self.code(), &*test.block))
+    }
+
     pub fn decide(&self, test: &ItemFn) -> Decision {
-        if let Some(effects) = scheduling(text(self.code(), &*test.block)) {
-            return effects;
-        }
         if !plain(test)
             || !test.sig.inputs.is_empty()
             || !matches!(test.sig.output, ReturnType::Default)

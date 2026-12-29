@@ -33,7 +33,8 @@ Verify explicit hax_lib contracts or panic freedom for closed scalar targets.
 scan inventories targets and exclusions without proof tools or verification.
 generalize and generalize --all-tests preview ordinary Rust tests without writing.
 --test NAME previews one Cargo integration target. Changes require --all-tests.
---write adds property tests. --replace keeps each example as a regression in place.
+generalize --all-tests --write adds property tests beside the originals.
+generalize --all-tests --replace keeps each example as a regression in place.
 Both changes run Cargo tests first. Only use them on trusted projects.
 test runs contracts as property-based tests on functions that cannot be proved.
 Without FILE.rs, test follows modules from Cargo library and binary targets.

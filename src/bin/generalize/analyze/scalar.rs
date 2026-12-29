@@ -26,7 +26,11 @@ pub(super) fn binding(pat: &Pat) -> Option<String> {
         && id.mutability.is_none()
         && id.subpat.is_none()
         && id.attrs.is_empty()
-        && !id.ident.to_string().starts_with("__verificable"))
+        && !id
+            .ident
+            .to_string()
+            .trim_start_matches("r#")
+            .starts_with("__verificable"))
     .then(|| id.ident.to_string())
 }
 

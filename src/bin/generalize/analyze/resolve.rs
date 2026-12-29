@@ -48,7 +48,7 @@ fn imports(tree: &UseTree, prefix: &mut Vec<String>, first: &str, out: &mut Vec<
             imports(&p.tree, prefix, first, out);
             prefix.pop();
         }
-        UseTree::Glob(_) if prefix.first().is_none_or(|p| p != first) => add(None),
+        UseTree::Glob(_) => add(None),
         _ => {}
     }
 }
@@ -108,6 +108,9 @@ impl<'a> Scope<'a> {
                 return None;
             }
         }
+        // A relative glob does not define its own prefix. An absolute
+        // `use ::shop::*` can bring in a local name `shop`, however.
+        matches.retain(|m| !m.glob || m.absolute || m.parts.first().is_none_or(|p| p != first));
         if declaration.is_some() || matches.iter().any(|m| !m.glob) {
             matches.retain(|m| !m.glob);
         }
@@ -172,6 +175,11 @@ impl<'a> Context<'a> {
         if depth > 32 || parts.len() > 64 {
             return None;
         }
+        // A library linked into another target is compiled without cfg(test).
+        // Its unit-only modules may even hide a different glob re-export.
+        if scope.module.test_only && !std::ptr::eq(scope.target, self.target) {
+            return None;
+        }
         let (first, rest) = parts.split_first()?;
         let descend = |target, path: &str| {
             self.lookup(Scope::find(target, path)?, rest, Base::Qualified, depth + 1)
@@ -209,8 +217,18 @@ impl<'a> Context<'a> {
         let (declared, imports) = scope.declarations(first, rest.is_empty())?;
         match (declared, imports.as_slice()) {
             (Some(Item::Fn(f)), []) => Some((f, self.project.files[&scope.module.path].code())),
-            (Some(Item::Mod(_)), []) => descend(scope.target, &scope.module.qualify(first)),
-            (None, [import]) if !import.conditional && scope.target.extern_prelude => {
+            (Some(Item::Mod(m)), []) => {
+                descend(scope.target, &scope.module.qualify(&m.ident.to_string()))
+            }
+            (None, [import])
+                if !import.conditional
+                    && (scope.target.extern_prelude
+                        || !import.absolute
+                            && matches!(
+                                import.parts.first().map(String::as_str),
+                                Some("super" | "self" | "crate")
+                            )) =>
+            {
                 let mut expanded = import.parts.clone();
                 expanded.extend_from_slice(rest);
                 let base = if import.absolute {
