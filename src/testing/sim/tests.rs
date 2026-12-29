@@ -306,3 +306,111 @@ fn a_withdrawn_choice_still_binds_its_alternatives() {
         Err(ReplayError::States)
     ));
 }
+
+#[test]
+fn interrupted_and_completed_paths_release_children_and_isolate_wakers() {
+    use std::{cell::RefCell, rc::Rc, task::Poll};
+
+    let saved = Rc::new(RefCell::new(None));
+    for interrupted in [true, false] {
+        let live = Rc::new(());
+        let held = live.clone();
+        let slot = saved.clone();
+        let mut model = Runtime::new(async move {
+            drop(tokio::spawn(std::future::poll_fn(move |cx| {
+                let _held = &held;
+                slot.replace(Some(cx.waker().clone()));
+                Poll::<()>::Pending
+            })));
+            if interrupted {
+                std::future::pending::<()>().await;
+            }
+            Ok(())
+        });
+        let run = schedule::run(&mut model, 0, 2);
+        if interrupted {
+            assert_eq!(run.outcome, Outcome::Blocked);
+            assert_eq!(Rc::strong_count(&live), 2);
+        } else {
+            assert_eq!(run.outcome, Outcome::Complete);
+            assert_eq!(Rc::strong_count(&live), 1);
+        }
+        drop(model);
+        assert_eq!(Rc::strong_count(&live), 1);
+    }
+
+    let stale = saved.take().unwrap();
+    let mut fresh = Runtime::new(async move {
+        let child = tokio::spawn(std::future::pending::<()>());
+        // Give the new child its first poll before notifying the old one.
+        sleep(Duration::from_nanos(1)).await;
+        stale.wake();
+        child.await.unwrap();
+        Ok(())
+    });
+    assert_eq!(schedule::run(&mut fresh, 0, 4).outcome, Outcome::Blocked);
+}
+
+#[test]
+fn resetting_a_timer_withdraws_the_old_deadline_and_time_never_reverses() {
+    let mut model = Runtime::new(async {
+        let start = Instant::now();
+        let mut timer = sleep(Duration::from_secs(3));
+        assert!(poll_once(&mut timer).await.is_pending());
+        let delay = Duration::from_nanos(17);
+        std::pin::Pin::new(&mut timer).reset(start + delay);
+        assert_eq!(timer.deadline(), start + delay);
+        (&mut timer).await;
+        assert!(timer.is_elapsed());
+        tokio::time::sleep_until(start).await;
+        assert_eq!(start.elapsed(), delay);
+        let value = tokio::time::timeout_at(start, std::future::ready(42)).await;
+        assert_eq!(value.unwrap(), 42);
+        // A stale three-second timer would consume a step before this one.
+        sleep(Duration::from_secs(5)).await;
+        assert_eq!(start.elapsed(), Duration::from_secs(5) + delay);
+        Ok(())
+    });
+    let run = schedule::run(&mut model, 42, 7);
+    assert_eq!(run.outcome, Outcome::Complete);
+    assert_eq!(run.trace.len(), 7);
+}
+
+#[test]
+fn generated_input_and_order_are_fresh_even_when_shrinking() {
+    use std::{cell::Cell, rc::Rc};
+
+    let start = |&input: &u8| {
+        Runtime::new(async move {
+            let value = Rc::new(Cell::new(0));
+            let writer = value.clone();
+            let child = tokio::spawn(async move { writer.set(input) });
+            tokio::task::yield_now().await;
+            let seen = value.get();
+            child.await.unwrap();
+            tokio::observe(format!("published {} read {seen}", value.get()));
+            if seen != input {
+                return Err("stale read".into());
+            }
+            Ok(())
+        })
+    };
+    let check = || {
+        Cases::any::<u8>()
+            .seed(42)
+            .check("publish", start, Runtime::state)
+    };
+    let report = check();
+    assert_eq!(report, check());
+    assert_eq!(
+        (report.status, report.inputs, report.failures),
+        (Status::Failed, 2, 1)
+    );
+    let original = report.first_failure.unwrap();
+    let smaller = report.shrunk.unwrap();
+    assert_eq!((*original.input(), *smaller.input()), (u8::MAX, 1));
+    for record in [original, smaller] {
+        assert_eq!(*record.kind(), Failure::Root("stale read".into()));
+        record.replay("publish", start, Runtime::state).unwrap();
+    }
+}
