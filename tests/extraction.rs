@@ -1,5 +1,15 @@
 #![cfg(unix)]
-use std::{fs, path::Path, process::Command};
+use rustix::process::{Pid, Signal, kill_process};
+use std::{
+    fs::{self, File},
+    io::Read,
+    os::unix::fs::PermissionsExt,
+    path::Path,
+    process::{Command, Stdio},
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
 
 // An empty PATH isolates the check from the installed toolchain. The first
 // Cargo command must never be attempted when an ancestor supplies settings.
@@ -103,4 +113,55 @@ fn a_directory_that_others_can_change_never_holds_a_workspace() {
         assert!(!tmp.join("keep").exists());
     }
     assert_eq!(nested.read_dir().unwrap().count(), 0);
+}
+
+// Real tools start processes of their own, so this stand-in leaves one in the
+// background. Both hold the pipe open for as long as they live. No signal
+// handler runs in Verificable, not even for SIGTERM.
+#[test]
+fn an_interrupted_run_leaves_no_process_and_no_workspace() {
+    const TOOL: &str = "#!/bin/sh\nexec 3> \"$HOME/alive\"\n/bin/sleep 30 &\n/bin/sleep 30\n";
+    for signal in [Signal::TERM, Signal::KILL] {
+        let root = verificable::Workspace::create(None).unwrap();
+        let (bin, tmp) = (root.dir().join("bin"), root.dir().join("tmp"));
+        fs::create_dir(&bin).unwrap();
+        fs::create_dir(&tmp).unwrap();
+        fs::write(bin.join("cargo-hax"), TOOL).unwrap();
+        fs::set_permissions(bin.join("cargo-hax"), fs::Permissions::from_mode(0o700)).unwrap();
+        let alive = root.dir().join("alive");
+        assert!(
+            Command::new("mkfifo")
+                .arg(&alive)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let mut cli = Command::new(env!("CARGO_BIN_EXE_cargo-verificable"))
+            .args(["verificable", "cases/plain.rs"])
+            .env_clear()
+            .env("HOME", root.dir())
+            .env("TMPDIR", &tmp)
+            .env("PATH", &bin)
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let (started, ready) = mpsc::channel();
+        let tools = thread::spawn(move || {
+            // This waits until the tool has opened the other end.
+            let mut pipe = File::open(alive).unwrap();
+            started.send(()).unwrap();
+            pipe.read_to_end(&mut Vec::new()).unwrap();
+        });
+        let limit = Duration::from_secs(15);
+        ready.recv_timeout(limit).expect("the tool did not start");
+        assert_eq!(tmp.read_dir().unwrap().count(), 1);
+        kill_process(Pid::from_child(&cli), signal).unwrap();
+        let start = Instant::now();
+        assert!(!cli.wait().unwrap().success());
+        tools.join().unwrap();
+        while tmp.read_dir().unwrap().count() != 0 && start.elapsed() < limit {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(start.elapsed() < limit, "{signal:?}");
+    }
 }

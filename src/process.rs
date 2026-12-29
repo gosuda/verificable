@@ -144,10 +144,21 @@ impl Drop for ScratchGuard {
     }
 }
 
+// A signal to a group can miss a process that is being forked, so repeat it.
+// The dead leader keeps the group's ID until we reap it. Look before each
+// signal, because a host may reap every child.
 #[cfg(unix)]
 fn kill_group(leader: &Child) {
-    if let Some(pid) = rustix::process::Pid::from_raw(leader.id() as i32) {
-        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+    use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
+
+    let leader = Pid::from_child(leader);
+    let look = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+    for pause in [0, 5, 5] {
+        std::thread::sleep(Duration::from_millis(pause));
+        if waitid(WaitId::Pid(leader), look).is_err() {
+            return;
+        }
+        let _ = kill_process_group(leader, Signal::KILL);
     }
 }
 
@@ -168,10 +179,21 @@ impl GroupGuard {
 
         // Hold the Lake lock on stdout even if a tool closes stdin. Hold
         // the scratch pipe open on stderr until the group has been stopped.
-        // On EOF from our parent, signal only the guard's private group.
+        // On EOF from our parent, signal only the guard's private group. As in
+        // kill_group, one signal is not enough. The guard ignores TERM, so it
+        // leads the group until KILL stops both the guard and what is left.
+        const WATCH: &str = r#"
+            trap '' TERM
+            read -r unused && exit
+            for pause in 0.01 0.05; do
+                kill -s TERM 0
+                /bin/sleep "$pause"
+            done
+            kill -s KILL 0
+        "#;
         let leader = Command::new("/bin/sh")
             .env_clear()
-            .args(["-c", "read -r unused || kill -s KILL 0"])
+            .args(["-c", WATCH])
             .stdin(Stdio::piped())
             .stdout(inherited_lock(lock)?)
             .stderr(match scratch {
@@ -544,10 +566,16 @@ mod tests {
         let held = path.reopen().unwrap();
         let next = path.reopen().unwrap();
         held.try_lock().unwrap();
-        let mut command = Command::new("sleep");
-        command.arg("10").stdin(Stdio::null());
+        // Only KILL can stop this tool. It prints a line when it is ready.
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", "trap '' TERM; echo; exec sleep 10"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped());
         let mut guard = GroupGuard::start(&mut command, Some(&held), None).unwrap();
-        let child = command.spawn().unwrap();
+        let mut child = command.spawn().unwrap();
+        let ready = child.stdout.as_mut().unwrap();
+        ready.read_exact(&mut [0]).unwrap();
         drop(held);
         let contended = next.try_lock();
         // Simulate dying without running Drop. Only EOF can trigger cleanup.
@@ -596,7 +624,7 @@ mod tests {
         let status = runner.wait_for_child("extract", &mut tool).unwrap();
         assert_eq!(
             status.signal(),
-            Some(rustix::process::Signal::KILL.as_raw())
+            Some(rustix::process::Signal::TERM.as_raw())
         );
         drop(tool);
         while watcher.0.try_wait().unwrap().is_none() {
@@ -604,6 +632,34 @@ mod tests {
         }
         assert!(!dir.exists());
         assert_eq!(fs::read(outside.join("object")).unwrap(), b"keep");
+    }
+
+    // Every process of the tool holds the pipe open, so end of file means
+    // that none is left.
+    #[cfg(unix)]
+    #[test]
+    fn a_tool_that_keeps_starting_processes_leaves_none() {
+        const TOOL: &str = "for i in 1 2 3 4 5 6 7 8 9; do
+            for j in 1 2 3 4 5 6 7 8; do /bin/sleep 9 & done
+        done";
+        for round in 0..24 {
+            let (mut alive, held) = io::pipe().unwrap();
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", TOOL]).stdout(held);
+            let mut guard = GroupGuard::start(&mut command, None, None).unwrap();
+            let mut child = command.spawn().unwrap();
+            drop(command);
+            std::thread::sleep(Duration::from_millis(4 + round / 2));
+            let start = Instant::now();
+            if round % 2 == 0 {
+                guard.stop();
+            } else {
+                drop(guard.0.stdin.take());
+            }
+            alive.read_to_end(&mut Vec::new()).unwrap();
+            assert!(start.elapsed() < Duration::from_secs(5), "round {round}");
+            child.wait().unwrap();
+        }
     }
 
     #[cfg(unix)]
