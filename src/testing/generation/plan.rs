@@ -238,14 +238,21 @@ impl Plan {
             0
         });
         if values.iter().all(Option::is_none) {
-            0
-        } else if !self.complete {
-            // An opaque suffix might only run for one value of an earlier
-            // argument. Cross every pair *inside* that guard, even if
-            // all remaining arguments have a range of their own.
+            return 0;
+        }
+        // At the minimum total, a positive split can be forced to (1, 1).
+        // At the maximum total, either part can take the larger share.
+        if self.complete && draws == 1 {
+            draws = 0;
+            self.draw(|max| {
+                draws += 1;
+                max
+            });
+        }
+        // Cross every pair inside the inferred bounds. An opaque suffix
+        // can also depend on an argument without a bound of its own.
+        if !self.complete || draws > 1 {
             probes(self.kinds.len())
-        } else if draws > 1 {
-            6
         } else {
             4
         }
