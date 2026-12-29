@@ -72,9 +72,9 @@ pub async fn poll_branches<T, const N: usize>(
 /// assert_eq!(search.failures, 0);
 /// ```
 ///
-/// Run branches with attributes in property tests on real Tokio. The
-/// simulation rejects them because an attribute can change the set of
-/// choices available for replay.
+/// For `#[cfg]` on individual branches, use property tests on real Tokio
+/// 1.55 or later. This macro rejects branch attributes because they can
+/// change the set of choices available for replay.
 ///
 /// ```compile_fail
 /// use verificable::testing::sim as tokio;
