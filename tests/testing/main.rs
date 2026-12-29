@@ -495,15 +495,12 @@ fn a_program_without_debug_assertions_has_no_result() {
 
 #[test]
 fn settings_above_the_temporary_directory_are_refused() {
-    // The inherited directory can sit below the developer's own settings.
-    let clean = match cfg!(unix) {
-        true => "/tmp".into(),
-        false => std::env::current_dir().unwrap(),
-    };
-    let root = tempfile::tempdir_in(clean).unwrap();
-    let temporary = root.path().join("project/tmp");
+    // In a shared /tmp, the command would choose another directory.
+    let root = verificable::Workspace::create(None).unwrap();
+    let project = root.dir().join("project");
+    let temporary = project.join("tmp");
     fs::create_dir_all(&temporary).unwrap();
-    fs::create_dir(root.path().join("project/.cargo")).unwrap();
+    fs::create_dir(project.join(".cargo")).unwrap();
     for (file, text) in [
         (
             ".cargo/config.toml",
@@ -511,7 +508,7 @@ fn settings_above_the_temporary_directory_are_refused() {
         ),
         ("rust-toolchain.toml", "[toolchain]\nchannel = 'nightly'"),
     ] {
-        let path = root.path().join("project").join(file);
+        let path = project.join(file);
         fs::write(&path, text).unwrap();
         let mut command = command(&["--cases", "10"]);
         for name in ["TMPDIR", "TMP", "TEMP"] {
@@ -561,8 +558,8 @@ pub fn environment(_a: bool) {
     assert_eq!(here.file_name().unwrap(), "run");
 }
 "#;
-    let dir = tempfile::tempdir().unwrap();
-    let keep = dir.path().join("kept");
+    let dir = verificable::Workspace::create(None).unwrap();
+    let keep = dir.dir().join("kept");
     let value = json(
         command(&["--keep", keep.to_str().unwrap()]).env("SECRET_TOKEN", "x"),
         source,

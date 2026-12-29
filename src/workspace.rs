@@ -154,7 +154,18 @@ pub(crate) fn cache_home(
 
 fn canonical(path: &Path) -> io::Result<PathBuf> {
     path.canonicalize()
+        .map(ordinary)
         .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))
+}
+
+// Windows returns \\?\C:\... for a canonical path. A slash separates nothing
+// in that form, and tools that add one to a path then find no file.
+fn ordinary(path: PathBuf) -> PathBuf {
+    let rest = path.to_str().and_then(|text| text.strip_prefix(r"\\?\"));
+    match rest.filter(|rest| rest.as_bytes().get(1) == Some(&b':')) {
+        Some(rest) => rest.into(),
+        None => path,
+    }
 }
 
 fn private() -> fs::DirBuilder {
@@ -281,6 +292,18 @@ mod tests {
         match result {
             Err(Error::Evidence(reason)) => reason,
             other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn windows_paths_keep_the_form_that_other_tools_read() {
+        for (path, expected) in [
+            (r"\\?\C:\a\b", r"C:\a\b"),
+            // This one has no other form.
+            (r"\\?\UNC\host\share", r"\\?\UNC\host\share"),
+            ("/tmp/a", "/tmp/a"),
+        ] {
+            assert_eq!(ordinary(path.into()), Path::new(expected));
         }
     }
 
