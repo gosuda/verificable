@@ -484,6 +484,15 @@ impl<C> Batch<'_, C> {
 }
 
 impl<'a, C: Eq> Cases<'a, C> {
+    #[cfg(feature = "tokio")]
+    pub(super) fn declared_seed(&self) -> Option<u64> {
+        match self.config.seed {
+            Seed::Random => None,
+            Seed::Fixed(n) => Some(n),
+            Seed::Default => Some(0),
+        }
+    }
+
     // A real Tokio runtime samples one execution per input. Keep zero
     // budgets and the global bounds, without requesting scheduled paths.
     #[cfg(feature = "tokio")]

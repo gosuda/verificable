@@ -106,3 +106,77 @@ fn empty_exhausted_and_interrupted_batches_never_pass_on_real_tokio() {
         assert_eq!(result["inputs"], 0);
     }
 }
+
+#[test]
+fn simulation_replays_only_the_recorded_branch_timer_and_observation() {
+    use crate::testing::sim as controlled;
+    let mut ctx = Context {
+        engine: "sim",
+        seed: Some(u64::MAX),
+        ..context()
+    };
+    let run = |ctx: &Context<'_>,
+               values: Vec<u8>,
+               seed,
+               delay,
+               observed,
+               extra_yield,
+               reason: &'static str| {
+        sim(ctx, Cases::fixed(values).seed(seed), move |n| async move {
+            let branch = controlled::select! {
+                _ = std::future::ready(()) => 0,
+                _ = std::future::ready(()) => 1,
+            };
+            if extra_yield {
+                controlled::task::yield_now().await;
+            }
+            controlled::time::sleep(Duration::from_millis(delay)).await;
+            controlled::observe(format!("{observed}:{n}"));
+            if branch == 1 && n == 9 {
+                return Err(reason.into());
+            }
+            Ok(())
+        })
+    };
+    let original = |ctx: &Context<'_>| run(ctx, vec![0, 9], 42, 10, "ready", false, "late");
+    let first = original(&ctx).unwrap();
+    assert_eq!(first["status"], "failed");
+    assert_eq!(first["paths"], 4);
+    assert_eq!(first["failures"], 1);
+    assert_eq!(first["schedule_controlled"], true);
+    assert_eq!(first["replay_mode"], "controlled_path");
+    assert!(first["replay_outcome"].is_null());
+    let failure = &first["failure"];
+    assert_eq!(failure["input"], 9);
+    assert_eq!(failure["schedule_seed"], 0);
+    let token = failure["replay"].as_str().unwrap();
+    ctx.seed = None;
+    ctx.replay = Some(Replay::decode(token).unwrap());
+    let again = original(&ctx).unwrap();
+    assert_eq!(again["inputs"], 1);
+    assert_eq!(again["paths"], 1);
+    assert_eq!(again["seed"], u64::MAX);
+    assert_eq!(again["replay_outcome"], "same_failure");
+    assert_eq!(again["failure"]["reproduced"], true);
+    for field in [
+        "input",
+        "replay",
+        "trace",
+        "states",
+        "reason",
+        "schedule_seed",
+    ] {
+        assert_eq!(again["failure"][field], failure[field]);
+    }
+    for changed in [
+        run(&ctx, vec![0, 8], 42, 10, "ready", false, "late"),
+        run(&ctx, vec![0, 9], 43, 10, "ready", false, "late"),
+        run(&ctx, vec![0, 9], 42, 11, "ready", false, "late"),
+        run(&ctx, vec![0, 9], 42, 10, "other", false, "late"),
+        run(&ctx, vec![0, 9], 42, 10, "ready", true, "late"),
+        run(&ctx, vec![0, 9], 42, 10, "ready", false, "early"),
+        sim(&ctx, Cases::fixed([9u8]).seed(42), |_| async {}),
+    ] {
+        assert!(matches!(changed, Err(Error::Input(_))));
+    }
+}
