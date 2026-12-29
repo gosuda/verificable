@@ -1,0 +1,396 @@
+//! Cargo decides which packages and targets exist. Follow their module
+//! declarations rather than treating every .rs file under tests/ as a test.
+use serde_json::Value;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Path, PathBuf},
+};
+use syn::{Attribute, Expr, Item, Lit, Meta};
+
+pub(super) struct Project {
+    pub root: PathBuf,
+    pub build: PathBuf,
+    pub files: BTreeMap<PathBuf, Source>,
+    pub packages: Vec<Package>,
+}
+
+pub(super) struct Source {
+    pub text: String,
+    // syn::parse_file removes the BOM and shebang before assigning spans.
+    pub offset: usize,
+    pub shared: bool,
+}
+
+impl Source {
+    pub fn code(&self) -> &str {
+        &self.text[self.offset..]
+    }
+}
+
+pub(super) struct Package {
+    pub name: String,
+    pub targets: Vec<Target>,
+}
+
+pub(super) struct Target {
+    pub kind: &'static str,
+    pub name: String,
+    pub path: PathBuf,
+    pub selected: bool,
+    pub modules: Vec<Module>,
+    pub exclusions: Vec<String>,
+}
+
+pub(super) struct Module {
+    pub path: PathBuf,
+    pub name: String,
+    pub items: Vec<Item>,
+    pub hold: Option<String>,
+}
+
+impl Module {
+    pub fn qualify(&self, name: &str) -> String {
+        let name = name.trim_start_matches("r#");
+        if self.name.is_empty() {
+            name.into()
+        } else {
+            format!("{}::{name}", self.name)
+        }
+    }
+}
+
+pub(super) fn is_test(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|a| {
+        a.path().segments.last().is_some_and(|s| {
+            matches!(
+                s.ident.to_string().as_str(),
+                "test" | "rstest" | "test_case"
+            )
+        }) || a.path().is_ident("cfg_attr")
+            && a.parse_args_with(
+                syn::punctuated::Punctuated::<Meta, syn::Token![,]>::parse_terminated,
+            )
+            .is_ok_and(|args| args.iter().skip(1).any(|attr| attr.path().is_ident("test")))
+    })
+}
+
+pub(super) fn cfg_test(attr: &Attribute) -> bool {
+    attr.path().is_ident("cfg")
+        && attr
+            .parse_args::<syn::Ident>()
+            .is_ok_and(|flag| flag == "test")
+}
+
+fn module_guard(attrs: &[Attribute]) -> Option<String> {
+    for a in attrs {
+        if cfg_test(a)
+            || ["doc", "path", "allow", "warn", "deny", "forbid", "rustfmt"]
+                .iter()
+                .any(|name| a.path().segments.first().is_some_and(|s| s.ident == name))
+        {
+            continue;
+        }
+        if a.path().is_ident("cfg") || a.path().is_ident("cfg_attr") {
+            return Some("conditional module. Review the active cfg and features".into());
+        }
+        return Some("unsupported module or crate attribute".into());
+    }
+    None
+}
+
+fn explicit_path(attrs: &[Attribute]) -> Result<Option<String>, String> {
+    let mut path = None;
+    for attr in attrs.iter().filter(|a| a.path().is_ident("path")) {
+        if path.is_none()
+            && let Meta::NameValue(value) = &attr.meta
+            && let Expr::Lit(lit) = &value.value
+            && let Lit::Str(text) = &lit.lit
+        {
+            path = Some(text.value());
+        } else {
+            return Err("expected one literal #[path]".into());
+        }
+    }
+    Ok(path)
+}
+
+// In foo.rs an ordinary mod bar looks in foo/, while a #[path] is
+// relative to foo.rs itself. Crate roots and mod.rs use a single base.
+struct Directory {
+    ordinary: PathBuf,
+    explicit: PathBuf,
+}
+
+impl Directory {
+    fn child(&self, name: &str, path: Option<PathBuf>) -> Result<(PathBuf, Self), String> {
+        let flat = self.ordinary.join(format!("{name}.rs"));
+        let nested = self.ordinary.join(name).join("mod.rs");
+        let (file, subdir) = match path {
+            Some(path) => (path, false),
+            None => match (flat.is_file(), nested.is_file()) {
+                (true, false) => (flat, true),
+                (false, true) => (nested, false),
+                (true, true) => return Err(format!("both {name}.rs and {name}/mod.rs exist")),
+                _ => return Err(format!("cannot find {name}.rs or {name}/mod.rs")),
+            },
+        };
+        let explicit = file.parent().ok_or("missing module directory")?.to_owned();
+        let ordinary = if subdir {
+            explicit.join(name)
+        } else {
+            explicit.clone()
+        };
+        Ok((file, Self { ordinary, explicit }))
+    }
+}
+
+struct Search<'a> {
+    root: &'a Path,
+    files: &'a mut BTreeMap<PathBuf, Source>,
+    active: BTreeSet<PathBuf>,
+    target: &'a mut Target,
+}
+
+impl Search<'_> {
+    fn file(
+        &mut self,
+        path: &Path,
+        name: String,
+        dir: Directory,
+        hold: Option<String>,
+    ) -> Result<(), String> {
+        let real = path.canonicalize().map_err(|e| e.to_string())?;
+        if !real.starts_with(self.root) {
+            return Err("source is outside this package".into());
+        }
+        if path
+            .ancestors()
+            .take_while(|p| *p != self.root)
+            .any(Path::is_symlink)
+        {
+            return Err("refusing to edit through a symbolic link".into());
+        }
+        if self.active.contains(&real) || self.active.len() >= 64 {
+            return Err("recursive or excessively deep module tree".into());
+        }
+        let meta = real.metadata().map_err(|e| e.to_string())?;
+        if !meta.is_file() || meta.len() > 2 * 1024 * 1024 {
+            return Err("expected a regular Rust file of at most 2 MiB".into());
+        }
+        let text = fs::read_to_string(&real).map_err(|e| e.to_string())?;
+        verificable::check_source_limits(&text).map_err(|e| e.to_string())?;
+        let file = syn::parse_file(&text).map_err(|e| format!("Rust parse error: {e}"))?;
+        let offset = text.len() - text.trim_start_matches('\u{feff}').len()
+            + file.shebang.as_ref().map_or(0, String::len);
+        if let Some(source) = self.files.get_mut(&real) {
+            if source.text != text {
+                return Err("source changed during discovery".into());
+            }
+            source.shared = true;
+        } else {
+            self.files.insert(
+                real.clone(),
+                Source {
+                    text,
+                    offset,
+                    shared: false,
+                },
+            );
+        }
+        self.active.insert(real.clone());
+        let module = Module {
+            path: real.clone(),
+            name,
+            items: file.items,
+            hold: hold.or_else(|| module_guard(&file.attrs)),
+        };
+        self.items(module, dir);
+        self.active.remove(&real);
+        Ok(())
+    }
+
+    fn items(&mut self, mut module: Module, dir: Directory) {
+        let mut children = Vec::new();
+        for item in &mut module.items {
+            let Item::Mod(child) = item else { continue };
+            let ident = child.ident.to_string();
+            let plain = ident.trim_start_matches("r#");
+            let name = if module.name.is_empty() {
+                plain.into()
+            } else {
+                format!("{}::{plain}", module.name)
+            };
+            let hold = module.hold.clone().or_else(|| module_guard(&child.attrs));
+            let result = explicit_path(&child.attrs).and_then(|path| {
+                let path = path.map(|p| dir.explicit.join(p));
+                if let Some((_, items)) = child.content.take() {
+                    let base = path.unwrap_or_else(|| dir.ordinary.join(plain));
+                    children.push((
+                        Module {
+                            path: module.path.clone(),
+                            name,
+                            items,
+                            hold,
+                        },
+                        Directory {
+                            ordinary: base.clone(),
+                            explicit: base,
+                        },
+                    ));
+                    Ok(())
+                } else {
+                    let (file, child_dir) = dir.child(plain, path)?;
+                    self.file(&file, name, child_dir, hold)
+                }
+            });
+            if let Err(reason) = result {
+                self.target.exclusions.push(format!(
+                    "{}:{} mod {ident}: {reason}",
+                    module.path.display(),
+                    child.ident.span().start().line
+                ));
+            }
+        }
+        self.target.modules.push(module);
+        for (child, dir) in children {
+            self.items(child, dir);
+        }
+    }
+}
+
+fn target_guard(doc: &toml::Table, target: &Value, kind: &str, name: &str) -> Option<String> {
+    if target["test"] != true {
+        return Some("test = false for this Cargo target".into());
+    }
+    if target["required-features"]
+        .as_array()
+        .is_some_and(|f| !f.is_empty())
+    {
+        return Some(format!(
+            "Cargo target requires features {}",
+            target["required-features"]
+        ));
+    }
+    // Cargo metadata omits harness=false.
+    let section = doc.get(kind)?;
+    let entry = if kind == "lib" {
+        section
+    } else {
+        section
+            .as_array()?
+            .iter()
+            .find(|t| t.get("name").and_then(toml::Value::as_str) == Some(name))?
+    };
+    (entry.get("harness").and_then(toml::Value::as_bool) == Some(false))
+        .then(|| "custom Cargo harness (harness = false)".into())
+}
+
+fn field<'a>(value: &'a Value, name: &str) -> Result<&'a str, String> {
+    value[name]
+        .as_str()
+        .ok_or_else(|| format!("missing {name} in cargo metadata"))
+}
+
+pub(super) fn discover(filter: Option<&str>) -> Result<Project, String> {
+    let output = super::cargo()
+        .args(["metadata", "--no-deps", "--frozen", "--format-version", "1"])
+        .output()
+        .map_err(|e| format!("cannot run cargo metadata: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "cargo metadata failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let data: Value = serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
+    let root = PathBuf::from(field(&data, "workspace_root")?)
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    let mut project = Project {
+        root,
+        build: field(&data, "target_directory")?.into(),
+        files: BTreeMap::new(),
+        packages: Vec::new(),
+    };
+    let members = data["workspace_default_members"]
+        .as_array()
+        .ok_or("missing Cargo default members")?;
+    let packages = data["packages"]
+        .as_array()
+        .ok_or("missing Cargo packages")?;
+    let mut matched = false;
+    for id in members {
+        let package = packages
+            .iter()
+            .find(|p| p["id"] == *id)
+            .ok_or("missing default package")?;
+        let manifest = Path::new(field(package, "manifest_path")?);
+        let root = manifest.parent().ok_or("missing package directory")?;
+        let doc: toml::Table = fs::read_to_string(manifest)
+            .map_err(|e| e.to_string())?
+            .parse()
+            .map_err(|e| format!("invalid Cargo.toml: {e}"))?;
+        let mut found = Package {
+            name: field(package, "name")?.into(),
+            targets: Vec::new(),
+        };
+        for t in package["targets"]
+            .as_array()
+            .ok_or("missing Cargo targets")?
+        {
+            let kind = match t["kind"][0].as_str() {
+                Some("lib" | "rlib" | "dylib" | "cdylib" | "staticlib" | "proc-macro") => "lib",
+                Some("bin") => "bin",
+                Some("test") => "test",
+                Some("example") if t["test"] == true => "example",
+                Some("bench") if t["test"] == true => "bench",
+                _ => continue,
+            };
+            let name = field(t, "name")?;
+            let selected = filter.is_none_or(|pick| kind == "test" && pick == name);
+            // Integration tests can refer to the package's library contracts.
+            if !selected && kind != "lib" {
+                continue;
+            }
+            matched |= selected;
+            let path = PathBuf::from(field(t, "src_path")?);
+            let base = path.parent().ok_or("missing target directory")?.to_owned();
+            let dir = Directory {
+                ordinary: base.clone(),
+                explicit: base,
+            };
+            let mut target = Target {
+                kind,
+                name: name.into(),
+                path: path.clone(),
+                selected,
+                modules: Vec::new(),
+                exclusions: Vec::new(),
+            };
+            let mut search = Search {
+                root,
+                files: &mut project.files,
+                active: BTreeSet::new(),
+                target: &mut target,
+            };
+            if let Err(reason) =
+                search.file(&path, String::new(), dir, target_guard(&doc, t, kind, name))
+            {
+                target
+                    .exclusions
+                    .push(format!("{}: {reason}", path.display()));
+            }
+            found.targets.push(target);
+        }
+        project.packages.push(found);
+    }
+    if let Some(name) = filter
+        && !matched
+    {
+        return Err(format!(
+            "no Cargo integration test target named {name:?} in the default members"
+        ));
+    }
+    Ok(project)
+}
