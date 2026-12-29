@@ -1,7 +1,15 @@
 // cargo run --locked --features tokio --example tokio_refund
 // The server credits the refund before the customer receives its response.
 // A timeout can trigger a retry even when the original refund succeeded.
-use std::{collections::BTreeSet, time::Duration};
+//
+// To try both checks in your own crate, enable Verificable's tokio feature,
+// copy this file to tests/fixtures/tokio_refund.rs and put these lines in
+// tests/verificable_dst.rs. Change OncePerId to EveryAttempt to see the bug.
+// use verificable::testing::dst::tokio;
+// include!("fixtures/tokio_refund.rs");
+// verificable::dst_test!(refund_real, tokio, requests(), real);
+// verificable::dst_test!(refund_sim, sim, requests(), |r| simulated(r, Policy::OncePerId));
+use std::{collections::BTreeSet, future::Future, time::Duration};
 use verificable::testing::{
     cases::{Cases, Failure, Status},
     sim,
@@ -57,9 +65,10 @@ fn check((id, cents): Request, (first, paid): (First, u64)) -> Result<(), String
 
 async fn real(request: Request) -> Result<(), String> {
     let wait = async {
+        let deadline = tokio::time::Instant::now() + DELAY;
         tokio::select! {
-            _ = tokio::time::sleep(DELAY) => First::Response,
-            _ = tokio::time::sleep(DELAY) => First::Timeout,
+            _ = tokio::time::sleep_until(deadline) => First::Response,
+            _ = tokio::time::sleep_until(deadline) => First::Timeout,
         }
     };
     check(request, refund(request, Policy::OncePerId, wait).await)
@@ -67,9 +76,10 @@ async fn real(request: Request) -> Result<(), String> {
 
 async fn simulated(request: Request, policy: Policy) -> Result<(), String> {
     let wait = async {
+        let deadline = sim::time::Instant::now() + DELAY;
         sim::select! {
-            _ = sim::time::sleep(DELAY) => First::Response,
-            _ = sim::time::sleep(DELAY) => First::Timeout,
+            _ = sim::time::sleep_until(deadline) => First::Response,
+            _ = sim::time::sleep_until(deadline) => First::Timeout,
         }
     };
     let receipt = refund(request, policy, wait).await;
@@ -80,6 +90,7 @@ async fn simulated(request: Request, policy: Policy) -> Result<(), String> {
 type ResultBox = Result<(), Box<dyn std::error::Error>>;
 
 fn run_tokio(request: Request) -> ResultBox {
+    // Pausing the clock avoids wall-clock waits. Either timer can still win.
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .start_paused(true)
@@ -91,7 +102,8 @@ fn run_tokio(request: Request) -> ResultBox {
 fn main() -> ResultBox {
     let batch = requests().prepare();
     let count = batch.inputs().len();
-    assert!(batch.error.is_none() && !batch.exhausted && count > 0);
+    assert!(batch.error.is_none() && !batch.exhausted);
+    let first_request = batch.inputs().next().ok_or("no refund requests")?;
     for &request in batch.inputs() {
         run_tokio(request)?;
     }
@@ -107,12 +119,13 @@ fn main() -> ResultBox {
     );
 
     // Every input is positive, so the first one already exposes the bug.
+    const BUG: &str = "every-attempt-v1";
     let every = |&r: &Request| sim::Runtime::new(simulated(r, Policy::EveryAttempt));
-    let broken = batch.check("every-attempt-v1", every, sim::Runtime::state);
-    assert_eq!(broken.status, Status::Failed);
+    let broken = batch.check(BUG, every, sim::Runtime::state);
+    assert_eq!((broken.status, broken.inputs), (Status::Failed, 1));
     assert!(!broken.interrupted && broken.samples == 0 && broken.failures < broken.paths);
     let failure = broken.first_failure.unwrap();
-    let &(id, cents) = failure.input();
+    let &(id, cents) = first_request;
     let reason = format!("Timeout id={id} expected={cents} paid={}", 2 * cents);
     assert_eq!(failure.kind(), &sim::Failure::Root(reason.clone()));
     println!(
@@ -123,12 +136,7 @@ fn main() -> ResultBox {
     // Load the concrete input and all choices, including forced steps.
     type Saved = Failure<Request, sim::Step, sim::Failure, sim::State>;
     let saved = Saved::decode(&failure.encode()?)?;
-    saved.replay_for(
-        "every-attempt-v1",
-        failure.input(),
-        every,
-        sim::Runtime::state,
-    )?;
+    saved.replay_for(BUG, first_request, every, sim::Runtime::state)?;
     let steps: Vec<_> = saved.trace().iter().map(|d| d.chosen).collect();
     println!(
         "sim exact replay: input={:?} decisions={steps:?}",
