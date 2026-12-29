@@ -15,6 +15,7 @@ def checked (w : UScalarTy) (n : Nat) : RustM (UScalar w) :=
 
 def add (x y : UScalar w) := checked w (x.val + y.val)
 def mul (x y : UScalar w) := checked w (x.val * y.val)
+def complement (x : UScalar w) : UScalar w := ⟨~~~x.bv⟩
 
 def sub (x y : UScalar w) : RustM (UScalar w) :=
   if x.val < y.val then .fail .panic else .ok ⟨BitVec.ofNat _ (x.val - y.val)⟩
@@ -38,6 +39,7 @@ theorem mul_eq (x y : UScalar w) : mul x y = x * y :=
   checked_eq w (x.val * y.val)
 
 theorem sub_eq (x y : UScalar w) : sub x y = x - y := rfl
+theorem complement_eq (x : UScalar w) : complement x = ~~~x := rfl
 
 theorem quotient_eq (x y : UScalar w) : quotient x y = x / y := by
   change quotient x y = UScalar.div x y
@@ -68,6 +70,7 @@ def checked (w : IScalarTy) (n : Int) : RustM (IScalar w) :=
 def add (x y : IScalar w) := checked w (x.val + y.val)
 def sub (x y : IScalar w) := checked w (x.val - y.val)
 def mul (x y : IScalar w) := checked w (x.val * y.val)
+def complement (x : IScalar w) : IScalar w := ⟨~~~x.bv⟩
 
 def divide (f : Int → Int → Int) (x y : IScalar w) : RustM (IScalar w) :=
   if y.val = 0 then .fail .panic else
@@ -85,6 +88,7 @@ theorem checked_eq (w : IScalarTy) (n : Int) : checked w n = IScalar.tryMk w n :
 theorem add_eq (x y : IScalar w) : add x y = x + y := checked_eq w _
 theorem sub_eq (x y : IScalar w) : sub x y = x - y := checked_eq w _
 theorem mul_eq (x y : IScalar w) : mul x y = x * y := checked_eq w _
+theorem complement_eq (x : IScalar w) : complement x = ~~~x := rfl
 
 theorem quotient_eq (x y : IScalar w) : quotient x y = x / y := by
   change quotient x y = IScalar.div x y
@@ -103,6 +107,11 @@ theorem remainder_eq (x y : IScalar w) : remainder x y = x % y := by
     Bool.and_eq_true, decide_eq_true_eq, h]
 
 end Signed
+
+-- Aeneas lifts an intermediate pure value such as the first ! in !!x.
+-- Only this constructor is pure. A bind of a checked operation still
+-- propagates its failure, even if its result is discarded.
+theorem lift_eq {α : Type} (x : α) : Aeneas.Std.lift x = RustM.ok x := rfl
 
 -- Different placements of a continuation around a conditional give the
 -- same left-to-right evaluation, even when an arm panics or diverges.
@@ -137,7 +146,8 @@ elab "relate_source " label:str " [" decls:ident,* "]" : tactic => do
   let names := decls.getElems
   evalTactic (← `(tactic| simp only [$[$names:ident],*, add_eq, sub_eq, mul_eq,
     quotient_eq, remainder_eq, Signed.add_eq, Signed.sub_eq, Signed.mul_eq,
-    Signed.quotient_eq, Signed.remainder_eq, Aeneas.Std.bind_tc_eq, Aeneas.Std.bind_assoc,
+    Signed.quotient_eq, Signed.remainder_eq, complement_eq, Signed.complement_eq, lift_eq,
+    Aeneas.Std.bind_tc_eq, Aeneas.Std.bind_assoc,
     Aeneas.Std.bind_ok, Aeneas.Std.bind_pure, bind_if, Aeneas.Std.uncurry_apply_pair,
     prop_equality, decide_eq_true_eq, Bool.decide_coe, decide_not, Bool.not_true, Bool.not_false,
     Bool.false_eq_true, eq_self, ite_true, ite_false]))

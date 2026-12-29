@@ -201,11 +201,11 @@ impl<'a> Eval<'a> {
             Expr::Unary(u) if matches!(u.op, UnOp::Not(_)) => {
                 let value = self.expr(frame, &u.expr)?;
                 let op = if value.ty == Ty::Bool {
-                    "Bool.not "
+                    "Bool.not".to_owned()
                 } else {
-                    "~~~"
+                    self.types.operation(value.ty, "complement")?
                 };
-                Ok(Value::new(value.ty, format!("({op}{})", value.term)))
+                Ok(Value::new(value.ty, format!("({op} {})", value.term)))
             }
             Expr::Unary(_) | Expr::Field(_) => {
                 frame.get(&state::place(e).ok_or("unknown source read")?)

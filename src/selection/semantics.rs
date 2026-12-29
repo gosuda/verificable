@@ -89,6 +89,18 @@ fn literal_width_inference_flows_back_through_locals_and_uses_the_rust_fallback(
 }
 
 #[test]
+fn a_bitwise_complement_is_pure_even_when_the_extraction_lifts_it() {
+    let src = "fn word(x:u16)->u16 { !!x }
+               fn flag(x:bool)->bool { !x }
+               fn mask(p:bool,x:u8)->u8 { let m = !7; if p { m } else { x } }";
+    let lean = render(src, &selected(src, None));
+    assert!(lean.contains("Verificable.Source.complement (Verificable.Source.complement v0)"));
+    assert!(lean.contains("Bool.not v0"));
+    assert!(lean.contains("let n0 := 7#u8"));
+    assert!(lean.contains("Verificable.Source.complement (w := .U8)"));
+}
+
+#[test]
 fn short_circuiting_does_not_hoist_a_fallible_operand() {
     for (op, branch) in [("&&", "then ("), ("||", "else (")] {
         let src = format!("fn f(x:u8,b:bool)->bool {{ b {op} 10 / x > 0 }}");
