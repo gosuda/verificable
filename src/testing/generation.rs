@@ -33,8 +33,13 @@ impl Kind {
 }
 
 pub fn analyze(expr: &Expr, params: &[(&str, Kind)]) -> Plan {
+    analyze_in(expr, params, &[])
+}
+
+pub fn analyze_in(expr: &Expr, params: &[(&str, Kind)], shadowed: &[&str]) -> Plan {
     let mut reader = Reader {
         params,
+        shadowed,
         plan: Plan {
             kinds: params.iter().map(|(_, kind)| *kind).collect(),
             rules: Vec::new(),
@@ -47,6 +52,7 @@ pub fn analyze(expr: &Expr, params: &[(&str, Kind)]) -> Plan {
 
 struct Reader<'a> {
     params: &'a [(&'a str, Kind)],
+    shadowed: &'a [&'a str],
     plan: Plan,
 }
 
@@ -66,6 +72,13 @@ fn inner(mut expr: &Expr) -> &Expr {
 struct Atom(Term, Option<Kind>);
 
 impl Reader<'_> {
+    fn integer(&self, name: &str) -> Option<Kind> {
+        if self.shadowed.contains(&name) {
+            return None;
+        }
+        Kind::integer(name)
+    }
+
     fn param(&self, expr: &Expr) -> Option<(usize, Kind)> {
         let Expr::Path(path) = inner(expr) else {
             return None;
@@ -88,7 +101,7 @@ impl Reader<'_> {
         let literal = |n, kind| Some(Atom(Term::Literal(n), kind));
         let cast = |source: &Expr, name: &str| {
             let Atom(term, _) = self.atom(source)?;
-            let dest = Kind::integer(name)?;
+            let dest = self.integer(name)?;
             // Narrowing and signed casts can change the value. Only keep
             // an identity conversion, considering earlier guards.
             let before = term.span(&self.plan.bounds()?);
@@ -118,7 +131,7 @@ impl Reader<'_> {
                 literal(ZERO.minus(magnitude), Kind::integer(n.suffix()))
             }
             Expr::Path(p) if p.qself.is_none() && p.path.segments.len() == 2 => {
-                let kind = Kind::integer(&p.path.segments[0].ident.to_string())?;
+                let kind = self.integer(&p.path.segments[0].ident.to_string())?;
                 let value = match p.path.segments[1].ident.to_string().as_str() {
                     "MIN" => kind.bounds().lo,
                     "MAX" => kind.bounds().hi,

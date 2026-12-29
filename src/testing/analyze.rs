@@ -553,7 +553,21 @@ impl Analysis<'_> {
                 .map(|p| (p.name.as_str(), self.types.kind(p)))
                 .collect();
             let expr = syn::parse2(condition.clone()).map_err(|e| format!("requires: {e}"))?;
-            Some(generation::analyze(&expr, &args))
+            // A local type or import can give `u128::from` or `u64::MAX`
+            // an entirely different meaning.
+            let shadowed: Vec<_> = self
+                .types
+                .declared
+                .iter()
+                .chain(self.types.imports.keys())
+                .map(String::as_str)
+                .filter(|name| generation::Kind::integer(name).is_some())
+                .collect();
+            Some(if shadowed.is_empty() {
+                generation::analyze(&expr, &args)
+            } else {
+                generation::analyze_in(&expr, &args, &shadowed)
+            })
         } else {
             None
         };
