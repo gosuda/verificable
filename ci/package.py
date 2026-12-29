@@ -70,14 +70,34 @@ with tarfile.open(archive, "r:gz") as package:
           and manifest["dev-dependencies"]["proptest"]["features"] == ["std"],
           "expected proptest only as a minimal development dependency")
     readme = read("README.md").decode()
+    intro = readme.partition("## Why Verificable?")[0]
+    check(readme.startswith("# Verificable\n")
+          and "Lean + Property Based Testing + Deterministic Simulation Testing" in intro
+          and all(token in intro for token in ("₩7,000", "₩10,000", "₩3,000", "₩14,000",
+                                               "4/6", "0/6", "0/2", "experimental branch"))
+          and "Give your agent a Rust project or file." in intro,
+          "missing refund introduction or project/file guidance")
+    # GitHub resolves the checkout-relative links. Neither recording belongs in the crate.
+    refunds = "demo/asciinema/refunds/"
+    panels = re.findall(r"<details>(.*?)</details>", intro, re.S)
+    check(any("24 seconds" in p and f"]({refunds}refunds.gif)" in p
+              and f"asciinema play {refunds}refunds.cast" in p for p in panels)
+          and f"]({refunds}README.md)" in intro and f"]({refunds}refunds.cast)" in intro
+          and not any(path.startswith("demo/asciinema/") for path in names),
+          "missing links to the source-only refund recording")
+    check(git("show", f"HEAD:{refunds}refunds.gif").startswith(b"GIF89a")
+          and b"refunds.cast" in git("show", f"HEAD:{refunds}README.md"),
+          "missing refund GIF or replay guide")
+    header, *events = map(json.loads, git("show", f"HEAD:{refunds}refunds.cast").splitlines())
+    check(header["version"] == 2 and header["duration"] == 24 and events and events[-1][0] == 24
+          and all(event[1] == "o" for event in events), "invalid refund recording")
     recordings = "2f41826cf48676cb6b28eedaf51b62e52efe866c/demo/asciinema/reservations/"
     inline = f"https://raw.githubusercontent.com/gosuda/verificable/{recordings}comparison.gif"
     viewer = f"https://github.com/gosuda/verificable/blob/{recordings}"
-    check(readme.startswith(f'# Verificable\n\n<img src="{inline}" width="100%"')
-          and readme.count("comparison.gif") == 1
-          and "TESTS PASSED / BUG UNDETECTED" in readme.splitlines()[2]
-          and "Give your agent a Rust project or file." in readme,
-          "missing project/file intro or comparison at the top of README")
+    check(readme.count("comparison.gif") == 1
+          and any("stale cancellation" in p and f'<img src="{inline}" width="100%"' in p
+                  and "TESTS PASSED / BUG UNDETECTED" in p for p in panels),
+          "missing pinned cancellation comparison")
     for file in ["verificable-on.gif", "verificable-off.gif", "comparison.cast",
                  "verificable-on.cast", "verificable-off.cast"]:
         check(readme.count(f"]({viewer}{file})") == 1 and readme.count(file) == 1,
