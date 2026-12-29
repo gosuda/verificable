@@ -1,32 +1,36 @@
 # Verificable
 
-**Lean + Property Based Testing + Deterministic Simulation Testing**
+**Lean + Property Based Testing + Deterministic Simulation Testing == Verificable**
 
 Two buyers each requested ₩7,000 from a seller with ₩10,000.
 All three implementations left **₩3,000** in the account, but one approved
 **₩14,000** in refunds.
 
-An LLM drafts the [Rust contract](demo/seller-balance/policy.rs).
-You review it against the seller's refund policy.
+An LLM drafts the [Rust contract](https://github.com/gosuda/verificable/blob/v0.3.0/demo/seller-balance/policy.rs).
+You review it against the rule that each approved refund must debit the
+account exactly once.
 
-- **Lean** proves that the pure `next_balance` calculation meets the contract.
-  In a separate [two-buyer model](examples/lean_schedule/Proofs.lean), it proves
-  that each compare-and-exchange (CAS) or mutex step preserves the sum of
-  the balance and approved refunds.
+- **Lean 4** proves the contract for the pure `next_balance` calculation.
+  In a separate [two-buyer model](https://github.com/gosuda/verificable/blob/v0.3.0/examples/lean_schedule/Proofs.lean),
+  it proves that compare-and-exchange (CAS) and mutex updates conserve funds.
 - **PBT varies the inputs.** With different balances, amounts and operations,
-  [`locked` and `cas`](demo/seller-balance/balance.rs) each passed **1,000** isolated calls.
-- **DST varies the order** of the same Lean steps, keeping the two requests
-  fixed. Both refunds were approved in **4/6** schedules with separate reads
-  and writes, **0/6** with CAS and **0/2** with a mutex. Replay the first
-  failure to see both buyers read ₩10,000 before either writes ₩3,000.
+  [`locked` and `cas`](https://github.com/gosuda/verificable/blob/v0.3.0/demo/seller-balance/balance.rs)
+  each passed **1,000** isolated calls.
+- **DST varies the order.** With both requests fixed at ₩7,000, separate
+  reads and writes approved both refunds in **4/6** schedules. CAS did so
+  in **0/6** and a mutex in **0/2**.
 
-**Verificable 0.2.0** includes Lean and PBT. DST and the shared Lean model
-are available only on this experimental branch.
+**Verificable 0.3.0** connects PBT and DST. The library and examples
+generate each input once, then vary thread schedules or simulate lost
+replies. Replay a failure with its input and exact sequence of events.
 
 <details>
 <summary>Watch the double refund unfold in 24 seconds</summary>
 
-![Both buyers read ₩10,000 and write ₩3,000. Four split schedules approve both ₩7,000 requests. All CAS and mutex schedules approve just one.](demo/asciinema/refunds/refunds.gif)
+![Both buyers read ₩10,000 and write ₩3,000. Four split schedules approve both ₩7,000 requests. All CAS and mutex schedules approve just one.](https://raw.githubusercontent.com/gosuda/verificable/v0.3.0/demo/asciinema/refunds/refunds.gif)
+
+The GIF and [asciicast](https://raw.githubusercontent.com/gosuda/verificable/v0.3.0/demo/asciinema/refunds/refunds.cast)
+are in the Git checkout only. The crates.io package omits both.
 
 ```sh
 asciinema play demo/asciinema/refunds/refunds.cast
@@ -34,8 +38,37 @@ asciinema play demo/asciinema/refunds/refunds.cast
 
 </details>
 
-[Read the trace and reproduce it](demo/asciinema/refunds/README.md)
-· [Local asciicast](demo/asciinema/refunds/refunds.cast)
+<details>
+<summary>Run 35 refund cases and replay the failures</summary>
+
+Run the [combined example](https://github.com/gosuda/verificable/tree/v0.3.0/examples/refund_schedule)
+from the [0.3.0 checkout](https://github.com/gosuda/verificable/tree/v0.3.0)
+with Rust 1.89 or later, Lean 4.36.0 and Lake. Use a fresh filename for
+each recording.
+
+```sh
+cargo run --locked --quiet --example refund_schedule
+cargo run --locked --quiet --example refund_schedule -- record refunds.json
+cargo run --locked --quiet --example refund_schedule -- replay refunds.json
+```
+
+Seed 0 gives **3 fixed and 32 generated inputs**. For each, the example
+compares Rust thread steps with Lean and checks a separate virtual network
+where a lost reply triggers a retry. It explores every modeled order for
+these inputs. Replay checks only the saved paths, including the split
+update that approved ₩14,000 and a smaller case that approved ₩2 from ₩1.
+
+**Why vary both?** A faulty CAS can decline a refund after a conflict.
+A single call never hits that conflict. With two ₩7,000 requests, one
+decline looks right. Change the second request to ₩3,000 and both must
+succeed. The working CAS retries and leaves ₩0, as the replay shows.
+
+The 0.2.0 CLI already supported Lean proofs and single-call property tests.
+Those checks run separately from this simulation.
+
+</details>
+
+[Read the trace and reproduce it](https://github.com/gosuda/verificable/blob/v0.3.0/demo/asciinema/refunds/README.md)
 · [Install the proof tools](#install-the-proof-tools)
 
 <p align="center">

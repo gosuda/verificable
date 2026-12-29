@@ -74,20 +74,33 @@ with tarfile.open(archive, "r:gz") as package:
           "expected proptest only as a minimal development dependency")
     readme = read("README.md").decode()
     intro = readme.partition("## Why Verificable?")[0]
-    check(readme.startswith("# Verificable\n")
-          and "Lean + Property Based Testing + Deterministic Simulation Testing" in intro
+    formula = "Lean + Property Based Testing + Deterministic Simulation Testing == Verificable"
+    check(readme.startswith(f"# Verificable\n\n**{formula}**\n")
+          and f"**Verificable {release}**" in intro and "experimental branch" not in intro
           and all(token in intro for token in ("₩7,000", "₩10,000", "₩3,000", "₩14,000",
-                                               "4/6", "0/6", "0/2", "experimental branch"))
+                                               "4/6", "0/6", "0/2"))
           and "Give your agent a Rust project or file." in intro,
           "missing refund introduction or project/file guidance")
-    # GitHub resolves the checkout-relative links. Neither recording belongs in the crate.
+    # The packaged README must work without a checkout. Keep the recordings in Git.
     refunds = "demo/asciinema/refunds/"
+    repo = "https://github.com/gosuda/verificable"
+    checkout = f"{repo}/tree/v{release}"
+    raw = f"https://raw.githubusercontent.com/gosuda/verificable/v{release}/{refunds}"
     panels = re.findall(r"<details>(.*?)</details>", intro, re.S)
-    check(any("24 seconds" in p and f"]({refunds}refunds.gif)" in p
-              and f"asciinema play {refunds}refunds.cast" in p for p in panels)
-          and f"]({refunds}README.md)" in intro and f"]({refunds}refunds.cast)" in intro
+    preview = next((p for p in panels if "24 seconds" in p), "")
+    alt = re.search(r"!\[([^\]\n]+)\]\(" + re.escape(raw + "refunds.gif") + r"\)", preview)
+    check(alt and all(token in alt[1] for token in ("₩10,000", "₩3,000", "₩7,000"))
+          and f"]({raw}refunds.cast)" in preview and "Git checkout only" in preview
+          and f"asciinema play {refunds}refunds.cast" in preview
+          and f"]({repo}/blob/v{release}/{refunds}README.md)" in intro
+          and f"]({refunds}" not in intro
           and not any(path.startswith("demo/asciinema/") for path in names),
-          "missing links to the source-only refund recording")
+          "expected a tag-pinned, Git-only refund recording and text alternative")
+    command = "cargo run --locked --quiet --example refund_schedule"
+    check(any(f"]({checkout})" in p and f"]({checkout}/examples/refund_schedule)" in p
+              and "3 fixed and 32 generated inputs" in p
+              and all(f"{command} -- {op} refunds.json" in p for op in ("record", "replay"))
+              for p in panels), "missing tagged checkout or refund replay commands")
     check(git("show", f"HEAD:{refunds}refunds.gif").startswith(b"GIF89a")
           and b"refunds.cast" in git("show", f"HEAD:{refunds}README.md"),
           "missing refund GIF or replay guide")
