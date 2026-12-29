@@ -7,8 +7,11 @@ nightly-2026-11-25 for both runs. The manifest pins Aeneas and hax-lean.
   python3 ci/translation.py --quick "$RUNNER_TEMP"  # Verify, after ci/plain.sh
   python3 ci/translation.py --fresh "$HOME/translation"  # standalone full matrix
 
-To reproduce the historical verdicts, put the 0.3.0 CLI built from
-675f1034a9953bf02838c3407250b7b63a3a020d on PATH and run
+To reproduce the historical verdicts, put the published v0.3.0 CLI on PATH.
+The measurements used 675f1034a9953bf02838c3407250b7b63a3a020d. Release
+720e048156f20922ffeca34057e3f7a9b9243ea7 has identical Rust and Lean code,
+cases and Cargo.lock. Only README, the package description and its CI check
+changed.
 
   python3 ci/translation.py --baseline --fresh "$HOME/translation-030"
 
@@ -212,8 +215,9 @@ def correspondence(t):
 
 
 def verify(name, workspace, verdict, baseline, env=None):
+    # Allow the CLI's 2700 s budget for a cold cache or a busy dependency lock.
     p = subprocess.run(["cargo", "verificable", "--json", "--keep", workspace, pinned_source(name)],
-                       env=env, text=True, capture_output=True, timeout=600)
+                       env=env, text=True, capture_output=True, timeout=3000)
     check(p.stdout.strip(), f"{name}: no CLI report (exit {p.returncode})")
     report = json.loads(p.stdout)
     code = {"verified": 0, "open_goals": 1}.get(verdict, 3)
