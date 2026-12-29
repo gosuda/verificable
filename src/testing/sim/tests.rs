@@ -1,10 +1,10 @@
-use super::{
-    self as tokio, Event, Failure, Runtime, State, Step,
-    time::{Duration, Instant, sleep, timeout},
-};
 use crate::testing::{
     cases::{self, Cases, ReplayError, Status},
     schedule::{self, Model, Outcome},
+    sim::{
+        self as tokio, Event, Failure, Runtime, State, Step,
+        time::{Duration, Instant, sleep, timeout},
+    },
 };
 
 #[test]
