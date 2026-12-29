@@ -33,7 +33,39 @@ pub enum Kind {
     Other,
 }
 
+/// Include both extremes and opposing extremes for pairs of parameters.
+/// A parameter's position can change without hiding an underflow at zero.
+pub fn boundary(edge: usize, index: usize, max: u128) -> u128 {
+    match edge {
+        0 => 0,
+        1 => max,
+        2 => max.min(1),
+        3 => max.saturating_sub(1),
+        _ if ((index >> ((edge - 4) / 2)) + edge).is_multiple_of(2) => 0,
+        _ => max,
+    }
+}
+
+/// Number of boundary rows covering each pair in either direction.
+pub fn probes(params: usize) -> usize {
+    4 + 2 * params.clamp(1, 32).next_power_of_two().ilog2() as usize
+}
+
 impl Kind {
+    /// An independent argument can be signed even if all the inferred bounds
+    /// concern unsigned arguments. Include MIN both with and without the prefix.
+    pub fn independent(self, edge: usize, index: usize) -> Option<u128> {
+        let span = self.bounds();
+        let n = boundary(edge, index, span.hi.1);
+        Some(match self {
+            Kind::Other => return None,
+            Kind::Signed(_) if edge == 2 => 0,
+            Kind::Signed(_) if edge == 3 => (-1i128) as u128,
+            Kind::Signed(_) if n == 0 => span.lo.1,
+            _ => n,
+        })
+    }
+
     pub fn bounds(self) -> Span {
         let (lo, hi) = match self {
             Self::Unsigned(bits) => (ZERO, Number(0, u128::MAX >> (128 - bits))),
@@ -188,12 +220,40 @@ pub struct Plan {
 
 impl Plan {
     pub fn generation(&self) -> Generation {
-        if self.rules.is_empty() || self.draw(|_| 0).iter().all(Option::is_none) {
+        if self.edges() == 0 {
             Generation::Filter
         } else if self.complete {
             Generation::Direct
         } else {
             Generation::Partial
+        }
+    }
+
+    /// Number of constructed boundary rows, or zero when no value can be
+    /// proposed. No contract runs while calculating these bounds.
+    pub fn edges(&self) -> usize {
+        let mut draws = 0;
+        let values = self.draw(|_| {
+            draws += 1;
+            0
+        });
+        if values.iter().all(Option::is_none) {
+            0
+        } else if !self.complete
+            && values
+                .iter()
+                .enumerate()
+                .any(|(i, n)| n.is_none() && self.kinds[i].independent(0, i).is_some())
+        {
+            // An opaque suffix might only run for one value of an earlier
+            // argument. Also cross the other arguments' extrema *inside*
+            // that guard. Leave room for all independent probes at cases=1.
+            let raw = probes(self.kinds.len());
+            raw.min(20 - raw)
+        } else if draws > 1 {
+            6
+        } else {
+            4
         }
     }
 
@@ -300,7 +360,17 @@ impl Plan {
             // Correlated bounds can rule out an endpoint, for instance
             // a <= b && b == c && a != c at the smallest b. Try nearby
             // points without consuming another draw or running user code.
-            let candidates = [n, n.plus(ONE), n.minus(ONE), lo, hi];
+            // Equal parts of a fixed total can meet only in the middle.
+            let middle = lo.plus(Number(0, hi.minus(lo).1 / 2));
+            let candidates = [
+                n,
+                n.plus(ONE),
+                n.minus(ONE),
+                lo,
+                hi,
+                middle,
+                middle.plus(ONE),
+            ];
             let selected = candidates.into_iter().find(|&value| {
                 if value < lo || value > hi {
                     return false;

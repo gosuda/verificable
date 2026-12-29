@@ -52,6 +52,11 @@ fn extreme_values_use_the_whole_primitive_range() {
 #[test]
 fn relations_survive_every_choice() {
     let params = [("a", U), ("b", U), ("total", U)];
+    check(
+        "a <= 9999 && b <= 9999 && a == b && a + b == 10000",
+        &params[..2],
+        |v| v == [5000, 5000],
+    );
     check("a < b && b < total", &params, |v| {
         v[0] < v[1] && v[1] < v[2]
     });
@@ -77,6 +82,22 @@ fn relations_survive_every_choice() {
     check("b <= total && a <= total - b", &params, |v| {
         v[1] <= v[2] && v[0] <= v[2] - v[1]
     });
+}
+
+#[test]
+fn independent_probes_cross_every_pair_of_signed_arguments() {
+    let kind = Kind::Signed(64);
+    for n in 2..=32 {
+        let count = super::plan::probes(n);
+        for i in 0..n {
+            for j in (0..n).filter(|&j| i != j) {
+                assert!((0..count).any(|edge| {
+                    kind.independent(edge, i) == Some(i64::MIN as u128)
+                        && kind.independent(edge, j) == Some(i64::MAX as u128)
+                }));
+            }
+        }
+    }
 }
 
 #[test]

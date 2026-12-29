@@ -173,6 +173,10 @@ pub fn signed(paid: i64, returned: i64, refund: i64) { for _ in 0..1 {} }
 pub fn empty(items: &[u8]) { for _ in 0..1 {} }
 #[hax_lib::requires(a == 12345 && b + 1 > 0 && b < u64::MAX)]
 pub fn late(a: u64, b: u64) { for _ in 0..1 {} }
+#[hax_lib::requires(a == 500 && b - a <= i64::MAX)]
+pub fn signed_suffix(a: i64, b: i64) { for _ in 0..1 {} }
+#[hax_lib::requires(n == 123 && paid - returned <= u64::MAX)]
+pub fn difference_suffix(n: u64, paid: u64, returned: u64) { for _ in 0..1 {} }
 #[hax_lib::requires(check(a) && a < u64::MAX)]
 pub fn effect(a: u64) { for _ in 0..1 {} }
 fn check(a: u64) -> bool { assert!(a != u64::MAX); true }
@@ -185,6 +189,8 @@ fn check(a: u64) -> bool { assert!(a != u64::MAX); true }
         ("signed", "partial"),
         ("empty", "filter"),
         ("late", "partial"),
+        ("signed_suffix", "partial"),
+        ("difference_suffix", "partial"),
         ("effect", "filter"),
     ] {
         let t = target(&value, name);
@@ -200,6 +206,27 @@ fn check(a: u64) -> bool { assert!(a != u64::MAX); true }
         target(&value, "effect")["failure"]["input"]["a"],
         u64::MAX.to_string()
     );
+}
+
+#[test]
+fn alternate_encodings_of_one_input_do_not_satisfy_a_budget() {
+    // The generator can pick +0.0 as a small integer or by its bits.
+    // A positive sign test excludes the distinguishable -0.0.
+    let source = r"
+#[hax_lib::requires(x == 1234567 && y == 0.0 && y.is_sign_positive())]
+pub fn only_zero(x: u64, y: f64) { for _ in 0..1 {} }
+#[hax_lib::requires(xs.len() == 1 && xs[0] == 0.0 && xs[0].is_sign_positive())]
+pub fn one_vec(xs: Vec<f32>) { for _ in 0..1 {} }
+";
+    let value = json(&mut command(&["--cases", "2", "--seed", "1"]), source);
+    assert_eq!(value["exit_code"], 8, "{value}");
+    for name in ["only_zero", "one_vec"] {
+        let run = &target(&value, name)["methods"][0];
+        assert_eq!(run["status"], "missing", "{run}");
+        assert_eq!(run["inputs"], 1, "{run}");
+        assert_eq!(run["attempts"], 40);
+        assert!(run["duplicates"].as_u64().unwrap() > 0);
+    }
 }
 
 #[test]
