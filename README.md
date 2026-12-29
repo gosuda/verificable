@@ -1968,6 +1968,9 @@ For [`increment` in `packet.rs`](#verify-a-specific-rule),
 `Verificable.Source.increment.body_eq` covers even the overflow at 255.
 `subject.increment.spec.correspondence` establishes what the contract
 means. `subject.increment.spec.proof` guarantees success only through 254.
+In `Check`, [`Verificable.Source.increment.correct`](https://github.com/gosuda/verificable/blob/v0.3.1/lean/CorrespondenceAudit.lean)
+combines the contract and correspondence proofs to show that the source
+model succeeds and satisfies its postcondition for every byte below 255.
 
 **Why check the translation?** For an [`Account`](https://github.com/gosuda/verificable/blob/v0.3.1/cases/account.rs)
 with `(balance, id) = (3, 9)`, `account.set(7)` returns 3 and leaves
