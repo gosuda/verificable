@@ -134,6 +134,11 @@ pub async fn first_free(taken: [bool; 16]) -> usize {
 pub async fn occupied(taken: [bool; 16]) {
     assert!(taken.contains(&true));
 }
+pub enum Slots { Reserved([bool; 16]) }
+pub async fn wrapped(slots: Slots) {
+    let Slots::Reserved(taken) = slots;
+    assert!(taken.contains(&false));
+}
 pub async fn larger(taken: [bool; 17]) {}
 ";
     let value = json(&mut command(&["--cases", "1"]), source);
@@ -143,6 +148,11 @@ pub async fn larger(taken: [bool; 17]) {}
     assert_eq!(failure["method"], "pbt");
     assert_eq!(failure["replay"], "v1-00_01x16_");
     assert_eq!(failure["reproduced"], true);
+    // The method and the sole enum variant each have a replay word.
+    let wrapped = &target(&value, "wrapped")["failure"];
+    assert_eq!(wrapped["kind"], "function_panicked", "{wrapped}");
+    assert_eq!(wrapped["replay"], "v1-0000_01x16_");
+    assert_eq!(wrapped["reproduced"], true);
     let passed = method(target(&value, "occupied"), "pbt");
     assert_eq!(passed["status"], "passed");
     assert_eq!(passed["exhaustive"], true);
