@@ -19,10 +19,13 @@ cargo verificable generalize --all-tests --replace keep the original name and fi
 Preview follows Cargo's default members, unit tests and integration tests.
 Only scalar examples with an explicit relation or an independent hax_lib
 postcondition can become property tests. A fixed answer alone supplies no rule.
+Unresolved names and item macros may need manual review. Threads or network
+effects need a model for verificable::dst_test! in tests/verificable_dst.rs.
 Review suggestions and exclusions. No mode proves a property.
 
 Changes require --all-tests. --test NAME is preview only. Never combine --write
-and --replace. Both run the changed tests with Cargo offline before installation.
+and --replace. Both run the changed tests with Cargo offline in a private copy.
+Validation failure leaves the original sources in place.
 Only use them on trusted projects. Build scripts, macros and tests can run code.
 Rerun a generated test with its ordinary Cargo target and -- --exact NAME.";
 
@@ -89,10 +92,10 @@ pub(super) fn run(args: Vec<OsString>) -> Result<(), (u8, String)> {
         println!("No changes needed.");
     } else {
         apply::install(&project, &plan).map_err(|e| (3, e))?;
-        println!(
-            "Cargo passed. Updated {} file(s). Rerun each test with its target and -- --exact NAME.",
-            plan.changes.len()
-        );
+        println!("Cargo passed. Updated {} file(s).", plan.changes.len());
+        for check in &plan.checks {
+            println!("Rerun with {}", check.command());
+        }
     }
     Ok(())
 }

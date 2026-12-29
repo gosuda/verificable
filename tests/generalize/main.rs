@@ -127,8 +127,8 @@ fn help_describes_the_two_mutations_and_the_preview() {
             "generalize",
             "--test NAME",
             "--all-tests",
-            "--write",
-            "--replace",
+            "--all-tests --write",
+            "--all-tests --replace",
             "preview",
             "regression",
         ] {
@@ -215,7 +215,9 @@ fn write_then_replace_preserves_regression_and_filters_and_is_repeatable() {
     let manifest = read(root, "Cargo.toml");
     let report = generalize(root, &["--write", "--all-tests"], 0);
     assert!(
-        report.contains("verificable_generalized_capped"),
+        report.contains(
+            "cargo test -p shop --test refund -- --exact capped verificable_generalized_capped"
+        ),
         "{report}"
     );
     let written = read(root, path);

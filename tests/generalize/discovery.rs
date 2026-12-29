@@ -163,7 +163,7 @@ fn no_conversion_without_a_rule_or_for_unsupported_test_semantics() {
 #[test] #[should_panic] fn expected_panic() { panic!() }
 #[cfg(any())] #[test] fn inactive() { let n = 8; assert!(refund(n, 3) <= n); }
 #[test] async fn special() { }
-mod asynchronous { #[tokio::test] async fn special() { } }
+mod asynchronous { #[tokio::test] async fn special() { tokio::spawn(async {}); } }
 "#;
     put(root, "tests/unusual.rs", cases);
     put(
@@ -181,6 +181,11 @@ mod asynchronous { #[tokio::test] async fn special() { } }
     ] {
         let plan = generalize(root, args, 0);
         assert!(!plan.contains("action=convert"), "{plan}");
+        assert!(
+            plan.lines()
+                .any(|l| l.contains("asynchronous::special") && l.contains("dst_test!")),
+            "{plan}"
+        );
         for reason in [
             "fixed expected value",
             "unsupported",
@@ -271,7 +276,11 @@ mod r#type {
     assert!(preview.contains("function=r#type::r#match"), "{preview}");
     assert!(preview.contains("action=convert"), "{preview}");
     generalize(root, &["--all-tests", "--write"], 0);
-    generalize(root, &["--all-tests", "--replace"], 0);
+    let report = generalize(root, &["--all-tests", "--replace"], 0);
+    assert!(
+        report.contains("cargo test -p shop --lib -- --exact r#type::r#match"),
+        "{report}"
+    );
     let tests = cargo(root, &["--lib", "--", "--exact", "r#type::r#match"], 0);
     assert!(tests.contains("1 passed"), "{tests}");
     let replaced = read(root, "src/lib.rs");

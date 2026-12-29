@@ -319,10 +319,11 @@ impl<'a> Context<'a> {
         Some(properties)
     }
 
+    pub fn effects(&self, test: &ItemFn) -> Option<Decision> {
+        scheduling(text(self.code(), &*test.block))
+    }
+
     pub fn decide(&self, test: &ItemFn) -> Decision {
-        if let Some(effects) = scheduling(text(self.code(), &*test.block)) {
-            return effects;
-        }
         if !plain(test)
             || !test.sig.inputs.is_empty()
             || !matches!(test.sig.output, ReturnType::Default)
