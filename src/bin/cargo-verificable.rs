@@ -286,7 +286,7 @@ fn verify_source(
     }
     for (theorem, target) in report.theorems.iter().zip(&scan.targets) {
         println!(
-            "verified {} goals={} axioms={} {} closed_by={} mode={}",
+            "verified {} goals={} axioms={} {} correspondence=proved closed_by={} mode={}",
             theorem.name,
             theorem.conditions,
             theorem.axioms.join(","),

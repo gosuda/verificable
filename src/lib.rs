@@ -25,6 +25,7 @@
 //! # Ok::<_, verificable::Error>(())
 //! ```
 mod boolean_contracts;
+mod correspondence;
 mod dependencies;
 mod environment;
 mod guard;
@@ -225,12 +226,13 @@ impl Verifier {
                 "explicit hax_lib::ensures contracts required".into(),
             ));
         }
-        self.run(start, &input, None)
+        self.run(start, source, &input, None)
     }
 
     fn run(
         &self,
         start: Instant,
+        original: &str,
         input: &input::Input<'_>,
         scope: Option<&Scan>,
     ) -> Result<Report, Error> {
@@ -238,7 +240,7 @@ impl Verifier {
             if let Some(scan) = scope {
                 fs::write(runner.dir.join("selection.json"), scan.json().to_string())?;
             }
-            project::verify(runner, input, self.reuse_dependencies, scope)
+            project::verify(runner, original, input, self.reuse_dependencies, scope)
         })
     }
 

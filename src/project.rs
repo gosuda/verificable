@@ -310,10 +310,15 @@ fn prepare(lean: &Path, input: &Input<'_>, selected: &[Selected]) -> Result<(), 
         ));
     }
     lake.push_str("\n[[lean_lib]]\nname = \"Vermilion\"\n\n[[lean_lib]]\nname = \"Audit\"\n");
+    for module in ["SpecAudit", "CorrespondenceAudit"] {
+        lake.push_str(&format!("\n[[lean_lib]]\nname = \"{module}\"\n"));
+    }
     fs::write(lean.join("lakefile.toml"), lake)?;
     fs::write(lean.join("lake-manifest.json"), MANIFEST)?;
     fs::create_dir_all(lean.join("Vermilion/Vstd"))?;
-    fs::write(lean.join("Audit.lean"), include_str!("../lean/Audit.lean"))?;
+    for (path, code) in sources!("Audit.lean", "SpecAudit.lean", "CorrespondenceAudit.lean") {
+        fs::write(lean.join(path), code)?;
+    }
     fs::write(
         lean.join("Diagnostics.lean"),
         include_str!("../lean/Diagnostics.lean"),
@@ -457,6 +462,8 @@ fn build_dependencies(
             "Subject.Extraction",
             "Vermilion.Obligations",
             "Audit",
+            "SpecAudit",
+            "CorrespondenceAudit",
         ],
         writer_lock,
     )?;
@@ -474,6 +481,7 @@ fn build_dependencies(
 
 pub(crate) fn verify(
     runner: &Runner<'_>,
+    original: &str,
     input: &Input<'_>,
     reuse: bool,
     scope: Option<&Scan>,
@@ -489,6 +497,8 @@ pub(crate) fn verify(
         },
     )?;
     prepare(&lean, input, selected)?;
+    let script = crate::correspondence::script(original, input, selected)?;
+    fs::write(lean.join("Correspondence.lean"), script)?;
     let version = runner.run(&lean, "lean", "lean", &["--githash"])?;
     if !version.lines().any(|line| line == LEAN_REV) {
         return Err(Error::Evidence("expected Lean 4.36.0".into()));
@@ -532,6 +542,23 @@ fn build_and_prove(
 ) -> Result<Report, Error> {
     let guard = build_dependencies(runner, lean, cache)?;
     let lock = guard.as_ref().map(|guard| &guard.file);
+    // The original-source theorems live in a fresh module, separate from
+    // both the hax obligations and the shared tactic cache.
+    let related = runner.run_with_lock(
+        lean,
+        "correspondence",
+        "lake",
+        &[
+            "env",
+            "lean",
+            "-DwarningAsError=true",
+            "-o",
+            ".lake/build/lib/lean/Correspondence.olean",
+            "Correspondence.lean",
+        ],
+        lock,
+    )?;
+    crate::correspondence::compiled(&input.targets, &related)?;
     let result = runner.run_with_lock(
         lean,
         "messages",
@@ -579,11 +606,35 @@ fn build_and_prove(
         lean,
         "audit",
         "lake",
-        &["env", "lean", "-DwarningAsError=true", "Check.lean"],
+        &[
+            "env",
+            "lean",
+            "-DwarningAsError=true",
+            "-o",
+            ".lake/build/lib/lean/Check.olean",
+            "Check.lean",
+        ],
         lock,
     )?;
     proof::check_calls(selected, &audit, &input.direct_calls)?;
     let audited = proof::checked(input.mode, &input.targets, &log, &audit)?;
+    let replayed = runner.run_with_lock(
+        lean,
+        "correspondence-replay",
+        "lake",
+        &["env", "leanchecker", "-v", "Correspondence"],
+        lock,
+    )?;
+    // Check contains the kernel theorem for the actual .spec assembly.
+    // Replay the importing module separately from its dependency.
+    let specs = runner.run_with_lock(
+        lean,
+        "spec-replay",
+        "lake",
+        &["env", "leanchecker", "-v", "Check"],
+        lock,
+    )?;
+    let related = audited.correspondence_replayed(&replayed, &specs)?;
     let replay = runner.run_with_lock(
         lean,
         "replay",
@@ -591,7 +642,7 @@ fn build_and_prove(
         &["env", "leanchecker", "-v", "VerificableProof"],
         lock,
     );
-    audited.replayed(replay)
+    related.replayed(replay)
 }
 
 #[cfg(test)]

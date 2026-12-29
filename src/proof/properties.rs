@@ -136,11 +136,12 @@ proptest! {
         ).collect();
         let trace = "[vrml.ladder] discharged by grind\n".repeat(rows.iter().map(|r| r.goals).sum());
         let checks: Vec<_> = rows.iter().map(|row|
-            format!("VERIFICABLE CHECKED subject.{}.spec.proof {}\n", row.name, row.axioms)
+            format!("VERIFICABLE CHECKED subject.{0}.spec.proof {1}\nVERIFICABLE SPEC subject.{0}\nVERIFICABLE CORRESPONDENCE subject.{0}\n", row.name, row.axioms)
         ).collect();
         let log = format!("trace\n{}{}", goals.join("\n"), trace);
         let audit: String = checks.iter().rev().cloned().collect();
-        let audited = || checked(Mode::Contracts, &targets, &log, &audit).unwrap();
+        let audited = || checked(Mode::Contracts, &targets, &log, &audit).unwrap()
+            .correspondence_replayed("replaying Correspondence\n", "replaying Check\n").unwrap();
         let marker = "replaying VerificableProof\n";
         let report = audited().replayed(Ok(marker.to_owned())).unwrap();
         prop_assert_eq!(report.theorems.len(), rows.len());
@@ -180,6 +181,12 @@ proptest! {
             String::new(),
             checks[j].clone(),
             checks[i].replace(name, "wrong"),
+            checks[i].replace(&format!("SPEC subject.{name}"), "SPEC subject.wrong"),
+            checks[i].replace(&format!("CORRESPONDENCE subject.{name}"), "CORRESPONDENCE subject.wrong"),
+            checks[i].replace(&format!("VERIFICABLE SPEC subject.{name}\n"), ""),
+            checks[i].replace(&format!("VERIFICABLE CORRESPONDENCE subject.{name}\n"), ""),
+            format!("{}VERIFICABLE SPEC subject.{name}\n", checks[i]),
+            format!("{}VERIFICABLE CORRESPONDENCE subject.{name}\n", checks[i]),
             format!("VERIFICABLE CHECKED subject.{name}.spec.proof propext,sorryAx\n"),
             format!("VERIFICABLE CHECKED subject.{name}.spec.proof untrusted.{name}\n"),
         ] {

@@ -478,7 +478,15 @@ impl Runner<'_> {
         }
         // Only protocol logs are parsed. A missing or oversized transcript is a failure.
         match log {
-            "hax" | "dependencies" | "lean" | "prove" | "audit" | "replay" => {
+            "hax"
+            | "dependencies"
+            | "lean"
+            | "prove"
+            | "audit"
+            | "replay"
+            | "correspondence"
+            | "correspondence-replay"
+            | "spec-replay" => {
                 if file.metadata()?.len() > 4 * 1024 * 1024 {
                     return Err(Error::Evidence(format!("oversized {log} transcript")));
                 }

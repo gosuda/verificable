@@ -60,3 +60,29 @@ theorem bind_if {α β : Type} (p : Prop) [Decidable p] (x y : RustM α) (k : α
   split <;> rfl
 
 end Verificable.Source
+
+namespace Verificable.Source
+-- Aeneas may coerce the two Booleans to propositions before comparing
+-- them. Convert the result back to equality of the original truth values.
+theorem prop_equality (p q : Prop) [Decidable p] [Decidable q] [Decidable (p = q)] :
+    decide (p = q) = decide (decide p = decide q) := by
+  by_cases hp : p <;> by_cases hq : q <;> simp [hp, hq]
+
+open Lean Elab Tactic
+
+elab "relate_source " label:str " [" decls:ident,* "]" : tactic => do
+  let names := decls.getElems
+  evalTactic (← `(tactic| simp only [$[$names:ident],*, add_eq, sub_eq, mul_eq,
+    quotient_eq, remainder_eq, Aeneas.Std.bind_tc_eq, Aeneas.Std.bind_assoc,
+    Aeneas.Std.bind_ok, Aeneas.Std.bind_pure, bind_if, Aeneas.Std.uncurry_apply_pair,
+    prop_equality, decide_eq_true_eq, Bool.decide_coe, decide_not, Bool.not_true, Bool.not_false,
+    Bool.false_eq_true, eq_self, ite_true, ite_false]))
+  -- A Boolean equality may be extracted as a nest of conditionals.
+  -- Prove this on the two actual terms, never normalize the source copy.
+  unless (← getUnsolvedGoals).isEmpty do
+    evalTactic (← `(tactic| try grind only))
+  unless (← getUnsolvedGoals).isEmpty do
+    throwError "VERIFICABLE MISMATCH {label.getString}\n{← getMainGoal}"
+  IO.println s!"VERIFICABLE RELATED {label.getString}"
+
+end Verificable.Source

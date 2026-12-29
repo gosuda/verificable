@@ -683,7 +683,7 @@ impl Verifier {
         let start = Instant::now();
         let Selection { scan, input } = select(source, function)?;
         validate(&scan)?;
-        let report = self.run(start, &input, Some(&scan))?;
+        let report = self.run(start, source, &input, Some(&scan))?;
         Ok(SelectionReport { report, scan })
     }
 }

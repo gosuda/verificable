@@ -127,6 +127,7 @@ impl Comparison {
                     "target": t.name, "name": theorem.name, "mode": t.mode.to_string(),
                     "goals": theorem.conditions, "closed_by": output::closer(theorem),
                     "axioms": theorem.axioms,
+                    "correspondence": output::correspondence(t),
                 }));
             }
         }
