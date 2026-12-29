@@ -1,4 +1,5 @@
-//! Deterministic simulation tests shared by Cargo and the project checker.
+//! Registered simulations and async property tests shared by Cargo and the
+//! project checker.
 //!
 //! Add Verificable as a dev-dependency and write one [`crate::dst_test!`] per
 //! scenario at the top level of `tests/verificable_dst.rs`. Cargo discovers the
@@ -33,13 +34,23 @@
 //! not malicious scenarios or records.
 mod model;
 mod replay;
+#[cfg(feature = "tokio")]
+mod runtime;
 mod thread;
 
 #[cfg(test)]
 mod tests;
+#[cfg(all(test, feature = "tokio"))]
+mod tests_runtime;
 
+/// The Tokio runtime used by registered property tests. A project can
+/// also use its own Tokio 1.x dependency with additional features.
+#[cfg(feature = "tokio")]
+pub use ::tokio;
 pub use model::model;
 pub(super) use replay::Replay;
+#[cfg(feature = "tokio")]
+pub use runtime::tokio;
 pub use thread::threads;
 
 use super::{
@@ -60,6 +71,27 @@ use std::{env, fs::File, path::Path};
 /// supported scoped-thread Rust source, an input mapping and an independent
 /// `fn(&threads::Input, &threads::Execution) -> Result<(), String>` property.
 /// It checks every completed execution, including rejected operations.
+///
+/// Enable the `tokio` feature on the Verificable dev-dependency to pass an
+/// owned case to an async property. Return `()` or `Result<(), String>`.
+/// `tokio` starts a fresh current-thread runtime with paused Tokio time and
+/// all available I/O drivers for each input. Await task handles to check
+/// their results. Only failures observed by the property count. Timeouts
+/// on the paused clock can elapse before external I/O completes. Call
+/// `tokio::time::resume()` when the property needs wall time.
+///
+/// ```
+/// # #[cfg(feature = "tokio")]
+/// # mod example {
+/// use verificable::testing::{cases::Cases, dst::tokio};
+///
+/// verificable::dst_test!(joined, tokio, Cases::any::<u8>().seed(42),
+///     |n| async move {
+///         let task = tokio::spawn(async move { n });
+///         assert_eq!(task.await.unwrap(), n);
+///     });
+/// # }
+/// ```
 ///
 /// ```
 /// use verificable::testing::{cases::Cases, network::*};
@@ -90,7 +122,10 @@ use std::{env, fs::File, path::Path};
 /// `cargo test` fails for incomplete searches and violations. The CLI reports
 /// exit 6 for tested scenarios, 7 for violations and 8 for incomplete searches.
 /// Both print the same `cargo verificable test --dst-replay TOKEN` for a
-/// violation. Replay checks just that path, with the current admission rules.
+/// violation. Replay checks the current admission rules. Real Tokio retries
+/// only the input. It cannot reproduce scheduling, I/O or clock decisions.
+/// A different failure still fails. A retry that passes leaves the recorded
+/// failure unconfirmed (exit 8).
 #[macro_export]
 macro_rules! dst_test {
     ($name:ident, $engine:ident, $($arg:expr),+ $(,)?) => {
@@ -258,7 +293,12 @@ pub fn run(
     } else {
         println!("verificable dst {event}");
         if let Some(token) = event["failure"]["replay"].as_str() {
-            println!("    replay: cargo verificable test --dst-replay {token}");
+            let action = if engine == "tokio" {
+                "retry input only"
+            } else {
+                "replay"
+            };
+            println!("    {action}: cargo verificable test --dst-replay {token}");
         }
     }
     match event["status"].as_str() {
