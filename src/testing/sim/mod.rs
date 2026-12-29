@@ -46,13 +46,18 @@
 //! native Tokio property tests for OS I/O, external wakes, real time and
 //! operations outside this model. Only the input can be retried there.
 mod runtime;
+mod select;
+pub mod sync;
 pub mod task;
 pub mod time;
 
 #[cfg(test)]
 mod tests;
 
+pub use crate::__verificable_sim_select as select;
 pub use runtime::{Event, Failure, Runtime, State, Step};
+#[doc(hidden)]
+pub use select::poll_branches as __select;
 pub use task::spawn;
 
 /// Record a stable application value for comparison on case replay.
