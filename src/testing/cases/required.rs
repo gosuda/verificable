@@ -1,0 +1,207 @@
+use super::{Arbitrary, Batch, Cases, Generation, Generator, Inputs};
+use crate::testing::generation::{
+    self, Kind,
+    plan::{boundary, probes},
+};
+use crate::testing::harness::choices::Deck;
+use std::cell::RefCell;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::rc::Rc;
+
+/// Generate inputs using a Rust precondition and check that same expression
+/// on the actual values. One parameter produces one value. Multiple parameters
+/// produce a tuple. A slice parameter borrows a vector owned by the batch.
+///
+/// If only a prefix is supported the remainder still filters the candidates.
+/// An unsupported condition uses ordinary generation followed by filtering.
+/// The expression must be deterministic and free of side effects.
+///
+/// ```
+/// use verificable::testing::cases::{Generation, requires};
+///
+/// let indexed = requires!(|xs: &[u8], i: usize| !xs.is_empty() && i < xs.len())
+///     .prepare();
+/// assert_eq!(indexed.generation, Some(Generation::Direct));
+/// assert_eq!(indexed.inputs().len(), 32);
+/// assert!(indexed.inputs().all(|(xs, i)| xs.get(*i).is_some()));
+///
+/// let limit = 20u64;
+/// let filtered = requires!(|x: u64| x > 0 && x.count_ones() < limit as u32)
+///     .prepare();
+/// assert_eq!(filtered.generation, Some(Generation::Partial));
+/// assert!(filtered.inputs().all(|&x| x > 0 && x.count_ones() < limit as u32));
+/// ```
+#[macro_export]
+macro_rules! requires {
+    (@pattern $name:ident) => { $name };
+    (@pattern $($name:ident),+) => { ($($name),+) };
+    (|$($name:ident : $ty:ty),+ $(,)?| $condition:expr $(,)?) => {{
+        $crate::testing::cases::__guided(
+            ::core::stringify!($condition),
+            &[$((::core::stringify!($name),
+                  <$ty as $crate::testing::cases::__Argument>::kind())),+],
+            |g, mut planned| ($(
+                <$ty as $crate::testing::cases::__Argument>::draw(g, planned.next().flatten())
+            ),+),
+            |input| {
+                let $crate::requires!(@pattern $($name),+) = input;
+                $(
+                    let $name: $ty = <$ty as $crate::testing::cases::__Argument>::read($name);
+                    let _ = &$name;
+                )+
+                $condition
+            },
+        )
+    }};
+}
+
+// Keep the macro independent of the caller's crate name and imports. It
+// needs to turn each declared type into an owned, replayable input.
+pub trait Argument<'a>: Sized {
+    type Owned: Arbitrary;
+    fn read(input: &'a Self::Owned) -> Self;
+
+    fn kind() -> Kind {
+        Self::Owned::KIND
+    }
+
+    fn draw(g: &mut Generator, value: Option<u128>) -> Self::Owned {
+        Self::Owned::planned(g, value)
+    }
+}
+
+impl<'a, T: Arbitrary + Clone> Argument<'a> for T {
+    type Owned = T;
+    fn read(input: &'a T) -> Self {
+        input.clone()
+    }
+}
+
+impl<'a, T: Arbitrary> Argument<'a> for &'a [T] {
+    type Owned = Vec<T>;
+    fn read(input: &'a Self::Owned) -> Self {
+        input
+    }
+}
+
+type Predicate<'a, C> = Box<dyn Fn(&C) -> bool + 'a>;
+type Build<C> = fn(&mut Generator, std::vec::IntoIter<Option<u128>>) -> C;
+
+struct Relation<'a, C> {
+    plan: Rc<generation::Plan>,
+    test: Predicate<'a, C>,
+    build: Build<C>,
+}
+
+pub(super) struct Conditions<'a, C> {
+    relation: Option<Relation<'a, C>>,
+    pub filter: Option<Predicate<'a, C>>,
+}
+
+impl<C> Conditions<'_, C> {
+    pub fn new() -> Self {
+        Self {
+            relation: None,
+            filter: None,
+        }
+    }
+
+    pub fn generation(&self) -> Option<Generation> {
+        use Generation::*;
+        match (
+            self.relation.as_ref().map(|r| r.plan.generation()),
+            &self.filter,
+        ) {
+            (mode, None) => mode,
+            (None | Some(Filter), Some(_)) => Some(Filter),
+            _ => Some(Partial),
+        }
+    }
+
+    pub fn admits(&self, input: &C) -> Result<bool, String> {
+        evaluate(|| {
+            self.relation.as_ref().is_none_or(|r| (r.test)(input))
+                && self.filter.as_ref().is_none_or(|f| f(input))
+        })
+    }
+}
+
+fn evaluate(check: impl FnOnce() -> bool) -> Result<bool, String> {
+    catch_unwind(AssertUnwindSafe(check)).map_err(|error| {
+        let message = error
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| error.downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("unknown panic");
+        format!("precondition panicked: {message}")
+    })
+}
+
+impl<C> Batch<'_, C> {
+    // A constraint such as x+y == n must not hide overflow at the raw
+    // boundaries. These checks never count as model executions or admissions.
+    pub(super) fn probe(&mut self) {
+        let Some(relation) = &self.conditions.relation else {
+            return;
+        };
+        let plan = &relation.plan;
+        let raw = probes(plan.kinds.len());
+        // An opaque suffix may only run inside an inferred range. Check
+        // opposing extremes there too, without consuming the sampling deck.
+        let total = if self.generation == Some(Generation::Partial) {
+            2 * raw
+        } else {
+            raw
+        };
+        for row in 0..total {
+            let edge = row % raw;
+            let mut values = if row < raw {
+                vec![None; plan.kinds.len()]
+            } else {
+                plan.choose(|i, max| boundary(edge, i, max))
+            };
+            for (i, value) in values.iter_mut().enumerate() {
+                *value = value.or_else(|| plan.kinds[i].independent(edge, i));
+            }
+            let input = (relation.build)(&mut Generator::new(edge, 0), values.into_iter());
+            self.probes += 1;
+            if let Err(message) = self.conditions.admits(&input) {
+                self.error = Some(format!("boundary probe {}: {message}", self.probes));
+                return;
+            }
+        }
+    }
+}
+
+pub fn guided<'a, C: Arbitrary + 'a>(
+    condition: &str,
+    params: &[(&str, Kind)],
+    build: Build<C>,
+    test: impl Fn(&C) -> bool + 'a,
+) -> Cases<'a, C> {
+    // A Rust expression unknown to this parser still has its native filter.
+    let expr =
+        syn::parse_str(condition).unwrap_or_else(|_| syn::Expr::Verbatim(Default::default()));
+    let plan = Rc::new(generation::analyze(&expr, params));
+    let mut cases = Cases::any::<C>();
+    if plan.generation() != Generation::Filter {
+        let plan = Rc::clone(&plan);
+        let state = RefCell::new((Deck::default(), false));
+        let draw = move |g: &mut Generator| {
+            let (deck, mixed) = &mut *state.borrow_mut();
+            let values = plan.draw(|max| g.offset(max, deck, *mixed));
+            let input = build(g, values.into_iter());
+            // Crossing the high and low boundaries adds no coverage if
+            // all arguments depend on the same one choice.
+            *mixed |= g.multiple_draws();
+            input
+        };
+        cases.inputs = Inputs::Generated(Box::new(draw), C::SIZE);
+    }
+    cases.conditions.relation = Some(Relation {
+        plan,
+        test: Box::new(test),
+        build,
+    });
+    cases
+}

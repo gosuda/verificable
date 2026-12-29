@@ -185,6 +185,53 @@ fn virtual_roots_use_default_members_and_subdirectories_select_their_package() {
 }
 
 #[test]
+fn a_package_root_follows_cargos_default_members_but_a_file_stays_local() {
+    let dir = project(GOOD);
+    let root = dir.path();
+    let manifest = fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    let workspace = format!("{manifest}\n[workspace]\nresolver='2'\nmembers=['nested']\n");
+    package(&root.join("nested"), "member", "edition='2024'");
+    write(root, "nested/src/lib.rs", BAD);
+    write(root, "Cargo.toml", &workspace);
+    let default = results(root, &[], 6);
+    assert_eq!(default["files"].as_array().unwrap().len(), 1);
+    assert_eq!(file(&default, "src/lib.rs")["edition"], "2021");
+
+    write(
+        root,
+        "Cargo.toml",
+        format!("{workspace}default-members=['nested']\n"),
+    );
+    let chosen = results(root, &[], 7);
+    assert_eq!(chosen["files"].as_array().unwrap().len(), 1);
+    assert_eq!(file(&chosen, "nested/src/lib.rs")["edition"], "2024");
+    let local = command(&["--json", "src/lib.rs"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert_eq!(local.status.code(), Some(6), "{local:?}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&local.stdout).unwrap()["scope"],
+        "file"
+    );
+
+    write(
+        root,
+        "Cargo.toml",
+        format!("{workspace}default-members=['.', 'nested']\n"),
+    );
+    assert_eq!(results(root, &[], 7)["files"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        results(&root.join("nested/src"), &[], 7)["files"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(!root.join("Cargo.lock").exists());
+}
+
+#[test]
 fn a_failure_has_a_file_and_edition_and_does_not_hide_other_results() {
     let dir = project("mod first; mod second; mod third;");
     let root = dir.path();

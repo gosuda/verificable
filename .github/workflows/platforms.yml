@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       registry:
-        description: Verify the published 0.2.0 instead of installing from the local archive
+        description: Verify the published 0.3.0 instead of installing from the local archive
         type: boolean
         default: false
 permissions:

@@ -1,9 +1,9 @@
 [package]
 name = "verificable"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.89"
-description = "Check panic freedom and Rust contracts on supported functions and methods with Lean 4."
+description = "Prove Rust contracts and panic freedom with Lean 4. Run property-based tests and deterministic simulations."
 license = "Apache-2.0"
 repository = "https://github.com/gosuda/verificable"
 readme = "README.md"
@@ -11,6 +11,10 @@ keywords = ["verification", "contracts", "hax", "lean", "vermilion"]
 categories = ["development-tools", "command-line-utilities"]
 include = [
     "/src/**/*.rs", "/src/testing/harness/shuttle.lock", "/tests/**/*.rs", "/cases/*.rs",
+    "/examples/network.rs", "/examples/refund_schedule/*.rs",
+    "/examples/lean_schedule/*.rs", "/examples/lean_schedule/*.lean",
+    "/examples/lean_schedule/lakefile.toml", "/examples/lean_schedule/lake-manifest.json",
+    "/examples/lean_schedule/lean-toolchain", "/examples/lean_schedule/check.sh",
     "/lean/**/*.lean", "/lean/input.toml", "/lean/input.lock",
     "/lean/lake-manifest.json", "/lean/mathlib-modules",
     "/skills/verificable/SKILL.md",
@@ -28,6 +32,7 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 hax-lib = "=0.5.1"
 proc-macro2 = { version = "1.0.95", features = ["span-locations"] }
 semver = "1"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = { version = "0.11", default-features = false }
 syn = { version = "3", features = ["full", "visit"] }

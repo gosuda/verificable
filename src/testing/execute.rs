@@ -1,6 +1,6 @@
 //! Build the test programs and run every required method of each function.
 use super::{
-    Failure, Kind, MethodRun, MethodStatus, Status, TestReport, TestTarget, Tester,
+    Failure, Generation, Kind, MethodRun, MethodStatus, Status, TestReport, TestTarget, Tester,
     analyze::{File, Function},
     program::{self, Flavor, Program},
     report::Method,
@@ -166,6 +166,9 @@ impl Tester {
             *run = finding.run;
             target.failure = finding.failure;
             error = finding.error;
+        }
+        if target.generation.is_some() && target.methods.iter().all(|run| run.guided == 0) {
+            target.generation = Some(Generation::Filter);
         }
         let miri = target.methods.iter_mut().find(|m| m.method == Method::Miri);
         let slow = |f: &Failure| f.kind == Kind::TimedOut;

@@ -10,7 +10,9 @@ use std::{
 use verificable::testing::{Method, MethodStatus, Pin, Status, Tester};
 
 mod asynchronous;
+mod dst;
 mod edition;
+mod generation;
 mod limits;
 mod objects;
 mod project;
@@ -302,8 +304,19 @@ pub fn single(a: u8) { for _ in 0..a {} }
         (&contradiction["filtered"], &contradiction["exhaustive"]),
         (&65_536.into(), &true.into())
     );
+    // One constructed pair is still only one input. The larger type was
+    // not enumerated, even though its bounds specify a single pair.
+    let one = method("one");
+    assert_eq!(target(&value, "one")["generation"], "direct");
+    assert_eq!(one["inputs"], 1);
+    assert_eq!(one["attempts"], 50 * 20);
+    assert!(one["duplicates"].as_u64().unwrap() > 0);
+    assert_eq!(one["exhaustive"], false);
     // The only allowed input ran. No more exist.
     assert_eq!(target(&value, "single")["status"], "tested");
+    assert_eq!(target(&value, "single")["generation"], "filter");
+    assert_eq!(method("single")["attempts"], 256);
+    assert_eq!(method("single")["guided"], 0);
     assert_eq!(method("single")["inputs"], 1);
 }
 

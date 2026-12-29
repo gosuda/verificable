@@ -1,7 +1,11 @@
 //! Runs inside the generated test program, natively or under Miri. It has no
 //! dependencies. The parent process reads the events and never trusts a
 //! program that exits without a final one.
-use super::choices::{self, Hints, Source};
+use super::{
+    choices::{self, Hints, Source},
+    generation::Plan,
+    guidance::Guide,
+};
 use std::{
     cell::{Cell, RefCell},
     collections::HashSet,
@@ -112,13 +116,26 @@ impl Arb for bool {
     plain!();
 }
 
+// Printable ASCII has a short spelling. Keep only one choice per generated
+// character, including replacement characters from invalid scalar values.
+// Replaying older choices still accepts both spellings.
+fn character_choice(c: char) -> u64 {
+    if c.is_ascii_graphic() || c == ' ' {
+        (c as u64 + 95 - u64::from(b'a')) % 95
+    } else {
+        95 + c as u64
+    }
+}
+
 impl Arb for char {
     // The printable ASCII characters come first, starting at 'a'.
     fn arb(s: &mut Source) -> Self {
         let choice = s.draw(95 + 0x10_FFFF, |_, rng| match rng.up_to(19) {
             0..=15 => rng.up_to(94),
-            16 | 17 => 95 + rng.up_to(0x7FF),
-            _ => 95 + rng.up_to(0x10_FFFF),
+            n => {
+                let code = rng.up_to(if n <= 17 { 0x7FF } else { 0x10_FFFF });
+                character_choice(char::from_u32(code as u32).unwrap_or(char::REPLACEMENT_CHARACTER))
+            }
         });
         if choice < 95 {
             char::from(b' ' + ((choice as u8) + (b'a' - b' ')) % 95)
@@ -152,13 +169,19 @@ macro_rules! float {
                         <$t>::NEG_INFINITY,
                         <$t>::NAN,
                     ];
-                    match rng.up_to(9) {
-                        0..=3 => Source::magnitude(s, rng, WHOLE - 1),
-                        4..=6 => {
-                            let value: $t = special[rng.up_to(special.len() as u64 - 1) as usize];
-                            WHOLE.saturating_add(u64::from(value.to_bits()))
-                        }
-                        _ => WHOLE.saturating_add(rng.up_to(<$bits>::MAX as u64)),
+                    let value: $t = match rng.up_to(9) {
+                        0..=3 => return Source::magnitude(s, rng, WHOLE - 1),
+                        4..=6 => special[rng.up_to(special.len() as u64 - 1) as usize],
+                        _ => <$t>::from_bits(rng.up_to(<$bits>::MAX as u64) as $bits),
+                    };
+                    // Whole numbers, especially +0.0, can also occur as
+                    // bit patterns. Do not count them twice. Preserve -0.0
+                    // and distinct NaN payloads.
+                    let whole = value as u64;
+                    if whole < WHOLE && (whole as $t).to_bits() == value.to_bits() {
+                        whole
+                    } else {
+                        WHOLE.saturating_add(u64::from(value.to_bits()))
                     }
                 });
                 if choice < WHOLE {
@@ -197,8 +220,7 @@ impl Arb for String {
         s.repeat(planned, |s, i| {
             if let Some(&c) = text.get(i).filter(|c| c.is_ascii_graphic() || **c == ' ') {
                 // Offer the literal's character. Replaying uses the choice.
-                let offset = (c as u64 + 95 - u64::from(b'a')) % 95;
-                let choice = s.draw(95 + 0x10_FFFF, |_, _| offset);
+                let choice = s.draw(95 + 0x10_FFFF, |_, _| character_choice(c));
                 out.push(char::arb(&mut Source::replay(vec![choice])));
             } else {
                 out.push(char::arb(s));
@@ -499,6 +521,8 @@ pub struct Target {
     /// Draw exactly the choices of one input and print it.
     pub input: fn(&mut Source) -> Input,
     pub run: fn(&mut Source) -> Verdict,
+    pub generation: Option<fn() -> Plan>,
+    pub shared: &'static [usize],
 }
 
 thread_local! {
@@ -564,14 +588,20 @@ static CURRENT: Mutex<Option<(Instant, String)>> = Mutex::new(None);
 static INPUTS: AtomicU64 = AtomicU64::new(0);
 static FILTERED: AtomicU64 = AtomicU64::new(0);
 static UNCHECKED: AtomicU64 = AtomicU64::new(0);
+static ATTEMPTS: AtomicU64 = AtomicU64::new(0);
+static DUPLICATES: AtomicU64 = AtomicU64::new(0);
+static GUIDED: AtomicU64 = AtomicU64::new(0);
 
 fn counts() -> String {
     let count = |n: &AtomicU64| n.load(Ordering::Relaxed);
     format!(
-        "\"inputs\":{},\"filtered\":{},\"unchecked\":{}",
+        "\"inputs\":{},\"filtered\":{},\"unchecked\":{},\"attempts\":{},\"duplicates\":{},\"guided\":{}",
         count(&INPUTS),
         count(&FILTERED),
-        count(&UNCHECKED)
+        count(&UNCHECKED),
+        count(&ATTEMPTS),
+        count(&DUPLICATES),
+        count(&GUIDED)
     )
 }
 
@@ -682,25 +712,37 @@ impl Program {
         let all = choices::enumerate(fixed, limit, |s| drop((self.target.input)(s)));
         let finite = all.is_some();
         let complete = all.as_ref().is_some_and(|all| all.complete);
+        let guide = Guide::new(&self.target, scheduled, self.hints);
+        let probes = guide.as_ref().map_or(0, Guide::probes);
+        let mut deck = choices::Deck::default();
         let mut rng = choices::Rng::new(self.seed);
         let mut seen = HashSet::new();
         let mut orders = HashSet::new();
         let (mut tried, mut dropped, mut waits) = (HashSet::new(), HashSet::new(), 0);
         let (mut idle, mut local, mut steps) = (0u64, false, 0);
         let mut pending = all.map(|all| all.inputs.into_iter());
+        let mut repeated = false;
         for attempt in 0.. {
+            let mut offsets = None;
             let choices = match &mut pending {
                 Some(all) => match all.next() {
                     Some(choices) => choices,
                     None => break,
                 },
                 None => {
-                    if INPUTS.load(Ordering::Relaxed) == cases as u64
+                    if (INPUTS.load(Ordering::Relaxed) >= cases as u64 && attempt >= probes)
                         || attempt == cases.saturating_mul(20)
                     {
                         break;
                     }
-                    let mut source = Source::resume(fixed.to_vec(), rng.next(), self.hints);
+                    let seed = rng.next();
+                    let mut source = Source::resume(fixed.to_vec(), seed, self.hints);
+                    if let Some(guide) = &guide {
+                        // Keep ordinary draws for independent checks, also
+                        // when a tiny constructed domain keeps repeating.
+                        let ordinary = repeated || attempt % 128 == 127;
+                        offsets = guide.prepare(&mut source, attempt, ordinary, seed, &mut deck);
+                    }
                     drop((self.target.input)(&mut source));
                     let mut choices = source.choices();
                     if scheduled {
@@ -710,7 +752,13 @@ impl Program {
                     choices
                 }
             };
-            if !finite && !seen.insert(choices.clone()) {
+            ATTEMPTS.fetch_add(1, Ordering::Relaxed);
+            if offsets.is_some() {
+                GUIDED.fetch_add(1, Ordering::Relaxed);
+            }
+            repeated = !finite && !seen.insert(choices.clone());
+            if repeated {
+                DUPLICATES.fetch_add(1, Ordering::Relaxed);
                 continue;
             }
             let mut result = self.run(&choices);
@@ -742,15 +790,19 @@ impl Program {
                 }
                 (Verdict::Filtered, _) => drop(FILTERED.fetch_add(1, Ordering::Relaxed)),
                 (Verdict::Fail(first), source) => {
-                    INPUTS.fetch_add(1, Ordering::Relaxed);
-                    self.simplify(source, first, 20_000);
+                    if first.kind != "requires_panicked" {
+                        INPUTS.fetch_add(1, Ordering::Relaxed);
+                    }
+                    self.simplify(source, first, 20_000, guide.as_ref().zip(offsets));
                     return;
                 }
             }
         }
         let exhaustive = complete && UNCHECKED.load(Ordering::Relaxed) == 0;
+        let missed_probes = !finite && ATTEMPTS.load(Ordering::Relaxed) < probes as u64;
         event(&format!(
             "{{\"event\":\"done\",{},\"exhaustive\":{exhaustive},\"orders\":{},\
+             \"missed_probes\":{missed_probes},\
              \"waits\":{waits},\"dropped\":{},\"idle\":{idle},\"local\":{local}}}",
             counts(),
             orders.len(),
@@ -758,7 +810,13 @@ impl Program {
         ));
     }
 
-    fn simplify(&self, source: Source, first: Failure, attempts: usize) {
+    fn simplify(
+        &self,
+        source: Source,
+        first: Failure,
+        attempts: usize,
+        guided: Option<(&Guide, Vec<u64>)>,
+    ) {
         // Every deadlock leaks the stacks of the calls that never end.
         let attempts = match first.kind {
             "deadlock" => attempts.min(2_000),
@@ -775,6 +833,16 @@ impl Program {
         // simpler.
         let same =
             |candidate: &[u64]| !late() && run(candidate).is_some_and(|source| !source.expanded);
+        let mut initial = source.choices();
+        let mut attempts = attempts;
+        let mut related = true;
+        if let Some((guide, offsets)) = guided
+            && first.kind != "requires_panicked"
+        {
+            let budget = attempts / 4;
+            attempts -= budget;
+            (initial, related) = guide.shrink(self.target, &initial, offsets, budget, same);
+        }
         let shrink = |choices: Vec<u64>| match attempts {
             0 => (choices, false),
             // One choice before the stretches says that they are recorded.
@@ -800,8 +868,8 @@ impl Program {
             })
         };
         let several = source.choices().first() > Some(&0) && source.steps > 0;
-        let start = several.then(|| few(&self.arguments(&source.choices()), 200));
-        let start = start.flatten().unwrap_or_else(|| source.choices());
+        let start = several.then(|| few(&self.arguments(&initial), 200));
+        let start = start.flatten().unwrap_or(initial);
         let (mut choices, mut shrunk) = shrink(start);
         // Fewer calls or smaller arguments can need another order to fail.
         while shrunk && several {
@@ -816,7 +884,7 @@ impl Program {
             };
             (choices, shrunk) = shrink(next);
         }
-        self.report(&choices, first, shrunk && !late());
+        self.report(&choices, first, related && shrunk && !late());
     }
 
     /// The choices without the ones that only decide the order.
@@ -921,8 +989,10 @@ pub fn main(targets: &[Target], hints: Hints, lines: u32) {
                     Verdict::Pass(_) => INPUTS.fetch_add(1, Ordering::Relaxed),
                     Verdict::Filtered => FILTERED.fetch_add(1, Ordering::Relaxed),
                     Verdict::Fail(first) => {
-                        INPUTS.fetch_add(1, Ordering::Relaxed);
-                        program.simplify(source, first, number(attempts) as usize);
+                        if first.kind != "requires_panicked" {
+                            INPUTS.fetch_add(1, Ordering::Relaxed);
+                        }
+                        program.simplify(source, first, number(attempts) as usize, None);
                         return;
                     }
                 };

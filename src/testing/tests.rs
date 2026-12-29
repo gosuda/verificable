@@ -69,8 +69,49 @@ const HINTS: Hints = Hints {
     texts: &["ok", "a b"],
 };
 
+#[test]
+fn a_small_first_choice_visits_every_value_before_repeating() {
+    let mut deck = choices::Deck::default();
+    let mut rng = choices::Rng::new(42);
+    for max in [0, 1, 9998, u64::from(u16::MAX)] {
+        let mut seen = HashSet::new();
+        for n in 0..=max {
+            let edge = match n {
+                0 => Some(0),
+                1 => Some(max),
+                _ => None,
+            };
+            let picked = deck.pick(max, edge, |n| rng.up_to(n));
+            assert!(picked <= max && seen.insert(picked));
+        }
+    }
+    for _ in 0..2 {
+        assert_eq!(deck.pick(7, Some(7), |_| unreachable!()), 7);
+    }
+    assert_eq!(deck.pick(u64::MAX, None, |n| n), u64::MAX);
+}
+
 fn show<T: Arb>(source: &mut Source) -> String {
     T::arb(source).show()
+}
+
+#[test]
+fn new_draws_have_one_spelling_but_both_old_spellings_replay() {
+    let mut spellings = std::collections::HashMap::new();
+    for seed in 0..10_000 {
+        let mut source = Source::random(seed, HINTS);
+        let c = char::arb(&mut source);
+        let choice = source.choices()[0];
+        assert_eq!(*spellings.entry(c).or_insert(choice), choice);
+    }
+    for n in [0, 95 + u64::from(b'a')] {
+        assert_eq!(char::arb(&mut Source::replay(vec![n])), 'a');
+    }
+    for n in [0, 1 << 20] {
+        assert_eq!(f64::arb(&mut Source::replay(vec![n])).to_bits(), 0);
+    }
+    let minus_zero = (1 << 20) + (-0.0f64).to_bits();
+    assert!(f64::arb(&mut Source::replay(vec![minus_zero])).is_sign_negative());
 }
 
 /// Any random value must come back from its own choices, or a replay token

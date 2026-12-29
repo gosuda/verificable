@@ -4,7 +4,7 @@ set -euo pipefail
 source "$GITHUB_WORKSPACE/ci/official_cargo.sh"
 cd "$RUNNER_TEMP/consumer"
 test "$(command -v cargo-verificable)" = "$RUNNER_TEMP/install/bin/cargo-verificable"
-cargo verificable --version | grep -Fx 'verificable 0.2.0'
+cargo verificable --version | grep -Fx 'verificable 0.3.0'
 cargo verificable doctor | tee doctor.txt
 grep -Fx 'Local prerequisites only. No proof was run.' doctor.txt
 grep -F "Host $(rustc -vV | awk '/^host:/ {print $2}')." doctor.txt
@@ -18,7 +18,7 @@ test -s good/proofs/lean/llbc/subject.llbc
 cat good/audit.log
 grep -Fx 'replaying VerificableProof' good/replay.log
 
-# Use the README library example and the CLI-generated test in the same consumer.
+# Use the README, skill and CLI-generated tests in the same consumer.
 cargo run --locked | tee library.txt
 grep -F 'subject.increment.spec.proof: 4 goals' library.txt
 grep -F 'subject.valid_length.spec.proof: 3 goals' library.txt
@@ -29,6 +29,9 @@ cmp registered.rs tests/verificable.rs
 cargo test --locked --test verificable -- --list | tee listed.txt
 test "$(grep -Fxc 'verify_source: test' listed.txt)" = 1
 cargo test --locked -- --nocapture 2>&1 | tee registered.txt
+grep -F 'test replay_duplicate_debit ... ok' registered.txt
+grep -F 'delivery::__verificable_dst' registered.txt
+grep -F 'withdraw::__verificable_dst' registered.txt
 grep -F 'verify_source ... ok' registered.txt
 grep -Fx 'replayed 2 theorem(s)' registered.txt
 

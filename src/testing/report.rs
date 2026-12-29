@@ -1,6 +1,7 @@
 //! What the tests found, as values, JSON and text. Neither format ever
 //! uses the words of a proof result for a function that was only tested.
 use super::{
+    Generation,
     analyze::{self, Function},
     harness::choices::MAX_LENGTH,
     types::Param,
@@ -85,6 +86,8 @@ names! {
     Method {
         /// Generated inputs checked against the contract.
         Pbt = "pbt",
+        /// Inputs and deterministic schedules of a registered scenario.
+        Dst = "dst",
         /// The same inputs under Miri, which detects undefined behavior.
         Miri = "miri",
         /// Overlapping calls in varied orders.
@@ -145,7 +148,7 @@ names! {
         RequiresPanicked = "requires_panicked",
         /// Evaluating `ensures` panicked after the function returned.
         EnsuresPanicked = "ensures_panicked",
-        /// The state after the calls does not satisfy `cancel_invariant`.
+        /// A cancellation invariant or deterministic model property failed.
         InvariantViolated = "invariant_violated",
         /// Evaluating `cancel_invariant` panicked.
         InvariantPanicked = "invariant_panicked",
@@ -173,6 +176,14 @@ pub struct MethodRun {
     pub inputs: u64,
     /// Different inputs that `requires` rejected.
     pub filtered: u64,
+    /// Input draws, including duplicate candidates and boundary probes.
+    /// Zero for methods that only replay recorded inputs.
+    pub attempts: u64,
+    /// Repeated draws skipped before evaluating the contract.
+    pub duplicates: u64,
+    /// Attempts using constraints extracted from `requires`. The remainder
+    /// are independent draws or a full enumeration of argument choices.
+    pub guided: u64,
     /// Inputs whose `ensures` could not be evaluated, because another call
     /// held a lock that it reads. They are not part of `inputs`.
     pub unchecked: u64,
@@ -197,6 +208,9 @@ impl MethodRun {
             status: MethodStatus::Missing,
             inputs: 0,
             filtered: 0,
+            attempts: 0,
+            duplicates: 0,
+            guided: 0,
             unchecked: 0,
             exhaustive: false,
             orders: None,
@@ -210,6 +224,7 @@ impl MethodRun {
         json!({
             "name": self.method.as_str(), "status": self.status.as_str(), "inputs": self.inputs,
             "filtered": self.filtered, "unchecked": self.unchecked, "exhaustive": self.exhaustive, "orders": self.orders,
+            "attempts": self.attempts, "duplicates": self.duplicates, "guided": self.guided,
             "waits": self.waits, "dropped_waits": self.dropped_waits, "reason": self.reason,
         })
     }
@@ -275,6 +290,12 @@ pub struct TestTarget {
     pub property: &'static str,
     /// True when `requires` limited the inputs.
     pub requires: bool,
+    /// How the test uses `requires` to propose inputs. None without a
+    /// precondition or when no property test applies. An enumeration filters
+    /// the original domain and a replay filters its recorded arguments,
+    /// even when the condition was understood. [`Tester::plan`](super::Tester::plan)
+    /// reports the strategy available for sampling.
+    pub generation: Option<Generation>,
     /// The longest slice, vector or string that a test tries. None if no
     /// argument has one.
     pub max_length: Option<usize>,
@@ -293,9 +314,16 @@ pub struct TestTarget {
     pub uses: Vec<String>,
     /// Limits of the result, for example how memory orderings were treated.
     pub notes: Vec<String>,
+    /// The scenario's own seed, coverage and trace for a project DST test.
+    /// Absent on ordinary Rust source targets.
+    pub dst: Option<Value>,
 }
 
 impl TestTarget {
+    pub(super) fn dst_seed(&self) -> Option<u64> {
+        self.dst.as_ref()?["seed"].as_u64()
+    }
+
     /// The methods that must pass, without those that do not apply.
     pub fn required(&self) -> Vec<Method> {
         self.methods
@@ -318,15 +346,20 @@ impl TestTarget {
         let missing: Vec<_> = self.missing().into_iter().map(Method::as_str).collect();
         let classes: Vec<_> = self.classes.iter().map(|c| c.as_str()).collect();
         let methods: Vec<_> = self.methods.iter().map(MethodRun::json).collect();
-        json!({
+        let mut value = json!({
             "name": self.name, "line": self.line, "start": self.start, "end": self.end, "status": self.status.as_str(),
             "classes": classes, "property": self.property, "requires": self.requires,
+            "generation": self.generation.map(Generation::as_str),
             "max_length": self.max_length,
             "precondition": self.precondition.as_ref().map(Precondition::json),
             "outside_proof": self.outside_proof, "methods": methods, "missing": missing,
             "failure": self.failure.as_ref().map(Failure::json), "reason": self.reason,
             "notes": self.notes,
-        })
+        });
+        if let Some(dst) = &self.dst {
+            value["dst"] = dst.clone();
+        }
+        value
     }
 }
 
@@ -337,11 +370,23 @@ impl fmt::Display for TestTarget {
             let classes: Vec<_> = self.classes.iter().map(|c| c.as_str()).collect();
             write!(f, " class={}", classes.join(","))?;
         }
-        if self.status != Status::Unsupported {
+        if let Some(dst) = &self.dst {
+            write!(f, " dst={}", dst["engine"].as_str().unwrap_or_default())?;
+            if dst["seed"].is_u64() {
+                write!(
+                    f,
+                    " seed={} paths={} samples={} steps={} probes={}",
+                    dst["seed"], dst["paths"], dst["samples"], dst["steps"], dst["probes"]
+                )?;
+            }
+        } else if self.status != Status::Unsupported {
             write!(f, " property={} requires={}", self.property, self.requires)?;
         }
         if let Some(length) = self.max_length {
             write!(f, " max_length={length}")?;
+        }
+        if let Some(mode) = self.generation {
+            write!(f, " generation={}", mode.as_str())?;
         }
         if let Some(precondition) = &self.precondition {
             write!(f, " {precondition}")?;
@@ -363,6 +408,13 @@ impl fmt::Display for TestTarget {
             }
             if run.unchecked > 0 {
                 write!(f, " unchecked={}", run.unchecked)?;
+            }
+            if (self.requires || run.method == Method::Dst) && run.attempts > 0 {
+                write!(
+                    f,
+                    " attempts={} guided={} duplicates={}",
+                    run.attempts, run.guided, run.duplicates
+                )?;
             }
             if let Some(orders) = run.orders {
                 write!(f, " orders={orders}")?;
@@ -396,6 +448,9 @@ impl fmt::Display for Failure {
         if !self.message.is_empty() {
             write!(f, "\n    message: {}", self.message)?;
         }
+        if self.method == Method::Dst {
+            return Ok(());
+        }
         if !self.shrunk {
             write!(f, "\n    a simpler input may fail too")?;
         }
@@ -414,7 +469,8 @@ impl fmt::Display for Failure {
 pub struct TestReport {
     /// `File` or `Function`. Tests never cover part of a file silently.
     pub scope: Scope,
-    /// The seed for inputs. The same source and seed give the same inputs.
+    /// The seed for inputs. Files with mixed DST seeds retain the project
+    /// default. Each scenario reports its actual seed in `dst`.
     pub seed: u64,
     /// The edition that the test programs used for the source.
     pub edition: Edition,
@@ -428,6 +484,14 @@ pub struct TestReport {
 }
 
 impl TestReport {
+    fn common_seed(&self) -> Option<u64> {
+        self.targets
+            .iter()
+            .filter_map(TestTarget::dst_seed)
+            .all(|seed| seed == self.seed)
+            .then_some(self.seed)
+    }
+
     /// 0 only when every selected function was proved. See the README for
     /// the other codes.
     pub fn exit_code(&self) -> u8 {
@@ -477,13 +541,17 @@ impl TestReport {
     /// `error` stays null here. The command adds its own diagnostic.
     pub fn json(&self) -> Value {
         let code = self.exit_code();
-        json!({
+        let mut value = json!({
             "status": self.status(), "exit_code": code, "verified": code == 0,
             "file_verified": code == 0 && self.file_verified,
             "version": env!("CARGO_PKG_VERSION"), "scope": self.scope.to_string(),
             "seed": self.seed, "edition": self.edition.as_str(), "error": null,
             "targets": self.targets.iter().map(TestTarget::json).collect::<Vec<_>>(),
-        })
+        });
+        if self.common_seed().is_none() {
+            value["seed_scope"] = json!("default");
+        }
+        value
     }
 
     /// Readable results. `file` only appears in the commands that replay a
@@ -503,6 +571,13 @@ impl TestReport {
         for target in &self.targets {
             out.push_str(&format!("{target}\n"));
             if let Some(failure) = &target.failure {
+                if failure.method == Method::Dst {
+                    out.push_str(&format!(
+                        "{failure}\n    replay: cargo verificable test --dst-replay {}\n",
+                        failure.replay
+                    ));
+                    continue;
+                }
                 out.push_str(&format!(
                     "{failure}\n    replay: cargo verificable test{edition} --function {} --replay {} -- {file}\n",
                     target.name, failure.replay
@@ -511,7 +586,8 @@ impl TestReport {
         }
         out.push_str(&format!(
             "seed={} edition={} scope={}: {}\n",
-            self.seed,
+            self.common_seed()
+                .map_or_else(|| "per-scenario".into(), |seed| seed.to_string()),
             self.edition,
             self.scope,
             self.summary()
@@ -559,6 +635,7 @@ pub(super) fn target(function: &Function, file: &analyze::File) -> TestTarget {
         classes: Vec::new(),
         property: "panic_freedom",
         requires: false,
+        generation: None,
         max_length: None,
         precondition: None,
         outside_proof: function.outside_proof.clone(),
@@ -567,6 +644,7 @@ pub(super) fn target(function: &Function, file: &analyze::File) -> TestTarget {
         reason: None,
         uses: function.uses.clone(),
         notes: Vec::new(),
+        dst: None,
     };
     let contracts = |explicit| {
         if explicit {
@@ -598,6 +676,7 @@ pub(super) fn target(function: &Function, file: &analyze::File) -> TestTarget {
     };
     target.classes = plan.classes.clone();
     target.requires = plan.contracts.requires.is_some();
+    target.generation = plan.generation.as_ref().map(|p| p.generation());
     let grows = |p: &Param| file.types.grows(&p.storage);
     target.max_length = plan.params.iter().any(grows).then_some(MAX_LENGTH);
     target.property =
@@ -607,7 +686,16 @@ pub(super) fn target(function: &Function, file: &analyze::File) -> TestTarget {
             target.methods.push(MethodRun::new(*method));
         }
     }
-    target.notes = plan.notes.clone();
+    match target.generation {
+        Some(Generation::Filter) => target.notes.push(
+            "requires only filters inputs. For a separate test with a custom input generator, use testing::cases::Cases::generate".into(),
+        ),
+        Some(Generation::Partial) => target.notes.push(
+            "only a prefix of requires can guide generation. For a separate test with a custom input generator, use testing::cases::Cases::generate".into(),
+        ),
+        _ => {}
+    }
+    target.notes.extend(plan.notes.iter().cloned());
     if let Some(overlap) = &plan.overlap {
         for (method, status, reason) in &overlap.skipped {
             for run in target.methods.iter_mut().filter(|m| m.method == *method) {

@@ -55,8 +55,8 @@ pub(super) fn resolve<'a>(
         || file.items.iter().any(|item| match item {
             Item::Fn(f) => f.attrs.iter().any(|a| {
                 let path = a.path();
-                !path.is_ident("doc")
-                    && !(path.segments.len() == 2
+                !(path.is_ident("doc")
+                    || path.segments.len() == 2
                         && path.segments[0].ident == "hax_lib"
                         && matches!(
                             path.segments[1].ident.to_string().as_str(),

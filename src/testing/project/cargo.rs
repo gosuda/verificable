@@ -1,6 +1,9 @@
 //! Ask Cargo about package membership, inherited editions and target paths.
-//! Never build the package or resolve its dependencies.
-use super::super::{Edition, edition};
+//! Discovery never builds a package or resolves its dependencies.
+use super::{
+    super::{Edition, edition},
+    dst::Suite,
+};
 use crate::{Error, process::Runner, workspace::canonical};
 use serde_json::Value;
 use std::{
@@ -16,26 +19,33 @@ fn missing() -> Error {
 fn packages<'a>(data: &'a Value, manifest: &Path) -> Result<Vec<&'a Value>, Error> {
     let all = data["packages"].as_array().ok_or_else(missing)?;
     let here = canonical(manifest)?;
+    // A workspace root can itself be a package and still explicitly
+    // select other default members. Cargo already supplies the implicit
+    // defaults (just the root package, or all members for a virtual root).
+    let root = data["workspace_root"].as_str().ok_or_else(missing)?;
+    if canonical(&Path::new(root).join("Cargo.toml"))? == here {
+        return data["workspace_default_members"]
+            .as_array()
+            .ok_or_else(missing)?
+            .iter()
+            .map(|id| all.iter().find(|p| p["id"] == *id).ok_or_else(missing))
+            .collect();
+    }
     for package in all {
         let path = package["manifest_path"].as_str().ok_or_else(missing)?;
         if canonical(Path::new(path))? == here {
             return Ok(vec![package]);
         }
     }
-    // Only a virtual manifest selects more than one package.
-    let root = data["workspace_root"].as_str().ok_or_else(missing)?;
-    if canonical(&Path::new(root).join("Cargo.toml"))? != here {
-        return Err(missing());
-    }
-    data["workspace_default_members"]
-        .as_array()
-        .ok_or_else(missing)?
-        .iter()
-        .map(|id| all.iter().find(|p| p["id"] == *id).ok_or_else(missing))
-        .collect()
+    Err(missing())
 }
 
-pub(super) fn roots(dir: &Path, runner: &Runner<'_>) -> Result<Vec<(PathBuf, Edition)>, Error> {
+pub(super) struct Project {
+    pub roots: Vec<(PathBuf, Edition)>,
+    pub suites: Vec<Suite>,
+}
+
+pub(super) fn roots(dir: &Path, runner: &Runner<'_>) -> Result<Project, Error> {
     let manifest = dir
         .ancestors()
         .map(|p| p.join("Cargo.toml"))
@@ -66,6 +76,7 @@ pub(super) fn roots(dir: &Path, runner: &Runner<'_>) -> Result<Vec<(PathBuf, Edi
     }
     let data = serde_json::from_reader(File::open(stdout)?).map_err(|_| missing())?;
     let mut roots = Vec::new();
+    let mut suites = Vec::new();
     for package in packages(&data, &manifest)? {
         let year = package["edition"].as_str().ok_or_else(missing)?;
         let edition = Edition::named(year).ok_or_else(|| {
@@ -73,6 +84,9 @@ pub(super) fn roots(dir: &Path, runner: &Runner<'_>) -> Result<Vec<(PathBuf, Edi
                 "tests support Rust 2018, 2021 and 2024. This package uses {year}"
             ))
         })?;
+        if let Some(suite) = Suite::discover(package, edition)? {
+            suites.push(suite);
+        }
         for target in package["targets"].as_array().ok_or_else(missing)? {
             match target["kind"][0].as_str() {
                 Some("lib" | "rlib" | "dylib" | "cdylib" | "staticlib" | "proc-macro" | "bin") => {}
@@ -89,5 +103,5 @@ pub(super) fn roots(dir: &Path, runner: &Runner<'_>) -> Result<Vec<(PathBuf, Edi
             roots.push((PathBuf::from(path), edition));
         }
     }
-    Ok(roots)
+    Ok(Project { roots, suites })
 }

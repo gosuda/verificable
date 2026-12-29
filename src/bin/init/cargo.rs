@@ -203,10 +203,10 @@ fn check_dependency(package: &Value, workspace: &Path, slot: &Slot) -> Result<()
 fn is_verificable(package: &Value, slot: &Slot) -> bool {
     if package["name"] != "verificable"
         || package["repository"] != env!("CARGO_PKG_REPOSITORY")
-        || !package["version"]
+        || package["version"]
             .as_str()
             .and_then(|v| Version::parse(v).ok())
-            .is_some_and(|v| v >= slot.min_api())
+            .is_none_or(|v| v < slot.min_api())
     {
         return false;
     }

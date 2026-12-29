@@ -1,0 +1,23 @@
+name = "refunds"
+defaultTargets = ["Proofs", "Main"]
+testDriver = "Checks"
+
+[[lean_lib]]
+name = "Schedule"
+srcDir = "../../lean"
+
+[[lean_lib]]
+name = "Refund"
+
+[[lean_lib]]
+name = "Proofs"
+
+[[lean_lib]]
+name = "Checks"
+
+[[lean_lib]]
+name = "Main"
+
+[[lean_exe]]
+name = "refund_batch"
+root = "Main"

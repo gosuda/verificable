@@ -221,7 +221,7 @@ pub(super) fn checker(index: usize, name: &str, plan: &Plan) -> Result<String, S
     };
     let storage = |_: usize, _: usize, p: &Param| p.storage.clone();
     let built = |at: usize, _: usize, _: &Param| format!("verificable_{at}");
-    let build = |_: usize, _: usize, _: &Param| "crate::rt::Arb::arb(s)".to_owned();
+    let build = |at: usize, _: usize, _: &Param| format!("crate::rt::Arb::arb(s.argument({at}))");
     let show = |prefix: &str, wanted| {
         list(wanted, &|_, i, p| {
             format!(
@@ -234,7 +234,7 @@ pub(super) fn checker(index: usize, name: &str, plan: &Plan) -> Result<String, S
         .iter()
         .enumerate()
         .filter(|(_, (group, ..))| *group != 's')
-        .map(|(at, _)| format!("let verificable_{at} = crate::rt::Arb::arb(s); "))
+        .map(|(at, _)| format!("let verificable_{at} = crate::rt::Arb::arb(s.argument({at})); "))
         .collect();
     let mut out = format!(
         "type Shared{index} = ({});\ntype Value{index} = ({}{});\ntype Mutable{index} = ({});\n\

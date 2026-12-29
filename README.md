@@ -1,6 +1,6 @@
 # Verificable
 
-<img src="https://raw.githubusercontent.com/gosuda/verificable/2f41826cf48676cb6b28eedaf51b62e52efe866c/demo/asciinema/reservations/comparison.gif" width="100%" alt="On the left, Verificable (ON) leaves a proof goal open. A separate Rust test reproduces the bug and a one-line fix passes both checks. On the right, Normal Tests (OFF) stop at TESTS PASSED / BUG UNDETECTED.">
+**Lean + Property Based Testing + Deterministic Simulation Testing == Verificable**
 
 <p align="center">
   <a href="https://github.com/gosuda/verificable/actions/workflows/verify.yml"><img src="https://github.com/gosuda/verificable/actions/workflows/verify.yml/badge.svg" alt="Verify"></a>&nbsp;
@@ -8,47 +8,156 @@
   <a href="https://depot.dev?utm_source=gosuda"><img src="https://depot.dev/badges/built-with-depot.svg" alt="Built with Depot"></a>
 </p>
 
-**Write contracts in Rust. Check the proofs with Lean 4.**
+<p align="center">
+  <img src="https://raw.githubusercontent.com/gosuda/verificable/c545775c66f3c7c4ef406a907fb951b7f9d8d12f/demo/asciinema/refunds/refunds.gif" alt="Both buyers read ₩10,000 and write ₩3,000. Four split schedules approve both ₩7,000 requests. All CAS and mutex schedules approve just one.">
+</p>
 
-Give your agent a Rust project or file. The agent scans individual files,
-selects supported functions and methods, and checks panic freedom or the
-contracts you write. Verificable reports the selected scope, Lean theorems,
-goals, axioms and kernel replay results. Standalone checks need no handwritten
-Lean or project settings.
+Two buyers each requested ₩7,000 from a seller with ₩10,000.
+All three implementations left **₩3,000** in the account, but one approved
+**₩14,000** in refunds.
+
+Review the LLM's [Rust contract](https://github.com/gosuda/verificable/blob/v0.3.0/demo/seller-balance/policy.rs)
+for one debit per approval. `hax_lib::requires` defines valid inputs.
+`hax_lib::ensures` constrains results. hax automatically translates
+supported Rust functions and contracts into Lean for proof. Verificable
+tests other supported contracts with generated inputs.
+
+- **Lean 4** proves the contract for the pure `next_balance` calculation.
+  In a separate [two-buyer model](https://github.com/gosuda/verificable/blob/v0.3.0/examples/lean_schedule/Proofs.lean),
+  it proves that compare-and-exchange (CAS) and mutex updates conserve funds.
+- **PBT varies the inputs.** With different balances, amounts and operations,
+  [`locked` and `cas`](https://github.com/gosuda/verificable/blob/v0.3.0/demo/seller-balance/balance.rs)
+  each passed **1,000** isolated calls.
+- **DST varies the order.** With both requests fixed at ₩7,000, separate
+  reads and writes approved both refunds in **4/6** schedules. CAS did so
+  in **0/6** and a mutex in **0/2**.
+
+In the **Verificable 0.3.0** refund example, PBT draws one balance and two
+amounts per case. DST explores schedules for those same inputs.
+A separately written Lean model lists possible transitions. Rust's
+scheduler [sends Lean only the chosen order](https://github.com/gosuda/verificable/blob/v0.3.0/examples/lean_schedule/batch.rs#L150-L165).
+Lean recomputes balances and approvals. [Rust compares them at every step](https://github.com/gosuda/verificable/blob/v0.3.0/examples/refund_schedule/compare.rs#L43-L76).
+A separate virtual network simulates lost replies. Replay failures with
+their inputs and events.
+
+<details>
+<summary>Replay the double refund locally (24 seconds)</summary>
+
+The GIF and [asciicast](https://raw.githubusercontent.com/gosuda/verificable/v0.3.0/demo/asciinema/refunds/refunds.cast)
+are in the Git checkout only. The crates.io package omits both.
+
+```sh
+asciinema play demo/asciinema/refunds/refunds.cast
+```
+
+</details>
+
+<details>
+<summary>Run 35 refund cases and replay the failures</summary>
+
+Run the [combined example](https://github.com/gosuda/verificable/tree/v0.3.0/examples/refund_schedule)
+from the [0.3.0 checkout](https://github.com/gosuda/verificable/tree/v0.3.0)
+with Rust 1.89 or later, Lean 4.36.0 and Lake. Use a fresh filename for
+each recording.
+
+```sh
+cargo run --locked --quiet --example refund_schedule
+cargo run --locked --quiet --example refund_schedule -- record refunds.json
+cargo run --locked --quiet --example refund_schedule -- replay refunds.json
+```
+
+Seed 0 gives **3 fixed and 32 generated inputs**. For each, the example
+compares Rust thread steps with Lean and checks a separate virtual network
+where a lost reply triggers a retry. It explores every modeled order for
+these inputs. Replay checks only the saved paths, including the split
+update that approved ₩14,000 and a smaller case that approved ₩2 from ₩1.
+
+**Why vary both?** A faulty CAS can decline a refund after a conflict.
+A single call never hits that conflict. With two ₩7,000 requests, one
+decline looks right. Change the second request to ₩3,000 and both must
+succeed. The working CAS retries and leaves ₩0, as the replay shows.
+
+The 0.2.0 CLI already supported Lean proofs and single-call property tests.
+Those checks run separately from this simulation.
+
+</details>
+
+[Read the trace and reproduce it](https://github.com/gosuda/verificable/blob/v0.3.0/demo/asciinema/refunds/README.md)
+· [Install the proof tools](#install-the-proof-tools)
+
+Give your agent a Rust project or file. The [Agent Skill](#agent-skill)
+helps it report what it proved, what it tested and what it skipped.
+
+<details>
+<summary>Watch a stale cancellation release someone else's reservation (32 seconds)</summary>
+
+<img src="https://raw.githubusercontent.com/gosuda/verificable/2f41826cf48676cb6b28eedaf51b62e52efe866c/demo/asciinema/reservations/comparison.gif" width="100%" alt="On the left, Verificable (ON) leaves a proof goal open. A separate Rust test reproduces the bug and a one-line fix passes both checks. On the right, Normal Tests (OFF) stop at TESTS PASSED / BUG UNDETECTED.">
+
+</details>
 
 ## Why Verificable?
 
-[`cargo hax into lean`](https://pereq.dev/hax/manual/lean/tutorial/panic-freedom/)
-extracts Rust and its contracts into a Lean project with proof obligations.
-You still need to prove them by hand or with automation.
-Use hax directly for complex crates or custom proofs.
+A correct subtraction can still lead to a double refund. In the
+[failing schedule](https://github.com/gosuda/verificable/blob/v0.3.0/demo/asciinema/refunds/README.md#read-the-first-failing-schedule),
+both buyers read ₩10,000 before either wrote ₩3,000. The second approval
+left the balance unchanged.
+
+You can prove the calculation without writing Lean or changing your
+project. From a checkout with the [proof tools](#install-the-proof-tools)
+installed, run this command.
+
+```sh
+cargo verificable --json demo/seller-balance/policy.rs
+```
+
+The [report](#read-the-result) names one function, `next_balance`.
+Verificable reports `verified` after it closes 21 goals and Lean replays
+one theorem. With no precondition, the proof covers the calculation
+for every `u64` balance and amount.
+
+The property tests for `locked` and `cas` report `tested`, the seed and
+the number of inputs. Each call ran alone. The two-buyer simulation
+lets you replay the failed update one read or write at a time.
+
+An open proof goal tells you where to investigate. In the
+[reservation demo](#when-a-stale-cancellation-releases-a-new-reservation),
+Verificable leaves a goal open for `cancel`. A Rust test confirms the bug.
+Retrying an old cancellation returns `false` but releases another
+customer's three reserved units.
+
+If your package depends on Verificable, use [`cargo verificable init`](#run-with-cargo-test)
+to register proofs or [`cargo verificable init --test`](#combine-tests-and-proofs)
+to register proofs and property tests together.
+Commit the generated test so your team and CI run it with `cargo test`.
+
+<details>
+<summary>How Verificable checks Lean proofs and selects tactics for three contracts</summary>
 
 For a [supported file](#scope-and-trust), `cargo verificable packet.rs`
-runs hax and Vermilion's `vrml`, audits the expected theorems and their
-axioms, and reports success only after Lean's kernel replays the proofs.
-Distinct exit codes let an agent tell open goals from invalid input, tool
-failures and timeouts.
+checks for panics or proves the contracts you write.
 
-**Heuristic-based tactic selection.** Verificable chooses a tactic for
-each proof goal. It usually tries `grind` first, but can prioritize
-`nlinarith` for products and inequalities. If a tactic fails, it restores
-the goal and tries other combinations, such as `simp_all` followed by
-`grind`. Lean checks the resulting proof.
+[`cargo hax into lean`](https://pereq.dev/hax/manual/lean/tutorial/panic-freedom/)
+translates the Rust code and its contracts into Lean proof goals.
+Verificable runs Vermilion's `vrml` to solve those goals, audits the
+expected theorems and their axioms, then asks Lean's kernel to replay
+the proofs. [Exit codes](#read-the-result) distinguish open goals, invalid
+input, tool failures and timeouts. Use hax directly for complex crates
+or custom proofs.
 
+Verificable usually tries `grind` first. For some inequalities with
+products, it tries `nlinarith` first. If a tactic fails, Verificable
+restores the goal and can try `simp_all` followed by `grind` or `nlinarith`.
 In [three comparisons on identical goals](#where-tactic-selection-helps),
-the extra combinations closed two contracts that the fixed order left
-open. Both columns use the same pinned Vermilion revision without SMT.
+these combinations proved two contracts that the fixed order left open.
+Both versions used the same pinned Vermilion revision without SMT.
 
-| Rust contract | Goals | Vermilion, fixed order | Verificable, heuristic selection |
+| Rust contract | Goals | Vermilion, fixed order | Verificable, tactic chosen per goal |
 | --- | ---: | --- | --- |
 | [Grid expansion](https://github.com/gosuda/verificable/blob/main/demo/grid/grid.rs) (`added_cells`) | 8 | 1 open | Verified with `simp_grind` on the cell count |
 | Lower unit price for the larger order (`savings`) | 15 | 2 open | Verified with `simp_nlinarith` and `simp_grind` |
 | Threshold discount (`bulk_savings`) | 41 | Verified | Verified with `nlinarith` on goal 33 |
 
-Run [`cargo verificable init`](#run-with-cargo-test) once in a package that
-declares Verificable. Commit the generated test so your team and CI check
-the registered targets with every `cargo test`. The remote [Agent Skill](#agent-skill)
-guides AI agents through setup, stronger contracts and fixes for failing checks.
+</details>
 
 ## Agent Skill
 
@@ -124,15 +233,13 @@ before implementing the rule. Each row starts with a fresh order.
 | 1, 0, 3, 2 | 3,333 → rejected → rejected → 6,667 | 10,000 |
 
 The LLM translates the conversation into Rust. Verificable checks the
-Rust contracts. With dependencies cached, the first command runs the
-scenarios locally without a BDD framework, service or API key.
-For the remaining commands, [set up the proof tools](#install-the-proof-tools)
-and build this checkout's CLI so it includes `test`.
+Rust contracts. Run these commands from the checkout or unpacked crate.
+With dependencies cached, the first runs the scenarios locally without
+a BDD framework, service or API key. For the second,
+[install the CLI and proof tools](#install-the-proof-tools).
 
 ```sh
 cargo test --locked --test refund -- --nocapture
-cargo build --locked --bin cargo-verificable
-export PATH="$PWD/target/debug:$PATH"
 cargo verificable test --prove demo/refund/refund.rs
 ```
 
@@ -185,8 +292,9 @@ evidence for each rule, tests, proofs and gaps separately.
 <details>
 <summary>Already have the CLI? Export its bundled skill offline</summary>
 
-The 0.2.0 CLI exports guidance on property-based tests and independent
-checks. Older CLIs export their own snapshots. Get the latest skill from
+The 0.3.0 CLI exports guidance on proofs, property-based tests and
+deterministic simulation with the Rust library. Older CLIs export their
+own snapshots. Get the latest skill from
 [GitHub](https://github.com/gosuda/verificable/tree/main/skills/verificable).
 
 Run this inside a skills directory your agent supports. The `mkdir`
@@ -212,7 +320,7 @@ name to keep the sources and logs.
 | [Grid](https://github.com/gosuda/verificable/tree/main/demo/grid) | Growing a 2 × 3 grid to 3 × 4 adds **6** cells. Counting only the old side lengths gives 5 and misses the new corner. | `bash demo/grid/reproduce.sh` |
 | [Packet](https://github.com/gosuda/verificable/tree/main/demo/packet) | Five tests pass, including 4095 and 4097. The [length check](#verify-a-specific-rule) rejects **4096**, the largest valid packet. | `bash demo/packet/reproduce.sh` |
 | [Quota](https://github.com/gosuda/verificable/tree/main/demo/quota) | A stale cancellation returns `false` and preserves the total, yet releases **another reservation**. | `bash demo/quota/reproduce.sh` |
-| [Partial refunds](https://github.com/gosuda/verificable/tree/main/demo/refund) | Rounding the unit price first refunds **9,999 won** on a 10,000 won order. Use [this checkout's CLI](#turn-a-refund-policy-into-rust-tests). | `bash demo/refund/reproduce.sh` |
+| [Partial refunds](https://github.com/gosuda/verificable/tree/main/demo/refund) | Rounding the unit price first refunds **9,999 won** on a 10,000 won order. See the [refund policy and tests](#turn-a-refund-policy-into-rust-tests). | `bash demo/refund/reproduce.sh` |
 
 ### When the balance looks right after two refunds
 
@@ -343,7 +451,7 @@ Choose **one** way to install Verificable from
 **Official Cargo (default).** Use the Cargo that comes with Rust.
 
 ```sh
-cargo +1.100.1 install --locked --version '=0.2.0' verificable
+cargo +1.100.1 install --locked --version '=0.3.0' verificable
 ```
 
 **[huacnlee/cargo](https://huacnlee.github.io/cargo/) fork (optional).**
@@ -370,16 +478,22 @@ before rustup's `bin` on `PATH`. Check that `cargo +1.100.1 --version` names
 `huacnlee/cargo`, then use it to install the same Verificable release.
 
 ```sh
-cargo +1.100.1 install --locked --version '=0.2.0' verificable
+cargo +1.100.1 install --locked --version '=0.3.0' verificable
 ```
 
 **Check the installation.** With either Cargo, `cargo verificable --version`
-should print `verificable 0.2.0`. Cargo installs `cargo-verificable` and
+should print `verificable 0.3.0`. Cargo installs `cargo-verificable` and
 `cargo-hax` in `$CARGO_HOME/bin` (normally `$HOME/.cargo/bin`). The shell
 examples also handle `CARGO_INSTALL_ROOT`. If you use a different
 [installation root](https://doc.rust-lang.org/cargo/commands/cargo-install.html#description)
 with `--root` or `install.root`, add its `bin` directory to `PATH` too.
 See [shell startup files](#keep-the-tools-on-path) to keep these settings.
+
+`cargo install` installs the CLI. To use the simulation APIs in your own
+tests, run `cargo add --dev 'verificable@=0.3.0'` from your package root.
+Run the bundled `cargo run --example` commands from a Verificable 0.3.0
+Git checkout or an unpacked source crate. The Git checkout also contains
+the double-refund recording and the script that regenerates it.
 
 [CI](https://github.com/gosuda/verificable/blob/main/.github/workflows/verify.yml)
 runs the full test suite with the official Cargo and rustc 1.89.0. It builds
@@ -432,7 +546,7 @@ cargo verificable doctor
 ```
 
 On Ubuntu with rustup 1.27.1, run `cargo verificable doctor` as shown.
-Verificable 0.2.0 recognizes the toolchain override that Cargo sets.
+Verificable 0.2.0 added support for the toolchain override that Cargo sets.
 
 Allow several minutes, several GB and network access on first use.
 `cargo-hax` manages Charon and Aeneas for Lean. No separate Charon,
@@ -503,7 +617,7 @@ and, for proofs, `cargo verificable doctor`.
 proof language, `cargo verificable test` runs the code on many inputs.
 A passing test is not a proof.
 
-| Feature | Lean proof | Test in 0.2.0 | Example or limit |
+| Feature | Lean proof | `cargo verificable test` in 0.3.0 | Example or limit |
 | --- | --- | --- | --- |
 | Integer and Boolean expressions | Supported subset | Supported | A proof covers unsigned `u8`, `u16`, `u32`, `u64` and `bool`. [Packet boundaries](https://github.com/gosuda/verificable/blob/main/demo/packet/packet.rs). A test also covers signed and 128-bit integers, floats and shifts. |
 | Branches | Supported subset | Supported | A proof covers comparisons, short-circuit conditions and `if/else`. [Maximum](https://github.com/gosuda/verificable/blob/main/cases/names.rs). A test also covers `match`. |
@@ -516,7 +630,8 @@ A passing test is not a proof.
 | Generics | Unsupported | Unsupported | A proof needs concrete scalar signatures for free functions. A test needs concrete types. |
 | Async Rust | Unsupported | Supported subset | A test makes [overlapping and dropped calls](#test-an-async-function). It controls the locks and atomics of `std::sync`, and `Mutex` and `yield_now` of tokio. It refuses the rest of tokio. A synchronous helper in an async project can be proved separately. |
 | Unsafe Rust | Unsupported | Supported subset | A test also runs in [Miri](#test-code-that-lean-cannot-check) to find undefined behavior. It refuses raw pointer arguments and foreign functions. |
-| Threads, files and sockets | Unsupported | Unsupported | A test cannot control or repeat what they do. |
+| Scoped threads and virtual networks | Unsupported | [Registered simulations](#register-deterministic-simulations) | Supply a protocol or model, or let Verificable transform a supported scoped-thread example. |
+| Files and real sockets | Unsupported | Unsupported | The simulator controls logical steps and virtual messages only. |
 | Whole modules and crates | Unsupported | File by file | [Test a whole project](#test-a-whole-project) with one command. It follows module declarations and compiles each file separately. |
 
 A file containing both an unannotated async function and an eligible
@@ -663,7 +778,7 @@ and [Lean](https://github.com/gosuda/verificable/blob/main/ci/Witness.lean).
 
 ## Test code that Lean cannot check
 
-In 0.2.0, `cargo verificable test` turns `requires` and `ensures`
+Introduced in 0.2.0, `cargo verificable test` turns `requires` and `ensures`
 into property-based tests for functions outside the proof language, such as
 loops over slices and vectors. It needs Cargo and rustc, but not hax or Lean.
 Save this as `insert.rs`.
@@ -686,8 +801,8 @@ cargo verificable test insert.rs
 ```
 
 ```text
-tested insert line=1 class=loop property=contracts requires=true max_length=300
-  pbt passed inputs=1000 filtered=934 exhaustive=false
+tested insert line=1 class=loop property=contracts requires=true max_length=300 generation=filter note: requires only filters inputs. For a separate test with a custom input generator, use testing::cases::Cases::generate.
+  pbt passed inputs=1000 filtered=935 exhaustive=false attempts=2214 guided=0 duplicates=279
 seed=0 edition=2024 scope=file: 0 proved, 1 tested. Tested means that no tried input failed. It is not a proof
 ```
 
@@ -695,7 +810,8 @@ A `verified` function meets its contract for every input that `requires`
 allows. A `tested` function only passed on the inputs that ran, so an untried
 input can still fail. The command exits 6 for this result and never 0.
 
-Omit the path to [test a whole project](#test-a-whole-project).
+See [how the generator uses `requires`](#generate-inputs-from-requires)
+or omit the path to [test a whole project](#test-a-whole-project).
 
 | Class | What Lean cannot check | Required methods |
 | --- | --- | --- |
@@ -707,13 +823,13 @@ Omit the path to [test a whole project](#test-a-whole-project).
 A function in several classes needs the methods of all of them. If one of them
 cannot run, the function is `incomplete` and the result names it in `missing`.
 
-`pbt` runs 1000 different inputs that satisfy `requires`. `--cases N` changes
+`pbt` aims for 1,000 distinct inputs that satisfy `requires`. `--cases N` changes
 the number. If there are at most 65,536 possible inputs, it runs all of them and
 reports `exhaustive=true`. A slice, vector or string has at most 300 elements or
 characters, and only about one input in fifty has more than 256. The result shows
 this limit as `max_length`, and `exhaustive` stays false if the limit left an input
-out. Inputs that `requires` rejects only count as `filtered`. If too few inputs are
-left, the status is `incomplete` and not `tested`.
+out. Running out of attempts before completing the boundary checks or
+finding enough valid inputs leaves the test `incomplete` (exit 8).
 
 With `property=contracts`, the test checks `ensures` or `cancel_invariant`.
 A function without either has `property=panic_freedom`, and so has one with an
@@ -757,8 +873,8 @@ shared one such as `&Cell<T>`, `&Mutex<T>` or `&AtomicU8`. The `x` of such an
 argument is a copy with another address, so a contract that compares it with
 `ptr::eq` or counts its owners is `unsupported`.
 
-The file must be self-contained, and a test must be able to repeat an input. These
-functions are `unsupported`:
+For standalone file tests, the source must be self-contained and inputs
+must be repeatable. These functions are `unsupported`:
 
 - generic functions, trait implementations and functions in inline modules
 - functions that a macro creates, or that stand inside another function or constant
@@ -782,20 +898,78 @@ of a trait or in the contract. Functions without it are compiled with
 standard library. If the check overlooks something, the program does not compile
 and the command exits 3.
 
+### Generate inputs from `requires`
+
+In 0.3.0, `cargo verificable test` can generate related arguments from
+your existing `#[hax_lib::requires(...)]` clauses. For example, it can
+choose a nonempty slice and then pick a valid index into it. Rust still
+evaluates the full predicate in source order for every candidate.
+
+| `generation` | How the generator uses the condition |
+| --- | --- |
+| `direct` | The whole condition guides the draw, as in `!items.is_empty() && i < items.len()`. |
+| `partial` | Add `&& items[i] > 0`. Only the first two checks guide the draw. Rust checks the element too. |
+| `filter` | The sorted vector check in `insert` filters ordinary candidates. |
+
+Check bounds before indexing or subtracting. For unsigned amounts, write
+`paid >= spent && paid - spent <= 1`. Even with `--cases 1`, the CLI
+probes type limits and the edges of supported ranges. A panic in
+`requires` fails the test with `requires_panicked`. In the `insert` run,
+2,214 attempts yielded 935 rejections, 279 duplicates and 1,000 calls.
+`guided` counts attempts that used inferred rules, including rejected ones.
+
+For a [simulation](#register-deterministic-simulations), import
+`verificable::testing::cases::requires` and use
+`requires!(|items: &[u8], i: usize| !items.is_empty() && i < items.len())`
+in place of `Cases::any`. The macro can inspect the expression to guide
+generation. A `.requires(closure)` call only filters inputs and shrink
+candidates at runtime. You can use both together. Keep both predicates
+deterministic and free of side effects.
+
+<details>
+<summary>What gets smaller when a case fails?</summary>
+
+The CLI can shrink related arguments together. In a
+[test of two amounts](https://github.com/gosuda/verificable/blob/v0.3.0/tests/testing/generation.rs)
+that must sum to 10,000, the bug appears when the first amount reaches
+2,718. The CLI found `(2718, 7282)`, rechecked the precondition and printed
+[a file replay command](#fix-a-failing-input).
+
+In the library, `Cases::check` keeps `first_failure` and can return a
+separate `shrunk` recording. It simplifies generated inputs and schedule
+choices within a budget, rechecks the predicate and keeps the same failure
+kind. In a [model](https://github.com/gosuda/verificable/blob/v0.3.0/src/testing/cases/tests/required.rs)
+where the first amount must exceed 1 to trigger the bug, it reduced
+`(9999, 1)` to `(2, 9998)`. Fixed inputs stay fixed. Neither search
+guarantees a minimum.
+
+For library replay, call `Cases::accepts` to check the current predicate and
+any fixed list. It cannot tell which values a custom generator could
+produce. The recording's `replay_for` checks the expected input, model
+identifier, choices, observations and failure. Change the identifier
+when the rules change.
+
+</details>
+
 ### Test a whole project
 
-Run this in a Cargo package or one of its subdirectories. **Only test code you
-trust.** The command executes functions, including a supported `fn main()`.
+Run this in a Cargo workspace or package. **Only test code you trust.**
+The command executes functions, including a supported `fn main()`.
 
 ```sh
 cargo verificable test
 ```
 
-The nearest `Cargo.toml` selects the package. At a virtual workspace root the
-command uses Cargo's default members. It reads each package's Rust edition
-(2018, 2021 or 2024) and starts at its library and binary targets, including
-procedural macro libraries. It skips build scripts and Cargo's test, example
-and benchmark targets.
+At a workspace root, the command follows Cargo's `default-members`, even
+when the root is itself a package. In a member directory or below it,
+the command selects that member.
+
+Verificable reads each package's Rust edition (2018, 2021 or 2024) and
+starts at its library and binary targets, including procedural macro
+libraries. It also runs [registered simulations](#register-deterministic-simulations)
+in `tests/verificable_dst.rs`. Source discovery skips other test targets,
+examples, benchmarks and build scripts. Cargo can run build scripts when
+it builds the simulation target.
 
 For example, if `src/lib.rs` declares `mod part;`, the command looks for
 `src/part.rs` or `src/part/mod.rs`. It follows nested declarations, including
@@ -826,6 +1000,84 @@ src/lib.rs` lists `mod part` as `unsupported` and leaves `src/part.rs` out.
 `--function`, `--replay`, `--keep` and `--edition` require a file. The command
 accepts no directory or second path. `cargo verificable init --test` still
 registers one file per package.
+
+### Register deterministic simulations
+
+Add Verificable 0.3.0 as a direct dev-dependency in a trusted package. Put one
+unconditional `verificable::dst_test!` per scenario at the top level of
+`tests/verificable_dst.rs`. Give each a unique name. The macro registers
+an ordinary Cargo test. Both commands discover it without `init`.
+
+```sh
+cargo test
+cargo verificable test
+```
+
+Each scenario generates inputs with `Cases` and explores different orders
+for each input. Choose one of two engines.
+
+| Engine | What you supply | What the simulator controls |
+| --- | --- | --- |
+| `model` | A model constructor and an observation function. For a [virtual network](https://github.com/gosuda/verificable/blob/v0.3.0/src/testing/network.rs), implement `Protocol`. | Logical steps, including timers, message loss, delays and duplicates. |
+| `threads` | [Scoped Rust code](https://github.com/gosuda/verificable/blob/v0.3.0/src/testing/threads.rs), an input mapping and a check for each completed path. | Verificable turns supported `SeqCst` operations on one `AtomicU64` or a critical section on one `Mutex<u64>` into scheduling choices. |
+
+The thread engine rejects unsupported code. OS scheduling, weak memory
+and real sockets are outside both models. Keep Cargo's standard test
+harness and declare the `verificable_dst` target explicitly if automatic
+discovery is off. Project mode builds it with `--frozen`, so prepare the
+lockfile and dependencies first. A file argument skips the scenarios.
+
+If Verificable detects `huacnlee/cargo`, it uses the official Cargo installed
+with the active Rust toolchain for this build only. Version `0.103.0-6` of
+the fork can ignore `--target-dir`, and Verificable rejects test binaries
+outside the run's private target directory.
+
+<details>
+<summary>Try a duplicate delivery and two withdrawals with seed 42</summary>
+
+Start with an empty library. Copy [the mutex example](https://github.com/gosuda/verificable/blob/v0.3.0/examples/refund_schedule/mutex.rs)
+to `tests/fixtures/withdraw.rs` and the [two complete scenarios](https://github.com/gosuda/verificable/blob/v0.3.0/skills/verificable/SKILL.md#register-simulations-with-cargo)
+to `tests/verificable_dst.rs`. Here is the network registration. For each
+amount, the receiver allows a lost request and rejects a second charge.
+
+~~~rust
+verificable::dst_test!(
+    delivery,
+    model,
+    Cases::any::<u8>().seed(42),
+    |&amount| Simulation::new(Receiver {
+        amount,
+        seen: false,
+        total: 0
+    }),
+    |s| (s.now(), s.protocol.seen, s.protocol.total)
+);
+~~~
+
+Run `cargo test -- --nocapture` to see the counts. With 32 generated inputs
+per scenario, `delivery` explored 128 paths and `withdraw` explored 64.
+Cargo exited 0. `cargo verificable test --json` returned `tested` (exit 6).
+Both report `sampled` for the inputs. The scheduler explored every modeled
+order for those inputs (`samples=0`).
+
+To reproduce a failure, remove the `if !self.seen` guard so each delivery
+adds the amount, or use [separate loads and stores](https://github.com/gosuda/verificable/blob/v0.3.0/examples/refund_schedule/split.rs)
+in `withdraw.rs`. Both commands report the same replay token for each bug.
+
+</details>
+
+Use `cargo verificable test --dst-replay TOKEN` to repeat the first failing
+path. Omit the file, `--function`, `--seed`, `--cases` and `--prove`.
+Keep the token private. It includes the original input and decisions.
+Replay checks the current precondition, choices, observations and failure.
+A match exits 7. Add `--json` to see the saved seed and `reproduced=true`.
+Rerun the full suite after a fix.
+
+Empty, exhausted or interrupted searches fail the Cargo test and count
+as `incomplete` (CLI exit 8). An engine error can give exit 3.
+`--prove` adds Lean proofs for eligible functions. Simulations remain
+tests. Use [`init --test`](#combine-tests-and-proofs) separately to run
+a file's property tests and proofs under `cargo test`.
 
 ### Test an async function
 
@@ -868,10 +1120,10 @@ cargo verificable test --function Bank::transfer bank.rs
 ```
 
 ```text
-failed Bank::transfer line=15 class=async property=contracts requires=true note: every tokio lock().await can wait, although tokio only does that for a free lock when the task used up its budget.
-  pbt passed inputs=1000 filtered=1300 exhaustive=false
-  schedules passed inputs=1000 filtered=2230 exhaustive=false orders=391
-  cancellation failed inputs=3 filtered=9 exhaustive=false
+failed Bank::transfer line=15 class=async property=contracts requires=true generation=filter note: requires only filters inputs. For a separate test with a custom input generator, use testing::cases::Cases::generate. note: every tokio lock().await can wait, although tokio only does that for a free lock when the task used up its budget.
+  pbt passed inputs=1000 filtered=1300 exhaustive=false attempts=2345 guided=0 duplicates=45
+  schedules passed inputs=1000 filtered=2233 exhaustive=false attempts=3977 guided=0 duplicates=0 orders=390
+  cancellation failed inputs=3 filtered=1 exhaustive=false attempts=4 guided=0 duplicates=0
   failure invariant_violated method=cancellation
     amount = 1
     dropped = at wait 2
@@ -959,17 +1211,19 @@ they apply.
 
 ### Fix a failing input
 
-A failure prints the simplest input found and a command that runs only that
-input again, with the same order of calls and the same dropped calls. Every
-failure also runs again in a new process. If it passes there, `reproduced` is false
-and the text says so. The `failure` line names the part that went wrong.
+For a file test, a failure prints the simplest input found and a command
+that runs only that input again, with the same order of calls and the same
+dropped calls. The CLI also retries the failure in a new process. If it
+passes there, `reproduced` is false. [Registered simulations](#register-deterministic-simulations)
+use `--dst-replay` for the original failing path. The `failure` line names
+the part that went wrong.
 
 - `ensures_violated`: the result does not satisfy `ensures`.
 - `function_panicked`: the function panicked or an operation overflowed.
 - `requires_panicked`: `requires` panicked, so the function did not run.
 - `ensures_panicked`: `ensures` panicked after the function returned.
-- `invariant_violated`: `cancel_invariant` does not hold after the calls ended
-  or were dropped.
+- `invariant_violated`: a registered scenario failed its check, or
+  `cancel_invariant` does not hold after the calls ended or were dropped.
 - `invariant_panicked`: `cancel_invariant` panicked.
 - `deadlock`: every call that is left waits forever, or a call waits for a lock
   that it holds itself.
@@ -981,16 +1235,16 @@ and the text says so. The `failure` line names the part that went wrong.
   had no more.
 - `timed_out`: this input ran for more than 10 seconds.
 
-Fix the function or a contract that does not match the requirements. Then run
-the printed command. When the input passes, the command still exits 8 because one
-input is not a test of the function. Run the test again without `--replay`.
-The token records how the input was generated, so it can stand for another input
-after you change the argument types.
+For a file test, fix the function or a contract that conflicts with the
+requirements. Run the printed command. A passing replay still exits 8
+because it covers one input. Rerun the test without `--replay`.
+File replay reuses the saved generator choices and checks `requires`
+again. Changing argument types can change the input those choices produce.
 
-`--seed N` selects other inputs, orders and dropped calls. The default is 0, so a
-test that passed in CI runs the same ones next time and finds nothing new. Add a
-scheduled run with a new number, such as `--seed "$GITHUB_RUN_ID"`. The result records
-the seed.
+`--seed N` selects other inputs, orders and dropped calls. File tests
+default to seed 0. Try a new seed in CI, such as `--seed "$GITHUB_RUN_ID"`.
+For registered scenarios, `--seed` overrides each seed and `--cases`
+overrides the generated count. Fixed lists stay intact.
 
 ### Combine tests and proofs
 
@@ -1010,24 +1264,96 @@ contract can then mean something else. It accepts
 functions that were only tested, so read its output to see which ones are proved.
 
 `--json` prints one result. Each target has `status`, `classes`, `methods`,
-`missing`, `failure`, `max_length` and `notes`. A method has `inputs`, `filtered`,
-`unchecked`, `exhaustive`, `orders`, `waits` and `dropped_waits`. The `order` of a
-failure names the call that ran at each step. The `seed` applies to the whole
-run and `edition` applies to each file.
-`verified` is true only if every selected function was proved.
+`missing`, `failure`, `max_length`, `generation` and `notes`. A method has
+`inputs`, `filtered`, `unchecked`, `exhaustive`, `orders`, `waits` and
+`dropped_waits`. A failure's `order` names the call at each step. Each
+file has an `edition`. Only a proof of every selected target sets `verified`.
+
+For simulations, read `files[].targets[].dst`. When `seed_scope` is
+`default`, the project seed can differ from each scenario's `dst.seed`.
+With `requires!`, `dst.attempts` counts draws and `dst.probes` counts
+separate boundary checks. Probes start no paths. The method's `attempts`
+includes both on a fresh run. Replay uses the recorded input directly.
 
 **The test runs your code.** Only test files that you trust, because this is not
-a sandbox. The program receives a private directory for `HOME` and temporary files
-and none of your environment variables, except for `SystemRoot` on Windows. It
+a sandbox. A standalone file test receives a private directory for `HOME`
+and temporary files. It inherits no environment variables except
+`SystemRoot` on Windows. It
 shares the time limit and the process cleanup of the proof commands. Cargo builds
 it with [the same isolation](#what-a-run-takes-from-your-setup) as a proof, so your
 Cargo settings cannot replace a package or turn overflow checks off.
 
+## Generalize an existing Rust test
+
+Turn an example into a property test while keeping the original regression.
+In a library named `shop`, put
+`pub fn refund(paid: u8, requested: u8) -> u8 { paid.min(requested) }`
+in `src/lib.rs`. Save this test as `tests/refund.rs`.
+
+~~~rust
+use shop::refund;
+
+#[test]
+fn capped() {
+    let paid = 10u8;
+    let requested = 12u8;
+    let amount = refund(paid, requested);
+    assert_eq!(amount, 10);
+    assert!(amount <= paid);
+}
+~~~
+
+The first assertion protects the example. The second gives a rule for
+other inputs, `refund(paid, requested) <= paid`. Check that you intend
+that rule to hold for every pair.
+
+Preview the proposals without running or editing tests. The first two
+commands inspect the same unit and integration tests. The third selects
+the Cargo integration target `refund`, including every test in that target.
+
+```sh
+cargo verificable generalize
+cargo verificable generalize --all-tests
+cargo verificable generalize --test refund
+```
+
+- `convert` needs a supported scalar example with an explicit relation
+  or an independent `hax_lib::ensures` clause.
+- `suggest` asks for a rule. A fixed answer such as
+  `assert_eq!(refund(7, 9), 7)` alone supplies none.
+- `hold` calls for review. When `include!`, an item macro,
+  `#[derive(Debug)]` or `cfg_attr` could introduce names, Verificable may
+  also hold nearby tests in that module and its children.
+
+Both `suggest` and `hold` leave the originals unchanged and unverified.
+`No changes needed.` and exit 0 only tell you the command finished
+without edits.
+
+In a trusted project, choose **one** of these commands after review.
+Both run the affected Cargo tests offline in a temporary copy before
+updating files. Build scripts, macros and tests can execute code.
+
+| Command | Effect on `capped` |
+| --- | --- |
+| `cargo verificable generalize --all-tests --write` | Keeps `capped` and adds `verificable_generalized_capped` in the same module. |
+| `cargo verificable generalize --all-tests --replace` | Keeps the name `capped` and runs both original assertions before the generated cases. |
+
+Changes require `--all-tests`. The CLI rejects `--test refund --write`.
+After `--replace`, run `cargo test --test refund -- --exact capped`.
+It checks the original example, every pair from 0 through 15, then
+boundary values and generated pairs with seed 0.
+
+Returning zero for every refund fails the original assertion for 10.
+Returning 1 only when `paid == 0` passes that example but fails at
+`seed=0 input=(0, 0)`.
+
 ## Run with cargo test
 
-From the package root, register `src/lib.rs` once and commit the generated
+For [`dst_test!` scenarios](#register-deterministic-simulations), Cargo
+discovers the tests directly. For a proof or property test of a source file,
+register `src/lib.rs` once from the package root and commit the generated
 test. Use a direct, non-optional dependency named `verificable`. With the
-0.2.0 CLI, proof tests from `init` still work with library version 0.1.2
+0.3.0 CLI, proof tests from `init` still work with library version 0.1.2
 or later. Property-based tests from `init --test` require 0.2.0 or later.
 Installing the CLI or adding the dependency alone leaves your tests unchanged.
 
@@ -1036,7 +1362,7 @@ If your package compiles `#[hax_lib::…]` attributes in a normal build, run
 and standalone files read only as text need no `hax-lib` in your manifest.
 
 ```sh
-cargo add --dev 'verificable@=0.2.0'
+cargo add --dev 'verificable@=0.3.0'
 cargo verificable init
 cargo test --test verificable -- --list
 cargo test
@@ -1062,7 +1388,7 @@ registration. `--function` stays focused on the named target.
 
 ### What guards a contract change?
 
-| Change | With a 0.2.0 proof registration | Independent [CI check](#protect-contracts-in-github-actions) |
+| Change | With a 0.3.0 proof registration | Independent [CI check](#protect-contracts-in-github-actions) |
 | --- | --- | --- |
 | Only the body changes | `cargo test` runs the proof again. | Replay the reviewed contract on the proposed body. |
 | `requires` or `ensures` changes or disappears | The registered test warns and fails before invoking Lean. | Report the changed clause and require review. |
@@ -1104,24 +1430,25 @@ Never refresh a registration just to clear a failure. With changes to apply,
 only the generated test. Keep the backup private until review is complete.
 Both commands refuse to drop targets or contracts, narrow an unconditional
 target with `requires` or add production exclusions to automatic selection.
-Neither command runs a proof. See [upgrade instructions](#upgrade-to-020)
+Neither command runs a proof. See [upgrade instructions](#upgrade-to-030)
 for older tests.
 
 Cargo runs existing unit tests only for files compiled into a test target.
 Pointing `init` at a standalone file reads its text without registering its
 internal tests. CI needs the same proof prerequisites as your workstation.
 
-### Upgrade to 0.2.0
+### Upgrade to 0.3.0
 
-[Install the 0.2.0 CLI](#install-the-cli). Update the direct dependency
-to allow 0.2.0 in its existing manifest section. Run
-`cargo update -p verificable --precise 0.2.0` if needed. Check
+[Install the 0.3.0 CLI](#install-the-cli). Update the direct dependency
+to allow 0.3.0 in its existing manifest section. Run
+`cargo update -p verificable --precise 0.3.0` if needed. Check
 `cargo verificable --version` and `cargo tree --locked -i verificable`.
 If a version range also permits an older release, `init` needs a lockfile
 that selects a compatible version. It never updates the lockfile for you.
 
-Proof registrations from 0.1.2 already pin contract headers. Keep them
-when upgrading to 0.2.0. Tests generated by 0.1.0 still use the original
+Keep existing proof registrations from 0.1.2 or later and property-based
+test registrations from 0.2.0. They already pin contract headers.
+Tests generated by 0.1.0 still use the original
 whole-file APIs, and registrations from 0.1.1 keep their scope checks.
 To add header checks to those older tests, re-register once after review.
 Check the manifest and the test's history first. Leave hand-written tests,
@@ -1184,7 +1511,7 @@ the proposed contracts separately. Neither local approval nor
 
 ## Use the library
 
-Run `cargo add verificable@=0.2.0`, put `packet.rs` in the application root
+Run `cargo add verificable@=0.3.0`, put `packet.rs` in the application root
 and use this `src/main.rs`. The library runs the same external tools.
 
 ```rust
@@ -1216,8 +1543,9 @@ checks the exclusions for partial registrations.
 For CI, require exit 0 from a proof command, a
 `verified subject.<name>.spec.proof` per expected target and the matching
 `replayed` count. Require `mode=contracts` for functional guarantees.
-`scan`, `doctor`, `init`, `update-reduced`, help, version and skill export
-never verify code. Only `compare --recheck` attempts proofs during comparison.
+`scan`, `doctor`, `init`, `generalize`, `update-reduced`, help, version and
+skill export never prove code. Only `compare --recheck` attempts proofs
+during comparison.
 
 Use `cargo verificable --json packet.rs` for a single JSON result on stdout.
 Check the process status against `exit_code`, then inspect `scope`, `targets`,
@@ -1235,9 +1563,9 @@ when capturing output. A scan uses its own format and never proves a target.
 | 3 | Tool, compilation, workspace or evidence failure |
 | 4 | Automatic selection proved only part of the file. Review exclusions |
 | 5 | Comparison requires independent review, even if the earlier contract replayed |
-| 6 | Every selected function was proved or tested, and at least one was only tested |
-| 7 | A test found a failing input, or one that ran for more than 10 seconds |
-| 8 | A required test is missing, too few inputs ran, or a function is unsupported or still needs a proof |
+| 6 | Every selected target was proved or tested, and at least one was only tested |
+| 7 | A test found a failing input, a simulation found a failing path, or a file test input ran for more than 10 seconds |
+| 8 | A required test or simulation is incomplete, or a function is unsupported or still needs a proof |
 | 124 | The time limit of the whole run ended. One slow test input is a failure instead |
 
 Use `-` for stdin, `-- -case.rs` for a path starting with a dash and
@@ -1375,13 +1703,16 @@ tokens from the output of this command. If an archive does not match, the run
 stops with exit 3 and names the file. Delete that file, so that Cargo downloads it
 again.
 
-`cargo verificable test` builds its programs in the same way. Only the program for
-async functions uses crates, and they are pinned like those for extraction.
+For individual source files, `cargo verificable test` builds its programs
+in the same way. Only the program for async functions uses crates, and
+they are pinned like those for extraction.
 To find the project files, the command first runs `cargo metadata --no-deps
 --frozen --format-version 1` in your environment. This step does not build
 your package, fetch dependencies or update your lockfile.
 
-Your Cargo settings therefore have no effect on extraction or on test programs.
+The [simulation target](#register-deterministic-simulations) builds
+separately with your package's dependencies and lockfile.
+Your Cargo settings have no effect on extraction or standalone file tests.
 Verificable supports registry mirrors and local registries. It does not support:
 
 - crates that exist only in a directory source, such as the output of
@@ -1582,7 +1913,7 @@ jobs:
           git diff --quiet HEAD FETCH_HEAD -- tests/verificable.rs
           test "$(git ls-tree FETCH_HEAD -- src/lib.rs | cut -f1 -d' ')" = 100644
           git cat-file blob FETCH_HEAD:src/lib.rs > "$RUNNER_TEMP/proposed.rs"
-          cargo install --locked --root "$RUNNER_TEMP/cli" --version '=0.2.0' verificable
+          cargo install --locked --root "$RUNNER_TEMP/cli" --version '=0.3.0' verificable
           "$RUNNER_TEMP/cli/bin/cargo-verificable" compare --json \
             --baseline src/lib.rs "$RUNNER_TEMP/proposed.rs"
 ```

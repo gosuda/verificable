@@ -113,19 +113,30 @@ fn print_file(path: &str, report: &TestReport) {
 
 pub(super) fn run(
     tester: &Tester,
+    dst: super::Options,
     json: bool,
     file_option: Option<&str>,
 ) -> Result<(), (u8, String)> {
     let mut total = Summary::default();
     let mut files = Vec::new();
-    let mut check = || {
+    let replay = dst.replay.is_some();
+    let implicit_seed = dst.seed.is_none();
+    let mut seed = tester.seed;
+    let mut per_scenario = false;
+    let check = || {
         if let Some(flag) = file_option {
             return Err(Error::Input(format!("{flag} requires a file")));
         }
-        for (path, report) in tester.project_files(Path::new("."))? {
+        for (path, report) in tester.project_checks(Path::new("."), dst)? {
             let path = path_text(&path);
             let code = total.record(&report);
             if json {
+                if replay {
+                    // A DST replay selects one package, file and concrete case.
+                    seed = report.seed;
+                } else if implicit_seed {
+                    per_scenario |= report.targets.iter().any(|t| t.dst.is_some());
+                }
                 files.push(file_json(&path, &report, code));
             } else {
                 print_file(&path, &report);
@@ -144,14 +155,15 @@ pub(super) fn run(
         .map_or(total.code, |e| output::Failure::Verify(e).code());
     let result = TestReport::status_for_code(code);
     if json {
-        println!(
-            "{}",
-            json!({
-                "scope": "project", "version": env!("CARGO_PKG_VERSION"), "seed": tester.seed,
-                "status": result, "exit_code": code, "verified": code == 0,
-                "error": error.as_ref().map(input_diagnostic), "files": files,
-            })
-        );
+        let mut value = json!({
+            "scope": "project", "version": env!("CARGO_PKG_VERSION"), "seed": seed,
+            "status": result, "exit_code": code, "verified": code == 0,
+            "error": error.as_ref().map(input_diagnostic), "files": files,
+        });
+        if per_scenario {
+            value["seed_scope"] = json!("default");
+        }
+        println!("{value}");
     } else {
         println!(
             "scope=project files={} proved={} tested={} failed={} unsupported={} other={}: {result} (exit code {code})",
