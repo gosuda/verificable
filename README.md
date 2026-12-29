@@ -190,12 +190,6 @@ duration does not measure execution speed.
 
 The **minimum supported Rust version (MSRV)** for the CLI and library
 is [Rust 1.89.0](https://github.com/gosuda/verificable/blob/main/Cargo.toml).
-[CI](https://github.com/gosuda/verificable/blob/main/.github/workflows/verify.yml)
-runs the full test suite with the official Cargo and rustc 1.89.0. It builds
-and installs the CLI with rustc 1.100.1 and a pinned release of the
-[huacnlee/cargo](https://github.com/huacnlee/cargo) fork. You do not need the
-fork to install or use Verificable. Checks of the published crate
-use the official Cargo 1.100.1.
 For proofs, hax also needs `nightly-2026-11-25` to extract Rust code.
 
 **Start with the source.** Install the CLI and run `cargo verificable scan --json FILE.rs`
@@ -219,14 +213,124 @@ On native Windows, `doctor` and proof commands exit 3 with WSL setup
 instructions. Install the same CLI and proof tools inside WSL and rerun
 your check or `cargo test` there. No source is automatically forwarded.
 
-For a fresh Linux environment with [rustup](https://rustup.rs/) and
-[elan](https://github.com/leanprover/elan) on `PATH`, Ubuntu needs `git`,
-`build-essential` and `curl`. On macOS use the Xcode Command Line Tools,
-curl, rustup and elan.
+### Install the CLI
+
+On Ubuntu, including Ubuntu in WSL, install Git, the build tools and curl.
+
+```sh
+sudo apt update
+sudo apt install -y git build-essential curl
+```
+
+On macOS, use the Xcode Command Line Tools and curl.
+
+If [rustup](https://rustup.rs/) is already on `PATH`, skip its installer.
+On macOS or Linux (including WSL), run this command and follow the prompts.
+
+```sh
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+```
+
+On native Windows x86-64, use
+[WinGet](https://learn.microsoft.com/en-us/windows/package-manager/winget/)
+in PowerShell to install any missing prerequisites. The Build Tools
+command includes MSVC and the Windows SDK.
+
+```powershell
+winget install --id Git.Git --exact --source winget
+winget install --id Microsoft.VisualStudio.2022.BuildTools --exact --source winget `
+    --override "--wait --passive --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+winget install --id Rustlang.Rustup --exact --source winget
+```
+
+If you already have Build Tools, use Visual Studio Installer to add
+**Desktop development with C++** if needed. Without WinGet, install
+rustup by running [`rustup-init.exe`](https://win.rustup.rs/x86_64).
+
+After installing rustup, open a new terminal so `rustup` and `cargo` are
+on `PATH`. Install the Rust toolchain used in both examples.
 
 ```sh
 rustup toolchain install 1.100.1 --profile minimal
+```
+
+Choose **one** way to install Verificable from
+[crates.io](https://crates.io/crates/verificable).
+
+**Official Cargo (default).** Use the Cargo that comes with Rust.
+
+```sh
 cargo +1.100.1 install --locked --version '=0.1.2' verificable
+```
+
+**[huacnlee/cargo](https://huacnlee.github.io/cargo/) fork (optional).**
+With a standard rustup installation, the installer replaces rustup's
+`cargo` proxy and saves it as `cargo.rustup` (`cargo.rustup.exe` on Windows).
+It disables rustup's automatic self-updates. On macOS and Linux it can
+also install a service that restores the fork if rustup replaces it.
+
+If you already use the fork, skip the installer. On macOS or Linux,
+install the fork with this command.
+
+```sh
+curl -fsSL https://huacnlee.github.io/cargo/install.sh | sh
+```
+
+In Windows PowerShell, use this command instead.
+
+```powershell
+irm https://huacnlee.github.io/cargo/install.ps1 | iex
+```
+
+Then use the fork to install the same Verificable release.
+
+```sh
+cargo +1.100.1 install --locked --version '=0.1.2' verificable
+```
+
+**Check the installation.** With either Cargo, `cargo verificable --version`
+should print `verificable 0.1.2`.
+
+[CI](https://github.com/gosuda/verificable/blob/main/.github/workflows/verify.yml)
+runs the full test suite with the official Cargo and rustc 1.89.0. It builds
+and installs the CLI with rustc 1.100.1 and a pinned release of the
+[huacnlee/cargo](https://github.com/huacnlee/cargo) fork. Checks of the
+published crate use the official Cargo 1.100.1.
+
+### Set up hax and Lean
+
+[elan](https://github.com/leanprover/elan) manages Lean and Lake. If
+`elan` is already on `PATH`, skip its installation.
+
+On Ubuntu, including Ubuntu in WSL, install elan with apt.
+
+```sh
+sudo apt install -y elan
+```
+
+On macOS or a Linux distribution other than Ubuntu, run the official
+installer and add elan to the current shell's `PATH`.
+
+```sh
+curl https://elan.lean-lang.org/elan-init.sh -sSf | sh
+export PATH="$HOME/.elan/bin:$PATH"
+```
+
+To use Lean on native Windows x86-64, run this in PowerShell.
+
+```powershell
+winget install --id Lean.Elan --exact --source winget
+```
+
+Without WinGet, extract the
+[elan ZIP](https://github.com/leanprover/elan/releases/latest/download/elan-x86_64-pc-windows-msvc.zip)
+and run `elan-init.exe`. Open a new PowerShell window after installation.
+For Verificable proofs, install elan inside WSL using the Linux
+instructions above.
+
+With `elan` on `PATH`, run these commands on Linux (including WSL) or macOS.
+
+```sh
 rustup toolchain install nightly-2026-11-25 --profile minimal --component rustc-dev,rust-src,llvm-tools,miri
 elan toolchain install leanprover/lean4:v4.36.0
 cargo +1.100.1 install --locked --version '=0.5.1' cargo-hax
@@ -250,6 +354,15 @@ tools=$(mktemp -d) &&
 bash ci/install-hax.sh "$tools/bin" &&
 export PATH="$tools/bin:$PATH" &&
 cargo verificable doctor
+```
+
+**Ubuntu with rustup 1.27.1.** Verificable 0.1.2 can report
+`No active Rust toolchain` even when Rust 1.100.1 is the default.
+To check the default toolchain without Cargo's temporary override, run
+the CLI directly.
+
+```sh
+env -u RUSTUP_TOOLCHAIN "${CARGO_HOME:-$HOME/.cargo}/bin/cargo-verificable" doctor
 ```
 
 ## Check a function in place
