@@ -55,13 +55,13 @@ fn async_receipt(engine: &str, event: &Value, counts: &Counts, retry: bool) -> b
     } else {
         Value::Null
     };
+    let mode = if real {
+        "input_only"
+    } else {
+        "controlled_path"
+    };
     event["schedule_controlled"] == !real
-        && event["replay_mode"]
-            == if real {
-                "input_only"
-            } else {
-                "controlled_path"
-            }
+        && event["replay_mode"] == mode
         && event.get("replay_outcome") == Some(&outcome)
 }
 
@@ -117,6 +117,12 @@ impl Suite {
     ) -> Result<(), Error> {
         let status = event["status"].as_str().ok_or_else(missing)?;
         let passed = matches!(status, "passed" | "sampled");
+        let real = target.property == "tokio";
+        let run_error = if real {
+            "Tokio property test failed to run"
+        } else {
+            "DST simulation failed to run"
+        };
         if event["protocol"] != 1
             || event["name"] != target.name
             || event["package"] != self.package
@@ -134,7 +140,7 @@ impl Suite {
             "timeout" => return Err(Error::Timeout(stage.unwrap_or("dst-test"))),
             "error" if event.get("seed").is_none() => {
                 return Err(Error::Evidence(stage.map_or_else(
-                    || "DST simulation failed to run".to_owned(),
+                    || run_error.to_owned(),
                     |stage| format!("DST simulation failed during {stage}"),
                 )));
             }
@@ -158,11 +164,22 @@ impl Suite {
             ),
             None => return Err(missing()),
         };
-        let real = target.property == "tokio";
         let retry = options.replay.is_some();
+        if let Some(token) = &options.replay
+            && (real || target.property == "sim")
+            && (counts.attempts != 1
+                || counts.exhausted
+                || counts.interrupted
+                // A failure carries a checked token. A successful retry
+                // has no failure record to cross-check against the seed.
+                || status == "not_reproduced"
+                    && Replay::decode(token).map_err(|_| missing())?.seed != counts.seed)
+        {
+            return Err(missing());
+        }
         if !async_receipt(target.property, &event, &counts, retry)
             || options.seed.is_some_and(|s| s != counts.seed)
-            || options.replay.is_some()
+            || retry
                 && (status != "failed" && !(real && status == "not_reproduced")
                     || counts.inputs != 1
                     || counts.paths != u64::from(!real)
@@ -211,7 +228,7 @@ impl Suite {
             "error" => {
                 run.reason = Some(event["error"].as_str().ok_or_else(missing)?.to_owned());
                 target.dst = Some(event);
-                return Err(Error::Evidence("DST simulation failed to run".into()));
+                return Err(Error::Evidence(run_error.into()));
             }
             "passed" | "sampled"
                 if counts.inputs == expected
@@ -228,14 +245,15 @@ impl Suite {
                 target.status = Status::Failed;
                 run.status = MethodStatus::Failed;
             }
-            "not_reproduced" if real && retry && !counts.exhausted => {
+            "not_reproduced" if real && retry => {
                 target.reason =
                     Some("Tokio input passed on retry, recorded failure was not reproduced".into());
                 run.reason = target.reason.clone();
             }
             "empty" | "exhausted" | "interrupted" => {
                 let cause = interruption.as_str().unwrap_or(status);
-                target.reason = Some(format!("DST {cause}"));
+                let test = if real { "Tokio property test" } else { "DST" };
+                target.reason = Some(format!("{test} {cause}"));
                 run.reason = target.reason.clone();
             }
             _ => return Err(missing()),

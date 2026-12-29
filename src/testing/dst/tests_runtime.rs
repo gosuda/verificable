@@ -26,10 +26,10 @@ fn real_tokio_starts_fresh_and_executes_the_property_once_per_input() {
             assert_eq!(n, calls.get() + 1);
             calls.set(n);
             let start = tokio::time::Instant::now();
+            tokio::time::advance(Duration::from_secs(60)).await;
             timer.await;
             assert!(start.elapsed() >= Duration::from_secs(60));
-            // If two cases share a runtime, the next timer will use wall
-            // time and a second resume() will panic.
+            // If two cases share a runtime, the next advance() will panic.
             tokio::time::resume();
         }
     })
