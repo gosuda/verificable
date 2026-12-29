@@ -486,6 +486,35 @@ impl Analysis<'_> {
         let code = &reached.code;
         names::refuse(code, &reached.imports, self.macros, self.types, tasks)?;
 
+        // A bare variable named data cannot refer to `mod data;`. Keep
+        // the declaration for paths, imports and possible macro references.
+        // The same rule applies when replaying a project failure by file.
+        reached.kept.retain(|&i, _| {
+            let Item::Mod(module) = &self.items[i] else {
+                return true;
+            };
+            if module.content.is_some()
+                || module
+                    .attrs
+                    .iter()
+                    .any(|attr| !listing::builtin(&attr.meta))
+                || self.nodes[i].as_ref().is_some_and(|n| n.always)
+            {
+                return true;
+            }
+            let ident = module.ident.to_string();
+            let name = ident.trim_start_matches("r#");
+            let mentions = |path: &[String]| path.iter().any(|part| part == name);
+            !code.declared.is_empty()
+                || code.loose.contains(name)
+                || code.paths.iter().any(|path| mentions(path))
+                || code
+                    .imports
+                    .iter()
+                    .chain(&reached.imports)
+                    .any(|i| mentions(&i.path))
+        });
+
         let mut params = Vec::new();
         for arg in &sig.inputs {
             params.push(match arg {

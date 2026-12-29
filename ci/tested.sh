@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Test and prove functions of one file together, with the real Lean tools.
+# Test and prove functions with the real Lean tools, in a file and a project.
 # The Rust suite covers every result that needs no proof.
 set -euo pipefail
 work="$1"
@@ -62,6 +62,43 @@ for name, (verified, targets) in expected.items():
     assert result["verified"] is verified and result["file_verified"] is verified, result
     assert {t["name"]: t["status"] for t in result["targets"]} == targets, result
 PYTHON
+
+# With no path, the module declaration is not another proof obligation.
+# The same source must keep its result in a file reached through mod.
+cargo new --quiet --vcs none --edition 2021 --lib project
+(
+  cd project
+  echo 'mod part;' > src/lib.rs
+  for result in proved mixed open failing; do
+    cp "../$result.rs" src/part.rs
+    case $result in
+      proved) code=0 ;;
+      mixed) code=6 ;;
+      open) code=1 ;;
+      failing) code=7 ;;
+    esac
+    expect "$code" "$result" --prove --json
+  done
+  python3 - <<'PYTHON'
+import json
+for name, code in [("proved", 0), ("mixed", 6), ("open", 1), ("failing", 7)]:
+    with open(f"{name}.txt") as file:
+        result = json.load(file)
+    assert result["scope"] == "project" and result["exit_code"] == code, result
+    assert result["verified"] is (code == 0), result
+    root, part = result["files"]
+    assert root["path"] == "src/lib.rs" and root["status"] == "empty", root
+    assert part["path"] == "src/part.rs" and part["edition"] == "2021", part
+    assert part["exit_code"] == code, part
+    statuses = {t["name"]: t["status"] for t in part["targets"]}
+    if name == "mixed":
+        assert statuses == {"cap": "verified", "spaces": "tested"}, part
+    else:
+        with open(f"../{name}.txt") as file:
+            original = json.load(file)
+        assert statuses == {t["name"]: t["status"] for t in original["targets"]}, part
+PYTHON
+)
 
 # A registered test proves and tests, and notices a change on either side.
 cargo new --quiet --vcs none --edition 2021 --lib consumer

@@ -14,6 +14,7 @@ mod mentions;
 mod names;
 mod objects;
 mod program;
+mod project;
 mod prove;
 mod report;
 mod run;
@@ -133,6 +134,12 @@ impl Tester {
     /// failures and timeouts, are in the report.
     pub fn test(&self, source: &str, function: Option<&str>) -> Result<TestReport, Error> {
         let start = Instant::now();
+        self.validate(function)?;
+        let file = analyze::analyze(source)?;
+        self.test_file(source, &file, function, start)
+    }
+
+    fn validate(&self, function: Option<&str>) -> Result<(), Error> {
         if self.cases == 0 || self.miri_cases == 0 {
             return Err(Error::Input("at least one input is required".into()));
         }
@@ -143,8 +150,17 @@ impl Tester {
                 "a replay needs one function and the token a failure printed".into(),
             ));
         }
-        let file = analyze::analyze(source)?;
-        let (mut report, selected) = self.prepare(&file, function)?;
+        Ok(())
+    }
+
+    fn test_file(
+        &self,
+        source: &str,
+        file: &analyze::File,
+        function: Option<&str>,
+        start: Instant,
+    ) -> Result<TestReport, Error> {
+        let (mut report, selected) = self.prepare(file, function)?;
         let with = |report: &TestReport, status| -> Vec<usize> {
             let targets = report.targets.iter().enumerate();
             targets
@@ -155,7 +171,7 @@ impl Tester {
         let runnable = with(&report, Status::Incomplete);
         if !runnable.is_empty() {
             let result = self.verifier.workspace(start, |runner| {
-                self.execute(source, &file, runner, &selected, &runnable, &mut report)
+                self.execute(source, file, runner, &selected, &runnable, &mut report)
             });
             report.error = result.err();
         }
@@ -164,7 +180,7 @@ impl Tester {
             let tested = !runnable.is_empty();
             self.prove(
                 source,
-                &file,
+                file,
                 function,
                 start,
                 tested,

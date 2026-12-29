@@ -13,6 +13,7 @@ mod asynchronous;
 mod edition;
 mod limits;
 mod objects;
+mod project;
 mod refusals;
 mod unsafe_code;
 

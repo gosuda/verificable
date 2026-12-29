@@ -1,5 +1,7 @@
 //! `cargo verificable test`. Output never uses the words of a proof result
 //! for a function that was only tested.
+mod project;
+
 use super::{function_name, output};
 use serde_json::{Value, json};
 use std::{
@@ -10,12 +12,13 @@ use std::{
 };
 use verificable::testing::{Edition, Tester};
 
-const USAGE: &str = "usage: cargo verificable test [--json] [--prove] [--function NAME] [--cases N] [--miri-cases N] [--seed N] [--edition YEAR] [--replay TOKEN] [--timeout SECONDS] [--keep NEW_DIR] [--no-cache] [--verbose] [--] FILE.rs";
+const USAGE: &str = "usage: cargo verificable test [--json] [--prove] [--function NAME] [--cases N] [--miri-cases N] [--seed N] [--edition YEAR] [--replay TOKEN] [--timeout SECONDS] [--keep NEW_DIR] [--no-cache] [--verbose] [--] [FILE.rs]";
 
 struct Request {
     tester: Tester,
     function: Option<String>,
-    path: OsString,
+    path: Option<OsString>,
+    file_option: Option<String>,
 }
 
 fn parse(args: Vec<OsString>) -> Option<Request> {
@@ -67,7 +70,13 @@ fn parse(args: Vec<OsString>) -> Option<Request> {
     Some(Request {
         tester,
         function,
-        path: path?,
+        path,
+        file_option: seen.into_iter().find(|flag| {
+            matches!(
+                flag.as_str(),
+                "--edition" | "--function" | "--replay" | "--keep"
+            )
+        }),
     })
 }
 
@@ -86,10 +95,14 @@ pub(super) fn run(args: Vec<OsString>) -> Result<(), (u8, String)> {
     let Some(Request {
         tester,
         function,
-        path: file,
+        path,
+        file_option,
     }) = parse(args)
     else {
         return reject("usage", USAGE.into());
+    };
+    let Some(file) = path else {
+        return project::run(&tester, json, file_option.as_deref());
     };
     let source = if file == "-" {
         let mut text = String::new();

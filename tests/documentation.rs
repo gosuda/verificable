@@ -42,30 +42,54 @@ fn the_exported_skill_is_the_file_in_the_repository() {
 }
 
 #[test]
-fn one_command_tests_one_file_as_both_documents_say() {
+fn omitting_the_path_tests_the_project_as_both_documents_say() {
     let directory = tempfile::tempdir().unwrap();
+    std::fs::write(
+        directory.path().join("Cargo.toml"),
+        "[package]\nname='sample'\nversion='0.1.0'\nedition='2021'\n",
+    )
+    .unwrap();
     let source = directory.path().join("src");
     std::fs::create_dir(&source).unwrap();
     std::fs::write(source.join("lib.rs"), "mod part;\n").unwrap();
     std::fs::write(source.join("part.rs"), "pub fn part(x: i8) -> i8 { x }\n").unwrap();
-    let test = |paths: &[&str]| {
+    let test = |paths: &[&str], code| {
         let output = Command::new(env!("CARGO_BIN_EXE_cargo-verificable"))
             .args(["verificable", "test"])
             .args(paths)
             .current_dir(directory.path())
             .output()
             .unwrap();
-        assert_eq!(output.status.code(), Some(2), "{paths:?}: {output:?}");
+        assert_eq!(output.status.code(), Some(code), "{paths:?}: {output:?}");
         String::from_utf8([output.stdout, output.stderr].concat()).unwrap()
     };
-    assert!(test(&[]).contains("usage: cargo verificable test"));
-    assert!(test(&["src/lib.rs", "src/part.rs"]).contains("usage: cargo verificable test"));
-    assert!(test(&["src"]).contains("cannot read"));
-    let root = test(&["src/lib.rs"]);
+    let project = test(&[], 6);
+    assert!(project.contains("src/part.rs"), "{project}");
+    assert!(project.contains("tested part "), "{project}");
+    assert!(project.contains("edition=2021"), "{project}");
+    assert!(project.contains("scope=project"), "{project}");
+    assert!(!project.contains("unsupported mod part"), "{project}");
+    assert!(test(&["src/lib.rs", "src/part.rs"], 2).contains("usage: cargo verificable test"));
+    assert!(test(&["src"], 2).contains("cannot read"));
+    let root = test(&["src/lib.rs"], 2);
     assert!(root.contains("unsupported mod part"), "{root}");
     assert!(!root.contains("part.rs"), "{root}");
     for text in [README, SKILL] {
-        assert!(section(text).contains("does not follow `mod part;`"));
+        assert!(section(text).contains("\ncargo verificable test\n"));
+        assert!(section(text).contains("`mod part;`"));
+        assert!(section(text).contains("`scope`"));
+        assert!(!section(text).contains("find src -name"));
+    }
+    let help = printed("--help");
+    assert!(
+        help.lines()
+            .any(|line| line.starts_with("cargo verificable test ") && line.ends_with("[FILE.rs]"))
+    );
+    for flag in ["--edition", "--function", "--keep", "--replay"] {
+        assert!(
+            help.lines()
+                .any(|line| line.contains(flag) && line.contains("require a file"))
+        );
     }
 }
 

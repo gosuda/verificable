@@ -426,15 +426,13 @@ impl Runner<'_> {
         self.finish(command, log, None).map(drop)
     }
 
-    fn finish(
+    // cargo metadata needs separate streams. Warnings on stderr are not JSON.
+    pub(crate) fn run_command(
         &self,
         mut command: Command,
         log: &'static str,
         lock: Option<&File>,
-    ) -> Result<String, Error> {
-        let file = self.dir.join(format!("{log}.log"));
-        let output = File::create(&file)?;
-        command.stdout(output.try_clone()?).stderr(output);
+    ) -> Result<ExitStatus, Error> {
         self.remaining(log)?;
         // Only the guard of a process group holds a second copy.
         #[cfg(not(unix))]
@@ -451,14 +449,26 @@ impl Runner<'_> {
         let child = command
             .spawn()
             .map_err(|source| Error::Launch { stage: log, source })?;
-        let status = self.wait_for_child(
+        self.wait_for_child(
             log,
             &mut Tool {
                 child,
                 #[cfg(unix)]
                 guard,
             },
-        )?;
+        )
+    }
+
+    fn finish(
+        &self,
+        mut command: Command,
+        log: &'static str,
+        lock: Option<&File>,
+    ) -> Result<String, Error> {
+        let file = self.dir.join(format!("{log}.log"));
+        let output = File::create(&file)?;
+        command.stdout(output.try_clone()?).stderr(output);
+        let status = self.run_command(command, log, lock)?;
         if !status.success() {
             return Err(Error::Tool {
                 stage: log,

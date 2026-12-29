@@ -110,7 +110,7 @@ pub(crate) fn definition(item: &syn::Item) -> Option<String> {
 
 // Limit the lexer's allocation up front. proc_macro2 1.0.113 lexes and drops
 // token groups iteratively. It already handles comments, strings and lifetimes.
-const MAX_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const MAX_BYTES: usize = 2 * 1024 * 1024;
 const MAX_TOKENS: usize = 262_144;
 
 fn tokens(source: &str) -> syn::Result<TokenStream> {

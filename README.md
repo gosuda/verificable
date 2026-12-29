@@ -274,7 +274,7 @@ not a proof.
 | Async Rust | Unsupported | Supported subset | A test makes [overlapping and dropped calls](#test-an-async-function). It controls the locks and atomics of `std::sync`, and `Mutex` and `yield_now` of tokio. It refuses the rest of tokio. A synchronous helper in an async project can be proved separately. |
 | Unsafe Rust | Unsupported | Supported subset | A test also runs in [Miri](#test-code-that-lean-cannot-check) to find undefined behavior. It refuses raw pointer arguments and foreign functions. |
 | Threads, files and sockets | Unsupported | Unsupported | A test cannot control or repeat what they do. |
-| Whole modules and crates | Unsupported | Unsupported | Selection is per source file, so [run the test once for each file](#test-a-whole-project). Parent modules, features and the Cargo build graph stay outside the proof and the test. |
+| Whole modules and crates | Unsupported | File by file | [Test a whole project](#test-a-whole-project) with one command. It follows module declarations and compiles each file separately. |
 
 A file containing both an unannotated async function and an eligible
 synchronous function can produce a **partial** result. Only the synchronous
@@ -452,8 +452,7 @@ A `verified` function meets its contract for every input that `requires`
 allows. A `tested` function only passed on the inputs that ran, so an untried
 input can still fail. The command exits 6 for this result and never 0.
 
-The command tests one file and always needs its path. Read
-[how to test a whole project](#test-a-whole-project).
+Omit the path to [test a whole project](#test-a-whole-project).
 
 | Class | What Lean cannot check | Required methods |
 | --- | --- | --- |
@@ -479,9 +478,9 @@ A function without either has `property=panic_freedom`, and so has one with an
 then only looks for panics, arithmetic overflow, crashes and inputs that run for
 more than 10 seconds.
 
-`--edition 2018`, `2021` or `2024` selects the Rust edition of your code. The
-default is 2024, and the last line of the result names the edition that ran. Use the
-one from your `Cargo.toml`, because the same code can behave differently. For
+For a single file, use `--edition 2018`, `2021` or `2024` to match your
+`Cargo.toml`. The default is 2024. The last line of the file result names the
+edition that ran. The same code can behave differently across editions. For
 example, before 2024 a lock guard in the condition of an `if let` lives through
 the `else` branch. Proofs always read the file in the edition 2024.
 
@@ -518,7 +517,7 @@ argument is a copy with another address, so a contract that compares it with
 The file must be self-contained, and a test must be able to repeat an input. These
 functions are `unsupported`:
 
-- generic functions, trait implementations and functions in modules
+- generic functions, trait implementations and functions in inline modules
 - functions that a macro creates, or that stand inside another function or constant
 - functions that use `cfg`, another crate, a `crate::` path or a raw pointer argument
 - functions that use threads, files, sockets, child processes, `thread_local!` or a
@@ -542,30 +541,48 @@ and the command exits 3.
 
 ### Test a whole project
 
-`cargo verificable test` without a path does not test your project. It prints the
-usage and exits 2. It accepts one file, but no directory and no second file. It
-also does not follow `mod part;` to `src/part.rs`. A test of `src/lib.rs` therefore
-lists `mod part` as `unsupported` and says nothing about the functions in
-`src/part.rs`.
-
-To test every file, run the command once for each of them. In a Unix shell, run this
-from the package root:
+Run this in a Cargo package or one of its subdirectories. **Only test code you
+trust.** The command executes functions, including a supported `fn main()`.
 
 ```sh
-find src -name '*.rs' -print -exec cargo verificable test {} \;
+cargo verificable test
 ```
 
-It prints the path of each file and then its result. If your package has the edition
-2018 or 2021, add `--edition 2018` or `--edition 2021` after `test`.
+The nearest `Cargo.toml` selects the package. At a virtual workspace root the
+command uses Cargo's default members. It reads each package's Rust edition
+(2018, 2021 or 2024) and starts at its library and binary targets, including
+procedural macro libraries. It skips build scripts and Cargo's test, example
+and benchmark targets.
 
-- `find` exits 0 even if a test fails, so read the result of every file.
-- A file without a function that can be tested exits 2, for example one that only
-  declares modules.
-- Each file is compiled alone, without the rest of your package. A function that needs
-  a `crate::` path or another crate is `unsupported`.
+For example, if `src/lib.rs` declares `mod part;`, the command looks for
+`src/part.rs` or `src/part/mod.rs`. It follows nested declarations, including
+those inside inline modules, and literal `#[path]` attributes. It skips
+`#[cfg(test)]` modules. It lists missing, ambiguous, conditional or macro-generated
+modules as `unsupported`. It does not expand macros or choose Cargo features.
 
-`cargo verificable init --test FILE.rs` also registers one file, and a package can
-have one such registration.
+Each file runs once, even if two targets share it. The command compiles files
+separately. Functions inside inline modules and functions that need another
+file, a `crate::` path or another crate are `unsupported`. Keep running
+`cargo test` to check how the parts work together.
+
+The command prints each path and its result, then a project summary. With
+`--json` it prints one object with `scope` set to `project`. Read `path`,
+`edition`, `status`, `targets` and `error` in each entry of `files`. A file
+with no functions has status `empty` and no exit code. A file with only
+unsupported items makes the result incomplete (8). If the whole project has
+nothing to test or prove, the command exits 2.
+
+A failing input gives exit 7 even if another file needs a proof. Read all
+files if the command reports a timeout (124), a tool error (3) or an input
+error (2). These take priority over a failing input. One `--timeout` covers
+the whole run, including Cargo and files that have yet to start. The default
+is 2700 seconds.
+
+Give a single file to test it alone. For example, `cargo verificable test
+src/lib.rs` lists `mod part` as `unsupported` and leaves `src/part.rs` out.
+`--function`, `--replay`, `--keep` and `--edition` require a file. The command
+accepts no directory or second path. `cargo verificable init --test` still
+registers one file per package.
 
 ### Test an async function
 
@@ -736,7 +753,8 @@ the seed.
 
 A function that Lean can check is never tested instead. It is listed as
 `proof_required` and the command exits 8. Add `--prove` to prove these functions
-after the tests pass, or select one function with `--function NAME`. With `--prove`
+after the tests in their file pass, or select one function with `--function NAME`
+and a file path. With `--prove`
 a file can mix contracts that Lean checks with contracts that it cannot.
 `cargo verificable FILE.rs` refuses such a file.
 
@@ -751,8 +769,8 @@ functions that were only tested, so read its output to see which ones are proved
 `--json` prints one result. Each target has `status`, `classes`, `methods`,
 `missing`, `failure`, `max_length` and `notes`. A method has `inputs`, `filtered`,
 `unchecked`, `exhaustive`, `orders`, `waits` and `dropped_waits`. The `order` of a
-failure names the call that ran at each step. `seed` and `edition` apply to the whole
-result.
+failure names the call that ran at each step. The `seed` applies to the whole
+run and `edition` applies to each file.
 `verified` is true only if every selected function was proved.
 
 **The test runs your code.** Only test files that you trust, because this is not
@@ -1115,6 +1133,9 @@ again.
 
 `cargo verificable test` builds its programs in the same way. Only the program for
 async functions uses crates, and they are pinned like those for extraction.
+To find the project files, the command first runs `cargo metadata --no-deps
+--frozen --format-version 1` in your environment. This step does not build
+your package, fetch dependencies or update your lockfile.
 
 Your Cargo settings therefore have no effect on extraction or on test programs.
 Verificable supports registry mirrors and local registries. It does not support:

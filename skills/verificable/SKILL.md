@@ -276,32 +276,37 @@ pub fn valid_length(length: u32) -> bool {
 
 ## Test code that Lean cannot check
 
-Use `cargo verificable test FILE.rs` when `scan` excludes a function because of
-a loop, unsafe code, `async`, a slice, a vector or another unsupported type or
-operation.
-It runs `requires` and `ensures` as property-based tests. Version 0.2.0 adds it.
-It needs no hax or Lean. It executes the code, so use it only on trusted files.
+In 0.2.0, use `cargo verificable test` for functions that `scan` excludes because
+of loops, unsafe code, `async`, slices or other unsupported features. It runs
+`requires` and `ensures` as property-based tests without hax or Lean. Only run
+it on trusted code. It can call `fn main()` too.
 
 ```sh
+cargo verificable test
+cargo verificable test --json
 cargo verificable test --json src/search.rs
 ```
 
-The command tests exactly one file. Without a path it prints the usage and exits 2.
-It accepts no directory and does not follow `mod part;` to `src/part.rs`. To test a
-project, run it once for each file. In a Unix shell, run this from the package root:
+Without a file, the nearest `Cargo.toml` selects the package. A virtual
+workspace root selects Cargo's default members. The command reads each
+package's edition. It starts at library and binary targets and follows
+`mod part;` to `part.rs` or `part/mod.rs`, including nested declarations and
+literal `#[path]` attributes. It skips `#[cfg(test)]` modules, build scripts
+and Cargo's test, example and benchmark targets. It compiles each file
+separately, once.
 
-```sh
-find src -name '*.rs' -print -exec cargo verificable test {} \;
-```
+For `scope` equal to `project`, read every entry of `files`. Report its `path`,
+`edition`, `status`, `targets` and any `error`. An `empty` file is harmless.
+Missing or conditional modules, functions in inline modules and functions
+that need another file, a `crate::` path or another crate can leave the run
+`incomplete` (8). If there is nothing to test or prove anywhere, expect exit 2.
+A timeout (124), tool error (3) or input error (2) can take priority over
+a failing input (7). Check all results. One `--timeout` covers the project.
 
-`find` exits 0 even if a test fails, so read the result of every file. A file without a
-function that can be tested exits 2. Each file is compiled alone, so a function that
-needs a `crate::` path or another crate is `unsupported`. Never report a project as
-tested after a test of `src/lib.rs` alone. Name the files that ran and the functions
-that were `unsupported`.
-
-If the package in `Cargo.toml` has the edition 2018 or 2021, add `--edition 2018` or
-`--edition 2021`. The default is 2024, and the same code can behave differently.
+A file path limits the test to that file. It does not follow `mod part;`.
+Use a file with `--function`, `--replay`, `--keep` or `--edition`. For a single
+file the default edition is 2024. Add `--edition 2018` or `--edition 2021`
+when needed. `init --test` still registers one file per package.
 
 `verified` means that Lean proved the function for every allowed input. `tested`
 means that no input that ran failed. Never report `tested` as a proof or as

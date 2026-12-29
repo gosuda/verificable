@@ -456,7 +456,12 @@ impl TestReport {
 
     /// The overall result, matching [`Self::exit_code`].
     pub fn status(&self) -> &'static str {
-        match self.exit_code() {
+        Self::status_for_code(self.exit_code())
+    }
+
+    #[doc(hidden)]
+    pub fn status_for_code(code: u8) -> &'static str {
+        match code {
             0 => "verified",
             1 => "open_goals",
             2 => "input_error",
@@ -484,10 +489,16 @@ impl TestReport {
     /// Readable results. `file` only appears in the commands that replay a
     /// failure.
     pub fn text(&self, file: &str) -> String {
+        self.text_with_edition(file, self.edition != Edition::default())
+    }
+
+    // A project can mix editions. Make its replay commands self-contained.
+    #[doc(hidden)]
+    pub fn text_with_edition(&self, file: &str, explicit: bool) -> String {
         let mut out = String::new();
-        let edition = match self.edition == Edition::default() {
-            true => String::new(),
-            false => format!(" --edition {}", self.edition),
+        let edition = match explicit {
+            true => format!(" --edition {}", self.edition),
+            false => String::new(),
         };
         for target in &self.targets {
             out.push_str(&format!("{target}\n"));

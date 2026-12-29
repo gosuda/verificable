@@ -5,6 +5,15 @@ use crate::Error;
 use serde_json::Value;
 use std::{collections::BTreeSet, env, path::Path, process::Command};
 
+pub(super) fn metadata(manifest: &Path) -> Command {
+    let mut command = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    command
+        .args(["metadata", "--no-deps", "--frozen", "--format-version", "1"])
+        .arg("--manifest-path")
+        .arg(manifest);
+    command
+}
+
 impl Edition {
     /// The edition with this name, such as `2021`.
     pub fn named(name: &str) -> Option<Self> {
@@ -15,11 +24,7 @@ impl Edition {
     /// that tests do not support is an error, and so are different ones in
     /// one package.
     pub fn of_package(root: &Path) -> Result<Self, Error> {
-        let output = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
-            .args(["metadata", "--no-deps", "--frozen", "--format-version", "1"])
-            .arg("--manifest-path")
-            .arg(root.join("Cargo.toml"))
-            .output()?;
+        let output = metadata(&root.join("Cargo.toml")).output()?;
         let refuse = |reason: String| {
             let package = root.display();
             Err(Error::Input(format!(
