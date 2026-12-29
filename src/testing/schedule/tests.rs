@@ -110,7 +110,7 @@ fn the_same_balance_can_hide_a_second_success() {
     assert_eq!(raced.balance, 3_000);
     assert_eq!(run(&mut Refunds::new(LoadStore), 6, 4), bad);
     let mut again = Refunds::new(LoadStore);
-    assert_eq!(replay(&mut again, &bad.trace), bad);
+    assert_eq!(replay(&mut again, &bad.trace), Run { seed: None, ..bad });
     assert_eq!(again, raced);
 
     let mut cas = Refunds::new(Cas);
@@ -260,4 +260,71 @@ fn sample_only_when_the_last_systematic_path_has_a_successor() {
         first
     };
     assert_eq!(first_choices(), first_choices());
+}
+
+#[test]
+fn a_seed_is_drawn_once_and_survives_every_stop() {
+    let mut draws = 0;
+    let mut draw = || {
+        draws += 1;
+        6
+    };
+    assert_eq!(Seed::default().resolve_with(&mut draw), 0);
+    assert_eq!(Seed::Fixed(u64::MAX).resolve_with(&mut draw), u64::MAX);
+    let seed = Seed::Random.resolve_with(&mut draw);
+    assert_eq!(draws, 1);
+    let bad = run(&mut Refunds::new(LoadStore), seed, 4);
+    assert_eq!(bad.seed, Some(6));
+    assert_eq!(bad.outcome, Outcome::Failed("two refunds"));
+    assert_eq!(replay(&mut Refunds::new(LoadStore), &bad.trace).seed, None);
+    for (work, stop) in [
+        (0, Outcome::Complete),
+        (-1, Outcome::Blocked),
+        (2, Outcome::StepLimit),
+    ] {
+        let path = run(&mut Jobs([work]), Seed::Random, 1);
+        assert_eq!(path.outcome, stop);
+        assert_eq!(run(&mut Jobs([work]), path.seed.unwrap(), 1), path);
+    }
+    let small = explore_seeded(Seed::Random, || Jobs([2; 2]), |_, _| {});
+    assert!(small.exhaustive());
+    assert_eq!(small.paths, 6);
+    assert_eq!(
+        small,
+        explore_seeded(small.seed, || Jobs([2; 2]), |_, _| {})
+    );
+}
+
+#[test]
+fn eight_readers_can_all_read_before_the_first_write() {
+    let sample = |seed: Seed| {
+        let mut schedules = Vec::new();
+        let mut index = 0;
+        let search = explore_seeded(
+            seed,
+            || Jobs([2; 8]),
+            |_, path| {
+                if index < PATHS {
+                    // With two steps per thread, a missing thread already wrote.
+                    assert!(path.trace[8].runnable.len() < 8);
+                } else {
+                    schedules.push(path.trace.iter().map(|d| d.chosen).collect::<Vec<_>>());
+                }
+                index += 1;
+            },
+        );
+        assert!(!search.exhaustive());
+        assert_eq!((search.paths, search.samples), (PATHS + SAMPLES, SAMPLES));
+        assert_eq!(schedules[0], (0..8).cycle().take(16).collect::<Vec<_>>());
+        assert_eq!(
+            schedules[1],
+            (0..8).rev().cycle().take(16).collect::<Vec<_>>()
+        );
+        (search.seed, schedules)
+    };
+    let default = sample(Seed::default());
+    assert_eq!(default.0, 0);
+    let (seed, schedules) = sample(Seed::Random);
+    assert_eq!(sample(Seed::Fixed(seed)), (seed, schedules));
+    assert_ne!(default.1[2..], sample(Seed::Fixed(7)).1[2..]);
 }

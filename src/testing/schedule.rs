@@ -6,9 +6,40 @@
 //! Use [`explore`] for a bounded search, [`run`] for one seed and [`replay`]
 //! for an exact trace. All three need the same deterministic initial state.
 use super::harness::choices::Rng;
+use std::hash::{BuildHasher, RandomState};
 
 #[cfg(test)]
 mod tests;
+
+/// Resolve once before a run to log the numeric seed immediately.
+#[derive(Clone, Copy, Debug, Default)]
+pub enum Seed {
+    #[default]
+    Default,
+    Fixed(u64),
+    Random,
+}
+
+impl From<u64> for Seed {
+    fn from(seed: u64) -> Self {
+        Self::Fixed(seed)
+    }
+}
+
+impl Seed {
+    /// A fresh standard-library hash key supplies randomness for testing.
+    pub fn resolve(self) -> u64 {
+        self.resolve_with(|| RandomState::new().hash_one(()))
+    }
+
+    fn resolve_with(self, draw: impl FnOnce() -> u64) -> u64 {
+        match self {
+            Self::Default => 0,
+            Self::Fixed(n) => n,
+            Self::Random => draw(),
+        }
+    }
+}
 
 /// Each method must return. The step limit cannot interrupt a call.
 pub trait Model {
@@ -53,19 +84,21 @@ pub enum Outcome<E> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[must_use]
 pub struct Run<I, E> {
+    /// Present for a seeded run. Replay and systematic choices use no seed.
+    pub seed: Option<u64>,
     pub trace: Vec<Decision<I>>,
     pub outcome: Outcome<E>,
 }
 
 /// Draw one schedule from a seed, up to `limit` steps.
-pub fn run<M: Model>(model: &mut M, seed: u64, limit: usize) -> Run<M::Id, M::Failure> {
+pub fn run<M: Model>(model: &mut M, seed: impl Into<Seed>, limit: usize) -> Run<M::Id, M::Failure> {
+    let seed = seed.into().resolve();
     let mut rng = Rng::new(seed);
-    drive(
-        model,
-        limit,
-        &[],
-        |n| Some(rng.up_to(n as u64 - 1) as usize),
-    )
+    let mut path = drive(model, limit, &[], |ready| {
+        Some(rng.up_to(ready.len() as u64 - 1) as usize)
+    });
+    path.seed = Some(seed);
+    path
 }
 
 /// Consume exactly the recorded decisions. Never draw or fill in a choice.
@@ -77,7 +110,7 @@ fn drive<M: Model>(
     model: &mut M,
     limit: usize,
     prefix: &[Decision<M::Id>],
-    mut next: impl FnMut(usize) -> Option<usize>,
+    mut next: impl FnMut(&[M::Id]) -> Option<usize>,
 ) -> Run<M::Id, M::Failure> {
     use Outcome::*;
     let mut trace = Vec::new();
@@ -101,7 +134,7 @@ fn drive<M: Model>(
                 break Diverged(Mismatch::NotRunnable);
             }
             expected.chosen
-        } else if let Some(i) = next(runnable.len()) {
+        } else if let Some(i) = next(&runnable) {
             runnable[i]
         } else {
             break Diverged(Mismatch::Truncated);
@@ -114,13 +147,19 @@ fn drive<M: Model>(
     if trace.len() < prefix.len() && !matches!(outcome, Diverged(_)) {
         outcome = Diverged(Mismatch::Trailing);
     }
-    Run { trace, outcome }
+    Run {
+        seed: None,
+        trace,
+        outcome,
+    }
 }
 
 /// Counts include failed paths. Samples can repeat a previous path.
 #[derive(Debug, PartialEq, Eq)]
 #[must_use]
 pub struct Search<I, E> {
+    /// Seed for the entire search, even if the first path was interrupted.
+    pub seed: u64,
     pub paths: usize,
     pub samples: usize,
     pub failures: usize,
@@ -150,11 +189,31 @@ fn advance<I: Copy + Ord>(trace: &mut Vec<Decision<I>>) -> bool {
 
 const PATHS: usize = 4096;
 const SAMPLES: usize = 128;
-const STEPS: usize = 256;
+pub(super) const STEPS: usize = 256;
+
+// Run each thread ready at the start of a round once, skipping any that
+// have since blocked. Newly enabled operations wait for the next round.
+fn round_robin<M: Model>(model: &mut M, reverse: bool) -> Run<M::Id, M::Failure> {
+    let mut round = Vec::new();
+    drive(model, STEPS, &[], |ready| {
+        loop {
+            if round.is_empty() {
+                round.extend_from_slice(ready);
+                if !reverse {
+                    round.reverse();
+                }
+            }
+            if let Ok(i) = ready.binary_search(&round.pop()?) {
+                return Some(i);
+            }
+        }
+    })
+}
 
 /// Start a fresh model for each path. Try up to 4096 paths depth first.
-/// If alternatives remain, sample 128 schedules from seed zero. Each path
-/// gets at most 256 steps. Check both [`Search::exhaustive`] and failures.
+/// If alternatives remain, try round robin in both directions and 126
+/// samples from seed zero. Each path gets at most 256 steps. Check both
+/// [`Search::exhaustive`] and failures.
 pub fn explore<M: Model>(start: impl FnMut() -> M) -> Search<M::Id, M::Failure> {
     explore_with(start, |_, _| {})
 }
@@ -162,10 +221,20 @@ pub fn explore<M: Model>(start: impl FnMut() -> M) -> Search<M::Id, M::Failure> 
 /// As [`explore`], with access to each final state and its trace before
 /// moving to the next path. The last visit can be an interruption.
 pub fn explore_with<M: Model>(
+    start: impl FnMut() -> M,
+    visit: impl FnMut(&M, &Run<M::Id, M::Failure>),
+) -> Search<M::Id, M::Failure> {
+    explore_seeded(Seed::default(), start, visit)
+}
+
+/// Choose the sample seed. The systematic prefix is independent of it.
+pub fn explore_seeded<M: Model>(
+    seed: impl Into<Seed>,
     mut start: impl FnMut() -> M,
     mut visit: impl FnMut(&M, &Run<M::Id, M::Failure>),
 ) -> Search<M::Id, M::Failure> {
     let mut search = Search {
+        seed: seed.into().resolve(),
         paths: 0,
         samples: 0,
         failures: 0,
@@ -173,11 +242,13 @@ pub fn explore_with<M: Model>(
         interrupted: None,
     };
     let mut prefix = Vec::new();
-    let mut seeds = Rng::new(0);
+    let mut seeds = Rng::new(search.seed);
     for i in 0..PATHS + SAMPLES {
         let mut model = start();
         let path = if i < PATHS {
             drive(&mut model, STEPS, &prefix, |_| Some(0))
+        } else if i < PATHS + 2 {
+            round_robin(&mut model, i == PATHS + 1)
         } else {
             run(&mut model, seeds.next(), STEPS)
         };
