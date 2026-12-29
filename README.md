@@ -222,8 +222,7 @@ sudo apt update
 sudo apt install -y git build-essential curl
 ```
 
-On macOS, use the Xcode Command Line Tools and curl. On native Windows,
-use the MSVC build tools.
+On macOS, use the Xcode Command Line Tools and curl.
 
 If [rustup](https://rustup.rs/) is already on `PATH`, skip its installer.
 On macOS or Linux (including WSL), run this command and follow the prompts.
@@ -232,8 +231,21 @@ On macOS or Linux (including WSL), run this command and follow the prompts.
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 ```
 
-On native Windows x86-64, download and run
-[`rustup-init.exe`](https://win.rustup.rs/x86_64) and follow the prompts.
+On native Windows x86-64, use
+[WinGet](https://learn.microsoft.com/en-us/windows/package-manager/winget/)
+in PowerShell to install any missing prerequisites. The Build Tools
+command includes MSVC and the Windows SDK.
+
+```powershell
+winget install --id Git.Git --exact --source winget
+winget install --id Microsoft.VisualStudio.2022.BuildTools --exact --source winget `
+    --override "--wait --passive --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+winget install --id Rustlang.Rustup --exact --source winget
+```
+
+If you already have Build Tools, use Visual Studio Installer to add
+**Desktop development with C++** if needed. Without WinGet, install
+rustup by running [`rustup-init.exe`](https://win.rustup.rs/x86_64).
 
 After installing rustup, open a new terminal so `rustup` and `cargo` are
 on `PATH`. Install the Rust toolchain used in both examples.
@@ -304,10 +316,17 @@ curl https://elan.lean-lang.org/elan-init.sh -sSf | sh
 export PATH="$HOME/.elan/bin:$PATH"
 ```
 
-To use Lean on native Windows x86-64, download and extract the
+To use Lean on native Windows x86-64, run this in PowerShell.
+
+```powershell
+winget install --id Lean.Elan --exact --source winget
+```
+
+Without WinGet, extract the
 [elan ZIP](https://github.com/leanprover/elan/releases/latest/download/elan-x86_64-pc-windows-msvc.zip)
-and run `elan-init.exe`. For Verificable proofs, install elan inside WSL
-using the Linux instructions above.
+and run `elan-init.exe`. Open a new PowerShell window after installation.
+For Verificable proofs, install elan inside WSL using the Linux
+instructions above.
 
 With `elan` on `PATH`, run these commands on Linux (including WSL) or macOS.
 
