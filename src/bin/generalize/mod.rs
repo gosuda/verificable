@@ -17,6 +17,8 @@ cargo verificable generalize --all-tests --write   add property tests beside the
 cargo verificable generalize --all-tests --replace keep the original name and fixed regression
 
 Preview follows Cargo's default members, unit tests and integration tests.
+Other workspace targets also count when checking for shared sources.
+Edits that change production exclusions pinned by init are held for review.
 Only scalar examples with an explicit relation or an independent hax_lib
 postcondition can become property tests. A fixed answer alone supplies no rule.
 Unresolved names and item macros may need manual review. Threads or network
