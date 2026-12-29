@@ -252,10 +252,10 @@ cargo +1.100.1 install --locked --version '=0.1.2' verificable
 ```
 
 **[huacnlee/cargo](https://huacnlee.github.io/cargo/) fork (optional).**
-The installer replaces rustup's `cargo` proxy and saves the original as
-`cargo.rustup` (`cargo.rustup.exe` on Windows). It disables rustup's automatic
-self-updates. On macOS and Linux it can also install a service that restores
-the fork if rustup replaces it.
+With a standard rustup installation, the installer replaces rustup's
+`cargo` proxy and saves it as `cargo.rustup` (`cargo.rustup.exe` on Windows).
+It disables rustup's automatic self-updates. On macOS and Linux it can
+also install a service that restores the fork if rustup replaces it.
 
 If you already use the fork, skip the installer. On macOS or Linux,
 install the fork with this command.
@@ -343,7 +343,7 @@ To check the default toolchain without Cargo's temporary override, run
 the CLI directly.
 
 ```sh
-env -u RUSTUP_TOOLCHAIN cargo-verificable doctor
+env -u RUSTUP_TOOLCHAIN "${CARGO_HOME:-$HOME/.cargo}/bin/cargo-verificable" doctor
 ```
 
 ## Check a function in place

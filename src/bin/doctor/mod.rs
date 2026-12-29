@@ -1,8 +1,7 @@
 //! Offline checks only. Never run a build, extraction, package fetch or proof.
-use std::{env, fs, path::Path};
+use std::{env, ffi::OsStr, fs, path::Path};
 #[cfg(unix)]
 use std::{
-    ffi::OsStr,
     io::{Read, Seek},
     os::unix::process::CommandExt,
     process::{Command, Stdio},
@@ -150,10 +149,7 @@ impl<F: FnMut(&str, &[&str]) -> Output> Checks<F> {
             return;
         };
         // Only call rustup proxies after checking the installed inventory.
-        if list.lines().any(|line| {
-            line.contains("(active")
-                || (line.contains("(default") && env::var_os("RUSTUP_TOOLCHAIN").is_none())
-        }) {
+        if has_active_toolchain(&list, host, env::var_os("RUSTUP_TOOLCHAIN").as_deref()) {
             self.check(
                 "stable rustc >= 1.89",
                 "rustc",
@@ -299,6 +295,23 @@ fn installed(list: &str, name: &str, host: &str) -> bool {
         .any(|item| item == name || item == full)
 }
 
+fn has_active_toolchain(list: &str, host: &str, selected: Option<&OsStr>) -> bool {
+    list.lines().any(|line| {
+        line.contains("(active")
+            || match selected {
+                None => line.contains("(default"),
+                // rustup 1.27 marks Cargo's RUSTUP_TOOLCHAIN with (override),
+                // sometimes after (default). Check the name on that same line.
+                Some(name) => {
+                    line.ends_with(" (override)")
+                        && name
+                            .to_str()
+                            .is_some_and(|name| installed(line, name, host))
+                }
+            }
+    })
+}
+
 fn stable(text: &str, tool: &str) -> bool {
     let mut words = text.split_whitespace();
     if words.next() != Some(tool) {
@@ -437,6 +450,34 @@ pub(super) fn run() -> Result<(), (u8, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rustup_override_must_match_the_selected_toolchain() {
+        let host = "x86_64-unknown-linux-gnu";
+        let name = "1.100.1-x86_64-unknown-linux-gnu";
+        let active = |list: &str, selected: Option<&str>| {
+            has_active_toolchain(list, host, selected.map(OsStr::new))
+        };
+        for marker in [
+            "(active)",
+            "(active, default)",
+            "(override)",
+            "(default) (override)",
+        ] {
+            let list = format!("{name} {marker}");
+            assert!(active(&list, Some(name)), "{list}");
+            assert!(active(&list, Some("1.100.1")), "{list}");
+        }
+
+        let default = format!("{name} (default)");
+        let legacy = format!("{default} (override)");
+        assert!(active(&default, None));
+        assert!(!active(&default, Some(name)));
+        assert!(!active(&legacy, Some("1.100.10")));
+        assert!(!active(&legacy, Some("1.100.1-aarch64-unknown-linux-gnu")));
+        let other = format!("{default}\nnightly-{host} (override)");
+        assert!(!active(&other, Some(name)));
+    }
 
     #[test]
     fn versions_and_components_are_exact_without_requiring_the_ci_rust_version() {
