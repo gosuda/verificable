@@ -172,6 +172,9 @@ pub struct Search<I, E> {
     pub seed: u64,
     pub paths: usize,
     pub samples: usize,
+    /// The systematic path budget ran out with work left. This can be
+    /// true even if sampling was disabled.
+    pub truncated: bool,
     pub failures: usize,
     pub first_failure: Option<Run<I, E>>,
     /// A blocked, overlong or inconsistent run stopped the search.
@@ -181,7 +184,7 @@ pub struct Search<I, E> {
 impl<I, E> Search<I, E> {
     /// Every branch ended in completion or an explicit model failure.
     pub fn exhaustive(&self) -> bool {
-        self.samples == 0 && self.interrupted.is_none()
+        !self.truncated && self.interrupted.is_none()
     }
 }
 
@@ -201,11 +204,32 @@ const PATHS: usize = 4096;
 const SAMPLES: usize = 128;
 pub(super) const STEPS: usize = 256;
 
+/// Per-model budgets. Each path starts from a fresh model, including samples.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// Maximum depth-first paths. Zero skips straight to sampling.
+    pub paths: usize,
+    /// Additional paths to sample only if unexplored branches remain.
+    pub samples: usize,
+    /// Maximum decisions per path, including forced choices.
+    pub steps: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            paths: PATHS,
+            samples: SAMPLES,
+            steps: STEPS,
+        }
+    }
+}
+
 // Run each thread ready at the start of a round once, skipping any that
 // have since blocked. Newly enabled operations wait for the next round.
-fn round_robin<M: Model>(model: &mut M, reverse: bool) -> Run<M::Id, M::Failure> {
+fn round_robin<M: Model>(model: &mut M, reverse: bool, steps: usize) -> Run<M::Id, M::Failure> {
     let mut round = Vec::new();
-    drive(model, STEPS, &[], |ready| {
+    drive(model, steps, &[], |ready| {
         loop {
             if round.is_empty() {
                 round.extend_from_slice(ready);
@@ -240,6 +264,19 @@ pub fn explore_with<M: Model>(
 /// Choose the sample seed. The systematic prefix is independent of it.
 pub fn explore_seeded<M: Model>(
     seed: impl Into<Seed>,
+    start: impl FnMut() -> M,
+    visit: impl FnMut(&M, &Run<M::Id, M::Failure>),
+) -> Search<M::Id, M::Failure> {
+    explore_bounded(seed, Limits::default(), start, visit)
+}
+
+/// As [`explore_seeded`], with explicit [`Limits`]. The first two samples
+/// are round-robin orders in opposite directions. Further samples draw
+/// from the seed. With no path or sample budget, no model is created and
+/// [`Search::exhaustive`] is false.
+pub fn explore_bounded<M: Model>(
+    seed: impl Into<Seed>,
+    limits: Limits,
     mut start: impl FnMut() -> M,
     mut visit: impl FnMut(&M, &Run<M::Id, M::Failure>),
 ) -> Search<M::Id, M::Failure> {
@@ -247,20 +284,21 @@ pub fn explore_seeded<M: Model>(
         seed: seed.into().resolve(),
         paths: 0,
         samples: 0,
+        truncated: limits.paths == 0,
         failures: 0,
         first_failure: None,
         interrupted: None,
     };
     let mut prefix = Vec::new();
     let mut seeds = Rng::new(search.seed);
-    for i in 0..PATHS + SAMPLES {
+    for i in 0..limits.paths.saturating_add(limits.samples) {
         let mut model = start();
-        let path = if i < PATHS {
-            drive(&mut model, STEPS, &prefix, |_| Some(0))
-        } else if i < PATHS + 2 {
-            round_robin(&mut model, i == PATHS + 1)
+        let path = if i < limits.paths {
+            drive(&mut model, limits.steps, &prefix, |_| Some(0))
+        } else if i - limits.paths < 2 {
+            round_robin(&mut model, i - limits.paths == 1, limits.steps)
         } else {
-            run(&mut model, seeds.next(), STEPS)
+            run(&mut model, seeds.next(), limits.steps)
         };
         visit(&model, &path);
         match path.outcome {
@@ -272,7 +310,7 @@ pub fn explore_seeded<M: Model>(
             }
         }
         search.paths += 1;
-        search.samples += usize::from(i >= PATHS);
+        search.samples += usize::from(i >= limits.paths);
         let keep = matches!(path.outcome, Outcome::Failed(_)) && search.first_failure.is_none();
         if keep {
             prefix = path.trace.clone();
@@ -280,8 +318,11 @@ pub fn explore_seeded<M: Model>(
         } else {
             prefix = path.trace;
         }
-        if i < PATHS && !advance(&mut prefix) {
-            break;
+        if i < limits.paths {
+            if !advance(&mut prefix) {
+                break;
+            }
+            search.truncated = search.paths == limits.paths;
         }
     }
     search
