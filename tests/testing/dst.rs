@@ -493,3 +493,56 @@ v::dst_test!(bob, threads, rejected().seed(3), include_str!("fixtures/withdraw.r
     assert!(!workspace.join("target").exists());
     assert!(!root.join("target").exists());
 }
+
+#[test]
+fn a_package_workspace_root_cannot_hide_a_default_members_dst_failure() {
+    let mut app = Consumer::new();
+    let root = &app.root;
+    let member = root.join("nested");
+    let manifest = fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    let workspace = format!("{manifest}\n[workspace]\nresolver='2'\nmembers=['nested']\n");
+    fs::write(
+        root.join("Cargo.toml"),
+        format!("{workspace}default-members=['nested']\n"),
+    )
+    .unwrap();
+    fs::create_dir_all(member.join("src")).unwrap();
+    fs::create_dir_all(member.join("tests")).unwrap();
+    fs::write(
+        member.join("Cargo.toml"),
+        manifest.replace("consumer", "nested"),
+    )
+    .unwrap();
+    fs::write(member.join("src/lib.rs"), "").unwrap();
+    fs::write(
+        member.join(SUITE),
+        r#"
+use verificable::testing::{cases::Cases, schedule::Model};
+struct Member;
+impl Model for Member {
+    type Id = u8;
+    type Failure = &'static str;
+    fn runnable(&self) -> Option<Vec<u8>> { Some(vec![1]) }
+    fn step(&mut self, _: u8) -> Result<(), Self::Failure> { Err("member violation") }
+}
+verificable::dst_test!(member, model, Cases::fixed([true]).seed(31), |_| Member, |_| ());
+"#,
+    )
+    .unwrap();
+    let bare = app.cargo(&["test"], false);
+    let project = app.project(&["--prove"], 7);
+    assert_eq!(project["files"].as_array().unwrap().len(), 2);
+    let suite = &project["files"][1];
+    assert_eq!(suite["path"], format!("nested/{SUITE}"));
+    let failure = &target(suite, "member")["dst"];
+    assert_eq!(failure["package"], "nested");
+    assert!(bare.contains(&format!("verificable dst {failure}")));
+    assert!(!app.dir.path().join("ordinary").exists());
+
+    // Without an explicit default the root package is the default again.
+    // An invocation inside its member must still select that member.
+    fs::write(root.join("Cargo.toml"), workspace).unwrap();
+    app.root = member;
+    let local = app.project(&[], 7);
+    assert_eq!(&target(dst(&local), "member")["dst"], failure);
+}
