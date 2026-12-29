@@ -303,8 +303,9 @@ fn no_command_still_reports_the_concrete_input_and_schedule() {
     assert_eq!(bad.get("replay"), Some(&Value::Null));
     assert_eq!(bad["replay_available"], false);
     assert_eq!(bad["reproduced"], false);
-    let valid =
-        |bad: &Value| Replay::matches_unavailable("sample", "interior", "model", u64::MAX, bad);
+    let valid = |bad: &Value| {
+        Replay::matches_unavailable("sample", "interior", "model", u64::MAX, bad, None)
+    };
     assert!(valid(bad));
     for key in [
         "replay",
@@ -351,7 +352,8 @@ fn oversized_fixed_input_keeps_a_checked_failure_with_explicit_omissions() {
         "interior",
         "model",
         u64::MAX,
-        bad
+        bad,
+        None
     ));
 }
 
@@ -393,6 +395,81 @@ fn runtime_receipts_distinguish_a_changed_failure_from_a_changed_input() {
         ctx.name,
         ctx.engine,
         13,
-        &huge
+        &huge,
+        None
     ));
+}
+
+#[test]
+fn changed_retry_keeps_failure_even_if_the_new_digest_no_longer_fits() {
+    // Compression ratios vary between encoders. Locate this encoder's
+    // threshold and vary only the failure message at a fixed input size.
+    let mut n = 13u64;
+    let random: String = (0..24_000)
+        .map(|_| {
+            n = n.wrapping_mul(6364136223846793005).wrapping_add(1);
+            char::from(b'a' + ((n >> 33) % 26) as u8)
+        })
+        .collect();
+    let mut ctx = Context {
+        engine: "tokio",
+        ..context()
+    };
+    let record = |ctx: &Context<'_>, len: usize, id: usize| {
+        replay::Failure::input_only(&format!("error: {id}"))
+            .record(ctx, &random[..len].to_owned(), 13)
+            .unwrap()
+    };
+    let mut lo = 12_000;
+    let mut hi = random.len();
+    while lo + 1 < hi {
+        let mid = (hi + lo) / 2;
+        if record(&ctx, mid, 0)["replay_available"] == true {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    for len in (lo - 4..=lo + 4).rev() {
+        let mut original = None;
+        let mut changed = None;
+        for id in 0..12 {
+            let bad = record(&ctx, len, id);
+            if let Some(token) = bad["replay"].as_str() {
+                original = Some(token.to_owned());
+            } else {
+                changed = Some(id);
+            }
+            if let (Some(token), Some(new)) = (&original, changed) {
+                ctx.replay = Some(Replay::decode(token).unwrap());
+                let retry = record(&ctx, len, new);
+                assert_eq!(retry["replay_available"], false);
+                assert_eq!(retry["reproduced"], false);
+                assert_eq!(retry["reason"], format!("error: {new}"));
+                let valid = |saved| {
+                    Replay::matches_unavailable(
+                        ctx.package,
+                        ctx.name,
+                        ctx.engine,
+                        13,
+                        &retry,
+                        Some(saved),
+                    )
+                };
+                assert!(valid(token));
+                assert!(!valid("invalid"));
+                let other = record(
+                    &Context {
+                        engine: "tokio",
+                        ..context()
+                    },
+                    12_000,
+                    0,
+                );
+                assert!(!valid(other["replay"].as_str().unwrap()));
+                return;
+            }
+        }
+    }
+    panic!("expected a change in compressed size");
 }
