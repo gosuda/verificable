@@ -10,7 +10,8 @@ readme = "README.md"
 keywords = ["verification", "contracts", "hax", "lean", "vermilion"]
 categories = ["development-tools", "command-line-utilities"]
 include = [
-    "/src/**/*.rs", "/src/testing/harness/shuttle.lock", "/tests/**/*.rs", "/cases/*.rs",
+    "/src/**/*.rs", "/src/testing/harness/shuttle.lock", "/src/testing/harness/tokio.lock",
+    "/tests/**/*.rs", "/cases/*.rs",
     "/examples/network.rs", "/examples/refund_schedule/*.rs",
     "/examples/lean_schedule/*.rs", "/examples/lean_schedule/*.lean",
     "/examples/lean_schedule/lakefile.toml", "/examples/lean_schedule/lake-manifest.json",
@@ -27,6 +28,9 @@ include = [
     "/README.md", "/LICENSE", "/NOTICE",
 ]
 
+[features]
+tokio = ["dep:tokio"]
+
 [dependencies]
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 hax-lib = "=0.5.1"
@@ -39,6 +43,7 @@ syn = { version = "3", features = ["full", "visit"] }
 tar = { version = "0.4", default-features = false }
 tempfile = "3.27"
 thiserror = "2"
+tokio = { version = "1", optional = true, features = ["rt", "sync", "time", "macros", "test-util", "fs"] }
 toml = { version = "1", default-features = false, features = ["parse", "serde"] }
 
 [target.'cfg(unix)'.dependencies]
