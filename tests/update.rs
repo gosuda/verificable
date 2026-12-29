@@ -220,7 +220,7 @@ fn refuses_lost_targets_new_blockers_and_panic_freedom_downgrades() {
         let out = apply(root);
         assert!(!out.status.success(), "{changed}\n{out:?}");
         if changed.contains("x * 2") {
-            assert!(String::from_utf8_lossy(&out.stderr).contains("precondition=unknown"));
+            assert!(String::from_utf8_lossy(&out.stderr).contains("precondition=panics"));
         }
         assert_eq!(fs::read(root.join(TEST)).unwrap(), original);
         assert_eq!(fs::read_to_string(root.join(FILE)).unwrap(), changed);

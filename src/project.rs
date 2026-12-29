@@ -1,8 +1,9 @@
 use crate::{
-    Error, Report, Scan, Selected,
+    Error, Report, Scan, Selected, dependencies, environment,
     input::Input,
     process::{Clock, Runner, cargo_home},
-    proof,
+    proof, tools,
+    workspace::{private_directory, shared_cache},
 };
 use serde_json::Value;
 use std::{
@@ -13,6 +14,8 @@ use std::{
     time::Duration,
 };
 
+#[cfg(all(test, unix))]
+mod isolation;
 #[cfg(unix)]
 mod tactics;
 
@@ -23,6 +26,7 @@ const LEAN_REV: &str = "611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9";
 // The toolchain and Cargo that hax 0.5.1 always uses to compile the subject.
 const HAX_TOOLCHAIN: &str = "nightly-2026-11-25";
 const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
+const MACROS: [&str; 3] = ["hax-lib", "hax-lib-macros", "hax-lib-macros-types"];
 
 macro_rules! sources {
     ($($path:literal),+ $(,)?) => {
@@ -113,15 +117,20 @@ fn extracted_name(item: &Value) -> String {
 }
 
 // A Cargo setting can replace a pinned dependency without changing
-// Cargo.lock, for example with a paths override. hax-lib's macros receive
-// every contracted function, so a different copy can rewrite its body. Accept
-// only packages which Cargo unpacked from an archive checked against the lock.
-fn check_dependencies(log: &str, root: &Path, home: Option<PathBuf>) -> Result<(), Error> {
+// Cargo.lock, for example with a paths override. Such settings don't reach
+// this Cargo. Make sure that it used only the copies from checked archives.
+// `local` lists the packages in the workspace itself: first the one at its
+// root, then those in a directory of the same name.
+pub(crate) fn check_dependencies(
+    log: &str,
+    root: &Path,
+    local: &[&str],
+    pinned: &[&str],
+) -> Result<(), Error> {
     let unconfirmed = |what: String| {
         Error::Evidence(format!(
-            "{what}. Cargo must unpack the pinned crates.io packages itself, from archives it checks \
-             against Cargo.lock. Remove paths overrides and vendored directory sources from the \
-             Cargo configuration. Registry mirrors and local registries are supported"
+            "{what}. Cargo must use the copies that Verificable unpacked from archives matching \
+             the pinned Cargo.lock"
         ))
     };
     let mut documents = log.lines().filter(|line| line.starts_with('{'));
@@ -130,8 +139,18 @@ fn check_dependencies(log: &str, root: &Path, home: Option<PathBuf>) -> Result<(
     };
     let metadata: Value =
         serde_json::from_str(document).map_err(|_| unconfirmed("invalid cargo metadata".into()))?;
-    let unpacked = home.and_then(|home| root.join(home).join("registry/src").canonicalize().ok());
-    let subject = root.join("Cargo.toml");
+    let vendor = root.join(dependencies::HOME).join("vendor");
+    let unpacked = vendor.canonicalize().ok();
+    let own = |name: &str, manifest: &Path| {
+        let own = match local.iter().position(|own| *own == name) {
+            Some(0) => root.join("Cargo.toml"),
+            Some(_) => root.join(name).join("Cargo.toml"),
+            None => return false,
+        };
+        // On Windows, Cargo prints paths without the \\?\ of a resolved root.
+        let resolved = own.canonicalize().ok();
+        own == manifest || resolved.is_some() && resolved == manifest.canonicalize().ok()
+    };
     let mut names = Vec::new();
     for package in metadata["packages"].as_array().into_iter().flatten() {
         let (Some(name), Some(version), Some(manifest)) = (
@@ -142,14 +161,14 @@ fn check_dependencies(log: &str, root: &Path, home: Option<PathBuf>) -> Result<(
             return Err(unconfirmed("incomplete cargo metadata".into()));
         };
         names.push(name);
-        if name == "subject" && package["source"].is_null() && manifest == subject {
+        if package["source"].is_null() && own(name, manifest) {
             continue;
         }
-        // <Cargo home>/registry/src/<registry>/<name>-<version>/Cargo.toml
+        // cargo-home/vendor/<name>-<version>/Cargo.toml
         let archive = unpacked.as_ref().zip(manifest.canonicalize().ok());
         let archive = archive.is_some_and(|(unpacked, path)| {
             path.strip_prefix(unpacked).is_ok_and(|path| {
-                path.components().count() == 3
+                path.components().count() == 2
                     && path.ends_with(format!("{name}-{version}/Cargo.toml"))
             })
         });
@@ -160,13 +179,8 @@ fn check_dependencies(log: &str, root: &Path, home: Option<PathBuf>) -> Result<(
             )));
         }
     }
-    for name in [
-        "subject",
-        "hax-lib",
-        "hax-lib-macros",
-        "hax-lib-macros-types",
-    ] {
-        if names.iter().filter(|&&seen| seen == name).count() != 1 {
+    for name in local.iter().chain(pinned) {
+        if names.iter().filter(|seen| *seen == name).count() != 1 {
             return Err(unconfirmed(format!("cargo metadata does not list {name}")));
         }
     }
@@ -208,12 +222,23 @@ fn check_llbc(bytes: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
-fn extract(runner: &Runner<'_>, source: &str, excludes_debug: bool) -> Result<PathBuf, Error> {
+/// What an extraction must use. Only tests use anything but the constants.
+struct Pins<'a> {
+    lock: &'a str,
+    tools: &'a tools::Tools<'a>,
+}
+
+fn extract(
+    runner: &Runner<'_>,
+    source: &str,
+    excludes_debug: bool,
+    Pins { lock, tools }: &Pins<'_>,
+) -> Result<PathBuf, Error> {
     let root = runner.dir;
     fs::create_dir(root.join("src"))?;
     fs::write(root.join("src/lib.rs"), source)?;
     fs::write(root.join("Cargo.toml"), include_str!("../lean/input.toml"))?;
-    fs::write(root.join("Cargo.lock"), LOCK)?;
+    fs::write(root.join("Cargo.lock"), lock)?;
     // hax ships Lean backends for Linux and macOS. Never silently forward
     // source files to a different installation or treat a scan as a proof.
     if cfg!(windows) {
@@ -225,7 +250,7 @@ fn extract(runner: &Runner<'_>, source: &str, excludes_debug: bool) -> Result<Pa
             env!("CARGO_PKG_VERSION")
         )));
     }
-    let version = runner.run(root, "hax", "cargo", &["hax", "--version"])?;
+    let version = runner.run(root, "hax", "cargo-hax", &["hax", "--version"])?;
     // A crates.io build doesn't carry a git checkout and reports commit=unknown.
     if !version.lines().any(|l| l == "version=0.5.1")
         || !version
@@ -234,6 +259,7 @@ fn extract(runner: &Runner<'_>, source: &str, excludes_debug: bool) -> Result<Pa
     {
         return Err(Error::Evidence("install cargo-hax 0.5.1".into()));
     }
+    dependencies::pin(runner, root, lock, cargo_home())?;
     runner.run(root, "check", "cargo", &["check", "--locked"])?;
     let mut args = vec!["hax", "into", "lean"];
     if excludes_debug {
@@ -241,7 +267,8 @@ fn extract(runner: &Runner<'_>, source: &str, excludes_debug: bool) -> Result<Pa
         // declarations, and exclude only these unused generated Debug impls.
         args.push("--charon-args=--exclude 'crate::{impl core::fmt::Debug for _}'");
     }
-    runner.run(root, "extract", "cargo", &args)?;
+    tools::check(runner, root, tools)?;
+    runner.run(root, "extract", "cargo-hax", &args)?;
     // Ask the same Cargo, from the same directory with the same settings,
     // where it found each package. An unconfirmed answer is a failure.
     let metadata = runner.run(
@@ -260,9 +287,9 @@ fn extract(runner: &Runner<'_>, source: &str, excludes_debug: bool) -> Result<Pa
             "host-tuple",
         ],
     )?;
-    check_dependencies(&metadata, root, cargo_home())?;
+    check_dependencies(&metadata, root, &["subject"], &MACROS)?;
     let lean = root.join("proofs/lean");
-    if fs::read_to_string(root.join("Cargo.lock"))? != LOCK
+    if fs::read_to_string(root.join("Cargo.lock"))? != *lock
         || fs::read_to_string(root.join("src/lib.rs"))? != source
         || fs::read_to_string(lean.join("lean-toolchain"))?.trim() != "leanprover/lean4:v4.36.0"
         || !lean.join("llbc/subject.llbc").is_file()
@@ -320,13 +347,10 @@ fn partition(inputs: impl Hash) -> String {
     format!("{:016x}", hasher.finish())
 }
 
-fn cache_dir(reuse: bool, xdg: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
+fn cache_dir(reuse: bool, base: Result<PathBuf, Error>) -> Result<Option<PathBuf>, Error> {
     if !reuse || !cfg!(unix) {
-        return None;
+        return Ok(None);
     }
-    let base = xdg
-        .filter(|p| p.is_absolute())
-        .or_else(|| home.filter(|p| p.is_absolute()).map(|p| p.join(".cache")))?;
     let key = partition((
         env::consts::OS,
         env::consts::ARCH,
@@ -336,7 +360,8 @@ fn cache_dir(reuse: bool, xdg: Option<PathBuf>, home: Option<PathBuf>) -> Option
         HAX_REV,
         MANIFEST,
     ));
-    Some(base.join("verificable").join(format!("lake-v1-{key}")))
+    let name = format!("lake-v1-{key}");
+    Ok(Some(base?.join("verificable").join(name)))
 }
 
 // Hold the lock on the shared packages through proof replay.
@@ -458,29 +483,47 @@ pub(crate) fn verify(
         runner,
         &input.source,
         scope.is_some_and(|s| s.excludes_debug),
+        &Pins {
+            lock: LOCK,
+            tools: tools::official(env::consts::OS, env::consts::ARCH),
+        },
     )?;
     prepare(&lean, input, selected)?;
     let version = runner.run(&lean, "lean", "lean", &["--githash"])?;
     if !version.lines().any(|line| line == LEAN_REV) {
         return Err(Error::Evidence("expected Lean 4.36.0".into()));
     }
-    let cache = cache_dir(
-        reuse,
-        env::var_os("XDG_CACHE_HOME").map(PathBuf::from),
-        env::var_os("HOME").map(PathBuf::from),
-    );
+    let cache = cache_dir(reuse, shared_cache())?;
+    if let Some(path) = &cache {
+        private_directory(path).map_err(|reason| {
+            Error::Evidence(format!(
+                "{reason}, so another user could change the Lean dependencies. Remove that \
+                 permission, or use --no-cache"
+            ))
+        })?;
+    }
     if runner.verbose {
         match &cache {
             Some(path) => eprintln!("[cache] shared Lake dependencies in {}", path.display()),
             None => eprintln!("[cache] workspace-local Lake dependencies"),
         }
     }
-    // The same shared objects remain in use through diagnostics, audit and replay.
     verify_lean(runner, &lean, input, selected, cache.as_deref())
+}
+
+// The same shared objects remain in use through diagnostics, audit and replay.
+fn verify_lean(
+    runner: &Runner<'_>,
+    lean: &Path,
+    input: &Input<'_>,
+    selected: &[Selected],
+    cache: Option<&Path>,
+) -> Result<Report, Error> {
+    build_and_prove(runner, lean, input, selected, cache)
         .map_err(|error| cache_help(cache.is_some(), error))
 }
 
-fn verify_lean(
+fn build_and_prove(
     runner: &Runner<'_>,
     lean: &Path,
     input: &Input<'_>,
@@ -526,7 +569,7 @@ fn verify_lean(
             return Err(Error::Tool {
                 stage: "prove",
                 status,
-                diagnostic: log,
+                diagnostic: log + &environment::left_out(),
             });
         }
         (None, Some("DIAGNOSTICS CLEAN")) => {}
@@ -661,9 +704,9 @@ mod tests {
         }
     }
 
-    // The registry layout which Cargo itself creates when it unpacks archives.
-    fn registry(home: &Path) -> impl Fn(&str, &str) -> Value + use<> {
-        let source = home.join("registry/src/index.crates.io-1949cf8c6b5b557f");
+    // The copies that Verificable itself unpacked.
+    fn vendor(root: &Path) -> impl Fn(&str, &str) -> Value + use<> {
+        let source = root.join("cargo-home/vendor");
         move |name: &str, version: &str| {
             let manifest = source.join(format!("{name}-{version}/Cargo.toml"));
             fs::create_dir_all(manifest.parent().unwrap()).unwrap();
@@ -678,9 +721,8 @@ mod tests {
     fn dependencies_must_come_from_archives_checked_against_the_lock() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("workspace");
-        let home = temp.path().join("home");
         fs::create_dir(&root).unwrap();
-        let unpacked = registry(&home);
+        let unpacked = vendor(&root);
         let good = vec![
             json!({
                 "name": "subject", "version": "0.0.0", "source": null,
@@ -691,27 +733,28 @@ mod tests {
             unpacked("hax-lib-macros-types", "0.5.1"),
             unpacked("syn", "2.0.119"),
         ];
-        let check = |packages: &[Value], home: &Path| {
+        let check = |packages: &[Value]| {
             let log = format!("warning: from Cargo\n{}\n", json!({ "packages": packages }));
-            check_dependencies(&log, &root, Some(home.to_owned()))
+            check_dependencies(&log, &root, &["subject"], &MACROS)
         };
-        check(&good, &home).unwrap();
-        // Cargo resolves a relative home against the workspace.
-        check(&good, Path::new("../home")).unwrap();
+        check(&good).unwrap();
 
         let copy = temp.path().join("copy/hax-lib-macros-0.5.1/Cargo.toml");
-        fs::create_dir_all(copy.parent().unwrap()).unwrap();
-        fs::write(&copy, "").unwrap();
-        let nested = home.join("registry/src/a/b/hax-lib-macros-0.5.1/Cargo.toml");
-        fs::create_dir_all(nested.parent().unwrap()).unwrap();
-        fs::write(&nested, "").unwrap();
-        let missing = home.join("registry/src/other/hax-lib-macros-0.5.1/Cargo.toml");
+        // Cargo unpacks archives here without comparing them with the lock.
+        let registry = root.join("cargo-home/registry/src/index/hax-lib-macros-0.5.1/Cargo.toml");
+        let nested = root.join("cargo-home/vendor/a/hax-lib-macros-0.5.1/Cargo.toml");
+        for path in [&copy, &registry, &nested] {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "").unwrap();
+        }
+        let missing = root.join("cargo-home/vendor/hax-lib-macros-0.5.2/Cargo.toml");
         for (field, value) in [
             // A paths override and a copy that still claims to be crates.io.
             ("source", Value::Null),
             ("source", json!("registry+https://example.invalid/index")),
             ("source", json!("git+https://example.invalid/hax#0123")),
             ("manifest_path", json!(copy)),
+            ("manifest_path", json!(registry)),
             ("manifest_path", json!(nested)),
             ("manifest_path", json!(missing)),
             ("manifest_path", good[1]["manifest_path"].clone()),
@@ -722,18 +765,21 @@ mod tests {
         ] {
             let mut packages = good.clone();
             packages[2][field] = value.clone();
-            let Err(Error::Evidence(reason)) = check(&packages, &home) else {
+            let Err(Error::Evidence(reason)) = check(&packages) else {
                 panic!("accepted {field}={value}");
             };
-            assert!(reason.contains("Registry mirrors"), "{reason}");
+            assert!(
+                reason.contains("matching the pinned Cargo.lock"),
+                "{reason}"
+            );
         }
         for index in 0..4 {
             let mut packages = good.clone();
             packages.remove(index);
-            assert!(matches!(check(&packages, &home), Err(Error::Evidence(_))));
+            assert!(matches!(check(&packages), Err(Error::Evidence(_))));
             packages = good.clone();
             packages.push(good[index].clone());
-            assert!(matches!(check(&packages, &home), Err(Error::Evidence(_))));
+            assert!(matches!(check(&packages), Err(Error::Evidence(_))));
         }
         let document = json!({ "packages": good }).to_string();
         for log in [
@@ -743,12 +789,12 @@ mod tests {
             "{}".into(),
             format!("{document}\n{document}"),
         ] {
-            let result = check_dependencies(&log, &root, Some(home.clone()));
+            let result = check_dependencies(&log, &root, &["subject"], &MACROS);
             assert!(matches!(result, Err(Error::Evidence(_))), "{log}");
         }
-        assert!(check(&good, &temp.path().join("elsewhere")).is_err());
-        let unknown_home = check_dependencies(&document, &root, None);
-        assert!(matches!(unknown_home, Err(Error::Evidence(_))));
+        let elsewhere = temp.path().join("elsewhere");
+        let elsewhere = check_dependencies(&document, &elsewhere, &["subject"], &MACROS);
+        assert!(matches!(elsewhere, Err(Error::Evidence(_))));
     }
 
     #[cfg(unix)]
@@ -800,8 +846,8 @@ mod tests {
         let lock = cache.path().join("lock");
         fs::write(&lock, b"not empty").unwrap();
         let runner = Runner::for_test(workspace.path());
-        let result = build_dependencies(&runner, workspace.path(), Some(cache.path()))
-            .map_err(|e| cache_help(true, e));
+        let input = crate::input::parse("pub fn same(x: u8) -> u8 { x }").unwrap();
+        let result = verify_lean(&runner, workspace.path(), &input, &[], Some(cache.path()));
         let Err(Error::Io(err)) = result else {
             panic!("nonempty cache lock must be refused before running Lake");
         };
@@ -819,13 +865,16 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn reuse_requires_an_absolute_base_and_can_be_disabled() {
-        let home = Some(PathBuf::from("/home/test"));
-        let xdg = Some(PathBuf::from("/cache"));
-        assert!(cache_dir(false, xdg.clone(), home.clone()).is_none());
-        assert!(cache_dir(true, None, None).is_none());
-        let shared = cache_dir(true, xdg, home.clone()).unwrap();
+        use crate::workspace::cache_home;
+
+        let missing = || Err(Error::Evidence("no cache".into()));
+        assert!(cache_dir(false, Ok("/cache".into())).unwrap().is_none());
+        assert!(cache_dir(false, missing()).unwrap().is_none());
+        assert!(cache_dir(true, missing()).is_err());
+        let base = |xdg: &str| cache_home(Some(xdg), Some("/home/test")).unwrap();
+        let dir = |xdg| cache_dir(true, Ok(base(xdg))).unwrap().unwrap();
+        let (shared, fallback) = (dir("/cache"), dir("relative"));
         assert!(shared.starts_with("/cache/verificable"));
-        let fallback = cache_dir(true, Some("relative".into()), home).unwrap();
         assert!(fallback.starts_with("/home/test/.cache/verificable"));
         assert_eq!(shared.file_name(), fallback.file_name());
         assert_ne!(partition(TACTICS), partition(&TACTICS[1..]));

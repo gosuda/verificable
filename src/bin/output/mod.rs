@@ -66,6 +66,12 @@ impl Failure<'_> {
     }
 }
 
+/// The machine diagnostic for a failed stage, without its private output.
+pub(super) fn diagnostic(error: &Error) -> Value {
+    let (kind, stage, message) = Failure::Verify(error).details();
+    json!({"kind": kind, "stage": stage, "message": message})
+}
+
 // Use the scalar inventory from the library, but never the scan's status.
 fn base(strict: bool, scan: Option<&Scan>) -> Value {
     let mut value = scan.map(Scan::json).unwrap_or_else(|| {
@@ -107,11 +113,13 @@ pub(super) fn verified(strict: bool, selection: &SelectionReport) -> Result<(), 
     let SelectionReport { report, scan } = selection;
     let mut value = base(strict, Some(scan));
     let mut theorems = Vec::new();
-    for (target, theorem) in scan.targets.iter().zip(&report.theorems) {
+    let assumed = value["targets"].as_array().into_iter().flatten();
+    for ((target, theorem), assumed) in scan.targets.iter().zip(&report.theorems).zip(assumed) {
         theorems.push(json!({
             "target": target.name,
             "name": theorem.name,
             "mode": report.mode.to_string(),
+            "precondition": assumed["precondition"],
             "goals": theorem.conditions,
             "closed_by": closer(theorem),
             "axioms": theorem.axioms,

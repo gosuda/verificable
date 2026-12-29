@@ -24,8 +24,8 @@ fn borrows_keep_their_input_and_output_contracts() {
         assert_eq!(single.targets.len(), 1);
         assert!(single.blockers.is_empty());
     }
-    let tmp = tempfile::tempdir().unwrap();
-    let path = tmp.path().join("proof");
+    let tmp = verificable::Workspace::create(None).unwrap();
+    let path = tmp.dir().join("proof");
     let verifier = Verifier {
         keep: Some(path.clone()),
         timeout: Duration::ZERO,

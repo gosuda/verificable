@@ -1,5 +1,15 @@
 #![cfg(unix)]
-use std::{fs, path::Path, process::Command};
+use rustix::process::{Pid, Signal, kill_process};
+use std::{
+    fs::{self, File},
+    io::Read,
+    os::unix::fs::PermissionsExt,
+    path::Path,
+    process::{Command, Stdio},
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
 
 // An empty PATH isolates the check from the installed toolchain. The first
 // Cargo command must never be attempted when an ancestor supplies settings.
@@ -30,8 +40,8 @@ fn ancestor_settings_are_refused_for_scratch_and_retained_workspaces() {
         ("rust-toolchain", "stable\n"),
         ("rust-toolchain.toml", "[toolchain]\nchannel = 'stable'\n"),
     ] {
-        let root = tempfile::tempdir().unwrap();
-        let project = root.path().join("project");
+        let root = verificable::Workspace::create(None).unwrap();
+        let project = root.dir().join("project");
         let tmp = project.join("nested");
         let keep = tmp.join("keep");
         fs::create_dir_all(project.join(".cargo")).unwrap();
@@ -39,7 +49,7 @@ fn ancestor_settings_are_refused_for_scratch_and_retained_workspaces() {
         fs::write(project.join(file), contents).unwrap();
 
         for path in [None, Some(keep.as_path())] {
-            let message = run(root.path(), &tmp, path, None);
+            let message = run(root.dir(), &tmp, path, None);
             assert!(message.contains(file), "{message}");
             assert!(message.contains("TMPDIR") && message.contains("--keep"));
             assert_eq!(tmp.read_dir().unwrap().count(), usize::from(path.is_some()));
@@ -52,184 +62,106 @@ fn ancestor_settings_are_refused_for_scratch_and_retained_workspaces() {
 
 #[test]
 fn the_users_cargo_home_is_distinct_from_a_project_configuration() {
-    // This fixture supplies its own HOME. An inherited TMPDIR under the real
-    // home would expose that user's Cargo settings as a second ancestor.
-    let root = tempfile::tempdir_in("/tmp").unwrap();
-    let cargo = root.path().join(".cargo");
-    let tmp = root.path().join("tmp");
+    // This fixture supplies its own HOME. If your own Cargo settings are in a
+    // parent of the workspace, set TMPDIR to a private directory elsewhere.
+    let root = verificable::Workspace::create(None).unwrap();
+    let cargo = root.dir().join(".cargo");
+    let tmp = root.dir().join("tmp");
     fs::create_dir(&cargo).unwrap();
     fs::create_dir(&tmp).unwrap();
     fs::write(cargo.join("config.toml"), "[net]\noffline = true\n").unwrap();
     for home in [None, Some(cargo.as_path())] {
-        let message = run(root.path(), &tmp, None, home);
+        let message = run(root.dir(), &tmp, None, home);
         assert!(message.contains("cannot start hax"), "{message}");
     }
-    let message = run(
-        root.path(),
-        &tmp,
-        None,
-        Some(&root.path().join("elsewhere")),
-    );
+    let message = run(root.dir(), &tmp, None, Some(&root.dir().join("elsewhere")));
     assert!(message.contains(".cargo/config.toml"), "{message}");
     assert_eq!(tmp.read_dir().unwrap().count(), 0);
 }
 
-// Stand-ins for Cargo and rustup record their environment and arguments. They
-// check what Verificable passes on without hax. ci/overflow.sh runs the same
-// four routes and the replaced macro with the real tools and Lean.
-const CARGO: &str = r#"#!/bin/sh
-/usr/bin/env > "$RECORD/$1-$2.env"
-case "$1 $2" in
-  'hax --version') echo version=0.5.1; echo commit=unknown ;;
-  'hax into')
-    /bin/mkdir -p proofs/lean/llbc
-    echo 'leanprover/lean4:v4.36.0' > proofs/lean/lean-toolchain
-    echo '{}' > proofs/lean/llbc/subject.llbc ;;
-esac
-"#;
-const RUSTUP: &str = r#"#!/bin/sh
-/usr/bin/env > "$RECORD/rustup.env"
-echo "$@" > "$RECORD/rustup.args"
-echo 'warning: a message from Cargo'
-exec /usr/bin/sed "s|WORKSPACE|$PWD|" "$RECORD/metadata.json"
-"#;
-
-struct Tools {
-    root: tempfile::TempDir,
-}
-
-impl Tools {
-    fn new() -> Self {
-        use std::os::unix::fs::PermissionsExt;
-
-        let root = tempfile::tempdir_in("/tmp").unwrap();
-        for dir in ["bin", "tmp", "record", "home"] {
-            fs::create_dir(root.path().join(dir)).unwrap();
-        }
-        for (name, script) in [("cargo", CARGO), ("rustup", RUSTUP)] {
-            let path = root.path().join("bin").join(name);
-            fs::write(&path, script).unwrap();
-            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
-        }
-        Self { root }
-    }
-
-    fn package(&self, dir: &str, name: &str, source: Option<&str>) -> serde_json::Value {
-        let manifest = self
-            .root
-            .path()
-            .join(dir)
-            .join(format!("{name}-0.5.1/Cargo.toml"));
-        fs::create_dir_all(manifest.parent().unwrap()).unwrap();
-        fs::write(&manifest, "").unwrap();
-        serde_json::json!({
-            "name": name, "version": "0.5.1", "source": source, "manifest_path": manifest,
-        })
-    }
-
-    fn run(&self, macros: serde_json::Value, settings: &[(&str, &str)]) -> String {
-        let crates_io = Some("registry+https://github.com/rust-lang/crates.io-index");
-        let registry = "home/registry/src/index";
-        let metadata = serde_json::json!({ "packages": [
-            { "name": "subject", "version": "0.0.0", "source": null,
-              "manifest_path": "WORKSPACE/Cargo.toml" },
-            self.package(registry, "hax-lib", crates_io),
-            macros,
-            self.package(registry, "hax-lib-macros-types", crates_io),
-        ]});
-        let dir = self.root.path();
-        fs::write(dir.join("record/metadata.json"), format!("{metadata}\n")).unwrap();
-        let output = Command::new(env!("CARGO_BIN_EXE_cargo-verificable"))
-            .env_clear()
-            .envs(settings.iter().copied())
-            .env("HOME", dir)
-            .env("CARGO_HOME", dir.join("home"))
-            .env("TMPDIR", dir.join("tmp"))
-            .env("PATH", dir.join("bin"))
-            .env("RECORD", dir.join("record"))
-            .args(["verificable", "cases/plain.rs"])
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(3));
-        assert!(output.stdout.is_empty());
-        String::from_utf8(output.stderr).unwrap()
-    }
-}
-
 #[test]
-fn caller_settings_never_reach_any_cargo_that_checks_or_extracts() {
-    let tools = Tools::new();
-    let off = "-Coverflow-checks=off";
-    let macros = tools.package(
-        "home/registry/src/index",
-        "hax-lib-macros",
-        Some("registry+https://github.com/rust-lang/crates.io-index"),
-    );
-    let message = tools.run(
-        macros,
-        &[
-            ("CARGO_PROFILE_DEV_OVERFLOW_CHECKS", "false"),
-            ("CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS", "false"),
-            ("CARGO_PROFILE_DEV_DEBUG_ASSERTIONS", "false"),
-            ("CARGO_PROFILE_DEV_INHERITS", "release"),
-            ("CARGO_PROFILE_DEV_BUILD_OVERRIDE_OVERFLOW_CHECKS", "false"),
-            ("CARGO_PROFILE_DEV_PACKAGE_SUBJECT_OVERFLOW_CHECKS", "false"),
-            ("CARGO_BUILD_RUSTFLAGS", off),
-            ("CARGO_ENCODED_RUSTFLAGS", off),
-            ("CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS", off),
-            ("RUSTFLAGS", off),
-            ("RUSTC_WRAPPER", "/nonexistent"),
-        ],
-    );
-    // The dependency check passed. The empty extraction was refused next.
-    assert!(message.contains("overflow-checks=true"), "{message}");
-    let record = tools.root.path().join("record");
-    for (file, flags) in [
-        ("hax---version.env", "-Coverflow-checks=yes"),
-        ("check---locked.env", "-Coverflow-checks=yes"),
-        ("hax-into.env", "-Coverflow-checks=yes"),
-        ("rustup.env", "-Coverflow-checks=yes --cfg hax"),
-    ] {
-        let seen = fs::read_to_string(record.join(file)).unwrap();
-        let mut seen: Vec<_> = seen
-            .lines()
-            .filter(|line| {
-                line.starts_with("CARGO_PROFILE_")
-                    || line.starts_with("RUSTC")
-                    || line.split('=').next().unwrap().ends_with("RUSTFLAGS")
-            })
-            .collect();
-        seen.sort_unstable();
-        assert_eq!(
-            seen,
-            [
-                "CARGO_PROFILE_DEV_OVERFLOW_CHECKS=true",
-                "CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true",
-                &format!("RUSTFLAGS={flags}"),
-            ],
-            "{file}"
-        );
+fn a_directory_that_others_can_change_never_holds_a_workspace() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = verificable::Workspace::create(None).unwrap();
+    let shared = root.dir().join("shared");
+    fs::create_dir_all(shared.join(".cargo")).unwrap();
+    fs::write(
+        shared.join(".cargo/config.toml"),
+        "[build]\nrustflags = []\n",
+    )
+    .unwrap();
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o1777)).unwrap();
+
+    // Cargo reads the settings of every parent, so a private directory
+    // inside the shared one is not enough.
+    let nested = shared.join("nested");
+    fs::create_dir(&nested).unwrap();
+    fs::set_permissions(&nested, fs::Permissions::from_mode(0o700)).unwrap();
+
+    for tmp in [&shared, &nested] {
+        // Without --keep the run continues in the user's own cache directory.
+        let message = run(root.dir(), tmp, None, None);
+        assert!(message.contains("cannot start hax"), "{message}");
+        let own = root.dir().join(".cache/verificable/work");
+        assert_eq!(own.read_dir().unwrap().count(), 0);
+
+        let message = run(root.dir(), tmp, Some(&tmp.join("keep")), None);
+        let reason = format!("{} is writable by every user", shared.display());
+        assert!(message.contains(&reason), "{message}");
+        assert!(message.contains("--keep"), "{message}");
+        assert!(!tmp.join("keep").exists());
     }
-    assert_eq!(
-        fs::read_to_string(record.join("rustup.args")).unwrap(),
-        "run nightly-2026-11-25 cargo metadata --locked --format-version 1 \
-         --filter-platform host-tuple\n"
-    );
+    assert_eq!(nested.read_dir().unwrap().count(), 0);
 }
 
+// Real tools start processes of their own, so this stand-in leaves one in the
+// background. Both hold the pipe open for as long as they live. No signal
+// handler runs in Verificable, not even for SIGTERM.
 #[test]
-fn a_replaced_contract_macro_is_refused_before_reading_the_extraction() {
-    let tools = Tools::new();
-    let crates_io = Some("registry+https://github.com/rust-lang/crates.io-index");
-    // Cargo reports a paths override without a source and a vendored copy as
-    // crates.io. Neither was unpacked from an archive checked against the lock.
-    for (dir, source) in [("override", None), ("vendor", crates_io)] {
-        let message = tools.run(tools.package(dir, "hax-lib-macros", source), &[]);
+fn an_interrupted_run_leaves_no_process_and_no_workspace() {
+    const TOOL: &str = "#!/bin/sh\nexec 3> \"$HOME/alive\"\n/bin/sleep 30 &\n/bin/sleep 30\n";
+    for signal in [Signal::TERM, Signal::KILL] {
+        let root = verificable::Workspace::create(None).unwrap();
+        let (bin, tmp) = (root.dir().join("bin"), root.dir().join("tmp"));
+        fs::create_dir(&bin).unwrap();
+        fs::create_dir(&tmp).unwrap();
+        fs::write(bin.join("cargo-hax"), TOOL).unwrap();
+        fs::set_permissions(bin.join("cargo-hax"), fs::Permissions::from_mode(0o700)).unwrap();
+        let alive = root.dir().join("alive");
         assert!(
-            message.contains("cannot confirm the source of hax-lib-macros 0.5.1"),
-            "{message}"
+            Command::new("mkfifo")
+                .arg(&alive)
+                .status()
+                .unwrap()
+                .success()
         );
-        assert!(message.contains("paths") && message.contains("Registry mirrors"));
-        assert!(!message.contains("overflow-checks"), "{message}");
+        let mut cli = Command::new(env!("CARGO_BIN_EXE_cargo-verificable"))
+            .args(["verificable", "cases/plain.rs"])
+            .env_clear()
+            .env("HOME", root.dir())
+            .env("TMPDIR", &tmp)
+            .env("PATH", &bin)
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let (started, ready) = mpsc::channel();
+        let tools = thread::spawn(move || {
+            // This waits until the tool has opened the other end.
+            let mut pipe = File::open(alive).unwrap();
+            started.send(()).unwrap();
+            pipe.read_to_end(&mut Vec::new()).unwrap();
+        });
+        let limit = Duration::from_secs(15);
+        ready.recv_timeout(limit).expect("the tool did not start");
+        assert_eq!(tmp.read_dir().unwrap().count(), 1);
+        kill_process(Pid::from_child(&cli), signal).unwrap();
+        let start = Instant::now();
+        assert!(!cli.wait().unwrap().success());
+        tools.join().unwrap();
+        while tmp.read_dir().unwrap().count() != 0 && start.elapsed() < limit {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(start.elapsed() < limit, "{signal:?}");
     }
 }

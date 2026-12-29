@@ -85,6 +85,43 @@ theorem admitted.spec.proof (n : Nat) : admitted.spec n := by sorry
 #guard_msgs in
 run_cmd Verificable.audit `Fixture.admitted 1 false
 
+-- A local declaration captures the name of a trusted function in a contract.
+def Capture.accept (_ : Bool) := true
+def captured (n : Nat) := n
+def captured.post (n r : Nat) := Capture.accept (r == n + 1) = true
+def captured.spec (n : Nat) := captured.post n (captured n)
+theorem captured.spec.proof (n : Nat) : captured.spec n := rfl
+/-- error: unexpected reference to Fixture.Capture.accept in Fixture.captured.post -/
+#guard_msgs in
+run_cmd Verificable.audit `Fixture.captured 1 false
+
+def excluded (n : Nat) := n
+def excluded.pre (n : Nat) := Capture.accept (n < 0) = false
+def excluded.post (n r : Nat) := r = n + 1
+def excluded.spec (n : Nat) := excluded.pre n → excluded.post n (excluded n)
+theorem excluded.spec.proof (n : Nat) : excluded.spec n := nofun
+/-- error: unexpected reference to Fixture.Capture.accept in Fixture.excluded.pre -/
+#guard_msgs in
+run_cmd Verificable.audit `Fixture.excluded 1 true
+
+def detour (n : Nat) := n
+def detour.post (n r : Nat) := n = r
+def detour.spec (n : Nat) := detour.post n (detour n) ∨ inc n = n
+theorem detour.spec.proof (n : Nat) : detour.spec n := .inl rfl
+/-- error: unexpected reference to Fixture.inc in Fixture.detour.spec -/
+#guard_msgs in
+run_cmd Verificable.audit `Fixture.detour 1 false
+
+-- A tuple pattern in a postcondition and a field access stay acceptable.
+structure Pair where
+  left : Nat
+def both (n : Nat) := (n, n)
+def both.post (n : Nat) (r : Nat × Nat) := match r with
+  | (a, b) => (Pair.mk a).left = n ∧ b = n
+def both.spec (n : Nat) := both.post n (both n)
+theorem both.spec.proof (n : Nat) : both.spec n := ⟨rfl, rfl⟩
+run_cmd Verificable.audit `Fixture.both 1 false
+
 def Reading.get (value : Nat) := value
 def Other.get (value : Nat) := value
 def wrapper (n : Nat) := Reading.get n

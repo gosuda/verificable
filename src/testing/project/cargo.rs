@@ -1,0 +1,93 @@
+//! Ask Cargo about package membership, inherited editions and target paths.
+//! Never build the package or resolve its dependencies.
+use super::super::{Edition, edition};
+use crate::{Error, process::Runner, workspace::canonical};
+use serde_json::Value;
+use std::{
+    fs::{self, File},
+    path::{Path, PathBuf},
+    process::Stdio,
+};
+
+fn missing() -> Error {
+    Error::Evidence("cargo metadata did not describe the project".into())
+}
+
+fn packages<'a>(data: &'a Value, manifest: &Path) -> Result<Vec<&'a Value>, Error> {
+    let all = data["packages"].as_array().ok_or_else(missing)?;
+    let here = canonical(manifest)?;
+    for package in all {
+        let path = package["manifest_path"].as_str().ok_or_else(missing)?;
+        if canonical(Path::new(path))? == here {
+            return Ok(vec![package]);
+        }
+    }
+    // Only a virtual manifest selects more than one package.
+    let root = data["workspace_root"].as_str().ok_or_else(missing)?;
+    if canonical(&Path::new(root).join("Cargo.toml"))? != here {
+        return Err(missing());
+    }
+    data["workspace_default_members"]
+        .as_array()
+        .ok_or_else(missing)?
+        .iter()
+        .map(|id| all.iter().find(|p| p["id"] == *id).ok_or_else(missing))
+        .collect()
+}
+
+pub(super) fn roots(dir: &Path, runner: &Runner<'_>) -> Result<Vec<(PathBuf, Edition)>, Error> {
+    let manifest = dir
+        .ancestors()
+        .map(|p| p.join("Cargo.toml"))
+        .find(|path| path.is_file())
+        .ok_or_else(|| Error::Input("no Cargo.toml in this directory or its parents".into()))?;
+    let stdout = runner.dir.join("metadata.json");
+    let stderr = runner.dir.join("metadata.log");
+    let mut command = edition::metadata(&manifest);
+    command
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stdout(File::create(&stdout)?)
+        .stderr(File::create(&stderr)?);
+    if runner.verbose {
+        eprintln!(
+            "[metadata] cargo metadata --no-deps --frozen --format-version 1 --manifest-path {}",
+            manifest.display()
+        );
+    }
+    if !runner.run_command(command, "metadata", None)?.success() {
+        // Cargo can quote private lines from the manifest in its errors.
+        if runner.verbose {
+            eprint!("{}", String::from_utf8_lossy(&fs::read(stderr)?));
+        }
+        return Err(Error::Input(
+            "cargo metadata failed. Check Cargo.toml or use --verbose for details".into(),
+        ));
+    }
+    let data = serde_json::from_reader(File::open(stdout)?).map_err(|_| missing())?;
+    let mut roots = Vec::new();
+    for package in packages(&data, &manifest)? {
+        let year = package["edition"].as_str().ok_or_else(missing)?;
+        let edition = Edition::named(year).ok_or_else(|| {
+            Error::Input(format!(
+                "tests support Rust 2018, 2021 and 2024. This package uses {year}"
+            ))
+        })?;
+        for target in package["targets"].as_array().ok_or_else(missing)? {
+            match target["kind"][0].as_str() {
+                Some("lib" | "rlib" | "dylib" | "cdylib" | "staticlib" | "proc-macro" | "bin") => {}
+                Some("test" | "example" | "bench" | "custom-build") => continue,
+                _ => return Err(missing()),
+            }
+            let path = target["src_path"].as_str().ok_or_else(missing)?;
+            let target_year = target["edition"].as_str().ok_or_else(missing)?;
+            if target_year != year {
+                return Err(Error::Input(format!(
+                    "target {path} uses Rust {target_year} but its package uses {year}"
+                )));
+            }
+            roots.push((PathBuf::from(path), edition));
+        }
+    }
+    Ok(roots)
+}

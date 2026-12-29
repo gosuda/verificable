@@ -93,16 +93,64 @@ fn impossible_and_unresolved_requirements_stop_every_verifier() {
         "x < 255 && x * 2 == 7",
         "x + 1 > 0",
         "1 / x == 1",
-        "x < 256",
-        "x == 0u16",
-        "{ let x = 1; x == 0 }",
     ] {
+        blocked(&free(condition), "pick", "panics");
+    }
+    for condition in ["x < 256", "x == 0u16", "{ let x = 1; x == 0 }"] {
         blocked(&free(condition), "pick", "unknown");
     }
     // No overflow here. The comparison search cannot decide this arithmetic
     // condition, so it must not authorize an unchecked conditional proof.
     let wide = free("x <= 127 && x * 2 == 7").replace("u8", "u32");
     blocked(&wide, "pick", "unknown");
+}
+
+// x * 2 == 7 has no solution and x + 1 > 0 holds almost everywhere. Both also
+// overflow. A user needs to know which of these facts to fix, and where.
+#[test]
+fn a_condition_that_can_panic_is_reported_apart_from_one_without_solutions() {
+    let status = |condition: &str| {
+        let inventory = scan(&free(condition), None).unwrap();
+        let text = inventory.targets[0].precondition.to_string();
+        (inventory.json()["targets"][0]["precondition"].clone(), text)
+    };
+    let reason = "evaluating it overflows or divides by zero";
+    for (condition, input, satisfiable, tail) in [
+        ("x * 2 == 7", "128", false, "no input satisfies it"),
+        ("x + 1 > 0", "255", true, "another input satisfies it"),
+        ("1 / x == 1", "0", true, "another input satisfies it"),
+    ] {
+        let (json, text) = status(condition);
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "status": "panics",
+                "panics_on": [{"name": "x", "value": input}],
+                "satisfiable": satisfiable,
+                "reason": reason,
+            }),
+            "{condition}"
+        );
+        assert_eq!(
+            text,
+            format!("precondition=panics ({reason} at x={input}, {tail})")
+        );
+    }
+    let (json, _) = status("x <= 127 && x * 2 == 7");
+    assert_eq!(json["status"], "impossible");
+    let (json, _) = status("x < 255 && x + 1 > 0");
+    assert_eq!(json["status"], "witness");
+    // The wide search cannot tell whether any other input satisfies this.
+    let wide = free("x * 2 == 7").replace("u8", "u32");
+    let inventory = scan(&wide, None).unwrap();
+    let json = &inventory.json()["targets"][0]["precondition"];
+    assert_eq!(json["status"], "panics");
+    assert_eq!(json["satisfiable"], serde_json::Value::Null);
+    let text = inventory.targets[0].precondition.to_string();
+    assert!(
+        text.ends_with(", satisfiability not established)"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -113,11 +161,11 @@ fn selecting_a_valid_sibling_retains_every_blocking_reason() {
         free("false").replace("pick", "dead"),
     ]
     .join("\n");
-    rejected(verification_mode(&source), "partial: precondition=unknown");
+    rejected(verification_mode(&source), "partial: precondition=panics");
     for filter in [None, Some("pick")] {
         let inventory = scan(&source, filter).unwrap();
         for diagnostic in [
-            "partial: precondition=unknown",
+            "partial: precondition=panics",
             "dead: precondition=impossible",
         ] {
             assert!(inventory.blockers.iter().any(|b| b.contains(diagnostic)));
@@ -140,7 +188,7 @@ fn receiver_inputs_are_checked_before_the_method_runs() {
             "self.balance + 1 > 0",
             "self.enabled || x / self.balance == 0",
         ] {
-            blocked(&method(condition, mutable), name, "unknown");
+            blocked(&method(condition, mutable), name, "panics");
         }
         let valid = method(
             "self.enabled && self.balance < 255 && self.balance + 1 == x && x == 255",
@@ -172,7 +220,7 @@ fn whole_receivers_check_the_same_guards_over_scalar_fields() {
             #[hax_lib::ensures(|r| r == self.floor)]
             fn get(&self) -> u8 { self.floor }
         }";
-    blocked(source, "Entry::get", "unknown");
+    blocked(source, "Entry::get", "panics");
     let safe = source.replace("|| self.floor +", "|| self.floor < 255 && self.floor +");
     let inventory = scan(&safe, None).unwrap();
     assert!(inventory.blockers.is_empty(), "{inventory:?}");
@@ -228,7 +276,7 @@ fn cli(root: &Path) -> Command {
 fn command_line_reports_the_scan_reason_before_starting_tools() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    for (condition, status) in [("x * 2 == 7", "unknown"), ("false", "impossible")] {
+    for (condition, status) in [("x * 2 == 7", "panics"), ("false", "impossible")] {
         let source = free(condition);
         fs::write(root.join("subject.rs"), &source).unwrap();
         let out = cli(root)
@@ -266,12 +314,12 @@ fn init_rejects_bad_assumptions_before_cargo_metadata_or_writes() {
     fs::write(root.join("Cargo.toml"), manifest).unwrap();
     fs::create_dir(root.join("src")).unwrap();
     for (source, name, status) in [
-        (free("x * 2 == 7"), "pick", "unknown"),
+        (free("x * 2 == 7"), "pick", "panics"),
         (free("false"), "pick", "impossible"),
         (
             method("self.balance + 1 > 0", true),
             "Account::pick",
-            "unknown",
+            "panics",
         ),
     ] {
         fs::write(root.join("src/lib.rs"), &source).unwrap();

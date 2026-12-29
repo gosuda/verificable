@@ -5,13 +5,17 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import runpy
+import subprocess
 import sys
+from textwrap import dedent
 import unittest
 from unittest.mock import Mock, patch
 
 
 SCRIPT = str(Path(__file__).with_name("contract_review.py"))
+WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/contracts.yml"
 BASE, HEAD = "a" * 40, "b" * 40
 ARGS = ["owner/repo", "7", BASE, HEAD]
 TOKEN = "private-test-value"
@@ -60,6 +64,66 @@ class ReviewCLI(unittest.TestCase):
             for value in (BASE, HEAD) if args[0] == "--pair-only" else (BASE, HEAD, "42"):
                 self.assertIn(value, log.getvalue())
         return [call.args[1] for call in api.request.call_args_list]
+
+    def decision(self, setting=None, **overrides):
+        # Run the two decision scripts with the runner's Bash options. Capture
+        # the command so the real CLI can use the offline GitHub replies above.
+        job = WORKFLOW.read_text().split("\n  decision:\n", 1)[1]
+        guard, review = re.findall(r"^        run: \|\n((?:          .*\n)+)", job, re.M)
+        env = dict(PATH=os.defpath, GITHUB_REPOSITORY=ARGS[0], PR_NUMBER=ARGS[1],
+                   BASE_SHA=BASE, HEAD_SHA=HEAD, INSPECTION="success", REPLAY="success",
+                   REVIEW="true", PROOFS="false")
+        if setting is not None:
+            env["REQUIRE_APPROVAL"] = setting
+        env.update(overrides)
+
+        def run(script):
+            return subprocess.run(["bash", "-eo", "pipefail", "-c", script], env=env,
+                                  text=True, capture_output=True, timeout=10)
+
+        result = run(dedent(guard))
+        if result.returncode:
+            return result
+        return run('python3() { printf "%s\\n" "$@" >&2; }\n' + dedent(review))
+
+    def test_only_the_actions_variable_controls_the_approval_setting(self):
+        job = WORKFLOW.read_text().split("\n  decision:\n", 1)[1]
+        self.assertEqual(re.findall(r"^ +REQUIRE_APPROVAL: (.*)$", job, re.M),
+                         ["${{ vars.VERIFICABLE_REQUIRE_INDEPENDENT_APPROVAL }}"])
+        proposed = {**PR, "body": "VERIFICABLE_REQUIRE_INDEPENDENT_APPROVAL=false"}
+        for setting in (None, "", "true", "False", "FALSE", "0", "no", " false", "false ", "false\n"):
+            with self.subTest(setting=setting):
+                run = self.decision(setting)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertEqual(run.stderr.splitlines(), ["-I", "ci/contract_review.py", *ARGS])
+                self.cli(5, proposed, [], args=run.stderr.splitlines()[2:])
+        args = self.decision("true").stderr.splitlines()[2:]
+        self.cli(0, PR, [VOTE], PERMISSION, [VOTE], PR, args=args)
+
+    def test_optional_approval_keeps_the_warning_and_live_revision_check(self):
+        run = self.decision("false")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("::warning::", run.stdout)
+        self.assertEqual(run.stderr.splitlines(), ["-I", "ci/contract_review.py", "--pair-only", *ARGS])
+        args = run.stderr.splitlines()[2:]
+        self.assertEqual(self.cli(0, PR, args=args), ["/repos/owner/repo/pulls/7"])
+        self.cli(2, {**PR, "base": {**PR["base"], "sha": HEAD}}, args=args)
+        self.cli(2, {**PR, "head": {"sha": BASE}}, args=args)
+        self.cli(2, {**PR, "state": "closed"}, args=args)
+        for setting in ("true", "false"):
+            run = self.decision(setting, REVIEW="false", PROOFS="true")
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertNotIn("::warning::", run.stdout)
+            self.assertEqual(run.stderr.splitlines()[2:], args)
+
+    def test_an_approval_setting_cannot_rescue_a_failed_or_incomplete_job(self):
+        for setting in ("true", "false"):
+            for field, value in (("INSPECTION", "failure"), ("REPLAY", "failure"),
+                                 ("REPLAY", "skipped"), ("REVIEW", ""), ("PROOFS", "unknown")):
+                with self.subTest(setting=setting, field=field, value=value):
+                    run = self.decision(setting, **{field: value})
+                    self.assertNotEqual(run.returncode, 0)
+                    self.assertEqual(run.stderr, "")
 
     def test_body_only_changes_still_require_current_revisions(self):
         args = ["--pair-only", *ARGS]

@@ -1,0 +1,613 @@
+//! Test inputs as a sequence of bounded integers. Inputs, task schedules and
+//! cancellation points all draw from one sequence. Replaying the sequence
+//! rebuilds the same run and shrinking it simplifies every part at once.
+//! Verificable compiles this file both into itself and into each test program.
+
+/// Starts a line that repeats a panic message for the parent process.
+pub const PANIC: &str = "@verificable-panic ";
+
+/// SplitMix64. The same seed gives the same inputs on every platform.
+#[derive(Clone)]
+pub struct Rng(u64);
+
+impl Rng {
+    pub fn new(seed: u64) -> Self {
+        Self(seed)
+    }
+
+    pub fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// Uniform enough for testing. The largest value is included.
+    pub fn up_to(&mut self, max: u64) -> u64 {
+        match max.checked_add(1) {
+            Some(n) => self.next() % n,
+            None => self.next(),
+        }
+    }
+}
+
+/// Values worth trying more often: literals in the file and the last draws.
+#[derive(Clone, Copy, Default)]
+pub struct Hints {
+    pub numbers: &'static [u64],
+    pub texts: &'static [&'static str],
+}
+
+pub struct Source {
+    prefix: Vec<u64>,
+    used: Vec<(u64, u64)>,
+    rng: Option<Rng>,
+    hints: Hints,
+    pub shape: Shape,
+    /// The current choices are for an element of a collection.
+    nested: bool,
+    /// A collection reached [`MAX_LENGTH`], so longer ones were left out.
+    pub capped: bool,
+    /// One choice stood for a random order. The recorded ones replace it.
+    pub expanded: bool,
+    /// The most steps of one call at which another one could continue.
+    pub steps: u64,
+}
+
+/// How the numbers in one collection relate. Independent values almost never
+/// form a sorted input or a long run, which many loops depend on.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Shape {
+    Independent,
+    Ascending(u64),
+    Runs(Option<u64>),
+}
+
+impl Source {
+    pub fn random(seed: u64, hints: Hints) -> Self {
+        Self {
+            prefix: Vec::new(),
+            used: Vec::new(),
+            rng: Some(Rng::new(seed)),
+            hints,
+            shape: Shape::Independent,
+            nested: false,
+            capped: false,
+            expanded: false,
+            steps: 0,
+        }
+    }
+
+    /// Keep these choices and pick any later ones at random.
+    pub fn resume(choices: Vec<u64>, seed: u64, hints: Hints) -> Self {
+        Self {
+            prefix: choices,
+            ..Self::random(seed, hints)
+        }
+    }
+
+    /// Reuse these choices. Draws past the end take the simplest value.
+    pub fn replay(choices: Vec<u64>) -> Self {
+        Self {
+            prefix: choices,
+            used: Vec::new(),
+            rng: None,
+            hints: Hints::default(),
+            shape: Shape::Independent,
+            nested: false,
+            capped: false,
+            expanded: false,
+            steps: 0,
+        }
+    }
+
+    /// Record one value in 0..=max. `pick` only runs for a new random value,
+    /// so its own randomness never needs to be recorded.
+    pub fn draw(&mut self, max: u64, pick: impl FnOnce(&mut Self, &mut Rng) -> u64) -> u64 {
+        let value = if let Some(value) = self.prefix.get(self.used.len()) {
+            *value
+        } else if let Some(mut rng) = self.rng.take() {
+            let value = pick(self, &mut rng);
+            self.rng = Some(rng);
+            value
+        } else {
+            0
+        };
+        let value = value.min(max);
+        self.used.push((value, max));
+        value
+    }
+
+    /// An unrecorded decision about how to pick later values.
+    pub fn plan<T>(&mut self, simplest: T, plan: impl FnOnce(&Hints, &mut Rng) -> T) -> T {
+        match &mut self.rng {
+            Some(rng) => plan(&self.hints, rng),
+            None => simplest,
+        }
+    }
+
+    pub fn choices(&self) -> Vec<u64> {
+        self.used.iter().map(|&(value, _)| value).collect()
+    }
+
+    /// How many choices were made so far.
+    pub fn position(&self) -> usize {
+        self.used.len()
+    }
+
+    /// Replace the last choice with 0 and forget what followed it, so that
+    /// new choices take its place.
+    fn expand(&mut self) {
+        if let Some((value, _)) = self.used.last_mut() {
+            *value = 0;
+        }
+        self.prefix.truncate(self.used.len());
+        self.expanded = true;
+    }
+
+    pub fn number(&mut self, max: u64) -> u64 {
+        self.draw(max, |source, rng| source.magnitude(rng, max))
+    }
+
+    /// Pick an unrecorded value for a draw of a number up to `max`.
+    pub fn magnitude(&mut self, rng: &mut Rng, max: u64) -> u64 {
+        match self.shape {
+            Shape::Ascending(last) => {
+                let next = last.saturating_add(rng.up_to(3) * rng.up_to(9)).min(max);
+                self.shape = Shape::Ascending(next);
+                return next;
+            }
+            Shape::Runs(Some(last)) if rng.up_to(15) > 0 => return last,
+            _ => {}
+        }
+        let near = |rng: &mut Rng, value: u64| match rng.up_to(3) {
+            0 => value.saturating_sub(1),
+            1 => value.saturating_add(1),
+            _ => value,
+        };
+        let value = match rng.up_to(99) {
+            0..=34 => rng.up_to(max.min(20)),
+            35..=49 => [0, 1, max, max - max.min(1), max / 2, max / 2 + 1][rng.up_to(5) as usize],
+            50..=69 if !self.hints.numbers.is_empty() => {
+                let last = self.hints.numbers.len() as u64 - 1;
+                let value = self.hints.numbers[rng.up_to(last) as usize];
+                // A literal is often the bound of the valid range below it.
+                match rng.up_to(1) {
+                    0 => rng.up_to(value),
+                    _ => near(rng, value),
+                }
+            }
+            70..=79 if !self.used.is_empty() => {
+                let value = self.used[rng.up_to(self.used.len() as u64 - 1) as usize].0;
+                near(rng, value)
+            }
+            80..=94 => {
+                let bits = rng.up_to(63);
+                rng.next() >> bits
+            }
+            _ => rng.up_to(max),
+        };
+        let value = if value > max { rng.up_to(max) } else { value };
+        if let Shape::Runs(last) = &mut self.shape {
+            *last = Some(value);
+        }
+        value
+    }
+
+    /// A string literal from the file, or nothing.
+    pub fn text(&mut self) -> &'static str {
+        self.plan("", |hints, rng| match hints.texts.len() as u64 {
+            n if n > 0 && rng.up_to(3) == 0 => hints.texts[rng.up_to(n - 1) as usize],
+            _ => "",
+        })
+    }
+
+    /// Continuation flags surround each element, so removing a flag and its
+    /// element while shrinking removes that element and leaves the others.
+    pub fn repeat(&mut self, planned: usize, mut element: impl FnMut(&mut Self, usize)) {
+        let outer = (self.shape, std::mem::replace(&mut self.nested, true));
+        self.shape = self.plan(Shape::Independent, |_, rng| match rng.up_to(7) {
+            0 | 1 => Shape::Ascending(rng.up_to(3)),
+            2 => Shape::Runs(None),
+            _ => Shape::Independent,
+        });
+        let mut n = 0;
+        while n < MAX_LENGTH && self.draw(1, |_, _| u64::from(n < planned)) == 1 {
+            element(self, n);
+            n += 1;
+        }
+        self.capped |= n == MAX_LENGTH;
+        (self.shape, self.nested) = outer;
+    }
+
+    pub fn length(&mut self) -> usize {
+        let nested = self.nested;
+        let length = self.plan(0, |hints, rng| match rng.up_to(99) {
+            0..=9 => 0,
+            10..=74 => 1 + rng.up_to(7),
+            75..=84 if !hints.numbers.is_empty() => {
+                let value = hints.numbers[rng.up_to(hints.numbers.len() as u64 - 1) as usize];
+                let most = if nested { 64 } else { MAX_LENGTH as u64 };
+                value.min(most - 1) + rng.up_to(1)
+            }
+            // A counter with eight bits overflows at 256 elements. Such an
+            // input takes long, so only a few have this size.
+            85 | 86 if !nested => 256 + rng.up_to(MAX_LENGTH as u64 - 256),
+            _ => rng.up_to(32),
+        });
+        length as usize
+    }
+}
+
+/// The longest slice, vector or string.
+pub const MAX_LENGTH: usize = 300;
+
+pub struct All {
+    pub inputs: Vec<Vec<u64>>,
+    /// False if [`MAX_LENGTH`] left some out.
+    pub complete: bool,
+}
+
+/// All inputs in order when there are at most `limit`, otherwise None.
+/// `generate` must draw every choice that makes up one input, starting with
+/// the `fixed` ones. Long vectors come early in this order, so also give up
+/// after 16 draws per input.
+pub fn enumerate(
+    fixed: &[u64],
+    limit: usize,
+    mut generate: impl FnMut(&mut Source),
+) -> Option<All> {
+    let mut all = All {
+        inputs: Vec::new(),
+        complete: true,
+    };
+    let mut prefix = fixed.to_vec();
+    let mut draws = limit.saturating_mul(16);
+    loop {
+        let mut source = Source::replay(prefix);
+        generate(&mut source);
+        if all.inputs.len() == limit || draws < source.used.len() {
+            return None;
+        }
+        draws -= source.used.len();
+        all.inputs.push(source.choices());
+        all.complete &= !source.capped;
+        let last = source.used.iter().rposition(|&(value, max)| value < max);
+        let Some(last) = last.filter(|last| *last >= fixed.len()) else {
+            return Some(all);
+        };
+        prefix = source.used[..last]
+            .iter()
+            .map(|&(value, _)| value)
+            .collect();
+        prefix.push(source.used[last].0 + 1);
+    }
+}
+
+/// A call can spin until another one acts, and it never waits. Interrupt it
+/// after so many steps, even if no recorded choice does.
+const STREAK: u64 = 1_000;
+
+/// How far ahead a random order plans. A spinning call has no last step.
+const FARTHEST: u64 = 20_000;
+
+/// One number for a complete random order of the calls. `steps` says how
+/// long a call runs, as far as earlier runs showed it. Odd numbers stand for
+/// an order with few switches.
+pub fn order(rng: &mut Rng, steps: u64, few: bool) -> u64 {
+    let random = 1 + rng.up_to(u64::from(u32::MAX >> 1) - 1);
+    steps.min(FARTHEST) << 32 | random << 1 | u64::from(few)
+}
+
+/// How often the calls of one random run switch. Some defects need a switch
+/// at every chance. Others need a call to run far ahead of the others and
+/// then stop at one exact step.
+enum Pace {
+    Recorded,
+    /// Each stretch has at most this number of steps, later ones more.
+    Often(u64),
+    /// Only this many switches, during so many steps.
+    Rarely(u64, u64),
+}
+
+/// Decides which call continues at each step. The choices hold one number for
+/// each stretch, so a late switch needs no more of them than an early one.
+pub struct Order {
+    pace: Pace,
+    /// Steps until the current call is interrupted, or 0 for never.
+    left: Option<u64>,
+    stretches: u32,
+    streak: u64,
+    current: Option<usize>,
+    /// Steps of each call at which another one could have continued.
+    steps: Vec<u64>,
+}
+
+impl Order {
+    /// Start the part of the choices that decides the order. Its first value
+    /// is 0 if the others follow one by one. Any other value stands for all
+    /// of them, because their number is only known after the run. The source
+    /// then records the single ones instead.
+    pub fn new(source: &mut Source) -> Self {
+        let mut pace = Pace::Recorded;
+        let number = source.draw(u64::MAX, |_, _| 0);
+        if number > 0 {
+            source.expand();
+            let mut rng = Rng::new(number);
+            pace = match number & 1 {
+                0 => Pace::Often([1, 2, 4, 8, 16, 32][rng.up_to(5) as usize]),
+                _ => Pace::Rarely(1 + rng.up_to(2), (number >> 32).max(32)),
+            };
+            source.rng = Some(rng);
+        }
+        Self {
+            pace,
+            left: None,
+            stretches: 0,
+            streak: 0,
+            current: None,
+            steps: Vec::new(),
+        }
+    }
+
+    /// Choose the call that continues. `current` is the one that ran last, if
+    /// it can continue. `others` are the other ones that can, in order.
+    pub fn next(&mut self, source: &mut Source, current: Option<usize>, others: &[usize]) -> usize {
+        let any = |source: &mut Source| match others.len() as u64 {
+            1 => others[0],
+            n => others[source.draw(n - 1, |_, rng| rng.up_to(n - 1)) as usize],
+        };
+        let next = match current {
+            Some(call) if others.is_empty() => call,
+            Some(call) => match self.stays(source, call) {
+                Some(true) => call,
+                Some(false) => any(source),
+                // Take turns, so that every other call gets one.
+                None => *others.iter().find(|id| **id > call).unwrap_or(&others[0]),
+            },
+            None => any(source),
+        };
+        if self.current == Some(next) {
+            self.streak += 1;
+        } else {
+            self.current = Some(next);
+            self.left = None;
+            self.streak = 0;
+        }
+        next
+    }
+
+    /// Whether this call continues although another one could. None if it ran
+    /// for too long.
+    fn stays(&mut self, source: &mut Source, call: usize) -> Option<bool> {
+        if self.steps.len() <= call {
+            self.steps.resize(call + 1, 0);
+        }
+        self.steps[call] += 1;
+        source.steps = source.steps.max(self.steps[call]);
+        let left = match self.left {
+            Some(left) => left,
+            None => source.draw(u64::MAX, |_, rng| self.stretch(rng)),
+        };
+        self.left = Some(left.saturating_sub(1));
+        match left {
+            0 => (self.streak < STREAK).then_some(true),
+            1 => {
+                if let Pace::Rarely(switches, _) = &mut self.pace {
+                    *switches = switches.saturating_sub(1);
+                }
+                Some(false)
+            }
+            _ => Some(true),
+        }
+    }
+
+    /// The length of the next stretch of a random order.
+    fn stretch(&mut self, rng: &mut Rng) -> u64 {
+        self.stretches += 1;
+        match self.pace {
+            Pace::Recorded | Pace::Rarely(0, _) => 0,
+            // Never stop switching, but keep the number of choices small.
+            Pace::Often(most) => 1 + rng.up_to((most << (self.stretches / 256).min(32)) - 1),
+            Pace::Rarely(_, steps) => match rng.up_to(3) {
+                0 => 1 + rng.up_to(3),
+                // Many calls change shared state just before they return.
+                1 => steps - rng.up_to(7),
+                _ => 1 + rng.up_to(steps),
+            },
+        }
+    }
+}
+
+/// Draws past the end give 0, so zeros at the end change nothing. Keep the
+/// first `input` choices, which stand for the arguments.
+pub fn trim(choices: &mut Vec<u64>, input: usize) {
+    while choices.len() > input && choices.last() == Some(&0) {
+        choices.pop();
+    }
+}
+
+/// Simpler variants, most aggressive first. Every one is strictly simpler:
+/// shorter, or equally long with one smaller value.
+pub fn simpler(choices: &[u64]) -> impl Iterator<Item = Vec<u64>> + '_ {
+    let shorter = [256, 128, 64, 32, 8, 4, 3, 2, 1]
+        .into_iter()
+        .flat_map(move |size| {
+            (0..choices.len().saturating_sub(size - 1))
+                .rev()
+                .step_by(size.div_ceil(8).max(1))
+                .map(move |start| {
+                    let mut shorter = choices.to_vec();
+                    shorter.drain(start..start + size);
+                    shorter
+                })
+        });
+    // The elements of a long collection, all at once. Every second or third
+    // choice says that another one follows.
+    let elements = [256, 64, 16].into_iter().flat_map(move |size| {
+        let starts = (0..choices.len().saturating_sub(size - 1)).step_by(size / 2);
+        starts.flat_map(move |start| {
+            [(2, 0), (2, 1), (3, 0), (3, 1), (3, 2)]
+                .into_iter()
+                .filter_map(move |(every, flag)| {
+                    let mut smaller = choices.to_vec();
+                    for (i, value) in smaller[start..start + size].iter_mut().enumerate() {
+                        if i % every != flag {
+                            *value = 0;
+                        }
+                    }
+                    (smaller != choices).then_some(smaller)
+                })
+        })
+    });
+    let smaller = choices.iter().enumerate().flat_map(move |(i, &value)| {
+        std::iter::successors(Some(value), |step| Some(step / 2))
+            .take_while(|step| *step > 0)
+            .map(move |step| {
+                let mut smaller = choices.to_vec();
+                smaller[i] = value - step;
+                smaller
+            })
+    });
+    shorter.chain(elements).chain(smaller)
+}
+
+/// Variants with one switch less. The choices from `start` on are stretches
+/// of the calls, so let one run for the steps of the next one but one too.
+fn joined(choices: &[u64], start: usize) -> impl Iterator<Item = Vec<u64>> + '_ {
+    (start..choices.len().saturating_sub(2)).map(move |at| {
+        let mut joined = choices.to_vec();
+        joined.drain(at + 1..at + 3);
+        joined[at] = joined[at].saturating_add(choices[at + 2]);
+        joined
+    })
+}
+
+/// Repeat the first simpler variant that still fails until none does or
+/// `attempts` run out. The flag is false when they ran out. `order` is the
+/// position of the first stretch.
+pub fn shrink(
+    mut current: Vec<u64>,
+    order: usize,
+    mut attempts: usize,
+    mut fails: impl FnMut(&[u64]) -> bool,
+) -> (Vec<u64>, bool) {
+    // Go on where the last variant was found, not from the start. A long
+    // input has thousands of variants.
+    let mut at = 0;
+    loop {
+        let mut stopped = false;
+        let variants = || joined(&current, order).chain(simpler(&current)).enumerate();
+        let next = variants()
+            .skip(at)
+            .chain(variants().take(at))
+            .find(|(_, candidate)| {
+                stopped = attempts == 0;
+                attempts = attempts.saturating_sub(1);
+                stopped || fails(candidate)
+            });
+        match next {
+            Some((i, candidate)) if !stopped => (at, current) = (i, candidate),
+            Some(_) => return (current, false),
+            None => return (current, true),
+        }
+    }
+}
+
+/// Hexadecimal LEB128, short for the small values shrinking leaves behind.
+/// `_0100x256_` stands for 256 times the choices `0100`.
+pub fn encode(choices: &[u64]) -> String {
+    let mut text = String::from("v1-");
+    let mut start = 0;
+    while start < choices.len() {
+        let rest = &choices[start..];
+        // Miri repeats this for every input, so only look at a few units.
+        let repeated = (1..=4.min(rest.len()))
+            .map(|unit| {
+                let mut units = rest.chunks_exact(unit);
+                (
+                    unit,
+                    units
+                        .by_ref()
+                        .take_while(|next| *next == &rest[..unit])
+                        .count(),
+                )
+            })
+            .find(|(unit, count)| unit * count >= 12 && *count > 1);
+        let Some((unit, count)) = repeated else {
+            hexadecimal(rest[0], &mut text);
+            start += 1;
+            continue;
+        };
+        text.push('_');
+        for &choice in &rest[..unit] {
+            hexadecimal(choice, &mut text);
+        }
+        text.push('x');
+        text.push_str(&count.to_string());
+        text.push('_');
+        start += unit * count;
+    }
+    text
+}
+
+fn hexadecimal(choice: u64, text: &mut String) {
+    let mut rest = choice;
+    loop {
+        let byte = (rest & 0x7f) as u8 | if rest > 0x7f { 0x80 } else { 0 };
+        for digit in [byte >> 4, byte & 0xf] {
+            text.extend(char::from_digit(digit.into(), 16));
+        }
+        rest >>= 7;
+        if rest == 0 {
+            return;
+        }
+    }
+}
+
+/// More choices than any input has.
+const MOST: usize = 1 << 22;
+
+pub fn decode(text: &str) -> Option<Vec<u64>> {
+    let mut all = Vec::new();
+    for part in text.strip_prefix("v1-")?.split('_') {
+        let (digits, count) = match part.split_once('x') {
+            Some((digits, count)) if count.bytes().all(|b| b.is_ascii_digit()) => {
+                (digits, count.parse::<usize>().ok()?)
+            }
+            Some(_) => return None,
+            None => (part, 1),
+        };
+        let choices = numbers(digits.as_bytes())?;
+        if choices.len().checked_mul(count)? > MOST - all.len() {
+            return None;
+        }
+        all.extend(choices.repeat(count));
+    }
+    Some(all)
+}
+
+fn numbers(digits: &[u8]) -> Option<Vec<u64>> {
+    if !digits.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut choices = Vec::new();
+    let (mut value, mut shift) = (0u64, 0u32);
+    for pair in digits.chunks(2) {
+        let digit = |at: usize| char::from(pair[at]).to_digit(16);
+        let byte = digit(0)? << 4 | digit(1)?;
+        let part = u64::from(byte & 0x7f);
+        if shift > 63 || part << shift >> shift != part {
+            return None;
+        }
+        value |= part << shift;
+        if byte & 0x80 == 0 {
+            choices.push(value);
+            (value, shift) = (0, 0);
+        } else {
+            shift += 7;
+        }
+    }
+    (shift == 0).then_some(choices)
+}

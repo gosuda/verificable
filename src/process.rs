@@ -1,5 +1,5 @@
 //! All child commands share one wall-clock budget, including first-use setup.
-use crate::Error;
+use crate::{Error, dependencies, environment, settings};
 use std::{
     env,
     fs::{self, File},
@@ -17,67 +17,58 @@ pub(crate) fn cargo_home() -> Option<PathBuf> {
         .or_else(|| env::var_os("HOME").map(|p| PathBuf::from(p).join(".cargo")))
 }
 
-// Cargo discovers configuration from the working directory up to the root.
-// A retained workspace and the system temporary directory can both live
-// inside an unrelated project. Do this before launching even cargo hax --version.
-fn configure_extraction(command: &mut Command, root: &Path) -> Result<(), Error> {
-    let cargo_home = cargo_home().filter(|p| p.is_absolute());
-    for dir in root.ancestors() {
-        for name in [
-            ".cargo/config",
-            ".cargo/config.toml",
-            "rust-toolchain",
-            "rust-toolchain.toml",
-        ] {
-            let path = dir.join(name);
-            match fs::symlink_metadata(&path) {
-                Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
-                Err(err) => return Err(err.into()),
-                Ok(_) => {}
-            }
-            // Keep the user's normal Cargo home (including offline settings).
-            if name.starts_with(".cargo/")
-                && cargo_home.as_ref().is_some_and(|home| {
-                    path.parent() == Some(home.as_path())
-                        || home.canonicalize().ok().as_deref() == path.parent()
-                })
-            {
-                continue;
-            }
-            return Err(Error::Evidence(format!(
-                "unexpected Rust workspace configuration at {}. Choose a clean TMPDIR or --keep path outside this tree",
-                path.display()
-            )));
-        }
+// Find cargo-hax as Cargo does, but without an alias from the settings: first
+// in the Cargo home, unless PATH lists that directory in a place of its own.
+fn cargo_hax() -> io::Result<PathBuf> {
+    let name = format!("cargo-hax{}", env::consts::EXE_SUFFIX);
+    let path = env::var_os("PATH").unwrap_or_default();
+    let mut dirs: Vec<_> = env::split_paths(&path).collect();
+    if let Some(home) = cargo_home().map(|home| home.join("bin"))
+        && !dirs.contains(&home)
+    {
+        dirs.insert(0, home);
     }
+    let mut files = dirs.iter().map(|dir| dir.join(&name));
+    files.find(|file| file.is_file()).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "cargo-hax is not installed. cargo verificable doctor explains how to install it",
+        )
+    })
+}
 
-    for (key, _) in env::vars_os() {
-        let name = key.as_encoded_bytes();
-        if name.starts_with(b"CARGO_PROFILE_")
-            || name.starts_with(b"CARGO_TARGET_")
-            || name.starts_with(b"CARGO_BUILD_RUST")
-        {
-            command.env_remove(key);
-        }
-    }
-    for name in [
-        "CARGO_BUILD_TARGET",
-        "CARGO_BUILD_TARGET_DIR",
-        "CARGO_ALIAS_HAX",
-        "CARGO_INCREMENTAL",
-        "RUSTC",
-    ] {
-        command.env_remove(name);
-    }
+// Use the private Cargo home and none of the caller's settings. The caller
+// first makes sure that nothing else applies from the directories above.
+fn configure_extraction(command: &mut Command, root: &Path) {
     // Encoded rustflags would mask hax's own compilation flags. Use the
     // ordinary variable and verify the resulting Charon operations as well.
     command
+        .env("CARGO_HOME", root.join(dependencies::HOME))
+        .env("CARGO_NET_OFFLINE", "true")
         .env("CARGO_TARGET_DIR", root.join("target"))
         .env("CARGO_BUILD_BUILD_DIR", root.join("target"))
         .env("CARGO_PROFILE_DEV_OVERFLOW_CHECKS", "true")
         .env("CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS", "true")
-        .env("RUSTFLAGS", "-Coverflow-checks=yes");
-    Ok(())
+        .env("RUSTFLAGS", "-Coverflow-checks=yes")
+        .env("RUSTC_WRAPPER", "")
+        .env("RUSTC_WORKSPACE_WRAPPER", "");
+    if let Some(name) = settings::linker() {
+        command.env(name, "cc");
+    }
+}
+
+/// The caller's Miri flags could turn checks off, so none of them apply.
+/// Leaked memory is not undefined behavior. Miri builds its standard library
+/// in a temporary directory. Keep that one in the private directory, because
+/// Cargo also reads settings above it.
+fn configure_miri(command: &mut Command, private: &Path) {
+    if let Some(sysroot) = env::var_os("MIRI_SYSROOT") {
+        command.env("MIRI_SYSROOT", sysroot);
+    }
+    for name in ["TMPDIR", "TMP", "TEMP"] {
+        command.env(name, private);
+    }
+    command.env("MIRIFLAGS", "-Zmiri-ignore-leaks");
 }
 
 /// Time since verification began, shared by all command and lock waits.
@@ -167,10 +158,21 @@ impl Drop for ScratchGuard {
     }
 }
 
+// A signal to a group can miss a process that is being forked, so repeat it.
+// The dead leader keeps the group's ID until we reap it. Look before each
+// signal, because a host may reap every child.
 #[cfg(unix)]
 fn kill_group(leader: &Child) {
-    if let Some(pid) = rustix::process::Pid::from_raw(leader.id() as i32) {
-        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+    use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
+
+    let leader = Pid::from_child(leader);
+    let look = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+    for pause in [0, 5, 5] {
+        std::thread::sleep(Duration::from_millis(pause));
+        if waitid(WaitId::Pid(leader), look).is_err() {
+            return;
+        }
+        let _ = kill_process_group(leader, Signal::KILL);
     }
 }
 
@@ -191,10 +193,21 @@ impl GroupGuard {
 
         // Hold the Lake lock on stdout even if a tool closes stdin. Hold
         // the scratch pipe open on stderr until the group has been stopped.
-        // On EOF from our parent, signal only the guard's private group.
+        // On EOF from our parent, signal only the guard's private group. As in
+        // kill_group, one signal is not enough. The guard ignores TERM, so it
+        // leads the group until KILL stops both the guard and what is left.
+        const WATCH: &str = r#"
+            trap '' TERM
+            read -r unused && exit
+            for pause in 0.01 0.05; do
+                kill -s TERM 0
+                /bin/sleep "$pause"
+            done
+            kill -s KILL 0
+        "#;
         let leader = Command::new("/bin/sh")
             .env_clear()
-            .args(["-c", "read -r unused || kill -s KILL 0"])
+            .args(["-c", WATCH])
             .stdin(Stdio::piped())
             .stdout(inherited_lock(lock)?)
             .stderr(match scratch {
@@ -303,7 +316,18 @@ impl Runner<'_> {
         lock: Option<&File>,
     ) -> Result<String, Error> {
         self.remaining(log)?;
-        let mut command = Command::new(program);
+        // rustup launches the Cargo of the pinned nightly, for hax or for Miri.
+        let extraction = matches!(program, "cargo" | "cargo-hax" | "rustup");
+        if extraction {
+            settings::check_parents(cwd, cargo_home().as_deref())?;
+        }
+        let mut command = match program {
+            "cargo-hax" => {
+                Command::new(cargo_hax().map_err(|source| Error::Launch { stage: log, source })?)
+            }
+            _ => Command::new(program),
+        };
+        environment::isolate(&mut command);
         command
             .args(args)
             .current_dir(cwd)
@@ -311,42 +335,108 @@ impl Runner<'_> {
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("CARGO_TERM_COLOR", "never")
             // Keep Lake's optional machine-wide artifact store out of the
-            // subject project, even if the invoking shell enabled it.
+            // subject project.
             .env("LAKE_ARTIFACT_CACHE", "false")
             .env("LAKE_RESTORE_ARTIFACTS", "false")
             .env("LAKE_CACHE_DIR", "")
             .env("MATHLIB_NO_CACHE_ON_UPDATE", "1")
             .env("LEAN_ABORT_ON_PANIC", "1");
-        for key in [
-            "CARGO_TARGET_DIR",
-            "CARGO_BUILD_BUILD_DIR",
-            "CARGO_ENCODED_RUSTFLAGS",
-            "RUSTFLAGS",
-            "RUSTC_WRAPPER",
-            "RUSTC_WORKSPACE_WRAPPER",
-            "ELAN_TOOLCHAIN",
-            "LEAN_PATH",
-            "LEAN_SRC_PATH",
-            "LEAN_SYSROOT",
-            "LAKE_PACKAGES_DIR",
-        ] {
-            command.env_remove(key);
+        if extraction {
+            configure_extraction(&mut command, cwd);
         }
-        // rustup only launches the Cargo which hax itself uses to extract.
-        if matches!(program, "cargo" | "rustup") {
-            configure_extraction(&mut command, cwd)?;
-        }
-        if program == "rustup" {
+        if program == "rustup" && log == "dependencies" {
             // hax compiles with this cfg, which enables more dependencies.
             command.env("RUSTFLAGS", "-Coverflow-checks=yes --cfg hax");
+        } else if program == "rustup" {
+            configure_miri(&mut command, self.dir);
         }
-        let file = self.dir.join(format!("{log}.log"));
-        let output = File::create(&file)?;
-        command.stdout(output.try_clone()?).stderr(output);
         if self.verbose {
             eprintln!("[{log}] {program} {}", args.join(" "));
         }
+        self.finish(command, log, lock)
+            .map_err(environment::explain)
+    }
+
+    /// Download the locked crates with the caller's own environment, Cargo
+    /// home and credentials. Nothing from this step reaches a proof until its
+    /// checksum matches.
+    pub fn fetch(&self, root: &Path) -> Result<(), Error> {
+        const STAGE: &str = "fetch";
+        self.remaining(STAGE)?;
+        settings::check_parents(root, cargo_home().as_deref())?;
+        let args = ["fetch", "--locked"];
+        let mut command = Command::new("cargo");
+        command
+            .args(args)
+            .current_dir(root)
+            .stdin(Stdio::null())
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("CARGO_TERM_COLOR", "never");
+        // Cargo can log requests with their credentials.
+        for name in ["CARGO_LOG", "CARGO_HTTP_DEBUG", "RUST_LOG"] {
+            command.env_remove(name);
+        }
+        if self.verbose {
+            eprintln!("[{STAGE}] cargo {}", args.join(" "));
+        }
+        let result = self.finish(command, STAGE, None);
+        let redact = |text: &str| environment::redact(text, cargo_home().as_deref());
+        let file = self.dir.join(format!("{STAGE}.log"));
+        if file.is_file() {
+            let text = String::from_utf8_lossy(&fs::read(&file)?).into_owned();
+            fs::write(&file, redact(&text))?;
+        }
+        match result {
+            Err(Error::Tool {
+                stage,
+                status,
+                diagnostic,
+            }) => Err(Error::Tool {
+                stage,
+                status,
+                diagnostic: redact(&diagnostic),
+            }),
+            result => result.map(drop),
+        }
+    }
+
+    /// Run a program built from the user's source. It inherits no variables,
+    /// so credentials in the environment stay out of reach. Home and the
+    /// temporary directory point into the workspace.
+    pub fn run_subject(
+        &self,
+        log: &'static str,
+        program: &Path,
+        args: &[&str],
+    ) -> Result<(), Error> {
         self.remaining(log)?;
+        let private = self.dir.join("run");
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .current_dir(&private)
+            .stdin(Stdio::null())
+            .env_clear();
+        for name in ["HOME", "USERPROFILE", "TMPDIR", "TMP", "TEMP"] {
+            command.env(name, &private);
+        }
+        if let Some(root) = env::var_os("SystemRoot") {
+            command.env("SystemRoot", root);
+        }
+        self.finish(command, log, None).map(drop)
+    }
+
+    // cargo metadata needs separate streams. Warnings on stderr are not JSON.
+    pub(crate) fn run_command(
+        &self,
+        mut command: Command,
+        log: &'static str,
+        lock: Option<&File>,
+    ) -> Result<ExitStatus, Error> {
+        self.remaining(log)?;
+        // Only the guard of a process group holds a second copy.
+        #[cfg(not(unix))]
+        let _ = lock;
         #[cfg(unix)]
         let guard =
             GroupGuard::start(&mut command, lock, self.scratch.as_ref()).map_err(|source| {
@@ -359,14 +449,26 @@ impl Runner<'_> {
         let child = command
             .spawn()
             .map_err(|source| Error::Launch { stage: log, source })?;
-        let status = self.wait_for_child(
+        self.wait_for_child(
             log,
             &mut Tool {
                 child,
                 #[cfg(unix)]
                 guard,
             },
-        )?;
+        )
+    }
+
+    fn finish(
+        &self,
+        mut command: Command,
+        log: &'static str,
+        lock: Option<&File>,
+    ) -> Result<String, Error> {
+        let file = self.dir.join(format!("{log}.log"));
+        let output = File::create(&file)?;
+        command.stdout(output.try_clone()?).stderr(output);
+        let status = self.run_command(command, log, lock)?;
         if !status.success() {
             return Err(Error::Tool {
                 stage: log,
@@ -432,15 +534,17 @@ mod tests {
         }
     }
 
-    // Run a real Cargo without hax. The control shows that each setting does
-    // turn off overflow checks when nothing overrides it.
+    // Run a real Cargo without hax, with the caller's Cargo home above the
+    // workspace. Each control shows that a setting there has an effect when
+    // nothing overrides it.
     #[cfg(unix)]
     #[test]
-    fn settings_in_cargo_home_cannot_disable_overflow_checks() {
+    fn settings_above_the_workspace_have_no_effect() {
         // An inherited TMPDIR can sit below the developer's own settings.
         let temp = tempfile::tempdir_in("/tmp").unwrap();
-        let root = temp.path().join("subject");
-        let home = root.with_file_name("home");
+        let temp = temp.path().canonicalize().unwrap();
+        let root = temp.join("subject");
+        let home = temp.join(".cargo");
         fs::create_dir_all(root.join("src")).unwrap();
         fs::create_dir(&home).unwrap();
         fs::write(
@@ -453,38 +557,55 @@ mod tests {
             "fn main() { let x = std::env::args().count() as u8 + 254; println!(\"{}\", x + 1); }",
         )
         .unwrap();
+        let run = |config: &str, isolated: bool| {
+            fs::write(home.join("config.toml"), config).unwrap();
+            let _ = fs::remove_dir_all(root.join("target"));
+            let mut command = Command::new("cargo");
+            command.args(["run", "--quiet", "--offline"]);
+            command.current_dir(&root).env("CARGO_HOME", &home);
+            command.env("CARGO_TARGET_DIR", root.join("target"));
+            for (key, _) in env::vars_os() {
+                let name = key.as_encoded_bytes();
+                if name.starts_with(b"CARGO_PROFILE_")
+                    || name.starts_with(b"RUSTC")
+                    || name.ends_with(b"RUSTFLAGS")
+                {
+                    command.env_remove(key);
+                }
+            }
+            if isolated {
+                configure_extraction(&mut command, &root);
+            }
+            command.output().unwrap()
+        };
+        let refuses = |output: std::process::Output, message: &str, config: &str| {
+            assert_eq!(output.status.code(), Some(101), "{config}");
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert!(stderr.contains(message), "{config}: {stderr}");
+        };
+        let overflow = "attempt to add with overflow";
         for config in [
             "[profile.dev]\noverflow-checks = false",
             "[profile.dev.package.subject]\noverflow-checks = false",
             "[build]\nrustflags = ['-Coverflow-checks=off']",
             "[target.'cfg(all())']\nrustflags = ['-Coverflow-checks=off']",
         ] {
-            fs::write(home.join("config.toml"), config).unwrap();
-            let run = |isolated: bool| {
-                let mut command = Command::new("cargo");
-                command.args(["run", "--quiet", "--offline"]);
-                command.current_dir(&root).env("CARGO_HOME", &home);
-                for (key, _) in env::vars_os() {
-                    let name = key.as_encoded_bytes();
-                    if name.starts_with(b"CARGO_PROFILE_") || name.ends_with(b"RUSTFLAGS") {
-                        command.env_remove(key);
-                    }
-                }
-                if isolated {
-                    configure_extraction(&mut command, &root).unwrap();
-                }
-                command.output().unwrap()
-            };
-            let control = run(false);
+            let control = run(config, false);
             assert!(control.status.success(), "{config}: {control:?}");
             assert_eq!(control.stdout.trim_ascii(), b"0", "{config}");
-            let isolated = run(true);
-            assert_eq!(isolated.status.code(), Some(101), "{config}");
-            let message = String::from_utf8(isolated.stderr).unwrap();
-            assert!(
-                message.contains("attempt to add with overflow"),
-                "{message}"
-            );
+            refuses(run(config, true), overflow, config);
+        }
+        let mut programs = vec![
+            "[build]\nrustc-wrapper = '/nonexistent/tool'",
+            "[build]\nrustc-workspace-wrapper = '/nonexistent/tool'",
+        ];
+        if settings::linker().is_some() {
+            programs.push("[target.'cfg(all())']\nlinker = '/nonexistent/tool'");
+        }
+        for config in programs {
+            refuses(run(config, false), "/nonexistent/tool", config);
+            settings::check_parents(&root, Some(&home)).unwrap();
+            refuses(run(config, true), overflow, config);
         }
     }
 
@@ -497,10 +618,16 @@ mod tests {
         let held = path.reopen().unwrap();
         let next = path.reopen().unwrap();
         held.try_lock().unwrap();
-        let mut command = Command::new("sleep");
-        command.arg("10").stdin(Stdio::null());
+        // Only KILL can stop this tool. It prints a line when it is ready.
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", "trap '' TERM; echo; exec sleep 10"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped());
         let mut guard = GroupGuard::start(&mut command, Some(&held), None).unwrap();
-        let child = command.spawn().unwrap();
+        let mut child = command.spawn().unwrap();
+        let ready = child.stdout.as_mut().unwrap();
+        ready.read_exact(&mut [0]).unwrap();
         drop(held);
         let contended = next.try_lock();
         // Simulate dying without running Drop. Only EOF can trigger cleanup.
@@ -549,7 +676,7 @@ mod tests {
         let status = runner.wait_for_child("extract", &mut tool).unwrap();
         assert_eq!(
             status.signal(),
-            Some(rustix::process::Signal::KILL.as_raw())
+            Some(rustix::process::Signal::TERM.as_raw())
         );
         drop(tool);
         while watcher.0.try_wait().unwrap().is_none() {
@@ -557,6 +684,34 @@ mod tests {
         }
         assert!(!dir.exists());
         assert_eq!(fs::read(outside.join("object")).unwrap(), b"keep");
+    }
+
+    // Every process of the tool holds the pipe open, so end of file means
+    // that none is left.
+    #[cfg(unix)]
+    #[test]
+    fn a_tool_that_keeps_starting_processes_leaves_none() {
+        const TOOL: &str = "for i in 1 2 3 4 5 6 7 8 9; do
+            for j in 1 2 3 4 5 6 7 8; do /bin/sleep 9 & done
+        done";
+        for round in 0..24 {
+            let (mut alive, held) = io::pipe().unwrap();
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", TOOL]).stdout(held);
+            let mut guard = GroupGuard::start(&mut command, None, None).unwrap();
+            let mut child = command.spawn().unwrap();
+            drop(command);
+            std::thread::sleep(Duration::from_millis(4 + round / 2));
+            let start = Instant::now();
+            if round % 2 == 0 {
+                guard.stop();
+            } else {
+                drop(guard.0.stdin.take());
+            }
+            alive.read_to_end(&mut Vec::new()).unwrap();
+            assert!(start.elapsed() < Duration::from_secs(5), "round {round}");
+            child.wait().unwrap();
+        }
     }
 
     #[cfg(unix)]

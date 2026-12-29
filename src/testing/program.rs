@@ -1,0 +1,608 @@
+//! Write the test program: the needed part of the user's file, one checker
+//! per function and the shared runtime.
+use super::{
+    Class, Edition,
+    analyze::{self, File, Function, Piece, Plan},
+    asynchronous, contract, names,
+    objects::Objects,
+    types::{Param, Pass},
+};
+use crate::{
+    Error, dependencies,
+    process::{Runner, cargo_home},
+    project::check_dependencies,
+    settings::check_parents,
+};
+use proc_macro2::{TokenStream, TokenTree};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+const NAME: &str = "verificable-subject";
+const LOCAL: [&str; 4] = [
+    NAME,
+    "verificable-runtime",
+    "verificable-std",
+    "verificable-tokio",
+];
+
+/// How the generated program runs a function.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Flavor {
+    /// Call it once per input.
+    Direct,
+    /// Run overlapping calls of an `async fn` in controlled orders.
+    Shuttle,
+    /// Run an `async fn` with the original std types, which Miri can do.
+    Plain,
+}
+
+impl Flavor {
+    /// Below the private directory. Each program is a workspace of its own,
+    /// so a failed download only affects the functions that need it.
+    pub fn directory(self) -> &'static str {
+        match self {
+            Self::Direct => "direct",
+            Self::Shuttle => "shuttle",
+            Self::Plain => "plain",
+        }
+    }
+}
+
+const PROFILE: &str = "
+[workspace]
+
+[profile.dev]
+overflow-checks = true
+debug-assertions = true
+panic = \"unwind\"
+debug = 0
+";
+
+fn manifest(name: &str, edition: Edition, dependencies: &[&str]) -> String {
+    let dependencies: String = dependencies.iter().map(|d| format!("{d}\n")).collect();
+    format!(
+        "[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"{edition}\"\npublish = false\n\n\
+         [dependencies]\n{dependencies}"
+    )
+}
+
+/// Pins shuttle and everything below it with checksums.
+const SHUTTLE: &str = include_str!("harness/shuttle.lock");
+const PLAIN: &str = r#"version = 4
+
+[[package]]
+name = "verificable-runtime"
+version = "0.0.0"
+
+[[package]]
+name = "verificable-std"
+version = "0.0.0"
+dependencies = [
+ "verificable-runtime",
+]
+
+[[package]]
+name = "verificable-subject"
+version = "0.0.0"
+dependencies = [
+ "verificable-runtime",
+ "verificable-std",
+ "verificable-tokio",
+]
+
+[[package]]
+name = "verificable-tokio"
+version = "0.0.0"
+dependencies = [
+ "verificable-runtime",
+]
+"#;
+const DIRECT: &str = r#"version = 4
+
+[[package]]
+name = "verificable-runtime"
+version = "0.0.0"
+
+[[package]]
+name = "verificable-std"
+version = "0.0.0"
+
+[[package]]
+name = "verificable-subject"
+version = "0.0.0"
+dependencies = [
+ "verificable-runtime",
+ "verificable-std",
+]
+"#;
+
+/// Literals often sit next to the inputs where behavior changes.
+fn literals(stream: TokenStream, numbers: &mut BTreeSet<u64>, texts: &mut BTreeSet<String>) {
+    for token in stream {
+        match token {
+            TokenTree::Group(g) => literals(g.stream(), numbers, texts),
+            TokenTree::Literal(l) => match syn::Lit::new(l) {
+                syn::Lit::Int(n) => numbers.extend(n.base10_parse::<u64>()),
+                syn::Lit::Byte(b) => drop(numbers.insert(b.value().into())),
+                syn::Lit::Char(c) => drop(texts.insert(c.value().to_string())),
+                syn::Lit::Str(s) if s.value().len() <= 64 => drop(texts.insert(s.value())),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+}
+
+/// The objects in a stored tuple, and the selection behind the last of them.
+struct Stored<'a> {
+    params: &'a [Param],
+    objects: &'a Objects,
+    tuple: &'static str,
+}
+
+impl Stored<'_> {
+    fn selection(&self) -> String {
+        format!("{}.{}", self.tuple, self.params.len())
+    }
+
+    /// The object of argument `i`, as a call or a contract sees it.
+    fn place(&self, i: usize) -> String {
+        let object = |i: usize| format!("{}.{i}", self.tuple);
+        let place = self.objects.place(i, &self.selection(), &object);
+        format!("{place}{}", self.params[i].view)
+    }
+
+    /// Statements that turn the stored `Arc` arguments into the ones of a
+    /// call. Only the clones that the caller keeps are left.
+    fn clones(&self) -> String {
+        let all = 0..self.params.len();
+        let kept = all.filter_map(|i| Some((i, self.objects.keeps(i, &self.selection())?)));
+        let kept: Vec<_> = kept.collect();
+        let mut out = String::new();
+        for (i, _) in &kept {
+            let place = self.place(*i);
+            let _ = writeln!(out, "let verificable_arc_{i} = {place}.clone();");
+        }
+        for (i, kept) in &kept {
+            let tuple = self.tuple;
+            let _ = writeln!(
+                out,
+                "let verificable_kept_{i} = {kept}.then_some({tuple}.{i});"
+            );
+        }
+        out
+    }
+}
+
+fn local(param: &Param) -> String {
+    match param.name.as_str() {
+        "self" => "verificable_self".into(),
+        name => name.into(),
+    }
+}
+
+/// Bind the contract's names. They refer to the initial state, rebuilt from
+/// the same choices. A shared argument that cannot change is the object that
+/// the function saw, so its address can be compared with the result.
+fn bindings(params: &[Param], objects: &Objects, post: bool) -> String {
+    let stored = |tuple| Stored {
+        params,
+        objects,
+        tuple,
+    };
+    let (old, live) = (stored("verificable_old"), stored("verificable_live"));
+    let mut out = String::from("let verificable_old = verificable_again();\n");
+    out.push_str(&old.clones());
+    for (i, param) in params.iter().enumerate() {
+        let name = local(param);
+        let value = match param.pass {
+            Pass::Value if param.counted => format!("verificable_arc_{i}"),
+            Pass::Value => format!("verificable_old.{i}"),
+            Pass::Shared if post && !param.changes => format!("&{}", live.place(i)),
+            _ => format!("&{}", old.place(i)),
+        };
+        let _ = writeln!(out, "let {name} = {value};");
+        if post && param.settles() {
+            let place = live.place(i);
+            let _ = writeln!(out, "let verificable_final_{} = &{place};", param.name);
+        }
+    }
+    out
+}
+
+fn checker(index: usize, name: &str, plan: &Plan) -> Result<String, String> {
+    if plan.overlap.is_some() {
+        return asynchronous::checker(index, name, plan);
+    }
+    let owner = plan.owner.as_deref();
+    let objects = Objects::new(&plan.params, true);
+    let live = Stored {
+        params: &plan.params,
+        objects: &objects,
+        tuple: "verificable_live",
+    };
+    let types = plan.params.iter().map(|p| format!("{}, ", p.storage));
+    let types = types.collect::<String>() + &objects.kind();
+    let build = "crate::rt::Arb::arb(s), ".repeat(plan.params.len()) + &objects.build();
+    let shown: String = plan
+        .params
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            format!(
+                "({:?}.into(), crate::rt::Arb::show(&mut verificable_args.{i})), ",
+                p.name
+            )
+        })
+        .collect();
+    // Nothing records an input that is only built, so its destructor must not
+    // end the program here.
+    let forget = match plan.destructor {
+        true => "::std::mem::forget(verificable_args);\n",
+        false => "",
+    };
+    let mut out = format!(
+        "type Args{index} = ({types});\n\
+         fn make_{index}(s: &mut crate::choices::Source) -> Args{index} {{ ({build}) }}\n\
+         pub fn input_{index}(s: &mut crate::choices::Source) -> crate::rt::Input {{\n\
+         let mut verificable_args = make_{index}(s);\nlet mut verificable_input = ::std::vec![{shown}];\n\
+         {}{forget}verificable_input\n}}\n",
+        objects.show(
+            name,
+            &plan.params,
+            &format!("verificable_args.{}", plan.params.len()),
+            "verificable_input"
+        ),
+    );
+    let fail = |kind: &str, message: &str, result: &str| {
+        format!(
+            "return crate::rt::Verdict::Fail(crate::rt::Failure {{ kind: {kind:?}, message: {message}, \
+             input: input_{index}(&mut crate::choices::Source::replay(verificable_choices.clone())), \
+             result: {result}, order: ::std::vec::Vec::new() }})"
+        )
+    };
+    let _ = write!(
+        out,
+        "pub fn run_{index}(s: &mut crate::choices::Source) -> crate::rt::Verdict {{\n\
+         use crate::rt::NoDebug as _;\n\
+         let mut verificable_live = make_{index}(s);\n\
+         let verificable_choices = s.choices();\n\
+         let verificable_again = || make_{index}(&mut crate::choices::Source::replay(verificable_choices.clone()));\n"
+    );
+    if let Some(requires) = &plan.contracts.requires {
+        let condition = contract::rewrite(requires.clone(), &plan.params, owner, false)?;
+        let _ = write!(
+            out,
+            "match crate::rt::guard(|| -> bool {{\n{}{condition}\n}}) {{\n\
+             ::std::result::Result::Ok(true) => {{}}\n\
+             ::std::result::Result::Ok(false) => return crate::rt::Verdict::Filtered,\n\
+             ::std::result::Result::Err(e) => {},\n}}\n",
+            bindings(&plan.params, &objects, false),
+            fail("requires_panicked", "e", "::std::option::Option::None"),
+        );
+    }
+    let arguments: Vec<_> = plan
+        .params
+        .iter()
+        .enumerate()
+        .map(|(i, param)| match param.pass {
+            Pass::Value if param.counted => format!("verificable_arc_{i}"),
+            Pass::Value | Pass::Counted => live.place(i),
+            Pass::Shared => format!("&{}", live.place(i)),
+            Pass::Mutable => format!("&mut {}", live.place(i)),
+        })
+        .collect();
+    let mut call = format!("super::{name}({})", arguments.join(", "));
+    if plan.unsafe_call {
+        call = format!("unsafe {{ {call} }}");
+    }
+    let _ = write!(
+        out,
+        "{}let verificable_result = match crate::rt::guard(|| {call}) {{\n\
+         ::std::result::Result::Ok(value) => value,\n\
+         ::std::result::Result::Err(e) => {},\n}};\n",
+        live.clones(),
+        fail("function_panicked", "e", "::std::option::Option::None"),
+    );
+    if let Some((pattern, body)) = &plan.contracts.ensures {
+        let condition = contract::rewrite(body.clone(), &plan.params, owner, true)?;
+        let none = "::std::result::Result::Err";
+        let _ = write!(
+            out,
+            "let verificable_shown = crate::rt::guard(|| crate::rt::Shown(&verificable_result).text())\
+             .unwrap_or(::std::option::Option::None);\n\
+             match crate::rt::guard(|| -> bool {{\n{}let {pattern} = verificable_result;\n{condition}\n}}) {{\n\
+             ::std::result::Result::Ok(true) => {{}}\n\
+             ::std::result::Result::Ok(false) => {},\n\
+             {none}(e) => {},\n}}\n",
+            bindings(&plan.params, &objects, true),
+            fail(
+                "ensures_violated",
+                "::std::string::String::new()",
+                "verificable_shown"
+            ),
+            fail("ensures_panicked", "e", "verificable_shown"),
+        );
+    }
+    out.push_str("crate::rt::Verdict::Pass(crate::rt::Observed::default())\n}\n");
+    Ok(out)
+}
+
+/// Check that every contract can be translated before building anything.
+pub(super) fn check(function: &Function) -> Result<&Plan, String> {
+    let plan = function.plan.as_ref().map_err(String::clone)?;
+    checker(0, &function.name, plan)?;
+    Ok(plan)
+}
+
+pub(super) struct Program {
+    flavor: Flavor,
+    /// For the user's file. The runtime around it has its own.
+    edition: Edition,
+    /// Path below `src` and contents.
+    pub files: Vec<(&'static str, String)>,
+    /// Length of the user's file at the start of each module.
+    pub lines: usize,
+}
+
+/// Functions by their position in the program.
+type Group<'a> = Vec<(usize, &'a Function, &'a Plan)>;
+
+/// One module with the needed part of the user's file and the checkers.
+fn module(
+    source: &str,
+    file: &File,
+    group: &Group<'_>,
+    numbers: &mut BTreeSet<u64>,
+    texts: &mut BTreeSet<String>,
+) -> Result<String, Error> {
+    let mut kept = BTreeMap::<usize, BTreeSet<usize>>::new();
+    for (_, _, plan) in group {
+        for (item, parts) in &plan.kept {
+            kept.entry(*item).or_default().extend(parts);
+        }
+    }
+    let mut bytes = file.text.as_bytes().to_vec();
+    let mut imports = String::new();
+    for (i, range) in file.items.iter().enumerate() {
+        let Some(wanted) = kept.get(&i) else {
+            analyze::blank(&mut bytes, range.clone());
+            continue;
+        };
+        // Read the original text, so literals in contracts count.
+        let mut text =
+            source.as_bytes()[range.start + file.offset..range.end + file.offset].to_vec();
+        for (j, part) in file.parts[i].iter().enumerate() {
+            match part {
+                Piece::Import(_) => analyze::blank(&mut bytes, range.clone()),
+                Piece::Method(part) if !wanted.contains(&j) => {
+                    analyze::blank(&mut bytes, part.clone());
+                    analyze::blank(&mut text, part.start - range.start..part.end - range.start);
+                }
+                Piece::Method(_) => {}
+            }
+            if let Piece::Import(text) = part
+                && wanted.contains(&j)
+            {
+                let _ = writeln!(imports, "{text}");
+            }
+        }
+        let text = String::from_utf8(text).unwrap_or_default();
+        literals(text.parse().unwrap_or_default(), numbers, texts);
+    }
+    let text = String::from_utf8(bytes).map_err(|_| Error::Input("invalid source range".into()))?;
+    let declared = kept.keys().filter_map(|&i| file.declares[i].clone());
+    let mut checkers = file.types.implementations(&declared.collect());
+    for (index, function, plan) in group {
+        checkers.push_str(&checker(*index, &function.name, plan).map_err(Error::Input)?);
+    }
+    Ok(format!(
+        "{text}\n\n{imports}\npub mod verificable_tests {{\nuse super::*;\n{checkers}}}\n"
+    ))
+}
+
+pub(super) fn generate(
+    source: &str,
+    file: &File,
+    functions: &[&Function],
+    flavor: Flavor,
+    edition: Edition,
+) -> Result<Program, Error> {
+    let all = functions
+        .iter()
+        .enumerate()
+        .filter_map(|(i, f)| Some((i, *f, f.plan.as_ref().ok()?)));
+    let (hazardous, safe): (Group<'_>, Group<'_>) =
+        all.partition(|(_, _, plan)| plan.classes.contains(&Class::Unsafe));
+    // The analysis decides from the text which functions need Miri. The
+    // compiler sees more, for example the result of a macro, and stops if
+    // one of the others has unsafe code.
+    let mut modules = match flavor {
+        Flavor::Direct => String::new(),
+        _ => "extern crate verificable_tokio as tokio;\nuse verificable_runtime::tasks;\n".into(),
+    };
+    let (mut numbers, mut texts) = (BTreeSet::new(), BTreeSet::new());
+    let mut files = Vec::new();
+    let mut targets = vec![String::new(); functions.len()];
+    for (name, path, lint, group) in [
+        ("subject", "subject.rs", "#[forbid(unsafe_code)]\n", &safe),
+        ("unsafe_subject", "unsafe_subject.rs", "", &hazardous),
+    ] {
+        if group.is_empty() {
+            continue;
+        }
+        let _ = writeln!(modules, "{lint}mod {name};");
+        for (i, _, _) in group {
+            targets[*i] = format!(
+                "rt::Target {{ input: {name}::verificable_tests::input_{i}, run: {name}::verificable_tests::run_{i} }}, "
+            );
+        }
+        let text = module(source, file, group, &mut numbers, &mut texts)?;
+        files.push((path, text));
+    }
+    let numbers: Vec<_> = numbers.into_iter().take(256).collect();
+    let texts: Vec<_> = texts
+        .into_iter()
+        .filter(|t| !t.is_empty())
+        .take(256)
+        .collect();
+    let lines = file.text.lines().count();
+    // Every path to std or tokio in the user's file now leads to the
+    // replacements, also through aliases, macros and core.
+    let main = format!(
+        "#![allow(warnings, clippy::all)]\nextern crate verificable_std as std;\n\
+         extern crate verificable_std as core;\nuse verificable_runtime::{{choices, rt}};\n{modules}\n\
+         fn main() {{\n    rt::main(&[{}], choices::Hints {{ numbers: &{numbers:?}, texts: &{texts:?} }}, {lines});\n}}\n",
+        targets.concat(),
+    );
+    files.push(("main.rs", main));
+    Ok(Program {
+        flavor,
+        edition,
+        files,
+        lines,
+    })
+}
+
+impl Program {
+    pub fn overlapping(&self) -> bool {
+        self.flavor != Flavor::Direct
+    }
+
+    pub fn dir(&self, runner: &Runner<'_>) -> PathBuf {
+        runner.dir.join(self.flavor.directory())
+    }
+
+    /// Write it and confirm where every package comes from. An error text
+    /// means that the pinned dependencies could not be downloaded.
+    pub fn prepare(&self, runner: &Runner<'_>) -> Result<Result<(), String>, Error> {
+        let dir = self.dir(runner);
+        self.write(&dir)?;
+        if self.flavor == Flavor::Shuttle {
+            // A setting that stops proofs also ends this run.
+            check_parents(&dir, cargo_home().as_deref())?;
+            match dependencies::pin(runner, &dir, SHUTTLE, cargo_home()) {
+                Ok(()) => {}
+                Err(Error::Tool { diagnostic, .. }) => {
+                    let line = diagnostic.lines().find_map(|l| l.strip_prefix("error: "));
+                    return Ok(Err(line.unwrap_or("cargo fetch failed").to_owned()));
+                }
+                Err(Error::Evidence(reason)) => return Ok(Err(reason)),
+                Err(error) => return Err(error),
+            }
+        }
+        // The same check as for proofs. A Cargo setting could add or replace
+        // a package without changing Cargo.lock.
+        let arguments = ["metadata", "--locked", "--offline", "--format-version", "1"];
+        let metadata = runner.run(&dir, "dependencies", "cargo", &arguments)?;
+        let (local, pinned) = match self.flavor {
+            Flavor::Direct => (&LOCAL[..3], Vec::new()),
+            Flavor::Shuttle => (&LOCAL[..], registry(SHUTTLE)),
+            Flavor::Plain => (&LOCAL[..], Vec::new()),
+        };
+        check_dependencies(&metadata, &dir, local, &pinned)?;
+        Ok(Ok(()))
+    }
+
+    /// Compile it with the user's Cargo and return the executable.
+    pub fn compile(&self, runner: &Runner<'_>) -> Result<PathBuf, Error> {
+        let dir = self.dir(runner);
+        let arguments = ["build", "--locked", "--offline"];
+        runner.run(&dir, "test-build", "cargo", &arguments)?;
+        let binary = format!("target/debug/{NAME}{}", std::env::consts::EXE_SUFFIX);
+        let program = dir.join(binary);
+        if !program.is_file() {
+            let reason = "cargo built no test program at the expected path";
+            return Err(Error::Evidence(reason.into()));
+        }
+        Ok(program)
+    }
+
+    fn write(&self, root: &Path) -> io::Result<()> {
+        let tasks = self.flavor != Flavor::Direct;
+        let own_edition = Edition::Rust2024;
+        let (lock, flavor, shuttle) = match self.flavor {
+            Flavor::Direct => (DIRECT, "", ""),
+            Flavor::Shuttle => (
+                SHUTTLE,
+                include_str!("harness/shuttle.rs"),
+                "shuttle = \"=0.9.12\"",
+            ),
+            Flavor::Plain => (PLAIN, include_str!("harness/plain.rs"), ""),
+        };
+        let runtime = ["verificable-runtime = { path = \"../verificable-runtime\" }"];
+        let own: Vec<_> = LOCAL[1..if tasks { 4 } else { 3 }]
+            .iter()
+            .map(|name| format!("{name} = {{ path = \"{name}\" }}"))
+            .collect();
+        let own: Vec<_> = own.iter().map(String::as_str).collect();
+        let mut library =
+            "#![allow(warnings)]\npub mod choices;\nmod memory;\n#[macro_use]\npub mod rt;\n"
+                .to_owned();
+        let mut files: Vec<(&str, String)> = vec![
+            ("Cargo.lock", lock.into()),
+            ("Cargo.toml", manifest(NAME, self.edition, &own) + PROFILE),
+            (
+                "verificable-runtime/src/choices.rs",
+                include_str!("harness/choices.rs").into(),
+            ),
+            (
+                "verificable-runtime/src/memory.rs",
+                include_str!("harness/memory.rs").into(),
+            ),
+            (
+                "verificable-runtime/src/rt.rs",
+                include_str!("harness/rt.rs").into(),
+            ),
+            (
+                "verificable-runtime/Cargo.toml",
+                manifest(LOCAL[1], own_edition, &[shuttle]),
+            ),
+            (
+                "verificable-std/Cargo.toml",
+                manifest(LOCAL[2], own_edition, if tasks { &runtime } else { &[] }),
+            ),
+            ("verificable-std/src/lib.rs", names::shim(tasks)),
+        ];
+        if tasks {
+            library.push_str("pub mod flavor;\npub mod tasks;\n");
+            files.extend([
+                (
+                    "verificable-runtime/src/tasks.rs",
+                    include_str!("harness/tasks.rs").into(),
+                ),
+                ("verificable-runtime/src/flavor.rs", flavor.into()),
+                (
+                    "verificable-tokio/Cargo.toml",
+                    manifest(LOCAL[3], own_edition, &runtime),
+                ),
+                (
+                    "verificable-tokio/src/lib.rs",
+                    include_str!("harness/tokio.rs").into(),
+                ),
+            ]);
+        }
+        files.push(("verificable-runtime/src/lib.rs", library));
+        let own = self.files.iter();
+        let own = own.map(|(path, contents)| (root.join("src").join(path), contents));
+        let shared = files.iter();
+        let shared = shared.map(|(path, contents)| (root.join(path), contents));
+        for (path, contents) in own.chain(shared) {
+            fs::create_dir_all(path.parent().expect("a file below the root"))?;
+            fs::write(path, contents)?;
+        }
+        Ok(())
+    }
+}
+
+/// The packages in a lock file that come from a registry.
+fn registry(lock: &str) -> Vec<&str> {
+    lock.split("[[package]]")
+        .filter(|package| package.contains("\nsource = "))
+        .filter_map(|package| package.split('"').nth(1))
+        .collect()
+}

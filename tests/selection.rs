@@ -205,8 +205,8 @@ fn scoped_registration_preserves_assumptions_and_whole_file_coverage() {
 
 #[test]
 fn machine_scan_needs_no_toolchain_and_never_claims_a_proof() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("subject.rs");
+    let temp = verificable::Workspace::create(None).unwrap();
+    let file = temp.dir().join("subject.rs");
     let cli = || {
         let mut c = Command::new(env!("CARGO_BIN_EXE_cargo-verificable"));
         c.env("PATH", "").arg("verificable");
@@ -234,7 +234,7 @@ fn machine_scan_needs_no_toolchain_and_never_claims_a_proof() {
         let output = cli().args(&args).arg(&file).output().unwrap();
         assert_eq!(output.status.code(), Some(2), "{args:?}");
     }
-    let keep = dir.path().join("only-pick");
+    let keep = temp.dir().join("only-pick");
     let output = cli()
         .args(["--function", "pick", "--keep"])
         .arg(&keep)
@@ -372,10 +372,10 @@ impl Entry {
             .unwrap()
             .excludes_debug
     );
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("input.rs");
+    let temp = verificable::Workspace::create(None).unwrap();
+    let path = temp.dir().join("input.rs");
     fs::write(&path, src).unwrap();
-    let keep = dir.path().join("kept");
+    let keep = temp.dir().join("kept");
     let output = Command::new(env!("CARGO_BIN_EXE_cargo-verificable"))
         .env("PATH", "")
         .arg("--keep")
@@ -431,10 +431,10 @@ fn boolean_postconditions_are_reported_on_the_original_function_only() {
     assert!(scan.blockers.is_empty());
     assert!(scan.targets[0].normalized_postcondition);
     assert!(!scan.targets[1].normalized_postcondition);
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("original.rs");
+    let temp = verificable::Workspace::create(None).unwrap();
+    let path = temp.dir().join("original.rs");
     fs::write(&path, src).unwrap();
-    let keep = dir.path().join("workspace");
+    let keep = temp.dir().join("workspace");
     let output = Command::new(env!("CARGO_BIN_EXE_cargo-verificable"))
         .env("PATH", "")
         .args(["--function", "f", "--keep"])
@@ -525,7 +525,7 @@ fn bounded_precondition_diagnostics_do_not_claim_an_existence_proof() {
     for (condition, code, status) in [
         ("x > 255", 2, "impossible"),
         ("x > 254", 0, "witness"),
-        ("x * x == 3", 2, "unknown"),
+        ("x * x == 3", 2, "panics"),
         ("x < 256", 2, "unknown"),
     ] {
         let src = format!("#[hax_lib::requires({condition})] {POST} {PURE}");
@@ -621,12 +621,15 @@ fn whole_receiver_getters_check_scalar_constraints_even_with_enum_fields() {
         let hard = scan(&source("self.floor * self.floor == 3"), filter).unwrap();
         assert!(matches!(
             hard.targets[0].precondition,
-            Precondition::Unknown(_)
+            Precondition::Panics {
+                satisfiable: Some(false),
+                ..
+            }
         ));
         assert!(
             hard.blockers
                 .iter()
-                .any(|reason| reason.contains("precondition=unknown"))
+                .any(|reason| reason.contains("precondition=panics"))
         );
         assert!(matches!(
             verifier.verify_selected(&source("self.floor * self.floor == 3"), filter),

@@ -22,6 +22,8 @@ jobs:
     env:
       GIT_TERMINAL_PROMPT: "0"
       REGISTRY: ${{ inputs.registry || false }}
+      # The proof tools include Miri, so the suite must not skip its tests.
+      VERIFICABLE_REQUIRE_MIRI: "1"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -40,9 +42,9 @@ jobs:
             echo "LAKE_ARTIFACT_CACHE=false"
             echo "LAKE_CACHE_DIR=$RUNNER_TEMP/lake"
           } >> "$GITHUB_ENV"
-      - name: Test the Cargo installer and both cache filters
+      - name: Test the Cargo installer, cache filters and contract review decision
         run: |
-          for suite in install_cargo download_cache build_cache; do
+          for suite in install_cargo download_cache build_cache contract_review; do
             python3 -B "ci/test_$suite.py"
           done
       - name: Install the pinned Cargo fork
@@ -147,6 +149,10 @@ jobs:
         run: bash ci/plain.sh "$RUNNER_TEMP/plain"
       - name: Reject overflow and a replaced contract macro under changed Cargo settings
         run: bash ci/overflow.sh "$RUNNER_TEMP/overflow"
+      # Version 0.1.2 has no test command.
+      - name: Test and prove functions of one file together
+        if: ${{ !inputs.registry }}
+        run: bash ci/tested.sh "$RUNNER_TEMP/tested"
       - name: Install the project-local Agent Skill and verify its Rust example
         working-directory: ${{ runner.temp }}/consumer
         run: |

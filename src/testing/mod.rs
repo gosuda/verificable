@@ -1,0 +1,254 @@
+//! Run contracts as property-based tests on functions outside the proof
+//! language. A [`Status::Tested`] function passed on the inputs that were
+//! tried. It is never a proof, and a function that Lean could prove is
+//! reported as [`Status::ProofRequired`] instead of being tested.
+//!
+//! Unlike a proof, a test executes the code. Only test sources you trust.
+mod analyze;
+mod asynchronous;
+mod contract;
+mod edition;
+mod execute;
+mod listing;
+mod mentions;
+mod names;
+mod objects;
+mod program;
+mod project;
+mod prove;
+mod report;
+mod run;
+mod types;
+
+#[cfg(test)]
+mod tests;
+
+/// Compiled into the generated programs. The parent uses the same encoding.
+mod harness {
+    #[allow(dead_code)]
+    pub mod choices;
+    #[cfg(test)]
+    #[allow(dead_code, clippy::all)]
+    pub mod rt;
+}
+
+pub use report::{
+    Class, Edition, Failure, Kind, Method, MethodRun, MethodStatus, Status, TestReport, TestTarget,
+};
+
+use crate::{Error, Scope, Verifier};
+use std::{collections::BTreeSet, time::Instant};
+
+/// Test controls. The program runs in a private temporary workspace with an
+/// empty environment. Functions that use files or the network are refused,
+/// but this is not a sandbox.
+#[derive(Debug, Clone)]
+pub struct Tester {
+    /// Different inputs each function must run after `requires`. Default 1000.
+    /// A run that finds fewer does not count, unless it tried every input.
+    pub cases: usize,
+    /// How many of these inputs Miri repeats for unsafe code. Default 100.
+    pub miri_cases: usize,
+    /// Changes which inputs run. Default 0, so repeated runs are identical.
+    pub seed: u64,
+    /// The edition for the source. Default 2024. Use the one of the package
+    /// that contains it, because the same code can behave differently.
+    pub edition: Edition,
+    /// Run only this recorded input. Needs exactly one selected function.
+    pub replay: Option<String>,
+    /// Prove the functions that Lean can check, after the tests pass.
+    pub prove: bool,
+    /// Time limit, workspace and verbosity, with the same meaning as for proofs.
+    pub verifier: Verifier,
+}
+
+impl Default for Tester {
+    fn default() -> Self {
+        Self {
+            cases: 1000,
+            miri_cases: 100,
+            seed: 0,
+            edition: Edition::default(),
+            replay: None,
+            prove: false,
+            verifier: Verifier::default(),
+        }
+    }
+}
+
+/// One function recorded by `cargo verificable init --test`.
+#[derive(Debug, Clone, Copy)]
+pub struct Pin<'a> {
+    /// Name as reported in [`TestTarget::name`].
+    pub name: &'a str,
+    /// The methods its classes required. Empty means that Lean proves it.
+    pub methods: &'a [Method],
+    /// The original attributes and signature through the opening brace.
+    pub header: &'a str,
+    /// What the contract depends on, as reported in [`TestTarget::uses`].
+    pub uses: &'a [&'a str],
+}
+
+impl Tester {
+    /// List what [`Self::test`] would do, without running anything. Tested
+    /// functions are `incomplete` here and provable ones `proof_required`.
+    pub fn plan(&self, source: &str, function: Option<&str>) -> Result<TestReport, Error> {
+        let file = analyze::analyze(source)?;
+        self.prepare(&file, function).map(|(report, _)| report)
+    }
+
+    fn prepare<'a>(
+        &self,
+        file: &'a analyze::File,
+        function: Option<&str>,
+    ) -> Result<(TestReport, Vec<&'a analyze::Function>), Error> {
+        let named = |f: &&analyze::Function| function.is_none_or(|name| f.name == name);
+        let mut selected: Vec<_> = file.functions.iter().filter(named).collect();
+        // `Type::method` can also be the name of a function inside another.
+        if function.is_some() && selected.iter().any(|f| f.callable) {
+            selected.retain(|f| f.callable);
+        }
+        if selected.is_empty() {
+            return Err(Error::Input(match function {
+                Some(name) => format!("no function named {name}"),
+                None => "no functions to test".into(),
+            }));
+        }
+        let report = TestReport {
+            scope: if function.is_some() {
+                Scope::Function
+            } else {
+                Scope::File
+            },
+            seed: self.seed,
+            edition: self.edition,
+            targets: selected.iter().map(|f| report::target(f, file)).collect(),
+            error: None,
+            file_verified: function.is_none() && file.scan.scope == Scope::File,
+        };
+        Ok((report, selected))
+    }
+
+    /// Test one function or every function outside the proof language.
+    /// `Err` means the request itself is invalid. Test results, including
+    /// failures and timeouts, are in the report.
+    pub fn test(&self, source: &str, function: Option<&str>) -> Result<TestReport, Error> {
+        let start = Instant::now();
+        self.validate(function)?;
+        let file = analyze::analyze(source)?;
+        self.test_file(source, &file, function, start)
+    }
+
+    fn validate(&self, function: Option<&str>) -> Result<(), Error> {
+        if self.cases == 0 || self.miri_cases == 0 {
+            return Err(Error::Input("at least one input is required".into()));
+        }
+        if let Some(token) = &self.replay
+            && (function.is_none() || harness::choices::decode(token).is_none())
+        {
+            return Err(Error::Input(
+                "a replay needs one function and the token a failure printed".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn test_file(
+        &self,
+        source: &str,
+        file: &analyze::File,
+        function: Option<&str>,
+        start: Instant,
+    ) -> Result<TestReport, Error> {
+        let (mut report, selected) = self.prepare(file, function)?;
+        let with = |report: &TestReport, status| -> Vec<usize> {
+            let targets = report.targets.iter().enumerate();
+            targets
+                .filter(|(_, t)| t.status == status)
+                .map(|(i, _)| i)
+                .collect()
+        };
+        let runnable = with(&report, Status::Incomplete);
+        if !runnable.is_empty() {
+            let result = self.verifier.workspace(start, |runner| {
+                self.execute(source, file, runner, &selected, &runnable, &mut report)
+            });
+            report.error = result.err();
+        }
+        let provable = with(&report, Status::ProofRequired);
+        if !provable.is_empty() {
+            let tested = !runnable.is_empty();
+            self.prove(
+                source,
+                file,
+                function,
+                start,
+                tested,
+                &mut report,
+                &provable,
+            );
+        }
+        Ok(report)
+    }
+
+    /// Check that the source still matches the registration, then test and
+    /// prove everything in it. Accept exit codes 0 and 6 of the report.
+    pub fn check_registered(
+        &self,
+        source: &str,
+        function: Option<&str>,
+        pins: &[Pin<'_>],
+    ) -> Result<TestReport, Error> {
+        let changed = |what: String| {
+            Err(Error::Input(format!(
+                "{what} changed after registration. Review it, delete the generated test and run cargo verificable init --test again"
+            )))
+        };
+        let plan = self.plan(source, function)?;
+        for target in &plan.targets {
+            let same = |pin: &Pin<'_>| {
+                pin.name == target.name
+                    && pin.methods == target.required()
+                    && target.status != Status::Unsupported
+            };
+            if !pins.iter().any(same) {
+                return changed(format!("the way to check {}", target.name));
+            }
+            let header = |pin: &Pin<'_>| {
+                pin.name == target.name
+                    && pin.header.ends_with('{')
+                    && source[target.start..target.end].starts_with(pin.header)
+            };
+            if !pins.iter().any(header) {
+                return changed(format!("the contract or signature of {}", target.name));
+            }
+        }
+        for target in &plan.targets {
+            let pin = pins.iter().find(|pin| pin.name == target.name);
+            let pinned: BTreeSet<&str> = pin.iter().flat_map(|pin| pin.uses).copied().collect();
+            let uses: BTreeSet<&str> = target.uses.iter().map(String::as_str).collect();
+            // Prefer the new text over one that is not needed any more.
+            let mut differing = uses.difference(&pinned).chain(pinned.difference(&uses));
+            if let Some(text) = differing.next() {
+                let lines = text.lines().map(str::trim);
+                let first = lines
+                    .clone()
+                    .find(|l| !l.starts_with("//") && !l.starts_with('#'));
+                let shown = first.or(lines.clone().next()).unwrap_or_default();
+                return changed(format!(
+                    "the contract of {}, which uses `{shown}`,",
+                    target.name
+                ));
+            }
+        }
+        if plan.targets.len() != pins.len() {
+            return changed("the list of functions".into());
+        }
+        let tester = Self {
+            prove: true,
+            replay: None,
+            ..self.clone()
+        };
+        tester.test(source, function)
+    }
+}

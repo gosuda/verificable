@@ -283,7 +283,9 @@ impl Aliases {
     fn names(file: &syn::File) -> HashSet<String> {
         let mut aliases = Self::default();
         aliases.visit_file(file);
-        let mut names: HashSet<_> = ["hax_lib", "requires", "ensures"].map(String::from).into();
+        let mut names: HashSet<_> = ["hax_lib", "requires", "ensures", "cancel_invariant"]
+            .map(String::from)
+            .into();
         loop {
             let n = names.len();
             for (source, alias) in &aliases.0 {

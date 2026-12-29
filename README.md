@@ -369,19 +369,25 @@ env -u RUSTUP_TOOLCHAIN "${CARGO_HOME:-$HOME/.cargo}/bin/cargo-verificable" doct
 
 ### Which Rust features can I verify?
 
-| Feature | Coverage in 0.1.2 | Example or limit |
-| --- | --- | --- |
-| Integer and Boolean expressions | Supported subset | Unsigned `u8`, `u16`, `u32`, `u64` and `bool`. [Packet boundaries](https://github.com/gosuda/verificable/blob/main/demo/packet/packet.rs) |
-| Branches | Supported subset | Comparisons, short-circuit conditions and `if/else`. [Maximum](https://github.com/gosuda/verificable/blob/main/cases/names.rs) |
-| Preconditions and postconditions | Supported subset | [`requires` and `ensures`](#verify-a-specific-rule) on the original Rust source. Check the restrictions for borrowed inputs below. |
-| Function calls | Limited | A single direct tail call to a same-file scalar helper. [Both functions and argument order](https://github.com/gosuda/verificable/blob/main/ci/calls.sh) are checked together. |
-| Loops | Limited | [One unsigned counter](https://github.com/gosuda/verificable/blob/main/ci/loops.sh) in a bounded `while`. The proof includes termination. |
-| Mutable state and structs | Limited | [`&mut self` methods](https://github.com/gosuda/verificable/blob/main/cases/account.rs) can check the result, changed fields and preserved fields. |
-| References | Limited | One leading scalar [`&T` or `&mut T`](https://github.com/gosuda/verificable/blob/main/cases/references.rs), with `future(x)` for the final state. |
-| Generics | Unsupported | Concrete scalar signatures only for free functions. |
-| Async Rust | Unsupported | `async fn`, async blocks and `.await` are excluded. A synchronous helper in an async project can be checked separately. |
-| Unsafe Rust | Unsupported | Unsafe functions and blocks are outside the input language. |
-| Whole modules and crates | Unsupported | Selection is per source file. Parent modules, features and the Cargo build graph stay outside the proof. |
+`cargo verificable` proves a function with Lean. `cargo verificable test` is new in
+0.2.0 and runs functions that Lean cannot check on many inputs. A passing test is
+not a proof.
+
+| Feature | Lean proof | Test in 0.2.0 | Example or limit |
+| --- | --- | --- | --- |
+| Integer and Boolean expressions | Supported subset | Supported | A proof covers unsigned `u8`, `u16`, `u32`, `u64` and `bool`. [Packet boundaries](https://github.com/gosuda/verificable/blob/main/demo/packet/packet.rs). A test also covers signed and 128-bit integers, floats and shifts. |
+| Branches | Supported subset | Supported | A proof covers comparisons, short-circuit conditions and `if/else`. [Maximum](https://github.com/gosuda/verificable/blob/main/cases/names.rs). A test also covers `match`. |
+| Preconditions and postconditions | Supported subset | Supported subset | [`requires` and `ensures`](#verify-a-specific-rule) on the original Rust source. Check the restrictions for borrowed inputs below. A test runs them as Rust, so they cannot use `forall` or `exists`. |
+| Function calls | Limited | Supported subset | A proof covers a single direct tail call to a same-file scalar helper. [Both functions and argument order](https://github.com/gosuda/verificable/blob/main/ci/calls.sh) are checked together. A test follows every call in the file, but none into another crate. |
+| Loops | Limited | Supported | A proof covers [one unsigned counter](https://github.com/gosuda/verificable/blob/main/ci/loops.sh) in a bounded `while`, including termination. A test runs [any loop](#test-code-that-lean-cannot-check). |
+| Slices, vectors and strings | Unsupported | Supported | A test uses at most 300 elements or characters. |
+| Mutable state and structs | Limited | Supported subset | [`&mut self` methods](https://github.com/gosuda/verificable/blob/main/cases/account.rs) can check the result, changed fields and preserved fields. A test builds any struct or enum of the same file that has no generic parameters. |
+| References | Limited | Supported subset | A proof covers one leading scalar [`&T` or `&mut T`](https://github.com/gosuda/verificable/blob/main/cases/references.rs), with `future(x)` for the final state. A test accepts several, also to structs and slices. |
+| Generics | Unsupported | Unsupported | A proof needs concrete scalar signatures for free functions. A test needs concrete types. |
+| Async Rust | Unsupported | Supported subset | A test makes [overlapping and dropped calls](#test-an-async-function). It controls the locks and atomics of `std::sync`, and `Mutex` and `yield_now` of tokio. It refuses the rest of tokio. A synchronous helper in an async project can be proved separately. |
+| Unsafe Rust | Unsupported | Supported subset | A test also runs in [Miri](#test-code-that-lean-cannot-check) to find undefined behavior. It refuses raw pointer arguments and foreign functions. |
+| Threads, files and sockets | Unsupported | Unsupported | A test cannot control or repeat what they do. |
+| Whole modules and crates | Unsupported | File by file | [Test a whole project](#test-a-whole-project) with one command. It follows module declarations and compiles each file separately. |
 
 A file containing both an unannotated async function and an eligible
 synchronous function can produce a **partial** result. Only the synchronous
@@ -524,6 +530,368 @@ Here, **4096** is an independent counterexample. The implementation returns
 false where the unchanged contract requires true. CI checks this in both
 [native Rust](https://github.com/gosuda/verificable/blob/main/ci/negative.sh)
 and [Lean](https://github.com/gosuda/verificable/blob/main/ci/Witness.lean).
+
+## Test code that Lean cannot check
+
+`cargo verificable test` is new in 0.2.0. It turns `requires` and `ensures`
+into property-based tests for functions outside the proof language, such as
+loops over slices and vectors. It needs Cargo and rustc, but not hax or Lean.
+Save this as `insert.rs`.
+
+```rust
+#[hax_lib::requires(items.windows(2).all(|w| w[0] <= w[1]))]
+#[hax_lib::ensures(|_| future(items).len() == items.len() + 1
+    && future(items).windows(2).all(|w| w[0] <= w[1]))]
+pub fn insert(items: &mut Vec<u32>, value: u32) {
+    let mut i = 0;
+    while i < items.len() && items[i] < value {
+        i += 1;
+    }
+    items.insert(i, value);
+}
+```
+
+```sh
+cargo verificable test insert.rs
+```
+
+```text
+tested insert line=1 class=loop property=contracts requires=true max_length=300
+  pbt passed inputs=1000 filtered=934 exhaustive=false
+seed=0 edition=2024 scope=file: 0 proved, 1 tested. Tested means that no tried input failed. It is not a proof
+```
+
+A `verified` function meets its contract for every input that `requires`
+allows. A `tested` function only passed on the inputs that ran, so an untried
+input can still fail. The command exits 6 for this result and never 0.
+
+Omit the path to [test a whole project](#test-a-whole-project).
+
+| Class | What Lean cannot check | Required methods |
+| --- | --- | --- |
+| `loop` | Any loop other than the supported counter, also in a helper | `pbt` |
+| `unsafe` | An `unsafe` function or block, also in a helper | `pbt`, `miri` |
+| `async` | An `async fn` | `pbt`, `schedules`, `cancellation` |
+| `other` | Slices, vectors, strings, shifts, signed numbers and other types or calls | `pbt` |
+
+A function in several classes needs the methods of all of them. If one of them
+cannot run, the function is `incomplete` and the result names it in `missing`.
+
+`pbt` runs 1000 different inputs that satisfy `requires`. `--cases N` changes
+the number. If there are at most 65,536 possible inputs, it runs all of them and
+reports `exhaustive=true`. A slice, vector or string has at most 300 elements or
+characters, and only about one input in fifty has more than 256. The result shows
+this limit as `max_length`, and `exhaustive` stays false if the limit left an input
+out. Inputs that `requires` rejects only count as `filtered`. If too few inputs are
+left, the status is `incomplete` and not `tested`.
+
+With `property=contracts`, the test checks `ensures` or `cancel_invariant`.
+A function without either has `property=panic_freedom`, and so has one with an
+`ensures` that uses neither the result nor an argument, such as `|_| true`. The test
+then only looks for panics, arithmetic overflow, crashes and inputs that run for
+more than 10 seconds.
+
+For a single file, use `--edition 2018`, `2021` or `2024` to match your
+`Cargo.toml`. The default is 2024. The last line of the file result names the
+edition that ran. The same code can behave differently across editions. For
+example, before 2024 a lock guard in the condition of an `if let` lives through
+the `else` branch. Proofs always read the file in the edition 2024.
+
+Two arguments of the same type can be the same object if the function can change
+them through a shared reference, as in `swap(&a, &a)` for two `&Cell<u32>`. The caller
+can also keep a clone of an `Arc<T>` argument. A failing input then shows the call
+under `called as`. If your callers never do this, say so in `requires`, for example
+with `!std::ptr::eq(a, b)` or `Arc::strong_count(&x) == 1`.
+
+`miri` runs 100 of these inputs again in [Miri](https://github.com/rust-lang/miri),
+which detects undefined behavior that an ordinary run does not show, such as a
+read past the end whose value is not used. `--miri-cases N` changes the number.
+This needs the nightly from the [proof tools](#install-the-proof-tools) with the
+`miri` and `rust-src` components. The command never installs them. The first run
+compiles Miri's standard library from these components and keeps it in Miri's
+own cache. This can take a minute, which counts toward `--timeout`, but it needs
+no network. For an `unsafe fn`, write the safety conditions
+in `requires`. Otherwise the test also calls the function with inputs that its
+callers must not use. Inline assembly, foreign functions and other operations
+that Miri does not support leave `miri` missing. Memory leaks are not reported.
+
+The generator builds numbers, `bool`, `char`, `String`, `&str`, slices, `Vec`,
+arrays, `Option`, `Result`, `Box`, `Cell`, `RefCell`, `Arc`, `Mutex`, `RwLock`,
+`Condvar`, atomics, tuples of up to four values and structs and enums from the
+same file. It fills private fields too, so state
+a type's invariant in `requires`.
+
+In `ensures`, `x` is the value before the call and `future(x)` the value after it.
+`future` needs an argument that the caller can see change. That is a `&mut T`, or a
+shared one such as `&Cell<T>`, `&Mutex<T>` or `&AtomicU8`. The `x` of such an
+argument is a copy with another address, so a contract that compares it with
+`ptr::eq` or counts its owners is `unsupported`.
+
+The file must be self-contained, and a test must be able to repeat an input. These
+functions are `unsupported`:
+
+- generic functions, trait implementations and functions in inline modules
+- functions that a macro creates, or that stand inside another function or constant
+- functions that use `cfg`, another crate, a `crate::` path or a raw pointer argument
+- functions that use threads, files, sockets, child processes, `thread_local!` or a
+  static that can change
+
+The result lists each of them with the reason. It never skips one silently. The
+check covers everything that a function and its contract reach in the file. It
+follows each name to the real item, also through `use ... as`, `*` and the macros of
+the file. If it cannot follow a name, the function is `unsupported` too.
+
+A function inside another one appears as `outer::inner`. The outer function can still
+be `tested`. That runs the inner one only through the outer one and ignores its
+contract. The whole file then exits 8, until you move the inner function to the top
+level.
+
+Unsafe code counts wherever it stands, for example in a macro, in a default method
+of a trait or in the contract. Functions without it are compiled with
+`#[forbid(unsafe_code)]`, and the program does not contain the refused parts of the
+standard library. If the check overlooks something, the program does not compile
+and the command exits 3.
+
+### Test a whole project
+
+Run this in a Cargo package or one of its subdirectories. **Only test code you
+trust.** The command executes functions, including a supported `fn main()`.
+
+```sh
+cargo verificable test
+```
+
+The nearest `Cargo.toml` selects the package. At a virtual workspace root the
+command uses Cargo's default members. It reads each package's Rust edition
+(2018, 2021 or 2024) and starts at its library and binary targets, including
+procedural macro libraries. It skips build scripts and Cargo's test, example
+and benchmark targets.
+
+For example, if `src/lib.rs` declares `mod part;`, the command looks for
+`src/part.rs` or `src/part/mod.rs`. It follows nested declarations, including
+those inside inline modules, and literal `#[path]` attributes. It skips
+`#[cfg(test)]` modules. It lists missing, ambiguous, conditional or macro-generated
+modules as `unsupported`. It does not expand macros or choose Cargo features.
+
+Each file runs once, even if two targets share it. The command compiles files
+separately. Functions inside inline modules and functions that need another
+file, a `crate::` path or another crate are `unsupported`. Keep running
+`cargo test` to check how the parts work together.
+
+The command prints each path and its result, then a project summary. With
+`--json` it prints one object with `scope` set to `project`. Read `path`,
+`edition`, `status`, `targets` and `error` in each entry of `files`. A file
+with no functions has status `empty` and no exit code. A file with only
+unsupported items makes the result incomplete (8). If the whole project has
+nothing to test or prove, the command exits 2.
+
+A failing input gives exit 7 even if another file needs a proof. Read all
+files if the command reports a timeout (124), a tool error (3) or an input
+error (2). These take priority over a failing input. One `--timeout` covers
+the whole run, including Cargo and files that have yet to start. The default
+is 2700 seconds.
+
+Give a single file to test it alone. For example, `cargo verificable test
+src/lib.rs` lists `mod part` as `unsupported` and leaves `src/part.rs` out.
+`--function`, `--replay`, `--keep` and `--edition` require a file. The command
+accepts no directory or second path. `cargo verificable init --test` still
+registers one file per package.
+
+### Test an async function
+
+An `async fn` can be correct when it runs alone and still fail when another call
+runs in between, or when its caller drops it at an `.await`. A dropped call
+returns nothing, so `ensures` cannot describe that case. State what must still
+hold in a `cancel_invariant`. Save this as `bank.rs`.
+
+```rust
+use tokio::sync::Mutex;
+
+pub struct Bank {
+    from: Mutex<u32>,
+    to: Mutex<u32>,
+}
+
+fn total(bank: &Bank) -> u64 {
+    let (from, to) = (bank.from.try_lock().unwrap(), bank.to.try_lock().unwrap());
+    u64::from(*from) + u64::from(*to)
+}
+
+#[hax_lib::attributes]
+impl Bank {
+    #[hax_lib::requires(total(self) <= 1_000_000)]
+    #[cfg_attr(any(), verificable::cancel_invariant(total(self) == old(total(self))))]
+    pub async fn transfer(&self, amount: u32) -> bool {
+        let mut from = self.from.lock().await;
+        if *from < amount {
+            return false;
+        }
+        *from -= amount;
+        *self.to.lock().await += amount;
+        true
+    }
+}
+```
+
+```sh
+cargo verificable test --function Bank::transfer bank.rs
+```
+
+```text
+failed Bank::transfer line=15 class=async property=contracts requires=true note: every tokio lock().await can wait, although tokio only does that for a free lock when the task used up its budget.
+  pbt passed inputs=1000 filtered=1300 exhaustive=false
+  schedules passed inputs=1000 filtered=2230 exhaustive=false orders=391
+  cancellation failed inputs=3 filtered=9 exhaustive=false
+  failure invariant_violated method=cancellation
+    amount = 1
+    dropped = at wait 2
+    self = Bank { from: Mutex::new(1), to: Mutex::new(0) }
+    replay: cargo verificable test --function Bank::transfer --replay v1-02010000020100 -- bank.rs
+seed=0 edition=2024 scope=function: 1 with a failing input
+```
+
+The money is gone if the caller drops the call while it waits for the second
+lock. Taking both locks before the first change passes every method.
+
+- `pbt` makes one call per input.
+- `schedules` makes two or three calls that share the same `&T` and `Arc<T>`
+  arguments. A call can get two objects of the same type in another order than the
+  others. Another call can continue at every `.await`, lock and atomic
+  operation, until all calls end. `inputs` only counts runs whose calls overlapped,
+  and `orders` the different orders among them. It tries many orders, not all of them.
+- `cancellation` first runs the calls to their end and counts how often each one
+  waits. It then repeats the same order and drops at least one call at one of these
+  waits, which a failure names. The others continue. `inputs` only counts runs that
+  dropped an unfinished call.
+
+Dropped calls are a sample too. `dropped_waits=600/700` means that a call waited up to
+700 times and that calls were dropped at 600 of these waits. A defect at another wait
+is missed, and so is one that also needs an input or an order that did not run there.
+If the first number is smaller, raise `--cases` to a few times the number of waits. Then
+use another `--seed` for other inputs, orders and waits. `exhaustive=true` for `pbt`
+only means that one call ran with every possible argument. `schedules` and
+`cancellation` never report it.
+
+In `ensures`, a shared argument has the value from the moment when this call
+started. `future(x)` is the current one, which other calls can have changed too.
+Read a tokio `Mutex` in a contract with `try_lock().unwrap()`. If another call holds
+a lock that `ensures` reads, nobody can tell whether it holds. Such a run counts as
+`unchecked` and not as one of the `inputs`. A contract that panics for any other
+reason is a failure.
+
+Compiling your project ignores `cancel_invariant`, because `any()` is never true.
+Write it in exactly this form. Any other `cfg_attr` on a tested function is
+refused, and so is an invariant that uses no `&T`, `&mut T` or `Arc<T>` argument. A name stands
+for the state after every call ended or was dropped, and `old(...)` for the state
+before the first call. The invariant is checked for all three methods.
+`requires` must hold before the first call. If it no longer holds when a later
+call is about to begin, that call does not start.
+
+If a call can be dropped midway and there is no invariant, `cancellation` is
+`missing` and the function `incomplete`. A method is `not_applicable`, with the
+reason, if the function has no `.await` that can wait or no argument that
+other calls or a later caller can see.
+
+You do not add a test scheduler to your project. Keep the ordinary types. In the
+test program, these are replaced with versions that switch between calls:
+
+- `Mutex`, `RwLock`, `Condvar` and `atomic` from `std::sync`
+- `tokio::sync::Mutex` and `tokio::task::yield_now`
+
+Everything else in `tokio`, all of `std::thread` and other types from `std::sync`
+such as `mpsc`, `Barrier` and `OnceLock` make the function `unsupported`. So do the
+waits of a `Condvar` with a time limit, because a test does not control the time,
+`extern crate` and macros such as `tokio::select!`, which could hide an `.await`.
+
+The replacements come from [shuttle](https://github.com/awslabs/shuttle) 0.9.12.
+The first async test downloads it and its dependencies with pinned
+checksums. If that fails, `schedules` and `cancellation` are `missing`.
+
+These limits remain. The line of the function shows most of them as a `note` when
+they apply.
+
+- Weaker memory orderings are tested as `SeqCst`, so a defect that only a weaker
+  ordering allows is not found.
+- Every `lock().await` of a tokio `Mutex` can wait, even if the lock is free. Real
+  tokio does that only when the task used up its
+  [budget](https://docs.rs/tokio/latest/tokio/task/coop/index.html), so a failure
+  can need a busy task. Waiting calls get the lock in the same order as in tokio.
+- If the future is `Send`, another call can also continue between two `.await`s, as
+  on several threads. A runtime with one thread does not produce these orders.
+  If the future is not `Send`, calls only switch at an `.await`.
+- Only one call of a synchronous function runs at a time. If it uses shared atomics
+  or locks, races between threads are not tested. An `async fn` that calls it is.
+- `compare_exchange_weak` only fails when the value differs, and `Condvar::wait` only
+  returns after a notification. Real ones can do both for no reason.
+- Only calls of the same function overlap. To overlap different methods, test an
+  `async fn` with an enum argument that chooses which one to call.
+- Two `Arc`s, locks or cells inside one argument are always different objects.
+
+### Fix a failing input
+
+A failure prints the simplest input found and a command that runs only that
+input again, with the same order of calls and the same dropped calls. Every
+failure also runs again in a new process. If it passes there, `reproduced` is false
+and the text says so. The `failure` line names the part that went wrong.
+
+- `ensures_violated`: the result does not satisfy `ensures`.
+- `function_panicked`: the function panicked or an operation overflowed.
+- `requires_panicked`: `requires` panicked, so the function did not run.
+- `ensures_panicked`: `ensures` panicked after the function returned.
+- `invariant_violated`: `cancel_invariant` does not hold after the calls ended
+  or were dropped.
+- `invariant_panicked`: `cancel_invariant` panicked.
+- `deadlock`: every call that is left waits forever, or a call waits for a lock
+  that it holds itself.
+- `undefined_behavior`: Miri or a check in the standard library found undefined
+  behavior. Some of Miri's rules for references are experimental. The message
+  says when such a rule applies.
+- `crashed`: the process ended, for example because the stack overflowed. The
+  program can use about 4 GiB of memory. A larger request fails as if the computer
+  had no more.
+- `timed_out`: this input ran for more than 10 seconds.
+
+Fix the function or a contract that does not match the requirements. Then run
+the printed command. When the input passes, the command still exits 8 because one
+input is not a test of the function. Run the test again without `--replay`.
+The token records how the input was generated, so it can stand for another input
+after you change the argument types.
+
+`--seed N` selects other inputs, orders and dropped calls. The default is 0, so a
+test that passed in CI runs the same ones next time and finds nothing new. Add a
+scheduled run with a new number, such as `--seed "$GITHUB_RUN_ID"`. The result records
+the seed.
+
+### Combine tests and proofs
+
+A function that Lean can check is never tested instead. It is listed as
+`proof_required` and the command exits 8. Add `--prove` to prove these functions
+after the tests in their file pass, or select one function with `--function NAME`
+and a file path. With `--prove`
+a file can mix contracts that Lean checks with contracts that it cannot.
+`cargo verificable FILE.rs` refuses such a file.
+
+`cargo verificable init --test` registers `tests/verificable_tested.rs`. That test
+runs the property-based tests and the proofs together and fails if a contract, a
+signature, a required method or the list of functions changes. It asks Cargo for
+the edition of your package each time it runs. It also fails if a
+function, type, constant, macro or import that a contract uses changes, because the
+contract can then mean something else. It accepts
+functions that were only tested, so read its output to see which ones are proved.
+
+`--json` prints one result. Each target has `status`, `classes`, `methods`,
+`missing`, `failure`, `max_length` and `notes`. A method has `inputs`, `filtered`,
+`unchecked`, `exhaustive`, `orders`, `waits` and `dropped_waits`. The `order` of a
+failure names the call that ran at each step. The `seed` applies to the whole
+run and `edition` applies to each file.
+`verified` is true only if every selected function was proved.
+
+**The test runs your code.** Only test files that you trust, because this is not
+a sandbox. The program receives a private directory for `HOME` and temporary files
+and none of your environment variables, except for `SystemRoot` on Windows. It
+shares the time limit and the process cleanup of the proof commands. Cargo builds
+it with [the same isolation](#what-a-run-takes-from-your-setup) as a proof, so your
+Cargo settings cannot replace a package or turn overflow checks off.
 
 ## Run with cargo test
 
@@ -728,7 +1096,7 @@ On `partial` (4), both flags are false and the result lists the proofs that
 did replay. On `open_goals` (1), `replayed` is zero. Keep the exit status
 when capturing output. A scan uses its own format and never proves a target.
 
-| Exit | Meaning for verification or comparison |
+| Exit | Meaning |
 | --- | --- |
 | 0 | Verification passed proof, audit and replay. A comparison alone found no change requiring review |
 | 1 | Vermilion left a goal open |
@@ -736,7 +1104,10 @@ when capturing output. A scan uses its own format and never proves a target.
 | 3 | Tool, compilation, workspace or evidence failure |
 | 4 | Automatic selection proved only part of the file. Review exclusions |
 | 5 | Comparison requires independent review, even if the earlier contract replayed |
-| 124 | Timeout |
+| 6 | Every selected function was proved or tested, and at least one was only tested |
+| 7 | A test found a failing input, or one that ran for more than 10 seconds |
+| 8 | A required test is missing, too few inputs ran, or a function is unsupported or still needs a proof |
+| 124 | The time limit of the whole run ended. One slow test input is a failure instead |
 
 Use `-` for stdin, `-- -case.rs` for a path starting with a dash and
 `--verbose` for stages. `--timeout SECONDS` changes the 2700-second budget
@@ -761,10 +1132,17 @@ impossible and unresolved conditions in the CLI, registration and proof APIs.
   getter lists scalar fields such as `verificable_self.value`. Its enum
   fields can take any value because the condition cannot reference them.
 - `impossible` blocks the run with exit 2. For instance, no `u8` exceeds 255.
-- `unknown` also exits 2. The bounded analysis could not certify both checks.
-  For example, `x + 1 > 0` has a witness at zero but overflows for `u8::MAX`.
-  A search limit can also block a valid condition. Inspect the reason and
-  review the rule with its callers before changing the contract.
+- `panics` also exits 2. Evaluating the condition overflows or divides by zero
+  for the input in `panics_on`. For example, `x + 1 > 0` holds at zero but
+  overflows for `u8::MAX`. `satisfiable` says whether another input satisfies
+  the condition. It is `false` if none does and `null` if the bounded search
+  could not tell.
+- `unknown` exits 2 as well. The bounded analysis reached no verdict. A search
+  limit can also block a valid condition. Inspect the reason and review the
+  rule with its callers before changing the contract.
+
+A successful `--json` result repeats the `precondition` next to each entry in
+`theorems`. Text output prints it on every `verified` line.
 
 A witness shows one input. It cannot justify excluding a boundary case the
 caller expects to work. These diagnostics do not prove existence in Lean.
@@ -796,36 +1174,116 @@ Cargo, hax, elan and Mathlib also maintain their own caches.
 See [setup and repeat verification costs](https://github.com/gosuda/verificable/issues/7)
 for measurements and remaining work.
 
-Choose a clean temporary directory. Extraction rejects ancestor
-`.cargo/config`, `.cargo/config.toml` and `rust-toolchain` files, including
-`rust-toolchain.toml`, above the workspace.
-If a project setting intervenes, use a fresh `TMPDIR` or a new `--keep`
-path outside the project. Verificable isolates Cargo build outputs, requests
-checked arithmetic and checks Charon's overflow settings and integer operations
-in the extracted LLBC before running Lean. It also refuses an extraction that
-refers to `core::num` functions such as `wrapping_add`, because the supported
-Rust subset cannot call them.
+Verificable isolates Cargo build outputs, requests checked arithmetic and checks
+Charon's overflow settings and integer operations in the extracted LLBC before
+running Lean. It also refuses an extraction that refers to `core::num` functions
+such as `wrapping_add`, because the supported Rust subset cannot call them.
 
-Use a temporary directory that only you can write to. Cargo reads settings from
-the directories above the workspace, so another user who can write to a shared
-`/tmp` could change what gets proved or run a program as you. On such a host,
-set `TMPDIR` to a directory outside `/tmp` whose parent directories only you or
-root can write to, for example one in your home directory. A private directory
-inside `/tmp` is not enough. The same applies to the parent directories of a
-`--keep` path.
+Cargo and rustup also obey settings that somebody else puts above the workspace.
+On Linux and macOS, Verificable therefore creates a workspace only below
+directories that belong to you or root and that no other user can write to.
+A shared `TMPDIR` does not qualify, and neither does the usual `/tmp` on Linux.
+Verificable then uses `verificable/work` in `$XDG_CACHE_HOME` or `~/.cache`,
+which it creates with mode 0700. If that is not private either, for example in a
+CI container whose `HOME` belongs to another user, it tries `.cache` in the home
+directory that `/etc/passwd` lists for you. `--verbose` prints the location.
+After a power loss, a `verificable-*` directory can remain there. You can delete
+it when no check is running.
 
-After extraction, Verificable asks the Cargo that hax used where it found each
-pinned dependency. Cargo must have unpacked every package into its own registry
-directory. A `paths` override, a vendored directory source or an unreadable
-answer ends with exit 3. Registry mirrors and local registries are supported,
-because Cargo checks their archives against the pinned `Cargo.lock`.
+If none of them qualifies, the run stops with exit 3 and names the directories.
+Then set `TMPDIR` to an existing directory that you own, with parents that only
+you or root can write to. Verificable looks users and groups up in the local files
+only. With accounts from a service such as LDAP, it finds no other home directory
+and refuses directories that a group can write to.
 
-Verificable still trusts the rest of your Cargo home. Cargo reads the settings
-there and runs the programs they name, such as a `rustc-wrapper` or a linker.
-Verificable does not compare the unpacked files in `registry/src` with their
-archives. Such a program or an edited file can change what gets proved, and
-none of the checks above rules that out.
-[Issue 8](https://github.com/gosuda/verificable/issues/8) tracks stricter isolation.
+The parent directories of a `--keep` path follow the same rule, but there is no
+fallback. A directory that your own group can write to is accepted if the local
+user and group files show nobody else in that group. The check reads owners and
+permission bits, not access control lists. In WSL, choose a path in the Linux
+file system, because directories under `/mnt/c` usually look writable to everyone.
+Proofs do not run natively on Windows, so nothing is checked there.
+
+The shared cache needs private directories too. If `$XDG_CACHE_HOME` or `~/.cache`
+is not private, Verificable uses `.cache` in the home directory that `/etc/passwd`
+lists for you, or stops with exit 3.
+
+This rule keeps out other users. It cannot keep out other processes that run
+as you. They can change your files, settings and tools at any time, also
+during a run. Use a separate account or machine if you do not trust them.
+
+### What a run takes from your setup
+
+Each command starts with an empty environment. Verificable passes only these
+variables from yours:
+
+- `PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, `TMPDIR`, `XDG_CACHE_HOME`,
+  `XDG_CONFIG_HOME` and `CI`
+- `RUSTUP_HOME`, `RUSTUP_TOOLCHAIN`, `RUSTUP_DIST_SERVER`, `RUSTUP_UPDATE_ROOT`
+  and `ELAN_HOME`
+- `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY`, also in lower case,
+  `SSL_CERT_FILE`, `SSL_CERT_DIR`, `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO` and
+  `SSH_AUTH_SOCK`
+- `SDKROOT`, `DEVELOPER_DIR`, `LIBRARY_PATH`, `LD_LIBRARY_PATH`,
+  `DYLD_LIBRARY_PATH` and every name that starts with `NIX_`
+- `CARGO_BUILD_JOBS` and `LEAN_NUM_THREADS`
+- `MIRI_SYSROOT`, for Miri only
+- on Windows, also the variables that locate your profile, the system directories
+  and the Microsoft C compiler
+
+Other variables have no effect. This includes `CC`, `CFLAGS`, `LD_PRELOAD`,
+`RUSTC_WRAPPER`, `GIT_CONFIG_*` and `MATHLIB_CACHE_DIR`. If a command fails, the
+message names the variables that it did not receive. It never shows their values.
+
+Extraction works offline, with a Cargo home of its own inside the workspace. That
+home has only the crates from the pinned `Cargo.lock`. Verificable reads their
+archives from your Cargo home, compares the SHA-256 of each one with the lock and
+unpacks a fresh copy. If an archive is missing, it runs `cargo fetch --locked`
+first. Only this download uses your Cargo settings, your registry credentials and
+your whole environment, so a private mirror works. Verificable removes registry
+tokens from the output of this command. If an archive does not match, the run
+stops with exit 3 and names the file. Delete that file, so that Cargo downloads it
+again.
+
+`cargo verificable test` builds its programs in the same way. Only the program for
+async functions uses crates, and they are pinned like those for extraction.
+To find the project files, the command first runs `cargo metadata --no-deps
+--frozen --format-version 1` in your environment. This step does not build
+your package, fetch dependencies or update your lockfile.
+
+Your Cargo settings therefore have no effect on extraction or on test programs.
+Verificable supports registry mirrors and local registries. It does not support:
+
+- crates that exist only in a directory source, such as the output of
+  `cargo vendor`, because a directory source has no archives
+- a local registry that an `include`d Cargo file configures
+- a linker other than the `cc` on your `PATH`
+
+Cargo also reads the settings in the directories above a workspace. Verificable
+refuses `.cargo/config`, `.cargo/config.toml`, `rust-toolchain` and
+`rust-toolchain.toml` there. If a project has one of them, use a `TMPDIR` or a new
+`--keep` path outside that project.
+
+Your own Cargo home is the only exception. It can be above a workspace in
+`~/.cache`. Verificable then overrides compiler wrappers, linkers and flags such
+as those for `sccache` or `mold`. If the file has a setting that could still change
+the result, for example `[env]`, `paths`, `[patch]`, `build.rustc` or
+`build.target`, the run stops with exit 3. The message names the file and the
+setting. Remove the setting, or set `TMPDIR` to a private directory outside your
+home directory.
+
+cargo-hax installs Charon and Aeneas in the shared cache. Before each extraction,
+Verificable compares these programs with the SHA-256 of the official ones. If one
+differs, the run stops with exit 3 and names the directory to delete. The next run
+installs it again.
+
+Verificable still trusts these parts of your setup:
+
+- the programs on your `PATH`, such as Git and the C compiler, and the directories
+  in the library variables above
+- the toolchains that rustup and elan installed
+- cargo-hax, because you build it yourself and Verificable sees only its version
+- the Lake packages in the shared cache, which Lake pins by Git revision without
+  comparing every file, and the compiled Mathlib files that it downloads
 
 ### What CI reuses across runs
 
@@ -869,8 +1327,13 @@ extracted code, proofs, audits or replay results across runs.
   Use lowercase ASCII names starting with a letter, simple arithmetic,
   comparisons, Boolean operators, immutable lets and `if/else` expressions.
 - Input is limited to 2 MiB and 262,144 tokens. Excessive nesting or long
-  expression chains can also block parsing. Selected declarations and fields
-  must avoid reserved Lean extraction names such as `ok` and `fail`.
+  expression chains can also block parsing.
+- Selected declarations must avoid names that the Lean extraction already
+  uses. `ok`, `fail`, `panic`, `cont`, `done` and `lift` are examples that
+  apply everywhere. Functions cannot be called `pre`, `post`, `spec`, `proof`
+  or `subject`. Methods and struct fields cannot be called `mk` or `rec`, nor
+  enum variants `core` or `rec`. Types cannot be called `Bool`, `Unit`, `True`,
+  `Nat`, `Array` or `Slice`. The error names the declaration to rename.
 - Arguments pass by value, with one optional `&T` or `&mut T` in first
   position. This form supports reads and direct writes through the borrow.
   It excludes explicit lifetimes, reborrowing, `requires` and helper calls.
@@ -931,7 +1394,7 @@ by exactly the new goal count. Rust tests check that the caller rejects sums
 above `usize::MAX`. Log parsing and the soundness of the verifier as a whole
 remain outside these proofs.
 
-Trust the toolchain, [your Cargo home](#reuse-dependencies), dependencies,
+Trust [parts of your setup](#what-a-run-takes-from-your-setup), dependencies,
 imports, translator, connector,
 [hax models](https://pereq.dev/hax/manual/faq/trust/) and Lean kernel.
 The audit checks specific structural properties. A general proof of
@@ -1017,8 +1480,9 @@ adds independent examples, proofs and an approval step.
    Changing both occurrences of `amount > 0` to `amount > 1` in Quota
    fails the earlier proof and violates the one-unit example.
 3. **Decide.** Confirm that the PR is still open against `main` and
-   both SHAs still match, even for a body-only edit. Changes to rules,
-   independent examples, registration or policy need an [independent review](https://github.com/gosuda/verificable/blob/main/ci/contract_review.py).
+   both SHAs still match, even for a body-only edit. By default, changes to
+   rules, independent examples, registration or policy need an
+   [independent review](https://github.com/gosuda/verificable/blob/main/ci/contract_review.py).
    A human reviewer with write access other than the PR author must
    approve the current head. Use the exact line printed by the comparison
    as the entire approval body, replacing both placeholders with full SHAs.
@@ -1027,8 +1491,18 @@ adds independent examples, proofs and an approval step.
 Verificable-Approve: <base-sha> <head-sha>
 ```
 
-A new base or head requires fresh approval. A dismissed approval or a
-request for changes can block the check. Approval cannot override a
+When approval is required, a new base or head needs fresh approval.
+A dismissed approval or a request for changes can block the check.
+
+For a solo project, set the repository variable
+`VERIFICABLE_REQUIRE_INDEPENDENT_APPROVAL` to `false` under **Settings →
+Secrets and variables → Actions → Variables**. Only lowercase `false`
+turns off the workflow's approval check. An unset or different value
+keeps it on. When approval is off, changes flagged for review still
+produce a warning. The comparison, proof rechecks, independent examples
+and live SHA checks still run. GitHub branch protection rules are separate.
+
+Neither approval nor this setting can override a
 missing registration, lost coverage, an unavailable recheck, a failed
 proof or a failing example. Handle incompatible requirements in a separate
 reviewed migration. A push to `main` runs the workflow's self-tests against

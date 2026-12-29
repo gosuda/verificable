@@ -111,14 +111,14 @@ fn unresolved_arithmetic_cannot_start_a_proof() {
     for flags in [&[][..], &["--strict"], &["--function", "ident"]] {
         let args = [flags, &["--json", "--keep", "unused", "-"]].concat();
         let v = rejected(run(temp.path(), &args, &src), 2, "input_error", "input");
-        assert_eq!(v["targets"][0]["precondition"]["status"], "unknown");
+        assert_eq!(v["targets"][0]["precondition"]["status"], "panics");
         assert!(!temp.path().join("unused").exists());
     }
 }
 
 #[test]
 fn launch_failure_preserves_selection_witness_and_keep_inventory() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = verificable::Workspace::create(None).unwrap();
     let src = format!("// PRIVATE source\n{PACKET}");
     let args = [
         "--function",
@@ -129,7 +129,7 @@ fn launch_failure_preserves_selection_witness_and_keep_inventory() {
         "held",
         "-",
     ];
-    let out = run(temp.path(), &args, &src);
+    let out = run(temp.dir(), &args, &src);
     let kind = if cfg!(windows) { "evidence" } else { "launch" };
     let v = rejected(out, 3, "tool_error", kind);
     assert_eq!(v["scope"], "function");
@@ -141,13 +141,12 @@ fn launch_failure_preserves_selection_witness_and_keep_inventory() {
     );
     assert_eq!(v["excluded"][0]["name"], "valid_length");
     let saved: Value =
-        serde_json::from_slice(&fs::read(temp.path().join("held/selection.json")).unwrap())
-            .unwrap();
+        serde_json::from_slice(&fs::read(temp.dir().join("held/selection.json")).unwrap()).unwrap();
     for field in ["scope", "targets", "excluded", "blockers", "excludes_debug"] {
         assert_eq!(v[field], saved[field]);
     }
     let out = run(
-        temp.path(),
+        temp.dir(),
         &["--strict", "--json", "--keep", "held", "-"],
         PACKET,
     );
@@ -161,7 +160,7 @@ fn launch_failure_preserves_selection_witness_and_keep_inventory() {
 fn child_output_is_private_and_tool_evidence_and_timeout_are_distinct() {
     use std::os::unix::fs::PermissionsExt;
     let temp = tempfile::tempdir().unwrap();
-    let cargo = temp.path().join("cargo");
+    let hax = temp.path().join("cargo-hax");
     // Only the sleeping child is meant to exercise the short deadline.
     // A busy builder may need more than a second just to spawn the tool.
     for (script, timeout, code, status, kind) in [
@@ -170,11 +169,11 @@ fn child_output_is_private_and_tool_evidence_and_timeout_are_distinct() {
         ("exec /bin/sleep 5", "1", 124, "timeout", "timeout"),
     ] {
         fs::write(
-            &cargo,
+            &hax,
             format!("#!/bin/sh\necho PRIVATE\necho PRIVATE >&2\n{script}\n"),
         )
         .unwrap();
-        fs::set_permissions(&cargo, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::set_permissions(&hax, fs::Permissions::from_mode(0o700)).unwrap();
         let out = run(
             temp.path(),
             &["--json", "--timeout", timeout, "--verbose", "-"],

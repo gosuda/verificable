@@ -18,6 +18,8 @@
 //! # Ok::<_, verificable::Error>(())
 //! ```
 mod boolean_contracts;
+mod dependencies;
+mod environment;
 mod guard;
 mod input;
 mod loops;
@@ -28,6 +30,14 @@ mod project;
 mod proof;
 mod registration;
 mod selection;
+mod settings;
+pub mod testing;
+mod tools;
+mod workspace;
+
+// The CLI runs its own checks of the installed tools in the same kind of place.
+#[doc(hidden)]
+pub use workspace::Workspace;
 
 pub use preconditions::Status as Precondition;
 pub use selection::{
@@ -217,35 +227,38 @@ impl Verifier {
         input: &input::Input<'_>,
         scope: Option<&Scan>,
     ) -> Result<Report, Error> {
-        let scratch;
-        let dir = if let Some(path) = &self.keep {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::DirBuilderExt;
-                fs::DirBuilder::new().mode(0o700).create(path)?;
+        self.workspace(start, |runner| {
+            if let Some(scan) = scope {
+                fs::write(runner.dir.join("selection.json"), scan.json().to_string())?;
             }
-            #[cfg(not(unix))]
-            fs::create_dir(path)?;
-            path.canonicalize()?
-        } else {
-            scratch = tempfile::Builder::new().prefix("verificable-").tempdir()?;
-            scratch.path().canonicalize()?
-        };
+            project::verify(runner, input, self.reuse_dependencies, scope)
+        })
+    }
+
+    /// Proofs and tests share the private directory, its cleanup after an
+    /// interruption, the time budget and --keep.
+    fn workspace<T>(
+        &self,
+        start: Instant,
+        work: impl FnOnce(&process::Runner<'_>) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let workspace = Workspace::create(self.keep.as_deref())?;
+        let dir = workspace.dir();
+        if self.verbose {
+            eprintln!("[workspace] {}", dir.display());
+        }
         let runner = process::Runner {
-            dir: &dir,
+            dir,
             start,
             timeout: self.timeout,
             verbose: self.verbose,
             #[cfg(unix)]
             scratch: if self.keep.is_none() && start.elapsed() < self.timeout {
-                Some(process::ScratchGuard::start(&dir)?)
+                Some(process::ScratchGuard::start(dir)?)
             } else {
                 None
             },
         };
-        if let Some(scan) = scope {
-            fs::write(dir.join("selection.json"), scan.json().to_string())?;
-        }
-        project::verify(&runner, input, self.reuse_dependencies, scope)
+        work(&runner)
     }
 }

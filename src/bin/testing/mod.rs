@@ -1,0 +1,148 @@
+//! `cargo verificable test`. Output never uses the words of a proof result
+//! for a function that was only tested.
+mod project;
+
+use super::{function_name, output};
+use serde_json::{Value, json};
+use std::{
+    ffi::OsString,
+    fs,
+    io::{self, Read},
+    time::Duration,
+};
+use verificable::testing::{Edition, Tester};
+
+const USAGE: &str = "usage: cargo verificable test [--json] [--prove] [--function NAME] [--cases N] [--miri-cases N] [--seed N] [--edition YEAR] [--replay TOKEN] [--timeout SECONDS] [--keep NEW_DIR] [--no-cache] [--verbose] [--] [FILE.rs]";
+
+struct Request {
+    tester: Tester,
+    function: Option<String>,
+    path: Option<OsString>,
+    file_option: Option<String>,
+}
+
+fn parse(args: Vec<OsString>) -> Option<Request> {
+    let mut tester = Tester::default();
+    let mut function = None;
+    let mut path = None;
+    let mut seen = Vec::new();
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        let text = arg.to_str().map(str::to_owned);
+        if let Some(flag) = text.as_deref().filter(|s| s.starts_with("--")) {
+            if seen.iter().any(|s| s == flag) {
+                return None;
+            }
+            seen.push(flag.to_owned());
+        }
+        let number = |arg: Option<OsString>| arg?.to_str()?.parse::<u64>().ok();
+        match text.as_deref() {
+            Some("--") if path.is_none() && args.len() == 1 => {
+                path = args.next();
+                break;
+            }
+            Some("--json") => {}
+            Some("--prove") => tester.prove = true,
+            Some("--no-cache") => tester.verifier.reuse_dependencies = false,
+            Some("--verbose") => tester.verifier.verbose = true,
+            Some("--function") => function = Some(function_name(args.next())?),
+            Some("--cases") => {
+                let cases = number(args.next()).filter(|n| (1..=10_000_000).contains(n))?;
+                tester.cases = cases as usize;
+            }
+            Some("--miri-cases") => {
+                let cases = number(args.next()).filter(|n| (1..=1_000_000).contains(n))?;
+                tester.miri_cases = cases as usize;
+            }
+            Some("--edition") => tester.edition = Edition::named(args.next()?.to_str()?)?,
+            Some("--seed") => tester.seed = number(args.next())?,
+            Some("--replay") => tester.replay = Some(args.next()?.into_string().ok()?),
+            Some("--keep") => tester.verifier.keep = Some(args.next()?.into()),
+            Some("--timeout") => {
+                let seconds = number(args.next()).filter(|n| *n > 0)?;
+                tester.verifier.timeout = Duration::from_secs(seconds);
+            }
+            Some(s) if s != "-" && s.starts_with('-') => return None,
+            _ if path.is_none() => path = Some(arg),
+            _ => return None,
+        }
+    }
+    Some(Request {
+        tester,
+        function,
+        path,
+        file_option: seen.into_iter().find(|flag| {
+            matches!(
+                flag.as_str(),
+                "--edition" | "--function" | "--replay" | "--keep"
+            )
+        }),
+    })
+}
+
+pub(super) fn run(args: Vec<OsString>) -> Result<(), (u8, String)> {
+    // A usage error can precede --json. A path after -- is never a flag.
+    let json = args
+        .iter()
+        .take_while(|a| *a != "--")
+        .any(|a| a == "--json");
+    let reject = |kind: &str, message: String| {
+        if json {
+            println!("{}", invalid(kind, &message));
+        }
+        Err((2, message))
+    };
+    let Some(Request {
+        tester,
+        function,
+        path,
+        file_option,
+    }) = parse(args)
+    else {
+        return reject("usage", USAGE.into());
+    };
+    let Some(file) = path else {
+        return project::run(&tester, json, file_option.as_deref());
+    };
+    let source = if file == "-" {
+        let mut text = String::new();
+        io::stdin().read_to_string(&mut text).map(|_| text)
+    } else {
+        fs::read_to_string(&file)
+    };
+    let source = match source {
+        Ok(source) => source,
+        Err(error) if json => {
+            drop(error);
+            return reject("read", "Could not read the Rust input as UTF-8.".into());
+        }
+        Err(error) => return Err((2, format!("cannot read {:?}: {error}", file))),
+    };
+    let report = match tester.test(&source, function.as_deref()) {
+        Ok(report) => report,
+        Err(error) => return reject("input", error.to_string()),
+    };
+    let code = report.exit_code();
+    if json {
+        let mut value = report.json();
+        if let Some(error) = &report.error {
+            value["error"] = output::diagnostic(error);
+        }
+        println!("{value}");
+    } else {
+        print!("{}", report.text(&file.to_string_lossy()));
+    }
+    match (code, &report.error) {
+        (0, _) => Ok(()),
+        (_, Some(error)) => Err((code, error.to_string())),
+        _ => Err((code, format!("{} (exit code {code})", report.status()))),
+    }
+}
+
+fn invalid(kind: &str, message: &str) -> Value {
+    json!({
+        "status": "input_error", "exit_code": 2, "verified": false, "file_verified": false,
+        "version": env!("CARGO_PKG_VERSION"), "scope": null, "seed": null, "edition": null, "targets": [],
+        "error": {"kind": kind, "stage": null, "message": message},
+    })
+}

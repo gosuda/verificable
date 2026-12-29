@@ -198,7 +198,7 @@ fn only_recheck_launches_tools_and_hands_over_the_old_contract_on_the_new_body()
     let body = IDENT.replace("{ x }", "{ 7 }");
     fs::write(root.join("base.rs"), IDENT).unwrap();
     fs::write(root.join("now.rs"), body.replace("r == x", "true")).unwrap();
-    for tool in ["git", "lean", "lake", "cargo"] {
+    for tool in ["git", "lean", "lake", "cargo-hax"] {
         let path = root.join(tool);
         fs::write(
             &path,
@@ -217,7 +217,7 @@ fn only_recheck_launches_tools_and_hands_over_the_old_contract_on_the_new_body()
     assert!(!v.to_string().contains("PRIVATE"));
     assert!(v["message"].as_str().unwrap().contains("hax"));
     assert_eq!(
-        fs::read_to_string(root.join("cargo.called"))
+        fs::read_to_string(root.join("cargo-hax.called"))
             .unwrap()
             .trim(),
         body

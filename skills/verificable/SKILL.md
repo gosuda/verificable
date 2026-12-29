@@ -1,6 +1,6 @@
 ---
 name: verificable
-description: Check Rust functions and methods for panic freedom or hax_lib contracts with Verificable, register cargo tests, and diagnose open goals and tool failures.
+description: Check Rust functions and methods for panic freedom or hax_lib contracts with Verificable, test loops, unsafe code and async functions with generated inputs, register cargo tests, and diagnose open goals and tool failures.
 ---
 
 # Check Rust with Verificable 0.1.2
@@ -128,7 +128,7 @@ does not prove anything or check which parent modules and features Cargo
 activates. Never report a syntax candidate as verified. Resolve blockers
 and have the user review any change in scope. A synchronous helper can be
 checked in an async project. Exclude `async fn`, async blocks and `.await`
-from proof claims, even when the helper succeeds.
+from proof claims, even when the helper succeeds. They can be [tested](#test-an-async-function).
 
 On Linux x86-64 GNU, Linux arm64 GNU and macOS arm64, install missing tools
 in an authorized environment with Git, curl, a C toolchain, rustup and elan.
@@ -177,7 +177,9 @@ skill. Preserve existing files. Each Cargo package opts into tests separately.
 ## Verify the file
 
 Scan inputs up to 2 MiB and 262,144 tokens. Excessive nesting and reserved
-Lean names such as `ok` and `fail` can also block verification.
+Lean names can also block verification, for example `ok` anywhere, a function
+called `spec` or a type called `Unit`. Report the declaration that the blocker
+names. Rename it only with the user's agreement.
 Use Rust 2024, lowercase ASCII function names and scalar `u8`, `u16`,
 `u32`, `u64` or `bool` values. Free functions need at least one parameter
 and a scalar return. Parameters pass by value except for an optional first
@@ -212,8 +214,9 @@ argument of the same type. Use `while i < bound { i += 1; }` or a descending
 the invariant and termination. Never execute a stalled loop to test it.
 
 External constants or calls, aliases, arbitrary macros, unsafe code, other
-loops and generics fall outside the subset. Use property tests for loops, integration
-tests for calls and concurrency tests for interleavings. A sequential retry
+loops and generics fall outside the subset. Use [`cargo verificable test`](#test-code-that-lean-cannot-check)
+for loops, unsafe code and async functions, integration tests for calls and
+concurrency tests for threads. A sequential retry
 test should also check post-state. In the [Quota example](https://github.com/gosuda/verificable/blob/main/demo/quota/quota.rs)
 a stale cancellation returns false and preserves the total even when it
 incorrectly releases a newer reservation.
@@ -228,10 +231,12 @@ incorrectly releases a newer reservation.
 
 Inspect each `precondition`. Report `absent` as unconditional and `witness`
 as one satisfying assignment. A witness cannot justify a caller restriction.
-Both `impossible` and `unknown` block verification with exit 2. For `unknown`,
-report the reason. The bounded check may hit a limit or find arithmetic
-that can panic, such as `x + 1 > 0` at `u8::MAX`. Review assumptions against
-callers. Never narrow inputs to bypass this check or claim a Lean existence proof.
+`impossible`, `panics` and `unknown` block verification with exit 2. Report them
+separately. `panics` means the condition itself overflows or divides by zero, such
+as `x + 1 > 0` at `u8::MAX`. Give the input in `panics_on` and whether another
+input satisfies the condition (`satisfiable`, `null` if not established). For
+`unknown`, report the reason. The bounded check may hit a limit. Review assumptions
+against callers. Never narrow inputs to bypass this check or claim a Lean existence proof.
 
 Report `normalized_postcondition=true` when present. It marks an equivalent
 conditional for a typed Boolean equality in the temporary Rust input to hax.
@@ -268,6 +273,184 @@ pub fn valid_length(length: u32) -> bool {
     length != 0 && length < 4097
 }
 ```
+
+## Test code that Lean cannot check
+
+In 0.2.0, use `cargo verificable test` for functions that `scan` excludes because
+of loops, unsafe code, `async`, slices or other unsupported features. It runs
+`requires` and `ensures` as property-based tests without hax or Lean. Only run
+it on trusted code. It can call `fn main()` too.
+
+```sh
+cargo verificable test
+cargo verificable test --json
+cargo verificable test --json src/search.rs
+```
+
+Without a file, the nearest `Cargo.toml` selects the package. A virtual
+workspace root selects Cargo's default members. The command reads each
+package's edition. It starts at library and binary targets and follows
+`mod part;` to `part.rs` or `part/mod.rs`, including nested declarations and
+literal `#[path]` attributes. It skips `#[cfg(test)]` modules, build scripts
+and Cargo's test, example and benchmark targets. It compiles each file
+separately, once.
+
+For `scope` equal to `project`, read every entry of `files`. Report its `path`,
+`edition`, `status`, `targets` and any `error`. An `empty` file is harmless.
+Missing or conditional modules, functions in inline modules and functions
+that need another file, a `crate::` path or another crate can leave the run
+`incomplete` (8). If there is nothing to test or prove anywhere, expect exit 2.
+A timeout (124), tool error (3) or input error (2) can take priority over
+a failing input (7). Check all results. One `--timeout` covers the project.
+
+A file path limits the test to that file. It does not follow `mod part;`.
+Use a file with `--function`, `--replay`, `--keep` or `--edition`. For a single
+file the default edition is 2024. Add `--edition 2018` or `--edition 2021`
+when needed. `init --test` still registers one file per package.
+
+`verified` means that Lean proved the function for every allowed input. `tested`
+means that no input that ran failed. Never report `tested` as a proof or as
+correct for all inputs. Say which functions were only tested, with `methods`,
+`inputs`, `filtered`, `unchecked`, `exhaustive`, `max_length`, `seed` and `edition`.
+For `cancellation`, also report `dropped_waits` and `waits`.
+No slice, vector or string is longer than `max_length`. With
+`property: "panic_freedom"`, no contract was checked, only panics, overflow, crashes
+and inputs that run for more than 10 seconds.
+
+| Class | Required methods |
+| --- | --- |
+| `loop` | `pbt` |
+| `unsafe` | `pbt`, `miri` |
+| `async` | `pbt`, `schedules`, `cancellation` |
+| `other` | `pbt` |
+
+A function in several classes needs all of their methods. `miri` repeats inputs in
+Miri to find undefined behavior behind a correct result. Without the pinned
+nightly and its `miri` and `rust-src` components, unsafe code stays `incomplete`
+with `missing: ["miri"]`. Install them only when authorized. Never report unsafe
+code as tested without Miri. State the safety conditions of an `unsafe fn` in
+`requires`, from its safety comment. Unsafe code in a macro, a trait or the contract
+counts too.
+
+In `ensures`, `x` is the value before the call and `future(x)` the value after it.
+Use `future` for a `&mut T` argument and for a shared one that can change, such as
+`&Cell<T>`, `&Mutex<T>` or an atomic.
+
+Two arguments of the same type can be the same object if the function can change
+them through a shared reference, and the caller can keep a clone of an `Arc<T>`.
+`called as` in `failure.input` shows such a call. Exclude it with
+`requires(!std::ptr::eq(a, b))` or `requires(Arc::strong_count(&x) == 1)` only if the
+requirements or every caller guarantee it.
+
+A method that is `not_applicable` has a `reason` and is not required. Report the
+`notes` of a function. They say what its result does not cover.
+
+Follow the exit code.
+
+- **0** means that Lean proved every selected function. It needs `--prove`.
+- **6** means that at least one function was only tested and nothing failed.
+- **7** means that a test found a failing input, or one that ran for more than 10
+  seconds. If `failure.reproduced` is false, the input passed in a new process.
+  Look for state outside the arguments. Read `failure.kind`, `failure.input`
+  and `failure.message`. Compare the input with the requirements first. Fix
+  the function if the input is allowed and the result is wrong. Change a
+  contract only if the requirements say something else. Add the input as an
+  ordinary regression test.
+- **8** means that the result is incomplete. Read each target. For
+  `proof_required`, add `--prove` or prove it with `--function NAME`. For
+  `incomplete`, read `missing` and the method's `reason`. A missing `cancellation`
+  usually needs an [invariant](#test-an-async-function). If `requires` filters
+  out too many inputs, report it. For `unsupported`, report the reason or
+  test the function in another way. `outer::inner` is a function inside another one.
+  Its contract was not checked, even if `outer` is `tested`. Propose moving it to
+  the top level.
+- **124** means that the time limit of the whole run ended.
+- **2** and **3** have the same meaning as for proofs. Earlier failures stay in the
+  result.
+
+To run a failure again, copy its replay token. For an async function it also
+repeats the order of the calls and the dropped calls.
+
+```sh
+cargo verificable test --function find --replay v1-0104 src/search.rs
+```
+
+It exits 7 while the input still fails. When the input passes it exits 8, because one
+input does not test the function. Run the whole test again after the fix.
+Use another `--seed` to try other inputs, orders and dropped calls. The same seed
+always runs the same ones.
+
+Never narrow `requires`, weaken `ensures` or `cancel_invariant`, lower `--cases` or
+remove a function to get a pass. Never rewrite a function to move it out of the
+proof language.
+When a type has an invariant that its private fields must satisfy, state it in
+`requires` and cite where the code or the docs establish it.
+
+`cargo verificable init --test` registers `tests/verificable_tested.rs`. It runs the
+tests and proves the provable functions, so it needs the proof tools if
+the file has any. It fails if a header changes, or a function, type, constant, macro
+or import that a contract uses. Review that change as a change of the contract, then
+delete the file and register again.
+
+### Test an async function
+
+`pbt` makes one call per input. `schedules` makes two or three calls on the same
+`&T` and `Arc<T>` arguments and switches between them at every `.await`, lock and
+atomic operation. `cancellation` drops calls at any of their waits, as a timeout or
+`select!` in the caller does. Read `orders` for the number of different orders
+that ran. They are never all possible orders.
+
+The dropped calls are a sample too. `waits` is the most waits of one call and
+`dropped_waits` the number of them at which a call was dropped. A defect at another
+wait is missed. If `dropped_waits` is smaller, run again with `--cases` at a few times
+`waits` and with another `--seed`, and report both numbers. `exhaustive` for `pbt` only
+covers the arguments of one call, never the orders or the dropped calls.
+
+A dropped call returns nothing, so `ensures` says nothing about it. Write what must
+hold afterwards in exactly this form above the function. A normal build ignores it.
+
+```rust
+    #[cfg_attr(any(), verificable::cancel_invariant(total(self) == old(total(self))))]
+    pub async fn transfer(&self, amount: u32) -> bool {
+```
+
+A name means the state after every call ended or was dropped. `old(...)` means the
+state before the first call. Only `&T`, `&mut T` and `Arc<T>` arguments can appear.
+Read a tokio `Mutex` with `try_lock().unwrap()`, because no call holds it then.
+
+In `ensures`, a shared argument has the value from the start of this call, and
+`future(x)` is the current one, which other calls can have changed. If another call
+holds a lock that `ensures` reads, the run counts as `unchecked` and not as an input.
+
+Derive the invariant from the requirements, not from the code.
+
+1. Find what a caller may still rely on after a timeout, in the docs, issues
+   and callers. Examples are a total that never changes, a slot that is
+   either free or owned, and a counter that never goes down.
+2. Write the condition so that it also holds when a call finished. The number of
+   dropped calls is unknown, so do not claim that nothing changed.
+3. Check that a wrong final state violates it. A condition that is always true
+   tests nothing.
+4. If no source says what must hold, report `cancellation` as missing and ask. Do
+   not guess an invariant that the code happens to meet.
+
+Do not import shuttle or add it to `Cargo.toml`. Keep the ordinary types. The test
+program replaces `Mutex`, `RwLock`, `Condvar` and `atomic` from `std::sync`,
+`tokio::sync::Mutex` and `tokio::task::yield_now`. The first test downloads a
+pinned shuttle. If that fails, `schedules` and `cancellation` are missing.
+
+Other parts of `tokio`, `std::thread`, other `std::sync` types such as `mpsc`,
+`Barrier` and `OnceLock`, waits of a `Condvar` with a time limit, `extern crate` and
+macros such as `tokio::select!` make the function `unsupported`. In any function, so do threads, files, sockets, child
+processes, `thread_local!`, statics that can change and macros of other crates.
+Report the reason. Do not replace a type only to make the test run. If such code
+is wrapped around a part that you can move into its own `async fn`, propose
+that and test the part.
+
+For a `deadlock` or a failure in `schedules`, read `order`, which names the call that
+ran at each step. For `cancellation`, read `dropped`. Check whether the requirements
+allow that order or that drop before you change the code. If the program only uses a
+runtime with one thread, a switch between two `.await`s cannot happen there.
 
 ## Register checks in a repository
 
@@ -373,7 +556,8 @@ through its own test harness.
 - **2** means usage or input rejection. **3** means a tool, workspace or
   evidence failure. **4** means the proof covers only a subset. Report
   exclusions and avoid claiming whole-file success. **5** is specific to
-  comparisons that need independent review. **124** means timeout.
+  comparisons that need independent review. **6**, **7** and **8** come from
+  [tests](#test-code-that-lean-cannot-check). **124** means timeout.
   Every other failure is inconclusive.
 
 For diagnostics, use `cargo verificable --verbose --keep NEW_DIR packet.rs`
@@ -382,8 +566,16 @@ precede directory creation. For initial tool failures, check `NEW_DIR/hax.log`
 and the CLI error. Inspect `selection.json`, `src/lib.rs`, `extract.log`, `prove.log`, `audit.log`
 and `replay.log` as available. Keep logs private. If ancestor Cargo or
 toolchain settings block extraction, use a clean `TMPDIR` or a fresh
-`--keep` path outside the project. The shared cache reuses dependencies
-only. Each run extracts the source and checks fresh proofs. Damaged shared
+`--keep` path outside the project. If exit 3 names a directory that other
+users can change, choose a path whose parents only the user can write to.
+Never change permissions to get past this check without the user's approval.
+Commands receive only [listed variables](https://github.com/gosuda/verificable#what-a-run-takes-from-your-setup)
+and none of the user's Cargo settings. A failed command names the variables it
+did not receive. If exit 3 names a Cargo setting, prefer a `TMPDIR` outside the
+home directory over editing the user's file. If it names a crate archive or an
+extraction tool that differs from the official one, report it. With approval,
+delete exactly what the message names and rerun.
+The shared cache reuses dependencies only. Each run extracts the source and checks fresh proofs. Damaged shared
 tactic objects trigger a private rebuild that leaves the cache intact.
 For cache errors retry with a new absolute `XDG_CACHE_HOME` or `--no-cache`.
 After an interruption, leave the lock file in place and check that earlier

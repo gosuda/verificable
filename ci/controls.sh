@@ -3,6 +3,7 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 cd "$1/proofs/lean"
+work=$(cd ../../.. && pwd -P)
 # Remove only the discharger. Require the normalized length goal to remain open.
 sed 's/^    using "vrml"$/    using "skip"/' VerificableProof.lean > Without.lean
 status=0
@@ -28,7 +29,8 @@ grep -Fxq "'capacityFits' depends on axioms: [propext, Classical.choice, Quot.so
 timeout 120 lake env leanchecker -v HeuristicTests | grep -Fx 'replaying HeuristicTests'
 
 # Extract the three nonlinear examples once, then switch only the discharger.
-demo=$(mktemp -d "${TMPDIR:-/tmp}/verificable-tactics.XXXXXXXX")
+# A --keep path below a shared /tmp is refused.
+demo=$(mktemp -d "$work/verificable-tactics.XXXXXXXX")
 trap 'rm -rf "$demo"' EXIT
 cd "$demo"
 cp "$here/../demo/grid/grid.rs" arithmetic.rs

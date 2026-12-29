@@ -1,7 +1,8 @@
 """Run from the trusted base checkout with the job's read-only GH_TOKEN.
 
 python3 -I ci/contract_review.py [--pair-only] OWNER/REPO PR_NUMBER BASE_SHA HEAD_SHA
-Use --pair-only only if the independent comparison found no policy changes.
+The workflow uses --pair-only when the comparison needs no review or the
+repository has disabled independent approval. Always check both live SHAs.
 """
 
 from contextlib import closing
