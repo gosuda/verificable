@@ -1,0 +1,98 @@
+//! Generalize ordinary Cargo tests. Discovery is read-only. Changes require
+//! both an explicit all-tests scope and exactly one mutation.
+mod analyze;
+mod apply;
+mod generate;
+mod project;
+
+use std::{ffi::OsString, process::Command};
+
+const USAGE: &str = "\
+usage: cargo verificable generalize [--test NAME | --all-tests [--write | --replace]]
+
+cargo verificable generalize                       preview all tests
+cargo verificable generalize --all-tests           same read-only preview
+cargo verificable generalize --test refund         preview the refund integration target
+cargo verificable generalize --all-tests --write   add property tests beside the originals
+cargo verificable generalize --all-tests --replace keep the original name and fixed regression
+
+Preview follows Cargo's default members, unit tests and integration tests.
+Only scalar examples with an explicit relation or an independent hax_lib
+postcondition can become property tests. A fixed answer alone supplies no rule.
+Review suggestions and exclusions. No mode proves a property.
+
+Changes require --all-tests. --test NAME is preview only. Never combine --write
+and --replace. Both run the changed tests with Cargo offline before installation.
+Only use them on trusted projects. Build scripts, macros and tests can run code.
+Rerun a generated test with its ordinary Cargo target and -- --exact NAME.";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    Preview,
+    Write,
+    Replace,
+}
+
+fn parse(args: Vec<OsString>) -> Result<(Mode, Option<String>), String> {
+    let mut args = args.into_iter();
+    let mut target = None;
+    let mut all = false;
+    let mut mode = Mode::Preview;
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--test") if target.is_none() => {
+                let name = args
+                    .next()
+                    .and_then(|s| s.into_string().ok())
+                    .filter(|s| !s.trim().is_empty() && !s.starts_with('-'))
+                    .ok_or("--test needs a Cargo integration test target name")?;
+                target = Some(name);
+            }
+            Some("--all-tests") if !all => all = true,
+            Some("--write" | "--replace") if mode != Mode::Preview => {
+                return Err("choose exactly one of --write or --replace".into());
+            }
+            Some("--write") => mode = Mode::Write,
+            Some("--replace") => mode = Mode::Replace,
+            _ => return Err(format!("unknown or repeated option {arg:?}")),
+        }
+    }
+    if all && target.is_some() {
+        return Err("--test and --all-tests are mutually exclusive".into());
+    }
+    if mode != Mode::Preview && !all {
+        return Err("--write and --replace require --all-tests. --test is preview only".into());
+    }
+    Ok((mode, target))
+}
+
+fn cargo() -> Command {
+    Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+}
+
+pub(super) fn run(args: Vec<OsString>) -> Result<(), (u8, String)> {
+    if args.len() == 1 && matches!(args[0].to_str(), Some("-h" | "--help")) {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    let (mode, filter) = parse(args).map_err(|e| (2, format!("{e}\n{USAGE}")))?;
+    let project = project::discover(filter.as_deref()).map_err(|e| (2, e))?;
+    if mode == Mode::Preview {
+        println!("Read-only preview. No tests run or files changed.");
+    }
+    let plan = generate::plan(&project, mode).map_err(|e| (2, e))?;
+    if mode == Mode::Preview {
+        println!(
+            "Review the properties first. Use --all-tests --write to add tests or --all-tests --replace to keep the regressions in place."
+        );
+    } else if plan.changes.is_empty() {
+        println!("No changes needed.");
+    } else {
+        apply::install(&project, &plan).map_err(|e| (3, e))?;
+        println!(
+            "Cargo passed. Updated {} file(s). Rerun each test with its target and -- --exact NAME.",
+            plan.changes.len()
+        );
+    }
+    Ok(())
+}

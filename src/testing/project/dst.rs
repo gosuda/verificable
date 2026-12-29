@@ -142,6 +142,7 @@ fn declarations(package: &Value, manifest: &Path, path: &Path) -> Result<Vec<Tes
             property,
             classes: vec![],
             requires: false,
+            generation: None,
             max_length: None,
             precondition: None,
             outside_proof: Some("explicit deterministic simulation".into()),
