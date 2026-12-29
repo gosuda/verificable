@@ -116,13 +116,26 @@ impl Arb for bool {
     plain!();
 }
 
+// Printable ASCII has a short spelling. Keep only one choice per generated
+// character, including replacement characters from invalid scalar values.
+// Replaying older choices still accepts both spellings.
+fn character_choice(c: char) -> u64 {
+    if c.is_ascii_graphic() || c == ' ' {
+        (c as u64 + 95 - u64::from(b'a')) % 95
+    } else {
+        95 + c as u64
+    }
+}
+
 impl Arb for char {
     // The printable ASCII characters come first, starting at 'a'.
     fn arb(s: &mut Source) -> Self {
         let choice = s.draw(95 + 0x10_FFFF, |_, rng| match rng.up_to(19) {
             0..=15 => rng.up_to(94),
-            16 | 17 => 95 + rng.up_to(0x7FF),
-            _ => 95 + rng.up_to(0x10_FFFF),
+            n => {
+                let code = rng.up_to(if n <= 17 { 0x7FF } else { 0x10_FFFF });
+                character_choice(char::from_u32(code as u32).unwrap_or(char::REPLACEMENT_CHARACTER))
+            }
         });
         if choice < 95 {
             char::from(b' ' + ((choice as u8) + (b'a' - b' ')) % 95)
@@ -156,13 +169,19 @@ macro_rules! float {
                         <$t>::NEG_INFINITY,
                         <$t>::NAN,
                     ];
-                    match rng.up_to(9) {
-                        0..=3 => Source::magnitude(s, rng, WHOLE - 1),
-                        4..=6 => {
-                            let value: $t = special[rng.up_to(special.len() as u64 - 1) as usize];
-                            WHOLE.saturating_add(u64::from(value.to_bits()))
-                        }
-                        _ => WHOLE.saturating_add(rng.up_to(<$bits>::MAX as u64)),
+                    let value: $t = match rng.up_to(9) {
+                        0..=3 => return Source::magnitude(s, rng, WHOLE - 1),
+                        4..=6 => special[rng.up_to(special.len() as u64 - 1) as usize],
+                        _ => <$t>::from_bits(rng.up_to(<$bits>::MAX as u64) as $bits),
+                    };
+                    // Whole numbers, especially +0.0, can also occur as
+                    // bit patterns. Do not count them twice. Preserve -0.0
+                    // and distinct NaN payloads.
+                    let whole = value as u64;
+                    if whole < WHOLE && (whole as $t).to_bits() == value.to_bits() {
+                        whole
+                    } else {
+                        WHOLE.saturating_add(u64::from(value.to_bits()))
                     }
                 });
                 if choice < WHOLE {
@@ -201,8 +220,7 @@ impl Arb for String {
         s.repeat(planned, |s, i| {
             if let Some(&c) = text.get(i).filter(|c| c.is_ascii_graphic() || **c == ' ') {
                 // Offer the literal's character. Replaying uses the choice.
-                let offset = (c as u64 + 95 - u64::from(b'a')) % 95;
-                let choice = s.draw(95 + 0x10_FFFF, |_, _| offset);
+                let choice = s.draw(95 + 0x10_FFFF, |_, _| character_choice(c));
                 out.push(char::arb(&mut Source::replay(vec![choice])));
             } else {
                 out.push(char::arb(s));

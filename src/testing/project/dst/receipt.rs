@@ -5,7 +5,7 @@ use super::{
     Value, build, fs, input, missing,
 };
 use crate::testing::{
-    Failure, Kind,
+    Failure, Generation, Kind,
     dst::{CONTROLS, RECEIPT},
 };
 use serde::Deserialize;
@@ -15,6 +15,7 @@ use std::{fs::File, process::ExitStatus};
 #[derive(Deserialize)]
 struct Counts {
     seed: u64,
+    probes: u64,
     attempts: u64,
     inputs: u64,
     rejected: u64,
@@ -87,7 +88,9 @@ impl Suite {
         match status {
             "input_error" => return Err(input(event["error"].as_str().ok_or_else(missing)?)),
             "timeout" => return Err(Error::Timeout("dst-test")),
-            "error" => return Err(Error::Evidence("DST simulation failed to run".into())),
+            "error" if event.get("seed").is_none() => {
+                return Err(Error::Evidence("DST simulation failed to run".into()));
+            }
             _ => {}
         }
         let counts: Counts = serde_json::from_value(event.clone()).map_err(|_| missing())?;
@@ -96,24 +99,70 @@ impl Suite {
             .checked_sub(counts.rejected)
             .and_then(|n| n.checked_sub(counts.duplicates))
             .ok_or_else(missing)?;
-        let bad = &event["failure"];
+        let bad = event.get("failure").ok_or_else(missing)?;
+        let interruption = event.get("interruption").ok_or_else(missing)?;
+        let generation = match event.get("generation") {
+            Some(Value::Null) => None,
+            Some(mode) => Some(
+                [Generation::Direct, Generation::Partial, Generation::Filter]
+                    .into_iter()
+                    .find(|g| mode == g.as_str())
+                    .ok_or_else(missing)?,
+            ),
+            None => return Err(missing()),
+        };
         if options.seed.is_some_and(|s| s != counts.seed)
-            || options.replay.is_some() && status != "failed"
+            || options.replay.is_some()
+                && (status != "failed"
+                    || counts.inputs != 1
+                    || counts.paths != 1
+                    || counts.probes > 0)
+            || generation.is_none() && (counts.rejected > 0 || counts.probes > 0)
             || counts.inputs > expected
             || counts.inputs > counts.paths
             || counts.samples > counts.paths
             || counts.failures > counts.paths
-            || counts.interrupted != event["interruption"].is_string()
-            || (counts.failures > 0) != (status == "failed")
-            || !event["error"].is_null()
-            || (status == "failed") != !bad.is_null()
+            || counts.interrupted != interruption.is_string()
+            || !counts.interrupted && !interruption.is_null()
+            || !matches!(status, "failed" | "error")
+                && (status == "interrupted") != counts.interrupted
+            || status == "exhausted" && !counts.exhausted
+            || status != "error" && (counts.failures > 0) != (status == "failed")
+            || status != "error" && event.get("error") != Some(&Value::Null)
+            || (counts.failures > 0) == bad.is_null()
         {
             return Err(missing());
         }
+        if counts.failures > 0 {
+            // A later error (for example in the shrink predicate) does
+            // not erase the failing path found during the search.
+            if counts.inputs == 0 {
+                return Err(missing());
+            }
+            target.failure = Some(self.failure(target, options, counts.seed, bad)?);
+        }
         let run = &mut target.methods[0];
+        target.requires = generation.is_some();
+        target.generation = generation;
         run.inputs = counts.inputs;
         run.filtered = counts.rejected;
+        run.duplicates = counts.duplicates;
+        if options.replay.is_none() {
+            // MethodRun includes probes. The Cases report keeps them separate.
+            run.attempts = counts
+                .attempts
+                .checked_add(counts.probes)
+                .ok_or_else(missing)?;
+            if matches!(generation, Some(Generation::Direct | Generation::Partial)) {
+                run.guided = counts.attempts;
+            }
+        }
         match status {
+            "error" => {
+                run.reason = Some(event["error"].as_str().ok_or_else(missing)?.to_owned());
+                target.dst = Some(event);
+                return Err(Error::Evidence("DST simulation failed to run".into()));
+            }
             "passed" | "sampled"
                 if counts.inputs == expected
                     && counts.inputs > 0
@@ -125,34 +174,12 @@ impl Suite {
                 target.status = Status::Tested;
                 run.status = MethodStatus::Passed;
             }
-            "failed" if counts.inputs > 0 => {
-                let token = bad["replay"].as_str().ok_or_else(missing)?;
-                let replay = Replay::decode(token).map_err(|_| missing())?;
-                if replay.package != self.package
-                    || replay.name != target.name
-                    || replay.engine != target.property
-                    || replay.seed != counts.seed
-                    || options.replay.as_ref().is_some_and(|saved| saved != token)
-                    || bad["reproduced"] != options.replay.is_some()
-                {
-                    return Err(missing());
-                }
-                target.failure = Some(Failure {
-                    kind: Kind::InvariantViolated,
-                    method: Method::Dst,
-                    message: bad["reason"].as_str().ok_or_else(missing)?.into(),
-                    input: vec![("case".into(), bad["input"].to_string())],
-                    result: None,
-                    order: vec![],
-                    replay: token.into(),
-                    shrunk: false,
-                    reproduced: options.replay.is_some(),
-                });
+            "failed" => {
                 target.status = Status::Failed;
                 run.status = MethodStatus::Failed;
             }
             "empty" | "exhausted" | "interrupted" => {
-                let cause = event["interruption"].as_str().unwrap_or(status);
+                let cause = interruption.as_str().unwrap_or(status);
                 target.reason = Some(format!("DST {cause}"));
                 run.reason = target.reason.clone();
             }
@@ -160,5 +187,37 @@ impl Suite {
         }
         target.dst = Some(event);
         Ok(())
+    }
+
+    fn failure(
+        &self,
+        target: &TestTarget,
+        options: &Options,
+        seed: u64,
+        bad: &Value,
+    ) -> Result<Failure, Error> {
+        let token = bad["replay"].as_str().ok_or_else(missing)?;
+        let replay = Replay::decode(token).map_err(|_| missing())?;
+        if replay.package != self.package
+            || replay.name != target.name
+            || replay.engine != target.property
+            || replay.seed != seed
+            || !replay.matches(bad)
+            || options.replay.as_ref().is_some_and(|saved| saved != token)
+            || bad["reproduced"] != options.replay.is_some()
+        {
+            return Err(missing());
+        }
+        Ok(Failure {
+            kind: Kind::InvariantViolated,
+            method: Method::Dst,
+            message: bad["reason"].as_str().ok_or_else(missing)?.into(),
+            input: vec![("case".into(), bad["input"].to_string())],
+            result: None,
+            order: vec![],
+            replay: token.into(),
+            shrunk: false,
+            reproduced: options.replay.is_some(),
+        })
     }
 }

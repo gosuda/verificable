@@ -3,7 +3,7 @@
 //! every replay consume ordinary v1 choices.
 use super::{
     choices::{self, Deck, Hints, Proposal, Source},
-    generation::{Generation, Kind, NOTHING, Number, Op, Plan, Rule, Term},
+    generation::{Kind, NOTHING, Number, Op, Plan, Rule, Term, boundary, probes},
     rt::Target,
 };
 
@@ -33,32 +33,10 @@ fn proposal(kind: Kind, n: u128) -> Option<Proposal> {
     })
 }
 
-/// Include both extremes and opposing extremes for pairs of parameters.
-/// A parameter's position can change without hiding an underflow at zero.
-fn boundary(edge: usize, index: usize, max: u128) -> u128 {
-    match edge {
-        0 => 0,
-        1 => max,
-        2 => max.min(1),
-        3 => max.saturating_sub(1),
-        _ if ((index >> ((edge - 4) / 2)) + edge).is_multiple_of(2) => 0,
-        _ => max,
-    }
-}
-
 impl Guide {
     pub fn new(target: &Target, scheduled: bool) -> Option<Self> {
         let plan = target.generation?();
-        let mut draws = 0;
-        let edges = if plan.generation() == Generation::Filter {
-            0
-        } else {
-            plan.draw(|_| {
-                draws += 1;
-                0
-            });
-            if draws > 1 { 6 } else { 4 }
-        };
+        let edges = plan.edges();
         Some(Self {
             plan,
             edges,
@@ -73,34 +51,34 @@ impl Guide {
         if self.plan.kinds.iter().all(|k| *k == Kind::Other) {
             return 0;
         }
-        let n = self.plan.kinds.len().clamp(1, 32);
-        let raw = 4 + 2 * n.next_power_of_two().ilog2() as usize;
-        raw + self.edges.max(1)
+        probes(self.plan.kinds.len()) + self.edges.max(1)
     }
 
     /// Ordinary probes do not impose any inferred relationship. In
     /// particular they can still panic while evaluating the precondition.
     fn probe(&self, source: &mut Source, edge: usize) {
         for (i, kind) in self.plan.kinds.iter().copied().enumerate() {
-            let span = kind.bounds();
-            let n = match (kind, boundary(edge, i, span.hi.1)) {
-                (Kind::Signed(_), 0) => span.lo.1,
-                (Kind::Signed(_), _) if edge == 2 => 0,
-                (_, n) => n,
-            };
-            source.proposals.push(vec![proposal(kind, n); self.calls]);
+            let value = kind.independent(edge, i).and_then(|n| proposal(kind, n));
+            source.proposals.push(vec![value; self.calls]);
         }
     }
 
     /// Draw unrelated arguments and vector elements as before. Several
     /// overlapping calls get their own values but see the same shared slice.
-    fn apply(&self, source: &mut Source, edge: Option<usize>, mut pick: impl FnMut(u64) -> u64) {
+    fn apply(
+        &self,
+        source: &mut Source,
+        edge: Option<usize>,
+        mut pick: impl FnMut(u64) -> u64,
+    ) -> bool {
+        let mut guided = false;
         let mut plan = self.plan.clone();
         let mut proposals = vec![Vec::with_capacity(self.calls); plan.kinds.len()];
         for call in 0..self.calls {
             let values = plan.draw(&mut pick);
             for (i, value) in values.into_iter().enumerate() {
                 let kind = plan.kinds[i];
+                guided |= value.is_some();
                 if call == 0
                     && self.calls > 1
                     && self.shared.contains(&i)
@@ -114,7 +92,7 @@ impl Guide {
                         Term::Literal(Number(-i8::from(negative), n)),
                     ));
                 }
-                let value = value.or_else(|| edge.map(|e| boundary(e, i, kind.bounds().hi.1)));
+                let value = value.or_else(|| edge.and_then(|e| kind.independent(e, i)));
                 proposals[i].push(value.and_then(|n| proposal(kind, n)));
             }
         }
@@ -122,6 +100,7 @@ impl Guide {
             values.reverse();
         }
         source.proposals = proposals;
+        guided
     }
 
     /// Only offsets are temporary. The actual selected values are written
@@ -144,7 +123,7 @@ impl Guide {
         }
         let mut offsets = Source::random(seed, Hints::default());
         let edge = (attempt < self.edges).then_some(attempt);
-        self.apply(source, edge, |max| {
+        let guided = self.apply(source, edge, |max| {
             offsets.draw(max, |s, rng| {
                 let preferred = edge.map(|e| boundary(e, s.position(), max.into()) as u64);
                 if s.position() == 0 {
@@ -154,7 +133,7 @@ impl Guide {
                 }
             })
         });
-        Some(offsets.choices())
+        guided.then(|| offsets.choices())
     }
 
     /// Simplify the independent choices first. For example, lowering one

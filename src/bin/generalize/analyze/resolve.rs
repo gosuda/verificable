@@ -1,37 +1,123 @@
-//! Restrict cross-file matching to the Cargo library and unambiguous module
-//! paths. A last-segment match could attach another function's contract.
+//! Never borrow the contract of a function that merely shares a name.
+//! Resolve ordinary declarations and imports, refusing ambiguous paths.
 use super::Context;
-use crate::generalize::project::Target;
-use syn::{Item, ItemFn, Path, UseTree};
+use crate::generalize::project::{Module, Target};
+use syn::{Ident, Item, ItemFn, Path, UseTree};
 
-fn imports(tree: &UseTree, prefix: &mut Vec<String>, first: &str, paths: &mut Vec<Vec<String>>) {
-    let mut add = |name: &syn::Ident| {
-        let mut path = prefix.clone();
-        if name != "self" {
-            path.push(name.to_string());
+fn name(id: &Ident) -> String {
+    id.to_string().trim_start_matches("r#").to_owned()
+}
+
+struct Import {
+    parts: Vec<String>,
+    absolute: bool,
+    glob: bool,
+    conditional: bool,
+}
+
+fn imports(tree: &UseTree, prefix: &mut Vec<String>, first: &str, out: &mut Vec<Import>) {
+    let mut add = |id: Option<&Ident>| {
+        let mut parts = prefix.clone();
+        match id {
+            Some(id) if id != "self" => parts.push(name(id)),
+            None => parts.push(first.to_owned()),
+            _ => {}
         }
-        paths.push(path);
+        out.push(Import {
+            parts,
+            absolute: false,
+            glob: id.is_none(),
+            conditional: false,
+        });
     };
     match tree {
-        UseTree::Name(n) if n.ident == first => add(&n.ident),
-        UseTree::Rename(r) if r.rename == first => add(&r.ident),
-        UseTree::Group(g) => {
-            for child in &g.items {
-                imports(child, prefix, first, paths);
+        UseTree::Name(n)
+            if name(&n.ident) == first
+                || n.ident == "self" && prefix.last().is_some_and(|p| p == first) =>
+        {
+            add(Some(&n.ident))
+        }
+        UseTree::Rename(r) if name(&r.rename) == first => add(Some(&r.ident)),
+        UseTree::Group(group) => {
+            for child in &group.items {
+                imports(child, prefix, first, out);
             }
         }
         UseTree::Path(p) => {
-            prefix.push(p.ident.to_string());
-            imports(&p.tree, prefix, first, paths);
+            prefix.push(name(&p.ident));
+            imports(&p.tree, prefix, first, out);
             prefix.pop();
         }
-        UseTree::Glob(_) => {
-            let mut path = prefix.clone();
-            path.push(first.to_owned());
-            paths.push(path);
-        }
+        UseTree::Glob(_) if !prefix.first().is_some_and(|p| p == first) => add(None),
         _ => {}
     }
+}
+
+#[derive(Clone, Copy)]
+struct Scope<'a> {
+    target: &'a Target,
+    module: &'a Module,
+}
+
+impl<'a> Scope<'a> {
+    fn find(target: &'a Target, path: &str) -> Option<Self> {
+        let mut modules = target.modules.iter().filter(|m| m.name == path);
+        let module = modules.next()?;
+        (module.hold.is_none() && modules.next().is_none()).then_some(Self { target, module })
+    }
+
+    fn declarations(self, first: &str, leaf: bool) -> Option<(Option<&'a Item>, Vec<Import>)> {
+        let mut declaration = None;
+        let mut matches = Vec::new();
+        for item in &self.module.items {
+            let id = match item {
+                Item::Use(u) => {
+                    let offset = matches.len();
+                    imports(&u.tree, &mut Vec::new(), first, &mut matches);
+                    for import in &mut matches[offset..] {
+                        import.absolute = u.leading_colon.is_some();
+                        import.conditional = !u.attrs.is_empty();
+                    }
+                    continue;
+                }
+                Item::ExternCrate(e) if !leaf => {
+                    let alias = e.rename.as_ref().map_or(&e.ident, |(_, id)| id);
+                    if name(alias) == first {
+                        matches.push(Import {
+                            parts: vec![name(&e.ident)],
+                            absolute: true,
+                            glob: false,
+                            conditional: !e.attrs.is_empty(),
+                        });
+                    }
+                    continue;
+                }
+                Item::Fn(f) if leaf => &f.sig.ident,
+                Item::Const(c) if leaf => &c.ident,
+                Item::Static(s) if leaf => &s.ident,
+                Item::Mod(m) if !leaf => &m.ident,
+                Item::Type(t) if !leaf => &t.ident,
+                Item::Enum(e) if !leaf => &e.ident,
+                Item::Union(u) if !leaf => &u.ident,
+                Item::Trait(t) if !leaf => &t.ident,
+                Item::Struct(s) => &s.ident,
+                _ => continue,
+            };
+            if name(id) == first && declaration.replace(item).is_some() {
+                return None;
+            }
+        }
+        if declaration.is_some() || matches.iter().any(|m| !m.glob) {
+            matches.retain(|m| !m.glob);
+        }
+        Some((declaration, matches))
+    }
+}
+
+enum Base {
+    Lexical,
+    Qualified,
+    External,
 }
 
 impl<'a> Context<'a> {
@@ -39,83 +125,76 @@ impl<'a> Context<'a> {
         if path.segments.iter().any(|s| !s.arguments.is_empty()) {
             return None;
         }
-        let parts: Vec<_> = path.segments.iter().map(|s| s.ident.to_string()).collect();
-        let first = parts.first()?;
-        let mut paths = Vec::new();
-        if path.leading_colon.is_none() && !matches!(first.as_str(), "super" | "crate" | "self") {
-            for item in &self.module.items {
-                if let Item::Use(u) = item
-                    && u.attrs.is_empty()
-                {
-                    imports(&u.tree, &mut Vec::new(), first, &mut paths);
-                }
-            }
-        }
-        paths.push(vec![first.clone()]);
-        let mut candidates = Vec::new();
-        for mut prefix in paths {
-            prefix.extend_from_slice(&parts[1..]);
-            let Some((target, module, name)) = self.locate(&prefix) else {
-                continue;
-            };
-            for scope in target.modules.iter().filter(|m| m.name == module) {
-                for item in &scope.items {
-                    if let Item::Fn(f) = item
-                        && f.sig.ident == name
-                    {
-                        if scope.hold.is_some() && target.selected {
-                            return None;
-                        }
-                        let code = self.project.files[&scope.path].code();
-                        candidates.push((f, code));
-                    }
-                }
-            }
-        }
-        match candidates.as_slice() {
-            [one] => Some(*one),
-            _ => None,
-        }
+        let parts: Vec<_> = path.segments.iter().map(|s| name(&s.ident)).collect();
+        let scope = Scope {
+            target: self.target,
+            module: self.module,
+        };
+        let base = if path.leading_colon.is_some() {
+            Base::External
+        } else {
+            Base::Lexical
+        };
+        self.lookup(scope, &parts, base, 0)
     }
 
-    fn locate<'b>(&self, path: &'b [String]) -> Option<(&'a Target, String, &'b str)> {
-        let (name, mut dirs) = path.split_last()?;
-        let mut target = self.target;
-        let mut base = self.module.name.as_str();
-        if let Some(first) = dirs.first() {
-            match first.as_str() {
-                "crate" => {
-                    base = "";
-                    dirs = &dirs[1..];
-                }
-                "self" => dirs = &dirs[1..],
-                "super" => {
-                    while dirs.first().is_some_and(|s| s == "super") {
-                        if base.is_empty() {
-                            return None;
-                        }
-                        base = base.rsplit_once("::").map_or("", |(s, _)| s);
-                        dirs = &dirs[1..];
-                    }
-                }
-                _ => {
-                    if let Some(lib) =
-                        self.package.targets.iter().find(|t| {
-                            t.kind == "lib" && t.name == *first && self.target.kind != "lib"
-                        })
-                    {
-                        target = lib;
-                        base = "";
-                        dirs = &dirs[1..];
-                    }
-                }
-            }
+    fn lookup(
+        &self,
+        scope: Scope<'a>,
+        parts: &[String],
+        base: Base,
+        depth: usize,
+    ) -> Option<(&'a ItemFn, &'a str)> {
+        // Bound even cyclic aliases. Only a fresh, unqualified path can
+        // fall back to the extern prelude (Rust 2018 and later).
+        if depth > 32 || parts.len() > 64 {
+            return None;
         }
-        let module = std::iter::once(base)
-            .filter(|b| !b.is_empty())
-            .chain(dirs.iter().map(String::as_str))
-            .collect::<Vec<_>>()
-            .join("::");
-        Some((target, module, name))
+        let (first, rest) = parts.split_first()?;
+        let descend = |target, path: &str| {
+            self.lookup(Scope::find(target, path)?, rest, Base::Qualified, depth + 1)
+        };
+        let external = || {
+            if !scope.target.extern_prelude || scope.target.kind == "lib" {
+                return None;
+            }
+            let library = self
+                .package
+                .targets
+                .iter()
+                .find(|t| t.kind == "lib" && t.name == *first)?;
+            descend(library, "")
+        };
+        if matches!(base, Base::External) {
+            return external();
+        }
+        match first.as_str() {
+            "crate" => return descend(scope.target, ""),
+            "self" => return descend(scope.target, &scope.module.name),
+            "super" if !scope.module.name.is_empty() => {
+                let parent = scope.module.name.rsplit_once("::").map_or("", |(p, _)| p);
+                return descend(scope.target, parent);
+            }
+            _ => {}
+        }
+        let (declared, imports) = scope.declarations(first, rest.is_empty())?;
+        match (declared, imports.as_slice()) {
+            (Some(Item::Fn(f)), []) => Some((f, self.project.files[&scope.module.path].code())),
+            (Some(Item::Mod(_)), []) => descend(scope.target, &scope.module.qualify(first)),
+            (None, [import]) if !import.conditional && scope.target.extern_prelude => {
+                let mut expanded = import.parts.clone();
+                expanded.extend_from_slice(rest);
+                let base = if import.absolute {
+                    Base::External
+                } else {
+                    Base::Lexical
+                };
+                self.lookup(scope, &expanded, base, depth + 1)
+            }
+            (None, []) if matches!(base, Base::Lexical) => external(),
+            // Never use the external contract if a local declaration,
+            // conditional import, unsupported alias or ambiguity shadowed it.
+            _ => None,
+        }
     }
 }

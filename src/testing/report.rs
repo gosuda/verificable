@@ -318,6 +318,10 @@ pub struct TestTarget {
 }
 
 impl TestTarget {
+    pub(super) fn dst_seed(&self) -> Option<u64> {
+        self.dst.as_ref()?["seed"].as_u64()
+    }
+
     /// The methods that must pass, without those that do not apply.
     pub fn required(&self) -> Vec<Method> {
         self.methods
@@ -369,8 +373,8 @@ impl fmt::Display for TestTarget {
             if dst["seed"].is_u64() {
                 write!(
                     f,
-                    " seed={} paths={} samples={} steps={} duplicates={}",
-                    dst["seed"], dst["paths"], dst["samples"], dst["steps"], dst["duplicates"]
+                    " seed={} paths={} samples={} steps={} probes={}",
+                    dst["seed"], dst["paths"], dst["samples"], dst["steps"], dst["probes"]
                 )?;
             }
         } else if self.status != Status::Unsupported {
@@ -403,7 +407,7 @@ impl fmt::Display for TestTarget {
             if run.unchecked > 0 {
                 write!(f, " unchecked={}", run.unchecked)?;
             }
-            if self.requires && run.attempts > 0 {
+            if (self.requires || run.method == Method::Dst) && run.attempts > 0 {
                 write!(
                     f,
                     " attempts={} guided={} duplicates={}",
@@ -463,7 +467,8 @@ impl fmt::Display for Failure {
 pub struct TestReport {
     /// `File` or `Function`. Tests never cover part of a file silently.
     pub scope: Scope,
-    /// The seed for inputs. The same source and seed give the same inputs.
+    /// The seed for inputs. Files with mixed DST seeds retain the project
+    /// default. Each scenario reports its actual seed in `dst`.
     pub seed: u64,
     /// The edition that the test programs used for the source.
     pub edition: Edition,
@@ -477,6 +482,14 @@ pub struct TestReport {
 }
 
 impl TestReport {
+    fn common_seed(&self) -> Option<u64> {
+        self.targets
+            .iter()
+            .filter_map(TestTarget::dst_seed)
+            .all(|seed| seed == self.seed)
+            .then_some(self.seed)
+    }
+
     /// 0 only when every selected function was proved. See the README for
     /// the other codes.
     pub fn exit_code(&self) -> u8 {
@@ -526,13 +539,17 @@ impl TestReport {
     /// `error` stays null here. The command adds its own diagnostic.
     pub fn json(&self) -> Value {
         let code = self.exit_code();
-        json!({
+        let mut value = json!({
             "status": self.status(), "exit_code": code, "verified": code == 0,
             "file_verified": code == 0 && self.file_verified,
             "version": env!("CARGO_PKG_VERSION"), "scope": self.scope.to_string(),
             "seed": self.seed, "edition": self.edition.as_str(), "error": null,
             "targets": self.targets.iter().map(TestTarget::json).collect::<Vec<_>>(),
-        })
+        });
+        if self.common_seed().is_none() {
+            value["seed_scope"] = json!("default");
+        }
+        value
     }
 
     /// Readable results. `file` only appears in the commands that replay a
@@ -567,7 +584,8 @@ impl TestReport {
         }
         out.push_str(&format!(
             "seed={} edition={} scope={}: {}\n",
-            self.seed,
+            self.common_seed()
+                .map_or_else(|| "per-scenario".into(), |seed| seed.to_string()),
             self.edition,
             self.scope,
             self.summary()

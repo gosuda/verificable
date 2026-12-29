@@ -1,8 +1,12 @@
 use super::{Arbitrary, Batch, Cases, Generation, Generator, Inputs};
-use crate::testing::generation::{self, Kind};
+use crate::testing::generation::{
+    self, Kind,
+    plan::{boundary, probes},
+};
 use crate::testing::harness::choices::Deck;
 use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::rc::Rc;
 
 /// Generate inputs using a Rust precondition and check that same expression
 /// on the actual values. One parameter produces one value. Multiple parameters
@@ -84,10 +88,9 @@ type Predicate<'a, C> = Box<dyn Fn(&C) -> bool + 'a>;
 type Build<C> = fn(&mut Generator, std::vec::IntoIter<Option<u128>>) -> C;
 
 struct Relation<'a, C> {
-    mode: Generation,
+    plan: Rc<generation::Plan>,
     test: Predicate<'a, C>,
     build: Build<C>,
-    signed_minima: Vec<(usize, u128)>,
 }
 
 pub(super) struct Conditions<'a, C> {
@@ -105,7 +108,10 @@ impl<C> Conditions<'_, C> {
 
     pub fn generation(&self) -> Option<Generation> {
         use Generation::*;
-        match (self.relation.as_ref().map(|r| r.mode), &self.filter) {
+        match (
+            self.relation.as_ref().map(|r| r.plan.generation()),
+            &self.filter,
+        ) {
             (mode, None) => mode,
             (None | Some(Filter), Some(_)) => Some(Filter),
             _ => Some(Partial),
@@ -134,33 +140,34 @@ fn evaluate(check: impl FnOnce() -> bool) -> Result<bool, String> {
 impl<C> Batch<'_, C> {
     // A constraint such as x+y == n must not hide overflow at the raw
     // boundaries. These checks never count as model executions or admissions.
-    pub(super) fn probe(&mut self, draw: &dyn Fn(&mut Generator) -> C) {
+    pub(super) fn probe(&mut self) {
         let Some(relation) = &self.conditions.relation else {
             return;
         };
-        let raw = (0..6)
-            .map(|edge| (relation.build)(&mut Generator::new(edge, 0), Vec::new().into_iter()));
-        // For signed differences, a <= b does not prevent b - a from
-        // overflowing. Put one argument at MIN and all others at MAX,
-        // even when the two operands are not adjacent in the tuple.
-        let signed = relation.signed_minima.iter().map(|&(i, minimum)| {
-            let mut values = vec![None; i + 1];
-            values[i] = Some(minimum);
-            (relation.build)(&mut Generator::new(1, 0), values.into_iter())
-        });
-        // The suffix can panic only inside the inferred interval. Probe
-        // both ends even when the caller requests just one admissible case.
-        let guided = if self.generation == Some(Generation::Partial) {
-            2
+        let plan = &relation.plan;
+        let raw = probes(plan.kinds.len());
+        // An opaque suffix may only run inside an inferred range. Check
+        // opposing extremes there too, without consuming the sampling deck.
+        let total = if self.generation == Some(Generation::Partial) {
+            2 * raw
         } else {
-            0
+            raw
         };
-        let endpoints = (0..guided).map(|edge| draw(&mut Generator::new(edge, 0)));
-        for input in raw.chain(signed).chain(endpoints) {
+        for row in 0..total {
+            let edge = row % raw;
+            let mut values = if row < raw {
+                vec![None; plan.kinds.len()]
+            } else {
+                plan.choose(|i, max| boundary(edge, i, max))
+            };
+            for (i, value) in values.iter_mut().enumerate() {
+                *value = value.or_else(|| plan.kinds[i].independent(edge, i));
+            }
+            let input = (relation.build)(&mut Generator::new(edge, 0), values.into_iter());
             self.probes += 1;
             if let Err(message) = self.conditions.admits(&input) {
                 self.error = Some(format!("boundary probe {}: {message}", self.probes));
-                break;
+                return;
             }
         }
     }
@@ -172,14 +179,13 @@ pub fn guided<'a, C: Arbitrary + 'a>(
     build: Build<C>,
     test: impl Fn(&C) -> bool + 'a,
 ) -> Cases<'a, C> {
-    let plan = syn::parse_str(condition)
-        .ok()
-        .map(|expr| generation::analyze(&expr, params));
-    let mode = plan
-        .as_ref()
-        .map_or(Generation::Filter, generation::Plan::generation);
+    // A Rust expression unknown to this parser still has its native filter.
+    let expr =
+        syn::parse_str(condition).unwrap_or_else(|_| syn::Expr::Verbatim(Default::default()));
+    let plan = Rc::new(generation::analyze(&expr, params));
     let mut cases = Cases::any::<C>();
-    if let Some(plan) = plan.filter(|_| mode != Generation::Filter) {
+    if plan.generation() != Generation::Filter {
+        let plan = Rc::clone(&plan);
         let state = RefCell::new((Deck::default(), false));
         let draw = move |g: &mut Generator| {
             let (deck, mixed) = &mut *state.borrow_mut();
@@ -193,17 +199,9 @@ pub fn guided<'a, C: Arbitrary + 'a>(
         cases.inputs = Inputs::Generated(Box::new(draw), C::SIZE);
     }
     cases.conditions.relation = Some(Relation {
-        mode,
+        plan,
         test: Box::new(test),
         build,
-        signed_minima: params
-            .iter()
-            .enumerate()
-            .filter_map(|(i, &(_, kind))| match kind {
-                Kind::Signed(bits) if params.len() > 1 => Some((i, 1u128 << (bits - 1))),
-                _ => None,
-            })
-            .collect(),
     });
     cases
 }

@@ -95,6 +95,25 @@ fn show<T: Arb>(source: &mut Source) -> String {
     T::arb(source).show()
 }
 
+#[test]
+fn new_draws_have_one_spelling_but_both_old_spellings_replay() {
+    let mut spellings = std::collections::HashMap::new();
+    for seed in 0..10_000 {
+        let mut source = Source::random(seed, HINTS);
+        let c = char::arb(&mut source);
+        let choice = source.choices()[0];
+        assert_eq!(*spellings.entry(c).or_insert(choice), choice);
+    }
+    for n in [0, 95 + u64::from(b'a')] {
+        assert_eq!(char::arb(&mut Source::replay(vec![n])), 'a');
+    }
+    for n in [0, 1 << 20] {
+        assert_eq!(f64::arb(&mut Source::replay(vec![n])).to_bits(), 0);
+    }
+    let minus_zero = (1 << 20) + (-0.0f64).to_bits();
+    assert!(f64::arb(&mut Source::replay(vec![minus_zero])).is_sign_negative());
+}
+
 /// Any random value must come back from its own choices, or a replay token
 /// would show another input than the one that failed.
 fn round_trip<T: Arb>(seed: u64) -> Result<String, TestCaseError> {

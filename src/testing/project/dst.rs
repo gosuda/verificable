@@ -63,6 +63,7 @@ fn declarations(package: &Value, manifest: &Path, path: &Path) -> Result<Vec<Tes
             .as_array()
             .is_some_and(|fs| !fs.is_empty())
         || tests.next().is_some()
+        || !fs::symlink_metadata(path.parent().ok_or_else(missing)?)?.is_dir()
         || !fs::symlink_metadata(path)?.is_file()
     {
         return Err(input(
@@ -165,14 +166,26 @@ impl Suite {
         let field = |key: &str| package[key].as_str().ok_or_else(missing);
         let manifest = PathBuf::from(field("manifest_path")?);
         let path = manifest.parent().ok_or_else(missing)?.join(SOURCE);
-        if !path.try_exists()? {
-            return Ok(None);
-        }
+        let declared = match fs::symlink_metadata(&path) {
+            Ok(_) => declarations(package, &manifest, &path),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // Cargo can describe a missing file in an explicit [[test]].
+                let targets = package["targets"].as_array().ok_or_else(missing)?;
+                if !targets
+                    .iter()
+                    .any(|t| t["src_path"].as_str().map(Path::new) == Some(&path))
+                {
+                    return Ok(None);
+                }
+                Err(input("missing source for a declared Cargo test target"))
+            }
+            Err(e) => Err(input(&format!("could not inspect the test source: {e}"))),
+        };
         Ok(Some(Self {
             package: field("name")?.into(),
             id: field("id")?.into(),
             edition,
-            declared: declarations(package, &manifest, &path),
+            declared,
             manifest,
             path,
         }))
@@ -228,6 +241,12 @@ impl Suite {
         };
         if let Err(error) = run() {
             report.error = Some(error);
+        }
+        let mut seeds = report.targets.iter().filter_map(TestTarget::dst_seed);
+        if let Some(seed) = seeds.next()
+            && seeds.all(|other| other == seed)
+        {
+            report.seed = seed;
         }
         if start.elapsed() >= tester.verifier.timeout && report.exit_code() != 124 {
             report.error = Some(Error::Timeout("project"));

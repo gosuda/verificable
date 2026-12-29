@@ -85,6 +85,16 @@ impl Suite {
             .stdin(Stdio::null())
             .stdout(File::create(&stdout)?)
             .stderr(File::create(&stderr)?);
+        if let Some(linker) = settings::linker() {
+            cmd.env(
+                linker,
+                if cfg!(target_os = "macos") {
+                    "/usr/bin/cc"
+                } else {
+                    "cc"
+                },
+            );
+        }
         if runner.verbose {
             eprintln!(
                 "[dst-build] cargo test --no-run --test {NAME} --frozen --package {}",
