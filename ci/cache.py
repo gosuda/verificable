@@ -8,9 +8,52 @@ import time
 from pathlib import Path
 
 
+PRIVATE_FILES = [
+    "src/lib.rs", "selection.json", "hax.log", "check.log", "extract.log", "dependencies.log",
+    "lean.log", "mathlib.log", "build.log", "messages.log", "prove.log", "audit.log", "replay.log",
+    "correspondence.log", "correspondence-replay.log", "spec-replay.log",
+    "proofs/lean/llbc/subject.llbc",
+    *[f"proofs/lean/Subject/Extraction/{name}.lean"
+      for name in ("Funs", "Specs", "ProofObligations")],
+]
+for module in ("Audit", "SpecAudit", "CorrespondenceAudit", "Correspondence",
+               "VerificableProof", "Check", "Subject/Extraction"):
+    PRIVATE_FILES.extend((f"proofs/lean/{module}.lean",
+                          f"proofs/lean/.lake/build/lib/lean/{module}.olean"))
+
+
 def check(ok, message):
     if not ok:
         raise SystemExit(message)
+
+
+def check_evidence(workspace):
+    related = (workspace / "correspondence.log").read_text().splitlines()
+    check(sorted(related) == sorted(f"VERIFICABLE RELATED subject.{name}" for name in (
+        "increment", "increment.pre", "increment.post", "valid_length", "valid_length.post",
+    )), "missing or unexpected source equalities")
+    audit = (workspace / "audit.log").read_text().splitlines()
+    for kind in ("SPEC", "CORRESPONDENCE"):
+        prefix = f"VERIFICABLE {kind} subject."
+        check(sorted(line for line in audit if line.startswith(prefix)) ==
+              [prefix + "increment", prefix + "valid_length"], f"missing or unexpected {kind} audit")
+    checked = [line.split()[2] for line in audit if line.startswith("VERIFICABLE CHECKED subject.")]
+    check(sorted(checked) == ["subject.increment.spec.proof", "subject.valid_length.spec.proof"],
+          "missing or unexpected proof audit")
+    for log, module in (("correspondence-replay", "Correspondence"),
+                        ("spec-replay", "Check"), ("replay", "VerificableProof")):
+        check((workspace / f"{log}.log").read_text().splitlines() == [f"replaying {module}"],
+              f"missing or unexpected kernel replay of {module}")
+
+
+def check_private(workspace):
+    # This also covers the recovery run. A hard link into a different workspace
+    # or the cache shares a file even when resolve() stays inside this one.
+    for relative in PRIVATE_FILES:
+        path = workspace / relative
+        check(path.resolve(strict=True).is_relative_to(workspace),
+              f"{relative} escaped the fresh workspace")
+        check(path.is_file() and path.stat().st_nlink == 1, f"shared subject data in {relative}")
 
 
 def run(label, cache_home=None):
@@ -44,14 +87,12 @@ def run(label, cache_home=None):
             "Subject.Extraction", "Built Audit ", "Vermilion.Obligations", "Built Hax ", "Built Aeneas "
         )):
             print(line)
-    check("Built Subject.Extraction " in build and "Built Audit " in build,
-          "expected a fresh extraction and audit module")
+    for module in ("Subject.Extraction", "Audit", "SpecAudit", "CorrespondenceAudit"):
+        check(f"Built {module} " in build, f"expected a fresh {module} module")
     check((workspace / "prove.log").read_text().count("[vrml.ladder] discharged by grind") == 7,
           "missing Vermilion discharges")
-    check((workspace / "audit.log").read_text().count("VERIFICABLE CHECKED subject.") == 2,
-          "missing audit")
-    check((workspace / "replay.log").read_text().strip() == "replaying VerificableProof",
-          "missing kernel replay")
+    check_private(workspace.resolve())
+    check_evidence(workspace)
     return workspace.resolve(), output
 
 
@@ -84,14 +125,19 @@ def snapshot(workspace, root):
     return result, lines, record.stat().st_mtime_ns
 
 
+def tool_links(cache, home):
+    # hax checks the tool digests on every use.
+    home.mkdir(mode=0o700)
+    for tool in ("hax", "mathlib"):
+        if (cache.parent / tool).is_dir():
+            (home / tool).symlink_to(cache.parent / tool, target_is_directory=True)
+
+
 def check_recovery(cache, snapshot_before, verdict):
     # Damage only a disposable copy. Keep the original tool downloads and
     # dependency graph under the same lock as the two ordinary runs.
     home = (Path(sys.argv[1]) / "damaged-cache").resolve()
-    home.mkdir()
-    for tool in ("hax", "mathlib"):
-        if (cache.parent / tool).is_dir():
-            (home / tool).symlink_to(cache.parent / tool, target_is_directory=True)
+    tool_links(cache, home)
     source = snapshot_before[0]["vrml"][0].parent.parent
     replica = home / "verificable" / source.relative_to(cache)
     shutil.copytree(source, replica)
@@ -114,27 +160,46 @@ def check_recovery(cache, snapshot_before, verdict):
     print("Rechecked both theorems after rebuilding tactics privately. Damaged copy unchanged.")
 
 
-xdg = Path(os.getenv("XDG_CACHE_HOME", ""))
-cache = ((xdg if xdg.is_absolute() else Path.home() / ".cache") / "verificable").resolve()
-check(not cache.exists(), "requires a disposable runner with an empty Verificable cache")
-cold, first = run("good")
-before = snapshot(cold, cache)
-warm, second = run("warm")
-after = snapshot(warm, cache)
-check(before == after, "shared objects or their Vermilion record changed")
-check(first == second, "verification results differ")
-for relative in [
-    "src/lib.rs", "extract.log", "prove.log", "audit.log", "replay.log",
-    "proofs/lean/llbc/subject.llbc", "proofs/lean/Subject/Extraction/Funs.lean",
-    "proofs/lean/VerificableProof.lean", "proofs/lean/Check.lean",
-    "proofs/lean/.lake/build/lib/lean/Subject/Extraction.olean",
-    "proofs/lean/.lake/build/lib/lean/Audit.olean",
-    "proofs/lean/.lake/build/lib/lean/VerificableProof.olean",
-]:
-    for directory in [cold, warm]:
-        check((directory / relative).resolve(strict=True).is_relative_to(directory),
-              f"{relative} escaped the fresh workspace")
-    check(not (cold / relative).samefile(warm / relative), f"shared subject data in {relative}")
-print("Reused four common objects. Both runs built private subjects and checked fresh proofs.")
-check_recovery(cache, before, first)
-check(snapshot(warm, cache) == before, "recovery modified the original cache")
+def prepare_parallel(cache, before, home):
+    # The verifier holds a writer lock through replay. Clone just the two
+    # dependency directories that the cold, warm and recovery checks used.
+    # Never copy the lock, work directory, damaged generation or a subject.
+    start = time.monotonic()
+    tactics = before[0]["vrml"][0].parent.parent
+    graph = tactics.parent
+    check(graph.parent == cache and graph.name.startswith("lake-v1-")
+          and tactics.name.startswith("vrml-v2-"), "unexpected Lake dependency layout")
+    tool_links(cache, home)
+    replica = home.resolve(strict=True) / "verificable" / graph.name
+    replica.mkdir(mode=0o700, parents=True)
+    for source in (graph / "packages", tactics):
+        check(source.resolve(strict=True) == source, "unexpected dependency link")
+    # Preserve Lake timestamps and use copy-on-write where available.
+    flags = ["-cpR"] if sys.platform == "darwin" else ["-a", "--reflink=auto"]
+    subprocess.run(["/bin/cp", *flags, graph / "packages", tactics, replica], check=True)
+    for obj, *_ in before[0].values():
+        copy = replica / obj.relative_to(graph)
+        check(copy.resolve(strict=True).is_relative_to(replica) and not copy.samefile(obj),
+              f"dependency copy still aliases {obj.name}")
+        check(copy.read_bytes() == obj.read_bytes(), f"dependency copy changed {obj.name}")
+    print(f"Prepared a private Lake dependency copy in {time.monotonic() - start:.2f} s")
+
+
+if __name__ == "__main__":
+    xdg = Path(os.getenv("XDG_CACHE_HOME", ""))
+    cache = ((xdg if xdg.is_absolute() else Path.home() / ".cache") / "verificable").resolve()
+    check(not cache.exists(), "requires a disposable runner with an empty Verificable cache")
+    cold, first = run("good")
+    before = snapshot(cold, cache)
+    warm, second = run("warm")
+    after = snapshot(warm, cache)
+    check(before == after, "shared objects or their Vermilion record changed")
+    check(first == second, "verification results differ")
+    print("Reused four common objects. Both runs built private subjects and checked fresh proofs.")
+    check_recovery(cache, before, first)
+    check(snapshot(warm, cache) == before, "recovery modified the original cache")
+    for previous in (cold, warm):
+        check_private(previous)
+        check_evidence(previous)
+    if sys.argv[2:] == ["--parallel"]:
+        prepare_parallel(cache, before, Path(sys.argv[1]) / "parallel-cache")
