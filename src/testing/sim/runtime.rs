@@ -46,10 +46,11 @@ pub enum Event {
     Cancelled(Id),
     Completed(Id),
     Joined(Id),
-    Timer(Instant),
-    Registered(usize),
+    TimerCreated(Instant),
+    RegisteredTimer { ticket: usize, deadline: Instant },
+    RegisteredChoice { ticket: usize, branches: usize },
     Removed(usize),
-    Timeout(bool),
+    Timeout { expired: bool },
     Observed(String),
 }
 
@@ -99,6 +100,15 @@ pub(super) fn current() -> Rc<Core> {
         core.clone()
             .expect("this operation requires a sim::Runtime")
     })
+}
+
+pub(super) fn current_for(owner: &Weak<Core>) -> Rc<Core> {
+    let core = current();
+    assert!(
+        owner.ptr_eq(&Rc::downgrade(&core)),
+        "a handle or wait crossed simulation paths"
+    );
+    core
 }
 
 impl Core {
@@ -344,9 +354,10 @@ struct Pending {
 // A dropped future withdraws its own registration, including a losing
 // select branch or a timed-out inner sleep. Never reuse a ticket.
 pub(super) struct Wait {
+    owner: Weak<Core>,
     trigger: Trigger,
     value: Rc<Cell<Option<usize>>>,
-    registration: Option<(Weak<Core>, usize)>,
+    ticket: Option<usize>,
 }
 
 impl Wait {
@@ -360,9 +371,10 @@ impl Wait {
 
     fn new(trigger: Trigger) -> Self {
         Self {
+            owner: Rc::downgrade(&current()),
             trigger,
             value: Rc::default(),
-            registration: None,
+            ticket: None,
         }
     }
 
@@ -375,31 +387,25 @@ impl Future for Wait {
     type Output = usize;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<usize> {
+        let core = current_for(&self.owner);
         if let Some(value) = self.value.get() {
             return Poll::Ready(value);
         }
-        let core = current();
-        let ticket = match &self.registration {
-            Some((owner, ticket)) => {
-                assert!(
-                    owner.ptr_eq(&Rc::downgrade(&core)),
-                    "a wait crossed simulation paths"
-                );
-                *ticket
-            }
-            None => {
-                let ticket = core.next_ticket.get();
-                core.next_ticket.set(ticket + 1);
-                self.registration = Some((Rc::downgrade(&core), ticket));
-                core.record(Event::Registered(ticket));
-                ticket
-            }
-        };
+        let trigger = self.trigger;
+        let ticket = *self.ticket.get_or_insert_with(|| {
+            let ticket = core.next_ticket.get();
+            core.next_ticket.set(ticket + 1);
+            core.record(match trigger {
+                Trigger::Timer(deadline) => Event::RegisteredTimer { ticket, deadline },
+                Trigger::Choice(branches) => Event::RegisteredChoice { ticket, branches },
+            });
+            ticket
+        });
         core.pending.borrow_mut().insert(
             ticket,
             Pending {
                 task: core.running.get(),
-                trigger: self.trigger,
+                trigger,
                 waker: cx.waker().clone(),
                 value: self.value.clone(),
             },
@@ -410,11 +416,11 @@ impl Future for Wait {
 
 impl Drop for Wait {
     fn drop(&mut self) {
-        if let Some((owner, ticket)) = &self.registration
-            && let Some(core) = owner.upgrade()
-            && core.pending.borrow_mut().remove(ticket).is_some()
+        if let Some(ticket) = self.ticket
+            && let Some(core) = self.owner.upgrade()
+            && core.pending.borrow_mut().remove(&ticket).is_some()
         {
-            core.record(Event::Removed(*ticket));
+            core.record(Event::Removed(ticket));
         }
     }
 }

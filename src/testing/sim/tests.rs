@@ -218,3 +218,91 @@ fn panics_fail_even_in_detached_children_and_leave_the_next_run_clean() {
     let mut fresh = Runtime::new(async { Ok(()) });
     assert_eq!(schedule::run(&mut fresh, 1, 1).outcome, Outcome::Complete);
 }
+
+async fn poll_once<F: Future + Unpin>(future: &mut F) -> std::task::Poll<F::Output> {
+    std::future::poll_fn(|cx| std::task::Poll::Ready(std::pin::Pin::new(&mut *future).poll(cx)))
+        .await
+}
+
+#[test]
+fn detaching_a_pending_join_withdraws_its_waker() {
+    let mut model = Runtime::new(async {
+        let mut child = tokio::spawn(async { 42 });
+        assert!(poll_once(&mut child).await.is_pending());
+        drop(child);
+        std::future::pending().await
+    });
+    let run = schedule::run(&mut model, 0, 2);
+    assert_eq!(run.outcome, Outcome::Blocked);
+    assert_eq!(run.trace.len(), 2);
+}
+
+#[test]
+fn an_abort_handle_cannot_cancel_another_path() {
+    use std::{cell::RefCell, rc::Rc};
+    let handle = Rc::new(RefCell::new(None));
+    let slot = handle.clone();
+    let mut source = Runtime::new(async move {
+        let child = tokio::spawn(async {});
+        slot.replace(Some(child.abort_handle()));
+        child.await.unwrap();
+        Ok(())
+    });
+    assert_eq!(schedule::run(&mut source, 0, 1).outcome, Outcome::StepLimit);
+    let abort = handle.take().unwrap();
+    let ready = source.runnable();
+    let mut other = Runtime::new(async move {
+        abort.abort();
+        Ok(())
+    });
+    let outcome = schedule::run(&mut other, 0, 1).outcome;
+    assert!(matches!(outcome, Outcome::Failed(Failure::Panic { .. })));
+    assert_eq!(source.runnable(), ready);
+}
+
+#[test]
+fn repeated_wakes_coalesce_but_replay_checks_each_one() {
+    fn start(count: usize) -> Runtime {
+        Runtime::new(async move {
+            let mut first = true;
+            std::future::poll_fn(|cx| {
+                if !std::mem::take(&mut first) {
+                    return std::task::Poll::Ready(());
+                }
+                for _ in 0..count {
+                    cx.waker().wake_by_ref();
+                }
+                std::task::Poll::Pending
+            })
+            .await;
+            Err("after a wake".into())
+        })
+    }
+    let report = Cases::fixed([()]).check("wakes", |_| start(2), Runtime::state);
+    let bad = report.first_failure.unwrap();
+    assert_eq!(bad.trace().len(), 2);
+    assert!(matches!(
+        bad.replay("wakes", |_| start(1), Runtime::state),
+        Err(ReplayError::States)
+    ));
+    bad.replay("wakes", |_| start(2), Runtime::state).unwrap();
+}
+
+#[test]
+fn a_withdrawn_choice_still_binds_its_alternatives() {
+    fn start(count: usize) -> Runtime {
+        Runtime::new(async move {
+            let mut choice = Box::pin(tokio::choose(count));
+            assert!(poll_once(&mut choice).await.is_pending());
+            drop(choice);
+            Err("stopped".into())
+        })
+    }
+    let report = Cases::fixed([()]).check("withdraw", |_| start(2), Runtime::state);
+    let bad = report.first_failure.unwrap();
+    assert_eq!(bad.trace().len(), 1);
+    assert!(matches!(
+        bad.replay("withdraw", |_| start(3), Runtime::state),
+        Err(ReplayError::States)
+    ));
+}
