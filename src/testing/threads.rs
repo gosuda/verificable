@@ -13,6 +13,9 @@
 //! OS scheduling, weak memory, fairness and liveness are outside its scope.
 //! A completed path can still violate a business rule. Check the final
 //! value and the returns in spawn order, as in this double refund.
+//! [Program::explore_batch] varies the initial value and per-call amounts on
+//! the same compiled worker. A raw trace binds choices and runnable sets only.
+//! Save the input and observations too when checking for changed behavior.
 //!
 //! ```
 //! use verificable::testing::threads;
@@ -37,8 +40,18 @@
 //! assert_eq!((bad.count, bad.value), (4, 3_000));
 //! let again = program.replay(&bad.run.trace)?;
 //! assert_eq!(again.returns, bad.returns);
+//!
+//! let plan = threads::Plan {
+//!     input: threads::Input { initial: 27, amounts: vec![5, 9] },
+//!     seed: 6,
+//!     limits: Default::default(),
+//! };
+//! let batch = program.explore_batch(&[plan])?;
+//! assert!(batch[0].exhaustive());
+//! assert_eq!(batch[0].executions[0].states.last().unwrap().value, 13);
 //! # Ok::<_, verificable::Error>(())
 //! ```
+mod batch;
 mod transform;
 mod wire;
 
@@ -50,6 +63,7 @@ use super::{
     schedule::{self, Decision, Run, Seed},
 };
 use crate::{Error, Workspace, process::Runner};
+pub use batch::{Execution, Exploration, Input, Plan, Snapshot};
 use std::{
     fs,
     ops::Range,
@@ -100,6 +114,7 @@ pub struct Report {
 #[derive(Debug)]
 pub struct Program {
     pub sites: Vec<Site>,
+    original: Input,
     workspace: Workspace,
 }
 
@@ -136,6 +151,7 @@ pub fn compile(source: &str) -> Result<Program, Error> {
     let converted = transform::convert(source)?;
     let program = Program {
         sites: converted.sites,
+        original: converted.input,
         workspace: Workspace::create(None)?,
     };
     let runner = program.runner();
@@ -239,7 +255,8 @@ impl Program {
         example(&self.execute(&[&seed.to_string()])?)
     }
 
-    /// Execute a recorded trace without drawing a seed.
+    /// Execute a raw trace without drawing a seed. Only runnable sets and
+    /// choices are checked. Input or state changes can leave both unchanged.
     pub fn replay(&mut self, trace: &[Decision<Step>]) -> Result<Example, Error> {
         fs::write(self.workspace.dir().join("run/trace"), wire::encode(trace))?;
         example(&self.execute(&["replay"])?)

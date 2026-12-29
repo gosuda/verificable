@@ -1,6 +1,8 @@
 use super::*;
 use schedule::{Mismatch, Outcome};
 
+mod batch;
+
 pub(crate) const STORE: &str = r"
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 

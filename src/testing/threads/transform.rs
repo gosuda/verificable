@@ -1,6 +1,6 @@
 //! Accept a closed subset before copying any of the worker into the harness.
 //! rustc also checks the original, including types, lifetimes and Send.
-use super::{Operation, Site};
+use super::{Input, Operation, Site};
 use crate::{
     Error, guard,
     testing::{mentions, types::Types},
@@ -71,6 +71,7 @@ impl<'a> Visit<'a> for Syntax {
 pub(super) struct Converted {
     pub source: String,
     pub sites: Vec<Site>,
+    pub input: Input,
     pub main: bool,
 }
 
@@ -182,16 +183,6 @@ pub(super) fn convert(text: &str) -> Result<Converted, Error> {
         )
     };
     let name = &worker.sig.ident;
-    let tasks: String = calls
-        .iter()
-        .map(|amount| {
-            format!(
-                "{{ let state = state.clone(); Box::pin(async move {{
-             worker::{name}(&state.site, &state.value, {amount}).await
-         }}) }},"
-            )
-        })
-        .collect();
     Ok(Converted {
         main: scenario.sig.ident == "main",
         sites: body.sites,
@@ -199,12 +190,22 @@ pub(super) fn convert(text: &str) -> Result<Converted, Error> {
             "mod worker {{ {uses} pub(super) async {code} }}
              type Shared = {ty};
              fn read(value: &Shared) -> u64 {{ {read} }}
-             fn start() -> Threads {{
-                 let state = Rc::new(State {{ site: Cell::new(0), value: Shared::new({initial}) }});
-                 let calls: Vec<Call> = vec![{tasks}];
+             fn start() -> Threads {{ configured({initial}, &{calls:?}) }}
+             fn configured(initial: u64, amounts: &[u64]) -> Threads {{
+                 let state = Rc::new(State {{ site: Cell::new(0), value: Shared::new(initial) }});
+                 let calls = amounts.iter().map(|&amount| -> Call {{
+                     let state = state.clone();
+                     Box::pin(async move {{
+                         worker::{name}(&state.site, &state.value, amount).await
+                     }})
+                 }}).collect();
                  Threads::new(state, calls)
              }}"
         ),
+        input: Input {
+            initial,
+            amounts: calls,
+        },
     })
 }
 

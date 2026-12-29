@@ -6,7 +6,7 @@ mod harness {
 mod schedule;
 mod wire;
 
-use schedule::{Model, Run};
+use schedule::{Limits, Model, Run};
 use std::{
     cell::Cell,
     collections::BTreeMap,
@@ -49,6 +49,7 @@ struct Threads {
     calls: Vec<Call>,
     sites: Vec<usize>,
     results: Vec<Option<bool>>,
+    snapshots: Option<Vec<String>>,
 }
 
 impl Threads {
@@ -59,6 +60,7 @@ impl Threads {
             calls,
             sites: vec![0; n],
             results: vec![None; n],
+            snapshots: None,
         }
     }
 
@@ -74,6 +76,16 @@ impl Threads {
         }
         Ok(())
     }
+
+    fn observe(&mut self) {
+        if let Some(states) = &mut self.snapshots {
+            states.push(format!(
+                "[{},[{}]]",
+                read(&self.state.value),
+                returns(&self.results)
+            ));
+        }
+    }
 }
 
 impl Model for Threads {
@@ -82,10 +94,9 @@ impl Model for Threads {
 
     fn prepare(&mut self) -> Result<(), ()> {
         // Stop just before the first shared operation in each call.
-        for i in 0..self.calls.len() {
-            self.poll(i)?;
-        }
-        Ok(())
+        let result = (0..self.calls.len()).try_for_each(|i| self.poll(i));
+        self.observe();
+        result
     }
 
     fn runnable(&self) -> Option<Vec<Step>> {
@@ -102,7 +113,79 @@ impl Model for Threads {
     }
 
     fn step(&mut self, id: Step) -> Result<(), ()> {
-        self.poll(id.thread)
+        let result = self.poll(id.thread);
+        self.observe();
+        result
+    }
+}
+
+fn returns(results: &[Option<bool>]) -> String {
+    results
+        .iter()
+        .map(|v| match v {
+            Some(true) => "true",
+            Some(false) => "false",
+            None => "null",
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn code(run: &Run<Step, ()>) -> usize {
+    OUTCOMES.iter().position(|s| *s == run.outcome).unwrap()
+}
+
+fn seed_text(seed: Option<u64>) -> String {
+    seed.map_or_else(|| "null".to_owned(), |n| n.to_string())
+}
+
+fn batch() {
+    let mut remaining = 1_000_000usize;
+    let mut emit = |model: &Threads, path: &Run<Step, ()>| {
+        let states = model.snapshots.as_ref().unwrap();
+        remaining = remaining
+            .checked_sub(states.len() * model.calls.len())
+            .expect("thread batch exceeds one million observed call results");
+        println!(
+            r#"[{},{},"{}",[{}]]"#,
+            code(path),
+            seed_text(path.seed),
+            encode(&path.trace),
+            states.join(",")
+        );
+    };
+    for line in std::fs::read_to_string("requests").unwrap().lines() {
+        let mut fields = line.split_ascii_whitespace();
+        let mode = fields.next().unwrap();
+        let seed = fields.next().unwrap().parse::<u64>().unwrap();
+        let mut size = || fields.next().unwrap().parse::<usize>().unwrap();
+        let limits = Limits {
+            paths: size(),
+            samples: size(),
+            steps: size(),
+        };
+        let initial = fields.next().unwrap().parse().unwrap();
+        let amounts: Vec<_> = fields.map(|s| s.parse().unwrap()).collect();
+        let fresh = || {
+            let mut model = configured(initial, &amounts);
+            model.snapshots = Some(Vec::new());
+            model
+        };
+        if mode == "search" {
+            let result = schedule::explore_bounded(seed, limits, fresh, &mut emit);
+            println!(
+                "end [{},{},{}]",
+                result.paths, result.samples, result.truncated
+            );
+        } else {
+            let mut model = fresh();
+            let path = if mode == "run" {
+                schedule::run(&mut model, seed, limits.steps)
+            } else {
+                schedule::replay(&mut model, &decode(mode).unwrap())
+            };
+            emit(&model, &path);
+        }
     }
 }
 
@@ -114,17 +197,19 @@ fn main() {
             hook(info);
         }
     }));
+    let mut args = std::env::args().skip(1);
+    let mode = args.next().unwrap();
+    if mode == "batch" {
+        return batch();
+    }
     let mut groups = BTreeMap::new();
     let mut observe = |model: &Threads, run: &Run<Step, ()>| {
-        let code = OUTCOMES.iter().position(|s| *s == run.outcome).unwrap();
-        let key = (code, read(&model.state.value), model.results.clone());
+        let key = (code(run), read(&model.state.value), model.results.clone());
         let entry = groups
             .entry(key)
             .or_insert_with(|| (0usize, run.seed, encode(&run.trace)));
         entry.0 += 1;
     };
-    let mut args = std::env::args().skip(1);
-    let mode = args.next().unwrap();
     if mode == "explore" {
         let seed = args.next().unwrap().parse::<u64>().unwrap();
         let search = schedule::explore_seeded(seed, start, &mut observe);
@@ -145,18 +230,10 @@ fn main() {
         observe(&model, &run);
     }
     for ((code, value, results), (count, seed, token)) in groups {
-        let seed = seed.map_or_else(|| "null".to_owned(), |n| n.to_string());
-        let returns: Vec<_> = results
-            .iter()
-            .map(|v| match v {
-                Some(true) => "true",
-                Some(false) => "false",
-                None => "null",
-            })
-            .collect();
         println!(
-            r#"[{count},{code},{value},[{}],{seed},"{token}"]"#,
-            returns.join(",")
+            r#"[{count},{code},{value},[{}],{},"{token}"]"#,
+            returns(&results),
+            seed_text(seed)
         );
     }
 }
