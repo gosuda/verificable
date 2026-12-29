@@ -750,6 +750,8 @@ either run with `cargo verificable test --dst-replay TOKEN`. Do not add
 a file, `--function`, `--seed`, `--cases` or `--prove`. A matching
 failure repeats one path, reports the saved seed, sets `reproduced=true`
 and still exits 7. Replay uses the recorded input without fresh probes.
+For large integers, `dst.failure.input_encoding` can be `"json-text"`.
+In that case, `dst.failure.input` holds the entire input as JSON text.
 A changed token, rejected input, changed choices, observations or
 failure must stop replay. Keep inputs small and losslessly serializable.
 Tokens contain the inputs. Do not publish them or commit them.
