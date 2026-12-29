@@ -6,6 +6,7 @@ use super::{
 use crate::{environment, process::cargo_home, settings, workspace::canonical};
 use std::{
     env,
+    ffi::OsStr,
     fs::File,
     process::{Command, Stdio},
 };
@@ -51,6 +52,66 @@ pub(super) fn subject(exe: &Path, dir: &Path, threads: bool) -> Command {
     cmd
 }
 
+fn isolated(program: impl AsRef<OsStr>) -> Command {
+    let mut cmd = Command::new(program);
+    environment::isolate(&mut cmd);
+    cmd.env("RUSTUP_AUTO_INSTALL", "0")
+        .env("CARGO_FORK_AUTO_UPDATE", "0")
+        .env("CARGO_NET_OFFLINE", "true")
+        .stdin(Stdio::null());
+    cmd
+}
+
+// huacnlee/cargo ignores both directory overrides even with sharing disabled.
+// Detect it before building: it would also write into the caller's project.
+// Keep any other selected Cargo, including an explicit CARGO wrapper.
+fn cargo(runner: &Runner<'_>) -> Result<Command, Error> {
+    const FORK: &str = "huacnlee/cargo ";
+    let probe = |program: &OsStr, args: &[&str]| {
+        let stdout = runner.dir.join("probe.txt");
+        let mut cmd = isolated(program);
+        cmd.current_dir(runner.dir)
+            .args(args)
+            .stdout(File::create(&stdout)?)
+            .stderr(Stdio::null());
+        let status = runner.run_command(cmd, "dst-cargo", None)?;
+        if !status.success() {
+            return Err(Error::Tool {
+                stage: "dst-cargo",
+                status,
+                diagnostic:
+                    "cannot find Cargo for an isolated DST build in the active Rust toolchain"
+                        .into(),
+            });
+        }
+        read(&stdout)
+    };
+    let selected = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    if !probe(&selected, &["--version"])?.contains(FORK) {
+        return Ok(isolated(selected));
+    }
+    if runner.verbose {
+        eprintln!(
+            "[dst-cargo] huacnlee/cargo ignores --target-dir. Checking the active Rust toolchain"
+        );
+    }
+    let root = probe(OsStr::new("rustc"), &["--print", "sysroot"])?;
+    let cargo = Path::new(root.trim_end_matches(['\r', '\n']))
+        .join("bin")
+        .join(format!("cargo{}", env::consts::EXE_SUFFIX));
+    if cargo.is_absolute() && cargo.is_file() {
+        let version = probe(cargo.as_os_str(), &["--version"])?;
+        if version.starts_with("cargo ") && !version.contains(FORK) {
+            return Ok(isolated(cargo));
+        }
+    }
+    let reason = "DST needs Cargo shipped with the active Rust toolchain. huacnlee/cargo ignores --target-dir";
+    if runner.verbose {
+        eprintln!("[dst-cargo] {reason}");
+    }
+    Err(Error::Evidence(reason.into()))
+}
+
 impl Suite {
     pub(super) fn build(&self, runner: &Runner<'_>) -> Result<PathBuf, Error> {
         runner.remaining("dst-build")?;
@@ -58,8 +119,7 @@ impl Suite {
         let target = runner.dir.join("target");
         let stdout = runner.dir.join("cargo.json");
         let stderr = runner.dir.join("cargo.log");
-        let mut cmd = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
-        environment::isolate(&mut cmd);
+        let mut cmd = cargo(runner)?;
         cmd.current_dir(runner.dir)
             .args([
                 "test",
@@ -82,7 +142,6 @@ impl Suite {
             .env("RUSTC_WRAPPER", "")
             .env("RUSTC_WORKSPACE_WRAPPER", "")
             .env("RUSTFLAGS", "-Coverflow-checks=yes")
-            .stdin(Stdio::null())
             .stdout(File::create(&stdout)?)
             .stderr(File::create(&stderr)?);
         if let Some(linker) = settings::linker() {

@@ -439,6 +439,22 @@ v::dst_test!(bob, threads, rejected().seed(3), include_str!("fixtures/withdraw.r
     assert_eq!(fs::read(&lock).unwrap(), before);
     fs::write(root.join("Cargo.toml"), &manifest).unwrap();
 
+    // Simulate the shared Cargo even on hosts using stock Cargo. It can
+    // discover the project, but must never build inside this workspace.
+    let shared = workspace.join("shared-cargo");
+    fs::write(
+        &shared,
+        r#"#!/bin/sh
+case "$1" in
+    metadata) exec "$DISCOVERY_CARGO" "$@" ;;
+    --version) echo 'cargo 1.102.0 (huacnlee/cargo 0.103.0-6, https://huacnlee.github.io/cargo/)' ;;
+    *) exit 97 ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o755)).unwrap();
+
     // Restore permissions before checking any results so TempDir can clean up.
     let paths = [
         workspace.to_owned(),
@@ -462,6 +478,8 @@ v::dst_test!(bob, threads, rejected().seed(3), include_str!("fixtures/withdraw.r
     }
     let output = command(&["--json"])
         .current_dir(workspace)
+        .env("CARGO", &shared)
+        .env("DISCOVERY_CARGO", env!("CARGO"))
         .env("NOT_FOR_THE_MODEL", "secret")
         .output();
     for (path, original) in paths.iter().zip(permissions) {
