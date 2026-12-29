@@ -218,9 +218,9 @@ name to keep the sources and logs.
 
 Two buyers each request ₩7,000 from a seller with ₩10,000. Even a broken
 update can leave ₩3,000 while approving **both refunds**. The
-[seller demo](demo/seller-balance/README.md) uses Lean to check the balance
+[seller demo](https://github.com/gosuda/verificable/blob/main/demo/seller-balance/README.md) uses Lean to check the balance
 rule and Rust threads to count approvals. See the
-[Mutex and CAS benchmark](demo/seller-balance/README.md#benchmark) for 1 to 16 buyers.
+[Mutex and CAS benchmark](https://github.com/gosuda/verificable/blob/main/demo/seller-balance/README.md#benchmark) for 1 to 16 buyers.
 
 ### When a stale cancellation releases a new reservation
 

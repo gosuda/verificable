@@ -4,7 +4,7 @@ set -euo pipefail
 source "$GITHUB_WORKSPACE/ci/official_cargo.sh"
 cd "$RUNNER_TEMP/consumer"
 test "$(command -v cargo-verificable)" = "$RUNNER_TEMP/install/bin/cargo-verificable"
-cargo verificable --version | grep -Fx 'verificable 0.1.2'
+cargo verificable --version | grep -Fx 'verificable 0.2.0'
 cargo verificable doctor | tee doctor.txt
 grep -Fx 'Local prerequisites only. No proof was run.' doctor.txt
 grep -F "Host $(rustc -vV | awk '/^host:/ {print $2}')." doctor.txt

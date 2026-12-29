@@ -19,10 +19,10 @@ def check(condition, reason):
 
 
 archive = Path(sys.argv[1])
-prefix = "verificable-0.1.2/"
+prefix = "verificable-0.2.0/"
 tracked = git("ls-tree", "-r", "--name-only", "HEAD", "--", "src", "tests", "lean",
               "cases", "skills/verificable", "demo/quota/quota.rs", "demo/quota/reproduce.sh",
-              "demo/check.sh", "demo/grid", "demo/packet", "demo/refund",
+              "demo/check.sh", "demo/grid", "demo/packet", "demo/refund", "demo/seller-balance",
               "README.md", "Cargo.lock", "LICENSE", "NOTICE").decode().splitlines()
 with tarfile.open(archive, "r:gz") as package:
     members = package.getmembers()
@@ -42,12 +42,15 @@ with tarfile.open(archive, "r:gz") as package:
         check(read(path) == git("show", f"HEAD:{original}"), f"unexpected package bytes for {path}")
     manifest = tomllib.loads(read("Cargo.toml").decode())
     metadata = manifest["package"]
-    check(metadata["name"] == "verificable" and metadata["version"] == "0.1.2"
+    check(metadata["name"] == "verificable" and metadata["version"] == "0.2.0"
           and metadata["description"] == "Check panic freedom and Rust contracts on supported functions and methods with Lean 4."
           and metadata["license"] == "Apache-2.0" and metadata["build"] is False,
           "unexpected package metadata")
     check(manifest["lib"]["path"] == "src/lib.rs" and len(manifest["bin"]) == 1
           and manifest["bin"][0]["path"] == "src/bin/cargo-verificable.rs", "unexpected targets")
+    tests = {t["name"]: t["path"] for t in manifest["test"]}
+    check(tests.get("refund") == "tests/refund.rs" and all(path in names for path in tests.values()),
+          "missing refund test or packaged test source")
     check(manifest["dependencies"]["hax-lib"]["version"] == "=0.5.1",
           "the evidence contracts require the pinned hax-lib dependency")
     check("proptest" not in manifest["dependencies"]
@@ -71,7 +74,7 @@ with tarfile.open(archive, "r:gz") as package:
           and readme.count("```text\n$verificable ") == 4,
           "missing skill prompts or README anchors")
     # tests/documentation.rs runs the examples for loops and async functions.
-    plain, reading, sample, _loop, tested, consumer = re.findall(
+    plain, reading, sample, insert, bank, consumer = re.findall(
         r"^```rust\n(.*?)^```$", readme, flags=re.S | re.M)
     check(plain.encode() == read("cases/plain.rs").split(b"\n#[cfg(test)]")[0],
           "README plain function drifted from tested source")
@@ -79,6 +82,10 @@ with tarfile.open(archive, "r:gz") as package:
     check(sample.encode() == read("cases/packet.rs"), "README example drifted from tested source")
     check(read("demo/packet/packet.rs") == read("cases/packet.rs"),
           "packet demo differs from the verified packet source")
+    seller = "demo/seller-balance/README.md"
+    link = f"https://github.com/gosuda/verificable/blob/main/{seller}"
+    check(f"]({link})" in readme and f"]({link}#benchmark)" in readme
+          and b"## Benchmark" in read(seller), "missing seller demo or benchmark link")
     skill = read("skills/verificable/SKILL.md").decode()
     for doc in (readme, skill):
         release = metadata["version"]
@@ -89,12 +96,13 @@ with tarfile.open(archive, "r:gz") as package:
     check("Rust project or file" in skill and "scan individual source files" in skill,
           "missing skill guidance on file-by-file project scope")
     verified, invariant = re.findall(r"^```rust\n(.*?)^```$", skill, flags=re.S | re.M)
-    check(verified == sample and invariant in tested, "Agent Skill example drifted from tested source")
+    check(verified == sample and invariant in bank, "Agent Skill example drifted from tested source")
     if len(sys.argv) > 2:
         dest = Path(sys.argv[2])
         (dest / "src").mkdir(parents=True)
         (dest / "packet.rs").write_text(sample)
         (dest / "plain.rs").write_text(plain)
+        (dest / "insert.rs").write_text(insert)
         (dest / "src/main.rs").write_text(consumer)
 print("verified", len(names), "files at", vcs["git"]["sha1"])
 print("archive sha256", hashlib.sha256(archive.read_bytes()).hexdigest())

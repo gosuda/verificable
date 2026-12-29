@@ -2,6 +2,10 @@
 # Test and prove functions with the real Lean tools, in a file and a project.
 # The Rust suite covers every result that needs no proof.
 set -euo pipefail
+if [[ ${REGISTRY:-false} == true ]]; then
+  # shellcheck source=ci/official_cargo.sh
+  source "$GITHUB_WORKSPACE/ci/official_cargo.sh"
+fi
 work="$1"
 mkdir "$work"
 cd "$work"
@@ -105,7 +109,11 @@ cargo new --quiet --vcs none --edition 2021 --lib consumer
 cp mixed.rs consumer/src/lib.rs
 cd consumer
 cargo add --quiet hax-lib@=0.5.1
-cargo add --quiet --dev --path "$GITHUB_WORKSPACE"
+if [[ ${REGISTRY:-false} == true ]]; then
+  cargo add --quiet --dev 'verificable@=0.2.0'
+else
+  cargo add --quiet --dev --path "$GITHUB_WORKSPACE"
+fi
 cargo verificable init --test
 cat tests/verificable_tested.rs
 cargo test --test verificable_tested -- --nocapture 2>&1 | tee ../registered.txt

@@ -1,6 +1,6 @@
 [package]
 name = "verificable"
-version = "0.1.2"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.89"
 description = "Check panic freedom and Rust contracts on supported functions and methods with Lean 4."
@@ -18,6 +18,8 @@ include = [
     "/demo/check.sh", "/demo/grid/grid.rs", "/demo/grid/reproduce.sh",
     "/demo/packet/packet.rs", "/demo/packet/reproduce.sh",
     "/demo/refund/refund.rs", "/demo/refund/reproduce.sh",
+    "/demo/seller-balance/*.rs", "/demo/seller-balance/reproduce.sh",
+    "/demo/seller-balance/README.md",
     "/README.md", "/LICENSE", "/NOTICE",
 ]
 

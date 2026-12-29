@@ -26,7 +26,7 @@ def cargo(*args, expected=0):
     return result.stdout, result.stderr
 
 
-version = "0.1.2"
+version = "0.2.0"
 name = f"verificable-{version}"
 registry = os.environ["REGISTRY"]
 check(registry in ("true", "false"), "registry must be a boolean")
@@ -59,6 +59,12 @@ os.environ["PATH"] = str(exe.parent) + os.pathsep + os.environ["PATH"]
 check(exe.is_file() and Path(shutil.which("cargo-verificable") or "") == exe, "wrong CLI executable")
 out, _ = cargo("verificable", "--version")
 check(out.strip() == f"verificable {version}", "wrong CLI version")
+
+out, _ = cargo("verificable", "test", "--json", "insert.rs", expected=6)
+tested = json.loads(out)
+check(tested["version"] == version and tested["exit_code"] == 6 and not tested["verified"]
+      and [(t["name"], t["status"]) for t in tested["targets"]] == [("insert", "tested")],
+      "the README loop must pass property tests without claiming a proof")
 
 out, err = cargo("verificable", "doctor", expected=3)
 check(not out and "WSL" in err and "No proof was run." in err and "Linux Rust" in err
