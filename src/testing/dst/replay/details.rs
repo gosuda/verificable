@@ -1,8 +1,11 @@
 //! Stream the same JSON triple as dst1 through SHA-256. Only the displayed
 //! strings are shortened. A later replay must still match the entire path.
-use super::{Value, sha256};
-use sha2::{Digest, Sha256};
-use std::{cell::RefCell, fmt, fmt::Write, io};
+use super::{Value, bounded::Hash, sha256};
+use std::{
+    cell::RefCell,
+    fmt,
+    io::{BufWriter, Write},
+};
 
 const LIMIT: usize = 16 * 1024;
 const ELISION: &str = " … ";
@@ -69,20 +72,6 @@ impl fmt::Display for Field<'_> {
     }
 }
 
-#[derive(Default)]
-struct Hash(Sha256);
-
-impl io::Write for Hash {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.update(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
 pub(super) struct Details {
     pub fields: [String; 3],
     pub digest: String,
@@ -96,7 +85,7 @@ impl Details {
             preview: RefCell::default(),
         });
         let [trace, states, reason] = &parts;
-        let mut hash = Hash::default();
+        let mut hash = BufWriter::new(Hash::default());
         serde_json::to_writer(
             &mut hash,
             &[
@@ -106,10 +95,8 @@ impl Details {
             ],
         )
         .expect("writing strings to a digest");
-        let mut digest = String::new();
-        for byte in hash.0.finalize() {
-            write!(digest, "{byte:02x}").unwrap();
-        }
+        hash.flush().unwrap();
+        let digest = hash.into_parts().0.finish();
         let mut truncated = false;
         let fields = parts.map(|field| {
             let mut preview = field.preview.into_inner();

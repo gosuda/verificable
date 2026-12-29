@@ -234,7 +234,13 @@ impl Suite {
             }
             None => return Err(missing()),
         };
-        let case = if bad.get("input_encoding").is_some() {
+        let case = if bad["input_truncated"] == true {
+            format!(
+                "{}… ({} JSON bytes, truncated)",
+                bad["input"].as_str().ok_or_else(missing)?,
+                bad["input_bytes"].as_u64().ok_or_else(missing)?
+            )
+        } else if bad.get("input_encoding").is_some() {
             bad["input"].as_str().ok_or_else(missing)?.to_owned()
         } else {
             bad["input"].to_string()

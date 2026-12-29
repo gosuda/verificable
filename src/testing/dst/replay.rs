@@ -2,14 +2,15 @@
 //! Use ranks for arbitrary model IDs, with a digest over every runnable set,
 //! chosen ID, observation and failure to reject changed behavior. The thread
 //! worker has its own lossless trace codec. Neither form resamples a seed.
+mod bounded;
 mod details;
 mod input;
 mod token;
 
 use super::{Error, Value, json};
-use crate::dependencies::sha256;
+use crate::{dependencies::sha256, testing::schedule::Decision};
 use serde::{Serialize, de::DeserializeOwned};
-use std::fmt::Arguments;
+use std::fmt::{Arguments, Debug};
 
 #[derive(Debug)]
 pub(in crate::testing) struct Replay {
@@ -78,7 +79,8 @@ impl Replay {
 
     pub(super) fn input<C: DeserializeOwned + Serialize>(&self) -> Result<C, Error> {
         let input = serde_json::from_str(&self.input).map_err(|_| changed())?;
-        if input::ordered(&serialize(&input)?)? != input::ordered(&self.input)? {
+        let (text, omitted) = bounded::input(&input)?;
+        if omitted.is_some() || text != input::ordered(&self.input)? {
             return Err(changed());
         }
         Ok(input)
@@ -159,6 +161,7 @@ pub(super) struct Failure {
     schedule_seed: u64,
     path_seed: Option<u64>,
     choices: String,
+    omitted_choices: Option<bounded::Omission>,
     details: details::Details,
 }
 
@@ -175,7 +178,25 @@ impl Failure {
             schedule_seed,
             path_seed,
             choices,
+            omitted_choices: None,
             details: details::Details::new([trace, states, reason]),
+        }
+    }
+
+    pub(super) fn model<I: Ord + Debug>(
+        schedule_seed: u64,
+        path_seed: Option<u64>,
+        trace: &[Decision<I>],
+        states: Arguments<'_>,
+        reason: Arguments<'_>,
+    ) -> Self {
+        let (choices, omitted_choices) = bounded::ranks(trace);
+        Self {
+            schedule_seed,
+            path_seed,
+            choices,
+            omitted_choices,
+            details: details::Details::new([format_args!("{trace:?}"), states, reason]),
         }
     }
 
@@ -186,9 +207,10 @@ impl Failure {
         seed: u64,
     ) -> Result<Value, Error> {
         let [trace, states, reason] = self.details.fields;
-        let mut text = input::ordered(&serialize(input)?)?;
+        let (mut text, omitted_input) = bounded::input(input)?;
+        let omitted = omitted_input.is_some() || self.omitted_choices.is_some();
         if let Some(expected) = &ctx.replay {
-            if text != input::ordered(&expected.input)? {
+            if omitted || text != input::ordered(&expected.input)? {
                 return Err(changed());
             }
             // v0.3.0 tokens used the serializer's original field order.
@@ -206,16 +228,20 @@ impl Failure {
             digest: self.details.digest,
             original: None,
         };
-        if &replay.input::<C>()? != input {
+        if omitted_input.is_none() && &replay.input::<C>()? != input {
             return Err(changed());
         }
-        let body = replay.body()?;
         let token = match &ctx.replay {
-            Some(expected) if body == expected.body()? => expected.original.clone(),
+            Some(expected) if replay.body()? == expected.body()? => expected.original.clone(),
             Some(_) => return Err(changed()),
-            None => token::encode(body.as_bytes()),
+            None if omitted => None,
+            None => token::encode(replay.body()?.as_bytes()),
         };
-        let (input, encoding) = replay.displayed_input()?;
+        let (input, encoding) = if omitted_input.is_some() {
+            (json!(replay.input), Some(json!("json-prefix")))
+        } else {
+            replay.displayed_input()?
+        };
         let mut failure = json!({
             "input": input,
             "schedule_seed": replay.schedule_seed, "path_seed": replay.path_seed,
@@ -231,6 +257,12 @@ impl Failure {
                 json!(details::summary(&replay.digest, [&trace, &states, &reason]));
         }
         if token.is_none() {
+            if let Some(info) = omitted_input {
+                info.mark(&mut failure, "input");
+            }
+            if let Some(info) = self.omitted_choices {
+                info.mark(&mut failure, "choices");
+            }
             failure["replay_unavailable"] = json!("recording_too_large");
             failure["choices"] = json!(replay.choices);
             failure["details_digest"] = json!(replay.digest);

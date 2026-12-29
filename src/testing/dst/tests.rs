@@ -326,3 +326,31 @@ fn no_command_still_reports_the_concrete_input_and_schedule() {
     edited["choices"] = json!("v1-00");
     assert!(!valid(&edited));
 }
+
+#[test]
+fn oversized_fixed_input_keeps_a_checked_failure_with_explicit_omissions() {
+    let value = "雪".repeat(1_500_000);
+    let expected = crate::dependencies::sha256(serde_json::to_string(&value).unwrap().as_bytes());
+    let event = model(&context(), Cases::fixed([value]), |_| start(&9), observe).unwrap();
+    assert_eq!(event["status"], "failed");
+    assert_eq!(event["inputs"], 1);
+    assert_eq!(event["paths"], 3);
+    assert_eq!(event["failures"], 1);
+    let bad = &event["failure"];
+    assert_eq!(bad["input_encoding"], "json-prefix");
+    assert_eq!(bad["input_bytes"], 4_500_002);
+    assert_eq!(bad["input_digest"], expected);
+    assert_eq!(bad["input_truncated"], true);
+    assert_eq!(bad["schedule_seed"], u64::MAX);
+    assert_eq!(bad["choices"], "v1-01");
+    assert_eq!(bad["replay_available"], false);
+    assert_eq!(bad.get("replay"), Some(&Value::Null));
+    assert!(serde_json::to_vec(&event).unwrap().len() < 64 * 1024);
+    assert!(Replay::matches_unavailable(
+        "sample",
+        "interior",
+        "model",
+        u64::MAX,
+        bad
+    ));
+}
