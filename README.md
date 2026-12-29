@@ -97,6 +97,42 @@ helps it report what it proved, what it tested and what it skipped.
 
 ## Why Verificable?
 
+**Start with an existing `#[test]`.** The [CLI](#install-the-cli) alone gives
+you a [read-only preview](#generalize-an-existing-rust-test). No config file
+or `init` step is required.
+
+```sh
+cargo verificable generalize
+```
+
+Review the proposed rule. Should `amount <= paid` hold for every refund?
+In a trusted project, add property tests alongside the originals and run
+both. This requires neither Lean nor a new dependency.
+
+```sh
+cargo verificable generalize --all-tests --write
+cargo test
+```
+
+For **PBT in DST**, add `verificable` as a direct dev-dependency and
+[write a `dst_test!` scenario](#register-deterministic-simulations) in
+`tests/verificable_dst.rs`. For each `(paid, requested)` pair that `Cases`
+generates, check `total_refunded <= paid` across different thread schedules
+or when a virtual network delivers a request twice. Run `cargo test` again
+to discover the scenario and prepare the lockfile.
+
+With the [proof tools](#install-the-proof-tools) installed,
+[check the whole project](#test-a-whole-project).
+
+```sh
+cargo verificable test --prove
+```
+
+Verificable discovers the same scenario, runs property tests and
+[attempts Lean proofs](#combine-tests-and-proofs) for eligible functions.
+It skips ordinary `#[test]` functions. [`tested` (exit 6)](#read-the-result)
+means every selected target passed and at least one was only tested.
+
 A correct subtraction can still lead to a double refund. In the
 [failing schedule](https://github.com/gosuda/verificable/blob/v0.3.0/demo/asciinema/refunds/README.md#read-the-first-failing-schedule),
 both buyers read ₩10,000 before either wrote ₩3,000. The second approval
@@ -125,7 +161,7 @@ Verificable leaves a goal open for `cancel`. A Rust test confirms the bug.
 Retrying an old cancellation returns `false` but releases another
 customer's three reserved units.
 
-If your package depends on Verificable, use [`cargo verificable init`](#run-with-cargo-test)
+To check a source file under `cargo test`, use [`cargo verificable init`](#run-with-cargo-test)
 to register proofs or [`cargo verificable init --test`](#combine-tests-and-proofs)
 to register proofs and property tests together.
 Commit the generated test so your team and CI run it with `cargo test`.
