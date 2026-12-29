@@ -8,6 +8,10 @@
   <a href="https://depot.dev?utm_source=gosuda"><img src="https://depot.dev/badges/built-with-depot.svg" alt="Built with Depot"></a>
 </p>
 
+<p align="center">
+  <img src="https://raw.githubusercontent.com/gosuda/verificable/c545775c66f3c7c4ef406a907fb951b7f9d8d12f/demo/asciinema/refunds/refunds.gif" alt="Both buyers read ₩10,000 and write ₩3,000. Four split schedules approve both ₩7,000 requests. All CAS and mutex schedules approve just one.">
+</p>
+
 Two buyers each requested ₩7,000 from a seller with ₩10,000.
 All three implementations left **₩3,000** in the account, but one approved
 **₩14,000** in refunds.
@@ -31,9 +35,7 @@ generate each input once, then vary thread schedules or simulate lost
 replies. Replay a failure with its input and exact sequence of events.
 
 <details>
-<summary>Watch the double refund unfold in 24 seconds</summary>
-
-![Both buyers read ₩10,000 and write ₩3,000. Four split schedules approve both ₩7,000 requests. All CAS and mutex schedules approve just one.](https://raw.githubusercontent.com/gosuda/verificable/v0.3.0/demo/asciinema/refunds/refunds.gif)
+<summary>Replay the double refund locally (24 seconds)</summary>
 
 The GIF and [asciicast](https://raw.githubusercontent.com/gosuda/verificable/v0.3.0/demo/asciinema/refunds/refunds.cast)
 are in the Git checkout only. The crates.io package omits both.
