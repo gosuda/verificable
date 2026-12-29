@@ -370,7 +370,9 @@ impl Executable<'_> {
     /// Fill in the input without running the function.
     fn describe(&self, index: usize, failure: &mut Failure) {
         let show = ["show", failure.replay.as_str()];
-        if let Ok((End::Reported(event), _)) = self.start(Method::Pbt, index, &show) {
+        if let Ok((End::Reported(event), _)) = self.start(Method::Pbt, index, &show)
+            && event["event"] == "input"
+        {
             failure.input = fields(&event["input"]);
             // Shrinking drops choices that equal the simplest value.
             failure.replay = text(&event, "replay");
@@ -536,17 +538,35 @@ impl Executable<'_> {
         finding
     }
 
-    /// How one input ends in a new process, where nothing is left of the
-    /// inputs before it. The flag is false if it passes there. None if the
-    /// process had no result.
-    fn again(&self, method: Method, index: usize, token: &str) -> Option<(End, bool)> {
-        let (end, _) = self.start(method, index, &["run", "0", token]).ok()?;
-        let fails = match &end {
-            End::Reported(event) => event["event"] != "done",
-            End::Died { .. } => true,
-            End::Refused(_) => return None,
-        };
-        Some((end, fails))
+    /// Confirm the same failure kind on the same input in a new process.
+    fn again(&self, index: usize, failure: &mut Failure) -> Result<bool, Error> {
+        let (end, _) = self
+            .start(failure.method, index, &["run", "0", &failure.replay])
+            .map_err(|(error, _)| error)?;
+        Ok(match end {
+            End::Reported(event) if event["replay"] == failure.replay => {
+                match event["event"].as_str() {
+                    Some("fail") => {
+                        event["kind"] == failure.kind.as_str() && event["reproduced"] == true
+                    }
+                    Some("slow") => failure.kind == Kind::TimedOut,
+                    _ => false,
+                }
+            }
+            End::Died {
+                case,
+                kind,
+                message,
+                finished,
+            } if kind == failure.kind && case["replay"] == failure.replay => {
+                // The simpler input can break another line.
+                if !finished {
+                    failure.message = message;
+                }
+                true
+            }
+            _ => false,
+        })
     }
 
     fn conclude(&self, index: usize, arguments: &[&str], shrink: bool, finding: &mut Finding) {
@@ -654,19 +674,17 @@ impl Executable<'_> {
         }
         // The input that failed could depend on an earlier one. A replay
         // already runs it alone.
-        if shrink && let Some((end, fails)) = self.again(method, index, &failure.replay) {
-            failure.reproduced = fails;
-            // The simpler input can break another line.
-            if let End::Died {
-                kind,
-                message,
-                finished: false,
-                ..
-            } = end
-                && kind == failure.kind
-            {
-                failure.message = message;
-            }
+        if shrink {
+            failure.reproduced = match self.again(index, &mut failure) {
+                Ok(confirmed) => confirmed,
+                Err(error @ Error::Timeout(_)) => {
+                    finding.run.status = MethodStatus::TimedOut;
+                    finding.error = Some(error);
+                    false
+                }
+                Err(_) => false,
+            };
+            failure.shrunk &= failure.reproduced;
         }
         finding.failure = Some(failure);
     }

@@ -894,7 +894,7 @@ impl Program {
             };
             (choices, shrunk) = shrink(next);
         }
-        self.report(&choices, first, related && shrunk && !late());
+        self.report(&choices, first, source, related && shrunk && !late());
     }
 
     /// The choices without the ones that only decide the order.
@@ -916,14 +916,9 @@ impl Program {
         (input, choices::encode(&all))
     }
 
-    // A user function that is not deterministic can pass on the last run.
-    // Report the failure that was seen rather than losing it.
-    fn report(&self, choices: &[u64], first: Failure, shrunk: bool) {
-        let (verdict, used) = self.run(choices);
-        let (failure, reproduced) = match verdict {
-            Verdict::Fail(again) => (again, true),
-            _ => (first, false),
-        };
+    fn report(&self, choices: &[u64], first: Failure, original: Source, shrunk: bool) {
+        let (failure, used, reproduced) = witness(first, original, self.run(choices));
+        let shrunk = shrunk && reproduced;
         let (_, token) = self.input(&used.choices());
         event(&format!(
             "{{\"event\":\"fail\",\"kind\":{},\"message\":{},\"input\":{},\"result\":{},\
@@ -936,6 +931,42 @@ impl Program {
             quote(&token),
             counts(),
         ));
+    }
+}
+
+// A timer or a task can behave differently on the last run. Keep the
+// original evidence and its own token if the candidate no longer fails in
+// the same way.
+fn witness(first: Failure, original: Source, last: (Verdict, Source)) -> (Failure, Source, bool) {
+    match last {
+        (Verdict::Fail(again), used) if again.kind == first.kind => (again, used, true),
+        _ => (first, original, false),
+    }
+}
+
+#[test]
+fn an_unconfirmed_reduction_keeps_the_original_input_and_choices_together() {
+    let failure = |kind, value: u64| Failure {
+        kind,
+        input: vec![("x".into(), value.to_string())],
+        ..Failure::default()
+    };
+    let recorded = |value| {
+        let mut s = Source::replay(vec![value]);
+        s.number(255);
+        s
+    };
+    for (verdict, expected) in [
+        (Verdict::Pass(Observed::default()), 8),
+        (Verdict::Filtered, 8),
+        (Verdict::Fail(failure("function_panicked", 2)), 8),
+        (Verdict::Fail(failure("ensures_violated", 2)), 2),
+    ] {
+        let first = failure("ensures_violated", 8);
+        let (kept, source, confirmed) = witness(first, recorded(8), (verdict, recorded(2)));
+        assert_eq!(kept, failure("ensures_violated", expected));
+        assert_eq!(source.choices(), vec![expected]);
+        assert_eq!(confirmed, expected == 2);
     }
 }
 

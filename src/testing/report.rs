@@ -249,8 +249,8 @@ pub struct Failure {
     pub replay: String,
     /// True when no simpler variant fails.
     pub shrunk: bool,
-    /// False when the same input passed in a new process, for example because
-    /// the result depends on an earlier input.
+    /// Whether replay confirmed the failure kind for this input. On a real
+    /// Tokio runtime the order and timing can differ between runs.
     pub reproduced: bool,
 }
 
@@ -457,7 +457,7 @@ impl fmt::Display for Failure {
         if !self.reproduced {
             write!(
                 f,
-                "\n    the same input passed in a new process, so the result also depends on something else"
+                "\n    could not reproduce this failure on the same input in isolation"
             )?;
         }
         Ok(())
