@@ -520,6 +520,11 @@ check covers everything that a function and its contract reach in the file. It
 follows each name to the real item, also through `use ... as`, `*` and the macros of
 the file. If it cannot follow a name, the function is `unsupported` too.
 
+A function inside another one appears as `outer::inner`. The outer function can still
+be `tested`. That runs the inner one only through the outer one and ignores its
+contract. The whole file then exits 8, until you move the inner function to the top
+level.
+
 Unsafe code counts wherever it stands, for example in a macro, in a default method
 of a trait or in the contract. Functions without it are compiled with
 `#[forbid(unsafe_code)]`, and the program does not contain the refused parts of the
@@ -590,8 +595,16 @@ lock. Taking both locks before the first change passes every method.
   and `orders` the different orders among them. It tries many orders, not all of them.
 - `cancellation` first runs the calls to their end and counts how often each one
   waits. It then repeats the same order and drops at least one call at one of these
-  waits, which the result names. The others continue. `inputs` only counts runs that
+  waits, which a failure names. The others continue. `inputs` only counts runs that
   dropped an unfinished call.
+
+Dropped calls are a sample too. `dropped_waits=600/700` means that a call waited up to
+700 times and that calls were dropped at 600 of these waits. A defect at another wait
+is missed, and so is one that also needs an input or an order that did not run there.
+If the first number is smaller, raise `--cases` to a few times the number of waits. Then
+use another `--seed` for other inputs, orders and waits. `exhaustive=true` for `pbt`
+only means that one call ran with every possible argument. `schedules` and
+`cancellation` never report it.
 
 In `ensures`, a shared argument has the value from the moment when this call
 started. `future(x)` is the current one, which other calls can have changed too.
@@ -678,9 +691,10 @@ input is not a test of the function. Run the test again without `--replay`.
 The token records how the input was generated, so it can stand for another input
 after you change the argument types.
 
-`--seed N` selects other inputs. The default is 0, so a test that passed in CI
-runs the same inputs next time and finds nothing new. Add a scheduled run with
-a new number, such as `--seed "$GITHUB_RUN_ID"`. The result records the seed.
+`--seed N` selects other inputs, orders and dropped calls. The default is 0, so a
+test that passed in CI runs the same ones next time and finds nothing new. Add a
+scheduled run with a new number, such as `--seed "$GITHUB_RUN_ID"`. The result records
+the seed.
 
 ### Combine tests and proofs
 
@@ -700,8 +714,9 @@ functions that were only tested, so read its output to see which ones are proved
 
 `--json` prints one result. Each target has `status`, `classes`, `methods`,
 `missing`, `failure`, `max_length` and `notes`. A method has `inputs`, `filtered`,
-`unchecked`, `exhaustive` and `orders`. The `order` of a failure names the call
-that ran at each step. `seed` and `edition` apply to the whole result.
+`unchecked`, `exhaustive`, `orders`, `waits` and `dropped_waits`. The `order` of a
+failure names the call that ran at each step. `seed` and `edition` apply to the whole
+result.
 `verified` is true only if every selected function was proved.
 
 **The test runs your code.** Only test files that you trust, because this is not

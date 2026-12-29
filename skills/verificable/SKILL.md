@@ -293,6 +293,7 @@ If the package in `Cargo.toml` has the edition 2018 or 2021, add `--edition 2018
 means that no input that ran failed. Never report `tested` as a proof or as
 correct for all inputs. Say which functions were only tested, with `methods`,
 `inputs`, `filtered`, `unchecked`, `exhaustive`, `max_length`, `seed` and `edition`.
+For `cancellation`, also report `dropped_waits` and `waits`.
 No slice, vector or string is longer than `max_length`. With
 `property: "panic_freedom"`, no contract was checked, only panics, overflow, crashes
 and inputs that run for more than 10 seconds.
@@ -341,7 +342,9 @@ Follow the exit code.
   `incomplete`, read `missing` and the method's `reason`. A missing `cancellation`
   usually needs an [invariant](#test-an-async-function). If `requires` filters
   out too many inputs, report it. For `unsupported`, report the reason or
-  test the function in another way.
+  test the function in another way. `outer::inner` is a function inside another one.
+  Its contract was not checked, even if `outer` is `tested`. Propose moving it to
+  the top level.
 - **124** means that the time limit of the whole run ended.
 - **2** and **3** have the same meaning as for proofs. Earlier failures stay in the
   result.
@@ -355,7 +358,8 @@ cargo verificable test --function find --replay v1-0104 src/search.rs
 
 It exits 7 while the input still fails. When the input passes it exits 8, because one
 input does not test the function. Run the whole test again after the fix.
-Use another `--seed` to try other inputs. The same seed always runs the same ones.
+Use another `--seed` to try other inputs, orders and dropped calls. The same seed
+always runs the same ones.
 
 Never narrow `requires`, weaken `ensures` or `cancel_invariant`, lower `--cases` or
 remove a function to get a pass. Never rewrite a function to move it out of the
@@ -376,6 +380,12 @@ delete the file and register again.
 atomic operation. `cancellation` drops calls at any of their waits, as a timeout or
 `select!` in the caller does. Read `orders` for the number of different orders
 that ran. They are never all possible orders.
+
+The dropped calls are a sample too. `waits` is the most waits of one call and
+`dropped_waits` the number of them at which a call was dropped. A defect at another
+wait is missed. If `dropped_waits` is smaller, run again with `--cases` at a few times
+`waits` and with another `--seed`, and report both numbers. `exhaustive` for `pbt` only
+covers the arguments of one call, never the orders or the dropped calls.
 
 A dropped call returns nothing, so `ensures` says nothing about it. Write what must
 hold afterwards in exactly this form above the function. A normal build ignores it.
