@@ -52,10 +52,15 @@
 //! assert_eq!(counts, [0, 1, 1, 2]);
 //! ```
 //!
+//! [`Choice`] and [`Failure`] support [case recordings](super::cases::Failure)
+//! when the payload and failure types also support Serde. Include all the
+//! application state you want replay to compare in your observation.
+//!
 //! For a lost refund reply, retry and trace replay, run
 //! `cargo run --example network` in the source checkout.
 
 use super::schedule;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// Maximum queued messages, timers and link changes combined.
@@ -63,7 +68,7 @@ pub const MAX_PENDING: usize = 256;
 /// Maximum alternatives for one send.
 pub const MAX_FAULTS: usize = 16;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Direction {
     Request,
     Response,
@@ -71,7 +76,7 @@ pub enum Direction {
 
 /// Retries increment `attempt` starting at one. Each copy retains that
 /// attempt and gets its own [`Choice::serial`]. Replies reverse the route.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Message<T> {
     pub direction: Direction,
     pub from: u32,
@@ -83,7 +88,7 @@ pub struct Message<T> {
 
 /// Relative delays, in ticks. `Deliver(0)` is an immediate delivery.
 /// `Duplicate(a, b)` schedules two independent arrivals, even when a == b.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Fault {
     Deliver(u64),
     Drop,
@@ -91,7 +96,7 @@ pub enum Fault {
 }
 
 /// The inputs delivered to application code.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Event<T> {
     Start,
     Message(Message<T>),
@@ -99,7 +104,7 @@ pub enum Event<T> {
 }
 
 /// Includes fault decisions and link losses that the application cannot see.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Action<T> {
     Dispatch(Event<T>),
     Send(Message<T>, Fault),
@@ -117,7 +122,7 @@ pub enum Action<T> {
 
 /// The replay identity includes time, creation order, endpoints,
 /// contents and the actual action. Use small values or stable payload IDs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Choice<T> {
     pub at: u64,
     pub serial: u64,
@@ -150,7 +155,7 @@ pub trait Protocol {
     fn finished(&self) -> bool;
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NetworkError {
     TimeOverflow,
     CounterOverflow,
@@ -160,7 +165,7 @@ pub enum NetworkError {
     InvalidChoice,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Failure<E> {
     Protocol(E),
     Network(NetworkError),
