@@ -1,6 +1,42 @@
 # Verificable
 
-<img src="https://raw.githubusercontent.com/gosuda/verificable/2f41826cf48676cb6b28eedaf51b62e52efe866c/demo/asciinema/reservations/comparison.gif" width="100%" alt="On the left, Verificable (ON) leaves a proof goal open. A separate Rust test reproduces the bug and a one-line fix passes both checks. On the right, Normal Tests (OFF) stop at TESTS PASSED / BUG UNDETECTED.">
+**Lean + Property Based Testing + Deterministic Simulation Testing**
+
+Two buyers each requested ₩7,000 from a seller with ₩10,000.
+All three implementations left **₩3,000** in the account, but one approved
+**₩14,000** in refunds.
+
+An LLM drafts the [Rust contract](demo/seller-balance/policy.rs).
+You review it against the seller's refund policy.
+
+- **Lean** proves that the pure `next_balance` calculation meets the contract.
+  In a separate [two-buyer model](examples/lean_schedule/Proofs.lean), it proves
+  that each compare-and-exchange (CAS) or mutex step preserves the sum of
+  the balance and approved refunds.
+- **PBT varies the inputs.** With different balances, amounts and operations,
+  [`locked` and `cas`](demo/seller-balance/balance.rs) each passed **1,000** isolated calls.
+- **DST varies the order** of the same Lean steps, keeping the two requests
+  fixed. Both refunds were approved in **4/6** schedules with separate reads
+  and writes, **0/6** with CAS and **0/2** with a mutex. Replay the first
+  failure to see both buyers read ₩10,000 before either writes ₩3,000.
+
+**Verificable 0.2.0** includes Lean and PBT. DST and the shared Lean model
+are available only on this experimental branch.
+
+<details>
+<summary>Watch the double refund unfold in 24 seconds</summary>
+
+![Both buyers read ₩10,000 and write ₩3,000. Four split schedules approve both ₩7,000 requests. All CAS and mutex schedules approve just one.](demo/asciinema/refunds/refunds.gif)
+
+```sh
+asciinema play demo/asciinema/refunds/refunds.cast
+```
+
+</details>
+
+[Read the trace and reproduce it](demo/asciinema/refunds/README.md)
+· [Local asciicast](demo/asciinema/refunds/refunds.cast)
+· [Install the proof tools](#install-the-proof-tools)
 
 <p align="center">
   <a href="https://github.com/gosuda/verificable/actions/workflows/verify.yml"><img src="https://github.com/gosuda/verificable/actions/workflows/verify.yml/badge.svg" alt="Verify"></a>&nbsp;
@@ -15,6 +51,13 @@ selects supported functions and methods, and checks panic freedom or the
 contracts you write. Verificable reports the selected scope, Lean theorems,
 goals, axioms and kernel replay results. Standalone checks need no handwritten
 Lean or project settings.
+
+<details>
+<summary>Watch a stale cancellation release someone else's reservation (32 seconds)</summary>
+
+<img src="https://raw.githubusercontent.com/gosuda/verificable/2f41826cf48676cb6b28eedaf51b62e52efe866c/demo/asciinema/reservations/comparison.gif" width="100%" alt="On the left, Verificable (ON) leaves a proof goal open. A separate Rust test reproduces the bug and a one-line fix passes both checks. On the right, Normal Tests (OFF) stop at TESTS PASSED / BUG UNDETECTED.">
+
+</details>
 
 ## Why Verificable?
 
