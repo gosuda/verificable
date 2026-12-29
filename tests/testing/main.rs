@@ -18,6 +18,7 @@ mod limits;
 mod objects;
 mod project;
 mod refusals;
+mod tokio_generic;
 mod tokio_pbt;
 mod unsafe_code;
 
