@@ -4,8 +4,8 @@
 //! to inspect its states, or `-- cas 10000 7000 3000` to try different amounts.
 //! "Rust + Lean replays" compares a Rust traversal of the exported table
 //! with direct execution of the chosen actions in Lean. Run
-//! `bash examples/lean_schedule/check.sh` to also replay every path on the
-//! transformed Rust fixtures and check the proofs. The fixtures use two
+//! `bash examples/lean_schedule/check.sh` to compare independent searches
+//! of transformed Rust and Lean, then check the proofs. The fixtures use two
 //! scoped calls, SeqCst atomics or one lock, and amounts that fit in u64.
 //! The CAS fixture reloads after failure. The checks infer retries from
 //! that control flow and compare approvals and balances at every prefix.
