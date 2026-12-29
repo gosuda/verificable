@@ -1,6 +1,6 @@
 ---
 name: verificable
-description: Turn requirements into Rust tests and contracts. Check panic freedom and hax_lib contracts with Lean, run property-based tests, register Cargo tests, and use the Verificable library to explore and replay thread schedules and virtual network events.
+description: Turn requirements and Rust examples into tests and contracts. Check panic freedom and hax_lib contracts with Lean, generate property-based tests from preconditions, and run or replay registered thread and virtual network simulations with Cargo.
 ---
 
 # Check Rust with Verificable 0.3.0
@@ -310,9 +310,12 @@ Without a file, the nearest `Cargo.toml` selects the package. A virtual
 workspace root selects Cargo's default members. The command reads each
 package's edition. It starts at library and binary targets and follows
 `mod part;` to `part.rs` or `part/mod.rs`, including nested declarations and
-literal `#[path]` attributes. It skips `#[cfg(test)]` modules, build scripts
-and Cargo's test, example and benchmark targets. It compiles each file
-separately, once.
+literal `#[path]` attributes. It checks these files separately and skips
+`#[cfg(test)]` modules, examples, benchmarks and ordinary Cargo tests.
+Project mode also runs [registered simulations](#register-simulations-with-cargo).
+That step builds a Cargo integration target and can run build scripts,
+macros and test code. Use trusted projects with a current lockfile and
+cached dependencies.
 
 For `scope` equal to `project`, read every entry of `files`. Report its `path`,
 `edition`, `status`, `targets` and any `error`. An `empty` file is harmless.
@@ -367,10 +370,13 @@ A method that is `not_applicable` has a `reason` and is not required. Report the
 Follow the exit code.
 
 - **0** means that Lean proved every selected function. It needs `--prove`.
-- **6** means that at least one function was only tested and nothing failed.
+- **6** means at least one function or registered scenario was tested
+  and nothing failed.
 - **7** means that a test found a failing input, or one that ran for more than 10
-  seconds. If `failure.reproduced` is false, the input passed in a new process.
-  Look for state outside the arguments. Read `failure.kind`, `failure.input`
+  seconds. For registered simulations, `failure.reproduced` is false on
+  discovery. Run `--dst-replay` to check the path. For a file test, false
+  means the input passed in a new process. Look for state outside the
+  arguments. Read `failure.kind`, `failure.input`
   and `failure.message`. Compare the input with the requirements first. Fix
   the function if the input is allowed and the result is wrong. Change a
   contract only if the requirements say something else. Add the input as an
@@ -387,8 +393,9 @@ Follow the exit code.
 - **2** and **3** have the same meaning as for proofs. Earlier failures stay in the
   result.
 
-To run a failure again, copy its replay token. For an async function it also
-repeats the order of the calls and the dropped calls.
+To repeat a file test, use the reported function, edition and replay token.
+It reuses the concrete input. For an async function it also repeats the
+order of the calls and the dropped calls. Keep tokens private.
 
 ```sh
 cargo verificable test --function find --replay v1-0104 src/search.rs
@@ -396,8 +403,30 @@ cargo verificable test --function find --replay v1-0104 src/search.rs
 
 It exits 7 while the input still fails. When the input passes it exits 8, because one
 input does not test the function. Run the whole test again after the fix.
-Use another `--seed` to try other inputs, orders and dropped calls. The same seed
-always runs the same ones.
+Use another `--seed` to try other inputs, orders and dropped calls. Preserve
+the code, generator, limits and seed to repeat the same draws.
+
+### Generate inputs from a precondition
+
+In 0.3.0, run the existing contract with `cargo verificable test --json FILE.rs`.
+Read each target's `generation` and `notes` and the method's `attempts`,
+`guided`, `filtered`, `duplicates` and `inputs`. The text report shows the
+same counters. A guided candidate can still be rejected.
+
+- `direct` uses the whole supported condition. For example, two `u64`
+  arguments each in `1..=9999` with `a + b == 10000` can be drawn and
+  shrunk together while preserving the sum.
+- `partial` uses a safe prefix, then filters. In
+  `x > 0 && x.count_ones() % 2 == 0`, the prefix guides the draw.
+- `filter` tries ordinary inputs when no prefix works, as with
+  `x.count_ones() % 2 == 0` alone.
+
+Every candidate still faces the original Rust predicate in source order.
+Independent boundary probes can expose overflow or indexing a slice
+before checking its length, even with `--cases 1`. Report
+`requires_panicked` separately from a rejected input. Include checks for
+zero, integer limits and empty slices where relevant. Never reorder the
+contract just to improve the generation statistics.
 
 Never narrow `requires`, weaken `ensures` or `cancel_invariant`, lower `--cases` or
 remove a function to get a pass. Never rewrite a function to move it out of the
@@ -473,11 +502,11 @@ runtime with one thread, a switch between two `.await`s cannot happen there.
 
 ## Explore schedules with the Rust library
 
-`cargo verificable test` samples overlapping async calls. It rejects
-`std::thread` and sockets. For deterministic simulation, use the 0.3.0
-library in a Rust test. Add `verificable@=0.3.0` as a dev-dependency if
-needed. Run only trusted code. Define the expected result independently
-and check both the return values and state after each step.
+File tests sample overlapping async calls. They reject `std::thread` and
+sockets. To model concurrency, use the 0.3.0 library in a Rust test or
+register a scenario below. The CLI never intercepts arbitrary threads
+or network traffic. Define the expected result independently and check
+both the return values and state after each step.
 
 - For a deterministic model, implement `verificable::testing::schedule::Model`.
   Give each runnable operation a stable ID and start fresh on every path.
@@ -515,7 +544,7 @@ reproduces that defect on both the original and reduced amounts.
 
 ```rust
 use verificable::testing::{
-    cases::{Cases, Failure, ReplayError, Status},
+    cases::{Cases, Failure, Generation, ReplayError, Status, requires},
     schedule::Model,
 };
 
@@ -555,13 +584,16 @@ fn replay_duplicate_debit() {
     let observe = |r: &Retry| (r.paid, r.waiting);
     let zero = Cases::fixed([0]).check("retry-v1", start, observe);
     assert_eq!((zero.status, zero.paths), (Status::Passed, 2));
-    let report = Cases::any::<u32>().check("retry-v1", start, observe);
+    let allowed = || requires!(|amount: u32| amount <= 10_000);
+    let report = allowed().check("retry-v1", start, observe);
+    assert_eq!(report.generation, Some(Generation::Direct));
     assert_eq!(report.status, Status::Failed);
     let first = report.first_failure.unwrap();
     let smaller = report.shrunk.unwrap();
     type Saved = Failure<u32, bool, String, (u64, bool)>;
-    for (record, amount) in [(&first, u32::MAX), (&smaller, 1)] {
+    for (record, amount) in [(&first, 10_000), (&smaller, 1)] {
         let saved = Saved::decode(&record.encode().unwrap()).unwrap();
+        assert_eq!(allowed().accepts(saved.input()), Ok(true));
         let end = saved
             .replay_for("retry-v1", &amount, start, observe)
             .unwrap();
@@ -574,13 +606,135 @@ fn replay_duplicate_debit() {
 }
 ```
 
+Use `requires!` for a pure, deterministic expression. With multiple
+arguments it generates tuples. For example,
+`requires!(|xs: &[u8], i: usize| !xs.is_empty() && i < xs.len())`
+generates a vector and a valid index. `Cases::requires` adds a runtime
+filter. Check `generation`, `probes`, `attempts`, `rejected`, `duplicates`
+and `error` separately. Boundary probes do not count as model paths.
+
 Keep `first_failure` and any `shrunk` record separately. Shrinking need
 not find a minimum. A `cases::Failure` stores the model ID, input, seeds,
-decisions, observed states and failure kind. `replay_for` requires the
-expected input and reproduces the violation without drawing a new seed.
+decisions, observed states and failure kind. Check `Cases::accepts` against
+today's predicate and fixed list first. `replay_for` checks the expected
+input and reproduces the violation without drawing a new seed.
 Save limits separately. A raw `schedule::replay` or thread `replay_input`
 checks only the runnable sets and choices. Compare the input, outcome
 and states yourself. A matching interruption remains incomplete.
+
+### Register simulations with Cargo
+
+In a trusted package with a direct Verificable 0.3.0 dev-dependency, put
+one unconditional, top-level `verificable::dst_test!` per scenario in
+`tests/verificable_dst.rs`. Give each a unique simple name. Keep the
+standard Cargo test harness. If automatic test discovery is off, declare
+the `verificable_dst` test target explicitly. No `init` step is needed.
+Ordinary `cargo test` runs the generated tests. Project-mode
+`cargo verificable test` builds that target with `--frozen` and runs
+only its registered scenarios alongside file checks. A file argument
+limits the command to the file.
+
+For a standalone example, start with an empty `src/lib.rs`. Copy
+[`mutex.rs`](https://github.com/gosuda/verificable/blob/v0.3.0/examples/refund_schedule/mutex.rs)
+from the checkout or unpacked crate to `tests/fixtures/withdraw.rs`.
+Save the following as `tests/verificable_dst.rs`. The network may lose a
+request but cannot charge it twice. Both threads ask for the same amount.
+Check the number of approvals as well as the remaining balance.
+
+```rust
+use verificable::testing::{cases::Cases, network::*, threads};
+
+struct Receiver {
+    amount: u8,
+    seen: bool,
+    total: u16,
+}
+
+impl Protocol for Receiver {
+    type Payload = u8;
+    type Failure = &'static str;
+
+    fn on_event(&mut self, event: Event<u8>, net: &mut Network<u8>) -> Result<(), Self::Failure> {
+        match event {
+            Event::Start => net.request(1, 2, 1, self.amount),
+            Event::Message(m) => {
+                if !self.seen {
+                    self.total += u16::from(m.payload);
+                }
+                self.seen = true;
+                if self.total != u16::from(self.amount) {
+                    return Err("duplicate charge");
+                }
+            }
+            Event::Timer { .. } => {}
+        }
+        Ok(())
+    }
+
+    fn finished(&self) -> bool {
+        true // This safety check permits lost requests.
+    }
+}
+
+verificable::dst_test!(
+    delivery,
+    model,
+    Cases::any::<u8>().seed(42),
+    |&amount| Simulation::new(Receiver {
+        amount,
+        seen: false,
+        total: 0
+    }),
+    |s| (s.now(), s.protocol.seen, s.protocol.total)
+);
+
+fn check(input: &threads::Input, path: &threads::Execution) -> Result<(), String> {
+    let end = path.states.last().unwrap();
+    let price = input.amounts[0];
+    let paid = end.returns.iter().filter(|&&r| r == Some(true)).count() as u64;
+    let expected = input.initial.checked_div(price).unwrap_or(2).min(2);
+    if paid != expected || end.value != input.initial - expected * price {
+        return Err("wrong approvals or balance".into());
+    }
+    Ok(())
+}
+
+verificable::dst_test!(
+    withdraw,
+    threads,
+    Cases::any::<(u8, u8)>().seed(42),
+    include_str!("fixtures/withdraw.rs"),
+    |&(n, a)| threads::Input {
+        initial: u64::from(n),
+        amounts: vec![u64::from(a); 2]
+    },
+    check
+);
+```
+
+```sh
+cargo test
+cargo test --test verificable_dst -- --nocapture
+cargo verificable test --json
+```
+
+Here `cargo test` exits 0. The project command exits 6 with `verified=false`.
+Read `files[].targets[].dst` for each scenario's seed, inputs, paths,
+samples, steps, failures and interruption. With seed 42 and 32 inputs,
+`delivery` runs 128 paths and `withdraw` runs 64. The project seed can
+differ. Explicit CLI `--seed` and `--cases` override scenario defaults.
+An incomplete search fails the Cargo test and can give project exit 8.
+Even with `--prove`, simulations remain tests.
+
+On a duplicate charge or a wrong balance, compare the Cargo failure
+with the project report (exit 7). Use the same private token from
+either run with `cargo verificable test --dst-replay TOKEN`. Do not add
+a file, `--function`, `--seed`, `--cases` or `--prove`. A matching
+failure repeats one path, sets `reproduced=true` and still exits 7.
+A changed token, rejected input, changed choices, observations or
+failure must stop replay. Keep inputs small and losslessly serializable.
+Tokens contain the inputs. Do not publish them or commit them.
+Rerun the full suite after a fix.
 
 ### Run the packaged simulations
 
@@ -670,6 +824,37 @@ backup, confirm one listed test and rerun the suite.
 For a repository review, strengthen contracts on supported functions only
 where the evidence warrants it. Preserve existing assertions. Never change
 the expected behavior just to clear a failure.
+
+## Generalize an ordinary Rust test
+
+Start with `cargo verificable generalize` or `cargo verificable generalize --all-tests`.
+Both preview unit and integration tests in the default Cargo members.
+`cargo verificable generalize --test refund` previews the integration target
+named `refund`. Review each proposed relation, suggestion and exclusion.
+A scalar example needs an explicit relation or an independent
+`hax_lib` postcondition. `assert_eq!(refund(7, 9), 7)` alone yields a
+suggestion. It cannot tell you what other inputs should return.
+
+For example, suppose `capped` in `tests/refund.rs` calls
+`refund(paid, requested)` with `paid = 10u8` and `requested = 12u8`.
+Keep both `assert_eq!(amount, 10)` and `assert!(amount <= paid)`.
+Use the cap as a property only if it also applies to other inputs.
+When asked to edit a trusted
+project, choose one command. Both can change multiple files.
+
+- `cargo verificable generalize --all-tests --write` keeps `capped` and adds
+  `verificable_generalized_capped` beside it. Run both with
+  `cargo test --test refund`.
+- `cargo verificable generalize --all-tests --replace` keeps the name
+  `capped` and runs the original assertions first. Rerun with
+  `cargo test --test refund -- --exact capped`.
+
+Both modes check the changed tests offline in a temporary copy before
+installing edits. Inspect the diff and run the full suite. An implementation
+that always returns zero satisfies the cap but fails the fixed assertion.
+Returning one when `paid == 0` fails on `seed=0 input=(0, 0)`. This example
+checks small input pairs, boundary values and cases generated with seed 0.
+Report the tested inputs separately from proofs.
 
 ## Compare a proposed change
 

@@ -4,10 +4,12 @@
 //! for source selections. [`verify`] and [`verify_contracts`] keep their strict
 //! whole-file semantics. Windows users run proofs inside Linux using WSL.
 //!
-//! Use [`testing::Tester`] for property-based tests. Explore deterministic
-//! schedules with [`testing::schedule`], [`testing::threads`] and
-//! [`testing::network`]. A passing simulation covers the inputs and schedules
-//! explored in the model. Report its results separately from Lean proofs.
+//! Use [`testing::Tester`] for property-based tests. Generate inputs with
+//! [`testing::cases`] or [`requires!`] and explore deterministic schedules
+//! with [`testing::schedule`], [`testing::threads`] and [`testing::network`].
+//! Register scenarios with [`dst_test!`] for Cargo and the project checker.
+//! A passing simulation covers the inputs and schedules explored in the
+//! model. Report its results separately from Lean proofs.
 //!
 //! [The README](https://github.com/gosuda/verificable#readme) lists the supported
 //! subset, toolchain prerequisites and trust boundary. Use trusted inputs and tools.

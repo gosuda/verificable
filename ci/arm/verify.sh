@@ -30,6 +30,8 @@ cargo test --locked --test verificable -- --list | tee listed.txt
 test "$(grep -Fxc 'verify_source: test' listed.txt)" = 1
 cargo test --locked -- --nocapture 2>&1 | tee registered.txt
 grep -F 'test replay_duplicate_debit ... ok' registered.txt
+grep -F 'delivery::__verificable_dst' registered.txt
+grep -F 'withdraw::__verificable_dst' registered.txt
 grep -F 'verify_source ... ok' registered.txt
 grep -Fx 'replayed 2 theorem(s)' registered.txt
 

@@ -203,7 +203,10 @@ jobs:
             echo "verificable = { path = \"$GITHUB_WORKSPACE/target/package/verificable-0.3.0\" }" >> Cargo.toml
           fi
           cargo +1.100.1 run | tee consumer.out
-          cargo +1.100.1 test --locked --test retry | grep -F 'test replay_duplicate_debit ... ok'
+          cargo +1.100.1 test --locked --test retry --test verificable_dst | tee simulations.out
+          grep -F 'test replay_duplicate_debit ... ok' simulations.out
+          grep -F 'test delivery::__verificable_dst ... ok' simulations.out
+          grep -F 'test withdraw::__verificable_dst ... ok' simulations.out
           cargo +1.100.1 tree --depth 1
           if [[ $REGISTRY == true ]]; then
             grep -A3 '^name = "verificable"$' Cargo.lock | tee registry.txt

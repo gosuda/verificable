@@ -58,8 +58,10 @@ with tarfile.open(archive, "r:gz") as package:
           and manifest["bin"][0]["path"] == "src/bin/cargo-verificable.rs", "unexpected targets")
     tests = {t["name"]: t["path"] for t in manifest["test"]}
     check(tests.get("refund") == "tests/refund.rs" and tests.get("network") == "tests/network/main.rs"
+          and tests.get("generalize") == "tests/generalize/main.rs"
+          and tests.get("testing") == "tests/testing/main.rs"
           and all(path in names for path in tests.values()),
-          "missing refund or network test or packaged test source")
+          "missing refund, network, generalization or property test or packaged test source")
     examples = {e["name"]: e["path"] for e in manifest.get("example", [])}
     check(examples.get("network") == "examples/network.rs"
           and examples.get("lean_schedule") == "examples/lean_schedule/main.rs"
@@ -158,15 +160,26 @@ with tarfile.open(archive, "r:gz") as package:
           and all(f"{command} -- {op} refunds.json" in skill for op in ("record", "replay"))
           and "testing::threads::compile" in skill and "schedule::replay" in skill,
           "missing library simulation or replay guidance in the skill")
-    verified, invariant, retry = re.findall(r"^```rust\n(.*?)^```$", skill, flags=re.S | re.M)
+    verified, invariant, retry, registered = re.findall(
+        r"^```rust\n(.*?)^```$", skill, flags=re.S | re.M)
     check(verified == sample and invariant in bank, "Agent Skill example drifted from tested source")
-    check("#[test]\nfn replay_duplicate_debit()" in retry and "cargo test --test retry" in skill,
+    check("#[test]\nfn replay_duplicate_debit()" in retry and "cargo test --test retry" in skill
+          and "requires!(" in retry and ".accepts(saved.input())" in retry,
           "missing standalone consumer test for case replay")
+    fixture = "examples/refund_schedule/mutex.rs"
+    check(registered.count("verificable::dst_test!(") == 2
+          and f"]({repo}/blob/v{release}/{fixture})" in skill
+          and "cargo verificable test --dst-replay TOKEN" in skill
+          and all(f"cargo verificable generalize --all-tests --{op}" in skill
+                  for op in ("write", "replace")),
+          "missing registered simulations, replay or generalization guidance")
     if len(sys.argv) > 2:
         dest = Path(sys.argv[2])
         (dest / "src").mkdir(parents=True)
-        (dest / "tests").mkdir()
+        (dest / "tests/fixtures").mkdir(parents=True)
         (dest / "tests/retry.rs").write_text(retry)
+        (dest / "tests/verificable_dst.rs").write_text(registered)
+        (dest / "tests/fixtures/withdraw.rs").write_bytes(read(fixture))
         (dest / "packet.rs").write_text(sample)
         (dest / "plain.rs").write_text(plain)
         (dest / "insert.rs").write_text(insert)
