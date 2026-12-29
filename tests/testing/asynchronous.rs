@@ -376,7 +376,7 @@ fn a_failed_download_leaves_the_methods_missing() {
 /// A Cargo setting must not replace the scheduler with another crate.
 #[cfg(unix)]
 #[test]
-fn a_paths_override_cannot_replace_shuttle() {
+fn a_paths_override_does_not_replace_shuttle() {
     let copy = tempfile::tempdir().unwrap();
     fs::create_dir(copy.path().join("src")).unwrap();
     fs::write(copy.path().join("src/lib.rs"), "").unwrap();
@@ -393,9 +393,8 @@ fn a_paths_override_cannot_replace_shuttle() {
     }
     let mut command = command(&["--cases", "10", "--function", "Bank::transfer"]);
     let output = run(command.env("CARGO_HOME", home.path()), SOURCE);
-    assert_eq!(output.status.code(), Some(3), "{output:?}");
-    let message = String::from_utf8(output.stderr).unwrap();
-    assert!(message.contains("Remove paths overrides"), "{message}");
+    // The program does not compile with the empty copy.
+    assert_eq!(output.status.code(), Some(6), "{output:?}");
 }
 
 #[test]

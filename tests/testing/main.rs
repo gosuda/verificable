@@ -446,6 +446,10 @@ fn cargo_settings_cannot_turn_overflow_checks_off() {
         "[profile.dev.package.verificable-subject]\noverflow-checks = false",
         "[build]\nrustflags = ['-Coverflow-checks=off']",
         "[target.'cfg(all())']\nrustflags = ['-Coverflow-checks=off']",
+        "[target.'cfg(all())']\nrunner = 'false'",
+        "[build]\ntarget = 'wasm32-unknown-unknown'",
+        "[env]\nRUSTFLAGS = { value = '-Coverflow-checks=off', force = true }",
+        "[profile.dev]\ndebug-assertions = false",
     ] {
         if let Some(home) = cargo_home(setting) {
             finds_overflow(command(&[]).env("CARGO_HOME", home.path()), setting);
@@ -462,13 +466,31 @@ fn cargo_settings_cannot_turn_overflow_checks_off() {
     ] {
         finds_overflow(command(&[]).env(name, value), name);
     }
-    // This one removes checks inside std, so no result counts.
-    if let Some(home) = cargo_home("[profile.dev]\ndebug-assertions = false") {
-        let output = run(command(&[]).env("CARGO_HOME", home.path()), ADD);
-        assert_eq!(output.status.code(), Some(3), "{output:?}");
-        let message = String::from_utf8(output.stderr).unwrap();
-        assert!(message.contains("debug assertions"), "{message}");
-    }
+}
+
+/// The program looks for the checks itself, because without them no result
+/// counts. No known Cargo setting can still do this, so replace Cargo.
+#[cfg(unix)]
+#[test]
+fn a_program_without_debug_assertions_has_no_result() {
+    use std::os::unix::fs::PermissionsExt;
+    let path = std::env::var_os("PATH").unwrap();
+    let real = std::env::split_paths(&path).map(|dir| dir.join("cargo"));
+    let real = real.into_iter().find(|file| file.is_file()).unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let cargo = bin.path().join("cargo");
+    let script =
+        format!("#!/bin/sh\nCARGO_PROFILE_DEV_DEBUG_ASSERTIONS=false exec {real:?} \"$@\"\n");
+    fs::write(&cargo, script).unwrap();
+    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
+    let dirs = std::iter::once(bin.path().to_owned()).chain(std::env::split_paths(&path));
+    let output = run(
+        command(&[]).env("PATH", std::env::join_paths(dirs).unwrap()),
+        ADD,
+    );
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    let message = String::from_utf8(output.stderr).unwrap();
+    assert!(message.contains("debug assertions"), "{message}");
 }
 
 #[test]

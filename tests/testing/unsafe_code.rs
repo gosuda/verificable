@@ -189,6 +189,30 @@ fn unsafe_code_is_only_tested_after_both_methods_ran() {
     );
 }
 
+/// The standard library for Miri comes from the toolchain, so neither the
+/// network nor the caller's Cargo settings take part.
+#[test]
+fn miri_needs_no_download_and_no_cargo_settings() {
+    if !miri() {
+        return;
+    }
+    let empty = tempfile::tempdir().unwrap();
+    let setting = "[target.'cfg(all())']\nrunner = 'false'";
+    let home = super::cargo_home(setting).unwrap();
+    let mut command = command(&["--function", "correct", "--miri-cases", "3"]);
+    command
+        .env("MIRI_SYSROOT", empty.path().join("sysroot"))
+        .env("CARGO_HOME", home.path())
+        .env("HTTPS_PROXY", "http://127.0.0.1:9");
+    let value = json(&mut command, SOURCE);
+    let miri = method(target(&value, "correct"), "miri");
+    assert_eq!(
+        (&miri["status"], &miri["inputs"]),
+        (&"passed".into(), &3.into()),
+        "{value}"
+    );
+}
+
 /// A stand-in for rustup shows what the command does without a real Miri.
 #[cfg(unix)]
 fn with_rustup(script: &str) -> (Value, String) {

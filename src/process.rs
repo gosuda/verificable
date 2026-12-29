@@ -58,10 +58,15 @@ fn configure_extraction(command: &mut Command, root: &Path) {
 }
 
 /// The caller's Miri flags could turn checks off, so none of them apply.
-/// Leaked memory is not undefined behavior.
-fn configure_miri(command: &mut Command) {
+/// Leaked memory is not undefined behavior. Miri builds its standard library
+/// in a temporary directory. Keep that one in the private directory, because
+/// Cargo also reads settings above it.
+fn configure_miri(command: &mut Command, private: &Path) {
     if let Some(sysroot) = env::var_os("MIRI_SYSROOT") {
         command.env("MIRI_SYSROOT", sysroot);
+    }
+    for name in ["TMPDIR", "TMP", "TEMP"] {
+        command.env(name, private);
     }
     command.env("MIRIFLAGS", "-Zmiri-ignore-leaks");
 }
@@ -311,7 +316,7 @@ impl Runner<'_> {
         lock: Option<&File>,
     ) -> Result<String, Error> {
         self.remaining(log)?;
-        // rustup only launches the Cargo which hax itself uses to extract.
+        // rustup launches the Cargo of the pinned nightly, for hax or for Miri.
         let extraction = matches!(program, "cargo" | "cargo-hax" | "rustup");
         if extraction {
             settings::check_parents(cwd, cargo_home().as_deref())?;
@@ -343,7 +348,7 @@ impl Runner<'_> {
             // hax compiles with this cfg, which enables more dependencies.
             command.env("RUSTFLAGS", "-Coverflow-checks=yes --cfg hax");
         } else if program == "rustup" {
-            configure_miri(&mut command);
+            configure_miri(&mut command, self.dir);
         }
         if self.verbose {
             eprintln!("[{log}] {program} {}", args.join(" "));

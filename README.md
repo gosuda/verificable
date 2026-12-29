@@ -471,8 +471,9 @@ which detects undefined behavior that an ordinary run does not show, such as a
 read past the end whose value is not used. `--miri-cases N` changes the number.
 This needs the nightly from the [proof tools](#install-the-proof-tools) with the
 `miri` and `rust-src` components. The command never installs them. The first run
-builds Miri's standard library, which can need a minute and the network. That
-time counts toward `--timeout`. For an `unsafe fn`, write the safety conditions
+compiles Miri's standard library from these components and keeps it in Miri's
+own cache. This can take a minute, which counts toward `--timeout`, but it needs
+no network. For an `unsafe fn`, write the safety conditions
 in `requires`. Otherwise the test also calls the function with inputs that its
 callers must not use. Inline assembly, foreign functions and other operations
 that Miri does not support leave `miri` missing. Memory leaks are not reported.
@@ -672,11 +673,12 @@ functions that were only tested, so read its output to see which ones are proved
 `unchecked`, `exhaustive` and `orders`. The `order` of a failure names the call that ran at each step.
 `verified` is true only if every selected function was proved.
 
-**The test runs your code.** Only test files that you trust. The program gets a
-private temporary directory and no environment variables, and it shares the
-time limit and the process cleanup of the proof commands. This is not a sandbox. Cargo settings cannot turn overflow checks off. As for
-proofs, settings [above the temporary directory](#reuse-dependencies) and
-replaced packages end the run with exit 3.
+**The test runs your code.** Only test files that you trust, because this is not
+a sandbox. The program receives a private directory for `HOME` and temporary files
+and none of your environment variables, except for `SystemRoot` on Windows. It
+shares the time limit and the process cleanup of the proof commands. Cargo builds
+it with [the same isolation](#what-a-run-takes-from-your-setup) as a proof, so your
+Cargo settings cannot replace a package or turn overflow checks off.
 
 ## Run with cargo test
 
@@ -1011,6 +1013,9 @@ variables from yours:
 - `SDKROOT`, `DEVELOPER_DIR`, `LIBRARY_PATH`, `LD_LIBRARY_PATH`,
   `DYLD_LIBRARY_PATH` and every name that starts with `NIX_`
 - `CARGO_BUILD_JOBS` and `LEAN_NUM_THREADS`
+- `MIRI_SYSROOT`, for Miri only
+- on Windows, also the variables that locate your profile, the system directories
+  and the Microsoft C compiler
 
 Other variables have no effect. This includes `CC`, `CFLAGS`, `LD_PRELOAD`,
 `RUSTC_WRAPPER`, `GIT_CONFIG_*` and `MATHLIB_CACHE_DIR`. If a command fails, the
@@ -1026,7 +1031,11 @@ tokens from the output of this command. If an archive does not match, the run
 stops with exit 3 and names the file. Delete that file, so that Cargo downloads it
 again.
 
-Your Cargo settings therefore have no effect on extraction. Verificable supports
+`cargo verificable test` builds its programs in the same way. Only the program for
+async functions uses crates, and they are pinned like those for extraction.
+
+Your Cargo settings therefore have no effect on extraction or on test programs.
+Verificable supports
 registry mirrors and local registries. It does not support:
 
 - crates that exist only in a directory source, such as the output of

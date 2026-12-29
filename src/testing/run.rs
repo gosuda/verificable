@@ -4,7 +4,7 @@ use super::{
     Failure, Kind, Method, MethodRun, MethodStatus,
     harness::choices::{self, PANIC},
 };
-use crate::{Error, process::Runner};
+use crate::{Error, dependencies, process::Runner};
 use serde_json::Value;
 use std::{
     cell::OnceCell,
@@ -290,24 +290,44 @@ impl Executable<'_> {
         let found = self
             .runner
             .run(self.runner.dir, "miri-sysroot", "rustup", &sysroot);
+        let library =
+            Path::new(self.log("miri-sysroot").trim()).join("lib/rustlib/src/rust/library");
         let absent = missing(found.map(drop))?
-            || !Path::new(self.log("miri-sysroot").trim())
-                .join("lib/rustlib/src/rust/library/std/Cargo.toml")
-                .is_file()
+            || !library.join("std/Cargo.toml").is_file()
             || missing(self.cargo_miri("miri-version", &["--version"]))?;
+        if !absent {
+            self.vendor(&library.join("vendor"))?;
+        }
         let reason = if absent {
             Some(NO_MIRI.to_owned())
         } else if missing(self.cargo_miri("miri-setup", &["setup"]))? {
             let log = self.log("miri-setup");
-            let detail = log.lines().rev().find(|l| !l.trim().is_empty());
+            let error = log.lines().find_map(|line| line.strip_prefix("error: "));
+            let last = log.lines().rev().find(|line| !line.trim().is_empty());
             Some(format!(
                 "cargo miri setup failed: {}",
-                detail.unwrap_or_default()
+                error.or(last).unwrap_or_default()
             ))
         } else {
             None
         };
         Ok(self.miri.get_or_init(|| reason))
+    }
+
+    /// Miri compiles the standard library once and keeps it in its own cache.
+    /// The crates that std depends on come with its sources, so this works
+    /// offline and without the caller's Cargo settings.
+    fn vendor(&self, crates: &Path) -> Result<(), Error> {
+        let home = self.dir.join(dependencies::HOME);
+        // A JSON string is also a TOML string.
+        let crates = Value::from(crates.to_string_lossy());
+        let settings = format!(
+            "[source.crates-io]\nreplace-with = \"rust-src\"\n\n\
+             [source.rust-src]\ndirectory = {crates}\n"
+        );
+        fs::create_dir_all(&home)?;
+        fs::write(home.join("config.toml"), settings)?;
+        Ok(())
     }
 
     /// The first error Miri printed. No kind means that it cannot continue
