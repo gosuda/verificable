@@ -156,9 +156,13 @@ pub fn compile(source: &str) -> Result<Program, Error> {
     )?;
     fs::create_dir(dir.join("run"))?;
     fs::create_dir(dir.join("harness"))?;
+    fs::create_dir(dir.join("schedule"))?;
     for (path, text) in [
         ("harness/choices.rs", include_str!("harness/choices.rs")),
         ("schedule.rs", include_str!("schedule.rs")),
+        // The standalone worker only needs the std-only scheduler. Its
+        // library-side Lean adapter depends on Cargo and is never called.
+        ("schedule/lean.rs", ""),
         ("wire.rs", include_str!("threads/wire.rs")),
         ("runtime.rs", include_str!("threads/runtime.rs")),
         ("subject.rs", &converted.source),

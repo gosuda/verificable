@@ -8,6 +8,8 @@
 use super::harness::choices::Rng;
 use std::hash::{BuildHasher, RandomState};
 
+pub mod lean;
+
 #[cfg(test)]
 mod tests;
 
