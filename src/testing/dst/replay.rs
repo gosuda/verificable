@@ -68,11 +68,18 @@ impl Replay {
             && failure.get("input_truncated").is_none()
     }
 
+    fn input_only(&self) -> bool {
+        self.engine == "tokio"
+            && self.schedule_seed == 0
+            && self.path_seed.is_none()
+            && self.choices.is_empty()
+    }
+
     /// Real runtime retries can observe another failure on the same case.
     /// A controlled path always has to match in full.
     pub(in crate::testing) fn different_failure(&self, old: &Self) -> bool {
-        self.engine == "tokio"
-            && self.engine == old.engine
+        self.input_only()
+            && old.input_only()
             && self.package == old.package
             && self.name == old.name
             && self.seed == old.seed
@@ -84,7 +91,7 @@ impl Replay {
     pub(in crate::testing) fn matches(&self, failure: &Value) -> bool {
         let real = self.engine == "tokio";
         let schedule = if real {
-            self.schedule_seed == 0 && self.path_seed.is_none() && self.choices.is_empty()
+            self.input_only()
         } else {
             failure["schedule_seed"] == self.schedule_seed
         };
@@ -143,16 +150,31 @@ impl Replay {
         Ok(replay)
     }
 
-    // An unavailable command is explicit and only valid for a fresh search.
-    // Bind its evidence to this scenario as the token would have done.
+    // A new runtime error can change the compressed size just enough to
+    // cross the command limit. Require the complete original input then.
+    // A controlled replay must always return the original command.
     pub(in crate::testing) fn matches_unavailable(
         package: &str,
         name: &str,
         engine: &str,
         seed: u64,
         bad: &Value,
+        retry: Option<&str>,
     ) -> bool {
         let real = engine == "tokio";
+        if let Some(saved) = retry
+            && !(real
+                && Self::decode(saved).is_ok_and(|old| {
+                    old.input_only()
+                        && old.package == package
+                        && old.name == name
+                        && old.seed == seed
+                        && old.matches_input(bad)
+                        && bad["details_digest"] != old.digest
+                }))
+        {
+            return false;
+        }
         let schedule = if real {
             bad["choices"] == "" && bad.get("path_seed") == Some(&Value::Null)
         } else {

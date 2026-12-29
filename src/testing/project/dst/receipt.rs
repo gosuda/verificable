@@ -227,14 +227,14 @@ impl Suite {
                 }
                 token
             }
-            None if options.replay.is_none()
-                && Replay::matches_unavailable(
-                    &self.package,
-                    &target.name,
-                    target.property,
-                    seed,
-                    bad,
-                ) =>
+            None if Replay::matches_unavailable(
+                &self.package,
+                &target.name,
+                target.property,
+                seed,
+                bad,
+                options.replay.as_deref(),
+            ) =>
             {
                 ""
             }
