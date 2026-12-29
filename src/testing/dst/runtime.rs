@@ -113,17 +113,7 @@ where
     let failure = report
         .first_failure
         .as_ref()
-        .map(|(input, reason)| {
-            Failure {
-                schedule_seed: 0,
-                path_seed: None,
-                choices: String::new(),
-                trace: String::new(),
-                states: String::new(),
-                reason: reason.clone(),
-            }
-            .record(ctx, input, batch.seed)
-        })
+        .map(|(input, reason)| Failure::input_only(reason).record(ctx, input, batch.seed))
         .transpose()?;
     let mut event = result(&report, failure);
     // The batch counts executions as samples for input budgeting. The

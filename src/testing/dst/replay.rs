@@ -166,6 +166,18 @@ pub(super) struct Failure {
 }
 
 impl Failure {
+    #[cfg(feature = "tokio")]
+    pub(super) fn input_only(reason: &str) -> Self {
+        Self {
+            schedule_seed: 0,
+            path_seed: None,
+            choices: String::new(),
+            trace: String::new(),
+            states: String::new(),
+            reason: reason.to_owned(),
+        }
+    }
+
     pub(super) fn record<C: Serialize + DeserializeOwned + Eq>(
         self,
         ctx: &super::Context<'_>,
