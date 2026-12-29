@@ -35,6 +35,10 @@ async fn pause(site: &Cell<usize>, id: usize) {
 
 type Call = Pin<Box<dyn Future<Output = bool>>>;
 
+thread_local! {
+    static IN_WORKER: Cell<bool> = const { Cell::new(false) };
+}
+
 struct State {
     value: Shared,
     site: Cell<usize>,
@@ -50,31 +54,39 @@ struct Threads {
 impl Threads {
     fn new(state: Rc<State>, calls: Vec<Call>) -> Self {
         let n = calls.len();
-        let mut model = Self {
+        Self {
             state,
             calls,
             sites: vec![0; n],
             results: vec![None; n],
-        };
-        // Stop just before the first shared operation in each call.
-        for i in 0..n {
-            model.poll(i);
         }
-        model
     }
 
-    fn poll(&mut self, i: usize) {
+    fn poll(&mut self, i: usize) -> Result<(), ()> {
         let mut cx = Context::from_waker(Waker::noop());
-        match self.calls[i].as_mut().poll(&mut cx) {
+        let call = self.calls[i].as_mut();
+        IN_WORKER.set(true);
+        let progress = catch_unwind(AssertUnwindSafe(|| call.poll(&mut cx)));
+        IN_WORKER.set(false);
+        match progress.map_err(|_| ())? {
             Poll::Pending => self.sites[i] = self.state.site.get(),
             Poll::Ready(result) => self.results[i] = Some(result),
         }
+        Ok(())
     }
 }
 
 impl Model for Threads {
     type Id = Step;
     type Failure = ();
+
+    fn prepare(&mut self) -> Result<(), ()> {
+        // Stop just before the first shared operation in each call.
+        for i in 0..self.calls.len() {
+            self.poll(i)?;
+        }
+        Ok(())
+    }
 
     fn runnable(&self) -> Option<Vec<Step>> {
         let mut ready = Vec::new();
@@ -90,14 +102,18 @@ impl Model for Threads {
     }
 
     fn step(&mut self, id: Step) -> Result<(), ()> {
-        catch_unwind(AssertUnwindSafe(|| self.poll(id.thread))).map_err(|_| ())
+        self.poll(id.thread)
     }
 }
 
 fn main() {
-    // A panic after a decision is a failed path. Keep the protocol separate
-    // from the panic hook's stderr.
-    std::panic::set_hook(Box::new(|_| {}));
+    // Worker panics travel in the report. Keep diagnostics for tool errors.
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if !IN_WORKER.get() {
+            hook(info);
+        }
+    }));
     let mut groups = BTreeMap::new();
     let mut observe = |model: &Threads, run: &Run<Step, ()>| {
         let code = OUTCOMES.iter().position(|s| *s == run.outcome).unwrap();

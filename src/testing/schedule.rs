@@ -46,6 +46,12 @@ pub trait Model {
     type Id: Copy + Ord;
     type Failure;
 
+    /// Run deterministic setup before the first choice of each path.
+    /// Failure here has an empty trace.
+    fn prepare(&mut self) -> Result<(), Self::Failure> {
+        Ok(())
+    }
+
     /// `None` when finished, an empty set when unfinished but all waiting.
     /// The order of the IDs does not matter.
     fn runnable(&self) -> Option<Vec<Self::Id>>;
@@ -114,7 +120,11 @@ fn drive<M: Model>(
 ) -> Run<M::Id, M::Failure> {
     use Outcome::*;
     let mut trace = Vec::new();
+    let mut progress = model.prepare();
     let mut outcome = loop {
+        if let Err(error) = progress {
+            break Failed(error);
+        }
         let Some(mut runnable) = model.runnable() else {
             break Complete;
         };
@@ -140,9 +150,7 @@ fn drive<M: Model>(
             break Diverged(Mismatch::Truncated);
         };
         trace.push(Decision { runnable, chosen });
-        if let Err(error) = model.step(chosen) {
-            break Failed(error);
-        }
+        progress = model.step(chosen);
     };
     if trace.len() < prefix.len() && !matches!(outcome, Diverged(_)) {
         outcome = Diverged(Mismatch::Trailing);

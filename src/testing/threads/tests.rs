@@ -237,6 +237,90 @@ fn the_original_worker_and_each_call_argument_determine_the_result() {
     assert_eq!(values, [(122, 2), (146, 2), (168, 2)]);
 }
 
+fn single_call(body: &str) -> Program {
+    compile(&format!(
+        "use std::sync::atomic::{{AtomicU64, Ordering::SeqCst}};
+         fn enough(a: &AtomicU64, n: u64) -> bool {{ {body} }}
+         fn main() {{
+             let a = AtomicU64::new(10);
+             std::thread::scope(|s| {{ s.spawn(|| enough(&a, 2)); }});
+         }}"
+    ))
+    .unwrap()
+}
+
+#[test]
+fn a_load_keeps_its_position_in_the_surrounding_expression() {
+    for (body, expected, steps) in [
+        ("a.load(SeqCst) >= n", true, 1),
+        ("return a.load(SeqCst) >= n;", true, 1),
+        ("a.load(SeqCst) + n * 2 == 14", true, 1),
+        ("a.load(SeqCst) < n && n < a.load(SeqCst)", false, 1),
+        ("n + a.load(SeqCst) > a.load(SeqCst)", true, 2),
+    ] {
+        let result = single_call(body).run(0).unwrap();
+        assert_eq!(result.run.outcome, Outcome::Complete, "{body}");
+        assert_eq!(result.returns, [Some(expected)], "{body}");
+        assert_eq!(result.run.trace.len(), steps, "{body}");
+    }
+}
+
+#[test]
+fn let_else_can_branch_on_a_compare_exchange() {
+    let source = STORE.replace(
+        "seller.store(balance - amount, SeqCst);",
+        "let Ok(_) = seller.compare_exchange(balance, balance - amount, SeqCst, SeqCst)
+             else { return false; };",
+    );
+    let mut program = compile(&source).unwrap();
+    let raced = program.run(6).unwrap();
+    assert_eq!(raced.run.outcome, Outcome::Complete);
+    assert_eq!(raced.run.trace.len(), 4);
+    assert_eq!(raced.returns, [Some(true), Some(false)]);
+    assert_eq!(raced.value, 3_000);
+}
+
+#[test]
+fn worker_panics_before_and_after_the_first_choice_replay_exactly() {
+    for (body, steps) in [
+        ("let v = 1 / (n - 2); v == a.load(SeqCst)", 0),
+        (
+            "let value = a.load(SeqCst); let v = 1 / (n - 2); v == value",
+            1,
+        ),
+    ] {
+        let mut program = single_call(body);
+        let mut failed = program.run(42).unwrap();
+        assert_eq!(failed.run.seed.take(), Some(42));
+        assert_eq!(failed.run.outcome, Outcome::Failed(()));
+        assert_eq!(failed.run.trace.len(), steps);
+        assert_eq!(failed.returns, [None]);
+        assert_eq!(failed.value, 10);
+        let search = program.explore().unwrap();
+        assert!(search.exhaustive);
+        assert_eq!((search.paths, search.samples), (1, 0));
+        assert_eq!(search.examples, std::slice::from_ref(&failed));
+        assert_eq!(program.replay(&failed.run.trace).unwrap(), failed);
+        let id = Step { thread: 0, site: 0 };
+        failed.run.trace.push(Decision {
+            runnable: vec![id],
+            chosen: id,
+        });
+        let extra = program.replay(&failed.run.trace).unwrap();
+        assert_eq!(extra.run.outcome, Outcome::Diverged(Mismatch::Trailing));
+        assert_eq!(extra.run.trace.len(), steps);
+    }
+}
+
+#[test]
+fn a_missing_replay_file_is_a_tool_error_with_a_diagnostic() {
+    let mut program = single_call("n <= a.load(SeqCst)");
+    assert!(matches!(
+        program.execute(&["replay"]),
+        Err(Error::Tool { stage: "threads", diagnostic, .. }) if !diagnostic.is_empty()
+    ));
+}
+
 #[test]
 fn a_failing_operation_and_a_spinning_cas_keep_their_traces() {
     let mut panic = compile(&STORE.replace("balance - amount", "balance - amount * 2")).unwrap();

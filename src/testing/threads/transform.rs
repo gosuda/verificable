@@ -154,6 +154,7 @@ pub(super) fn convert(text: &str) -> Result<Converted, Error> {
 
     // Insert a suspension immediately before the operation. Keep the original
     // comparison, arithmetic, returns, branches and retry logic in rustc.
+    // A bare block can end a statement and is invalid before a let-else.
     let start = worker.sig.fn_token.span.byte_range().start;
     let mut cursor = worker.sig.paren_token.span.open().byte_range().end;
     let mut code = text[start..cursor].to_owned();
@@ -161,9 +162,11 @@ pub(super) fn convert(text: &str) -> Result<Converted, Error> {
     body.sites.sort_by_key(|s| s.range.start);
     for (i, site) in body.sites.iter().enumerate() {
         code.push_str(&text[cursor..site.range.start]);
-        code.push_str(&format!("{{ crate::pause(__verificable_site, {i}).await; "));
+        code.push_str(&format!(
+            "({{ crate::pause(__verificable_site, {i}).await; "
+        ));
         code.push_str(&text[site.range.clone()]);
-        code.push('}');
+        code.push_str("})");
         cursor = site.range.end;
     }
     code.push_str(&text[cursor..worker.span().byte_range().end]);
