@@ -1,5 +1,5 @@
 use super::{Batch, Plan};
-use crate::testing::schedule::Limits;
+use crate::testing::schedule::{Limits, Run, Search};
 
 /// Only `Passed` and `Sampled` describe successful tests. Neither is a proof.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +37,26 @@ pub struct Execution<F> {
 }
 
 impl<F> Execution<F> {
+    /// Summarize a [`crate::testing::schedule::explore_bounded`] call.
+    /// Sum `run.trace.len()` in its visitor to get `steps`. Convert the
+    /// first failing run to an owned recording before dropping the model.
+    pub fn from_search<I, E>(
+        search: Search<I, E>,
+        steps: usize,
+        record: impl FnOnce(Run<I, E>) -> F,
+    ) -> Self {
+        let interrupted = search.interrupted.is_some();
+        Self {
+            paths: search.paths + usize::from(interrupted),
+            samples: search.samples,
+            steps,
+            exhaustive: search.exhaustive(),
+            interrupted,
+            failures: search.failures,
+            first_failure: search.first_failure.map(record),
+        }
+    }
+
     fn valid(&self, limits: Limits) -> bool {
         let Some(ended) = self.paths.checked_sub(usize::from(self.interrupted)) else {
             return false;
@@ -92,6 +112,8 @@ impl<C> Batch<'_, C> {
     /// Execute the reserved plans in order. Stop after the first input
     /// with a violation, interruption, empty execution or tool error.
     /// External executors must enforce each [`Plan`]'s limits themselves.
+    /// A non-exhaustive run must finish both the systematic prefix and
+    /// all requested samples to count as a sampled pass.
     pub fn run<F>(
         &self,
         mut execute: impl FnMut(Plan<'_, C>) -> Result<Execution<F>, String>,
@@ -135,7 +157,10 @@ impl<C> Batch<'_, C> {
             report.samples += result.samples;
             report.steps += result.steps;
             report.failures += result.failures;
-            report.interrupted = result.interrupted || (!result.exhaustive && result.samples == 0);
+            let sampled = result.samples > 0
+                && result.samples == limits.samples
+                && result.paths - result.samples == limits.paths;
+            report.interrupted = result.interrupted || (!result.exhaustive && !sampled);
             if result.first_failure.is_some() {
                 report.first_failure = result.first_failure;
                 report.status = Status::Failed;
