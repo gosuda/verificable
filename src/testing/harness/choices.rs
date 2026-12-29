@@ -32,6 +32,41 @@ impl Rng {
     }
 }
 
+/// Draw the first independent choice without replacement when its range
+/// fits in 16 bits. Other choices can depend on it. Keep the selected value
+/// in the recording so replay never needs the state of the deck.
+#[derive(Default)]
+pub struct Deck {
+    max: u64,
+    left: Vec<u16>,
+}
+
+impl Deck {
+    pub fn pick(
+        &mut self,
+        max: u64,
+        preferred: Option<u64>,
+        random: impl FnOnce(u64) -> u64,
+    ) -> u64 {
+        if max > u16::MAX.into() {
+            return preferred.unwrap_or_else(|| random(max));
+        }
+        if self.max != max || self.left.is_empty() {
+            self.max = max;
+            self.left = (0..=max as u16).collect();
+        }
+        let index = match preferred {
+            // Mixed boundary cases may deliberately repeat this choice.
+            Some(n) => match self.left.iter().position(|v| u64::from(*v) == n) {
+                Some(i) => i,
+                None => return n,
+            },
+            None => random(self.left.len() as u64 - 1) as usize,
+        };
+        self.left.swap_remove(index).into()
+    }
+}
+
 /// Values worth trying more often: literals in the file and the last draws.
 #[derive(Clone, Copy, Default)]
 pub struct Hints {
@@ -39,11 +74,23 @@ pub struct Hints {
     pub texts: &'static [&'static str],
 }
 
+/// A proposed value for one top-level argument. Its ordinary choices, not
+/// the proposal, are recorded. A v1 replay therefore needs no generator.
+#[derive(Clone, Copy)]
+pub enum Proposal {
+    One(u64),
+    Two(u64, u64),
+    Length(usize),
+}
+
 pub struct Source {
     prefix: Vec<u64>,
     used: Vec<(u64, u64)>,
     rng: Option<Rng>,
     hints: Hints,
+    /// Per parameter, one proposal for each call, last one first.
+    pub proposals: Vec<Vec<Option<Proposal>>>,
+    length: Option<usize>,
     pub shape: Shape,
     /// The current choices are for an element of a collection.
     nested: bool,
@@ -71,6 +118,8 @@ impl Source {
             used: Vec::new(),
             rng: Some(Rng::new(seed)),
             hints,
+            proposals: Vec::new(),
+            length: None,
             shape: Shape::Independent,
             nested: false,
             capped: false,
@@ -94,12 +143,36 @@ impl Source {
             used: Vec::new(),
             rng: None,
             hints: Hints::default(),
+            proposals: Vec::new(),
+            length: None,
             shape: Shape::Independent,
             nested: false,
             capped: false,
             expanded: false,
             steps: 0,
         }
+    }
+
+    fn propose(&mut self, choices: &[u64]) {
+        let start = self.position();
+        let end = start + choices.len();
+        if self.prefix.len() < end {
+            self.prefix.resize(end, 0);
+        }
+        self.prefix[start..end].copy_from_slice(choices);
+    }
+
+    /// Only the argument itself is constrained. The normal generator still
+    /// draws each element of a vector, including nested collections.
+    pub fn argument(&mut self, index: usize) -> &mut Self {
+        let proposal = self.proposals.get_mut(index).and_then(Vec::pop).flatten();
+        match proposal {
+            Some(Proposal::One(n)) => self.propose(&[n]),
+            Some(Proposal::Two(high, low)) => self.propose(&[high, low]),
+            Some(Proposal::Length(n)) => self.length = Some(n),
+            None => {}
+        }
+        self
     }
 
     /// Record one value in 0..=max. `pick` only runs for a new random value,
@@ -206,6 +279,7 @@ impl Source {
     /// Continuation flags surround each element, so removing a flag and its
     /// element while shrinking removes that element and leaves the others.
     pub fn repeat(&mut self, planned: usize, mut element: impl FnMut(&mut Self, usize)) {
+        let length = self.length.take();
         let outer = (self.shape, std::mem::replace(&mut self.nested, true));
         self.shape = self.plan(Shape::Independent, |_, rng| match rng.up_to(7) {
             0 | 1 => Shape::Ascending(rng.up_to(3)),
@@ -213,7 +287,13 @@ impl Source {
             _ => Shape::Independent,
         });
         let mut n = 0;
-        while n < MAX_LENGTH && self.draw(1, |_, _| u64::from(n < planned)) == 1 {
+        while n < MAX_LENGTH {
+            if let Some(length) = length {
+                self.propose(&[u64::from(n < length)]);
+            }
+            if self.draw(1, |_, _| u64::from(n < planned)) == 0 {
+                break;
+            }
             element(self, n);
             n += 1;
         }
