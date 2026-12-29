@@ -642,6 +642,11 @@ Ordinary `cargo test` runs the generated tests. Project-mode
 only its registered scenarios alongside file checks. A file argument
 limits the command to the file.
 
+If Verificable detects `huacnlee/cargo`, it requires the active Rust
+toolchain's official Cargo for this build only. The fork can ignore
+`--target-dir`. Verificable rejects test binaries outside the run's
+private target directory.
+
 For a standalone example, start with an empty `src/lib.rs`. Copy
 [`mutex.rs`](https://github.com/gosuda/verificable/blob/v0.3.0/examples/refund_schedule/mutex.rs)
 from the checkout or unpacked crate to `tests/fixtures/withdraw.rs`.
