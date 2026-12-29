@@ -16,6 +16,30 @@ pub(super) struct Project {
     pub manifests: BTreeMap<PathBuf, String>,
     pub files: BTreeMap<PathBuf, Source>,
     pub packages: Vec<Package>,
+    unresolved: Vec<UnresolvedInclude>,
+}
+
+struct UnresolvedInclude {
+    package: String,
+    file_name: Option<String>,
+    reason: String,
+}
+
+impl Project {
+    pub fn possible_include(&self, package: &Package, path: &Path) -> Option<&str> {
+        let name = path.file_name().and_then(|n| n.to_str());
+        self.unresolved
+            .iter()
+            .find(|site| {
+                site.package != package.name
+                    && site
+                        .file_name
+                        .as_deref()
+                        .zip(name)
+                        .is_none_or(|(a, b)| a.eq_ignore_ascii_case(b))
+            })
+            .map(|site| site.reason.as_str())
+    }
 }
 
 pub(super) struct Source {
@@ -88,6 +112,15 @@ pub(super) fn cfg_test(attr: &Attribute) -> bool {
             .is_ok_and(|flag| flag == "test")
 }
 
+// An empty disjunction is false for every target and feature selection.
+fn inactive(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        attr.path().is_ident("cfg")
+            && matches!(attr.parse_args::<Meta>(), Ok(Meta::List(list))
+                if list.path.is_ident("any") && list.tokens.is_empty())
+    })
+}
+
 fn module_guard(attrs: &[Attribute]) -> Option<String> {
     for a in attrs {
         if cfg_test(a)
@@ -152,26 +185,36 @@ fn macro_args<T: syn::parse::Parse>(
         .ok()
 }
 
+fn builtin_name<'a>(mac: &'a syn::Macro, prior: &[Item]) -> Option<&'a syn::Ident> {
+    let path = &mac.path.segments;
+    match path.len() {
+        1 => {
+            let name = &path[0].ident;
+            let shadowed = prior
+                .iter()
+                .any(|item| matches!(item, Item::Macro(rule) if rule.ident.as_ref() == Some(name)));
+            (!shadowed).then_some(name)
+        }
+        2 if path[0].ident == "std" || path[0].ident == "core" => Some(&path[1].ident),
+        _ => None,
+    }
+}
+
 // Recognize only complete static strings. Never expand user macros, consult
 // the invoking process's environment or guess the value of a missing piece.
-fn include_string(expr: &Expr, manifest_dir: &Path) -> Option<String> {
+fn include_string(expr: &Expr, manifest_dir: &Path, prior: &[Item]) -> Option<String> {
     match expr {
         Expr::Lit(syn::ExprLit {
             lit: Lit::Str(s), ..
         }) => Some(s.value()),
-        Expr::Paren(p) => include_string(&p.expr, manifest_dir),
-        Expr::Group(g) => include_string(&g.expr, manifest_dir),
+        Expr::Paren(p) => include_string(&p.expr, manifest_dir, prior),
+        Expr::Group(g) => include_string(&g.expr, manifest_dir, prior),
         Expr::Macro(call) => {
-            let path = &call.mac.path.segments;
-            let name = match path.len() {
-                1 => &path[0].ident,
-                2 if path[0].ident == "std" || path[0].ident == "core" => &path[1].ident,
-                _ => return None,
-            };
+            let name = builtin_name(&call.mac, prior)?;
             if name == "concat" {
                 return macro_args::<Expr>(&call.mac)?
                     .iter()
-                    .map(|part| include_string(part, manifest_dir))
+                    .map(|part| include_string(part, manifest_dir, prior))
                     .collect();
             }
             if name == "env" {
@@ -186,15 +229,62 @@ fn include_string(expr: &Expr, manifest_dir: &Path) -> Option<String> {
     }
 }
 
-fn included_path(mac: &syn::Macro, manifest_dir: &Path) -> Option<String> {
-    if mac.path.segments.last()?.ident != "include" {
+fn is_include(item: &syn::ItemMacro) -> bool {
+    item.mac
+        .path
+        .segments
+        .last()
+        .is_some_and(|s| s.ident == "include")
+}
+
+// The only local form we read is a single () => { "path" } in this
+// module, before the call. No argument substitution or branch selection.
+fn literal_rule(expr: &Expr, prior: &[Item]) -> Option<String> {
+    let Expr::Macro(call) = expr else { return None };
+    let name = call.mac.path.get_ident()?;
+    if !call.attrs.is_empty() || !call.mac.tokens.is_empty() || names::opaque(prior).is_some() {
         return None;
     }
-    let args = macro_args::<Expr>(mac)?;
-    if args.len() != 1 {
+    let mut rules = prior.iter().filter_map(|item| match item {
+        Item::Macro(rule) if rule.ident.as_ref() == Some(name) => Some(rule),
+        _ => None,
+    });
+    let rule = rules.next()?;
+    if !rule.mac.path.is_ident("macro_rules") || !rule.attrs.is_empty() || rules.next().is_some() {
         return None;
     }
-    include_string(&args[0], manifest_dir)
+    rule.mac
+        .parse_body_with(|input: syn::parse::ParseStream| {
+            let matcher;
+            syn::parenthesized!(matcher in input);
+            input.parse::<syn::Token![=>]>()?;
+            let body;
+            syn::braced!(body in input);
+            let path: syn::LitStr = body.parse()?;
+            input.parse::<Option<syn::Token![;]>>()?;
+            Ok((matcher.is_empty() && body.is_empty() && input.is_empty()).then(|| path.value()))
+        })
+        .ok()
+        .flatten()
+}
+
+// A literal final component in concat!(..., "/generated.rs") rules out
+// differently named files without reading an environment variable.
+fn fixed_file_name(expr: &Expr, prior: &[Item]) -> Option<String> {
+    let Expr::Macro(call) = expr else { return None };
+    if builtin_name(&call.mac, prior)? != "concat" {
+        return None;
+    }
+    let args = macro_args::<Expr>(&call.mac)?;
+    let Expr::Lit(syn::ExprLit {
+        lit: Lit::Str(s), ..
+    }) = args.last()?
+    else {
+        return None;
+    };
+    let value = s.value();
+    let (_, name) = value.rsplit_once(std::path::is_separator)?;
+    (!matches!(name, "" | "." | "..") && name.is_ascii()).then(|| name.to_owned())
 }
 
 // In foo.rs an ordinary mod bar looks in foo/, while a #[path] is
@@ -238,6 +328,8 @@ struct Search<'a> {
     workspace: &'a Path,
     root: &'a Path,
     manifest_dir: &'a Path,
+    package: &'a str,
+    unresolved: &'a mut Vec<UnresolvedInclude>,
     files: &'a mut BTreeMap<PathBuf, Source>,
     active: BTreeSet<PathBuf>,
     target: &'a mut Target,
@@ -312,11 +404,50 @@ impl Search<'_> {
             items: file.items,
             hold: hold.or_else(|| module_guard(&file.attrs)),
         };
-        self.items(module, dir, visible && rejected.is_none());
+        if !inactive(&file.attrs) {
+            self.items(module, dir, visible && rejected.is_none());
+        }
         self.active.remove(&real);
         match rejected {
             Some(reason) => Err(reason.into()),
             None => Ok(()),
+        }
+    }
+
+    fn includes(&mut self, module: &Module) {
+        for (index, item) in module.items.iter().enumerate() {
+            let Item::Macro(item) = item else { continue };
+            if !is_include(item) || inactive(&item.attrs) {
+                continue;
+            }
+            let args = macro_args::<Expr>(&item.mac).filter(|args| args.len() == 1);
+            let arg = args.as_ref().and_then(|args| args.first());
+            let prior = &module.items[..index];
+            let mut path = arg
+                .and_then(|e| include_string(e, self.manifest_dir, prior))
+                .filter(|path| !path.is_empty());
+            if path.is_none() && item.attrs.is_empty() {
+                path = arg.and_then(|e| literal_rule(e, prior));
+            }
+            // include! is relative to the containing source, even inside
+            // inline modules whose ordinary mod declarations use a subdir.
+            if let Some(path) = path {
+                self.reference(module.path.with_file_name(path));
+                continue;
+            }
+            let path = module
+                .path
+                .strip_prefix(self.workspace)
+                .unwrap_or(&module.path);
+            let line = item.mac.bang_token.span.start().line;
+            self.unresolved.push(UnresolvedInclude {
+                package: self.package.to_owned(),
+                file_name: arg.and_then(|e| fixed_file_name(e, prior)),
+                reason: format!(
+                    "unresolved include! at {}:{line} in another workspace member may load this file",
+                    path.display()
+                ),
+            });
         }
     }
 
@@ -327,16 +458,13 @@ impl Search<'_> {
                 .push(format!("{}: {reason}", module.path.display()));
             module.hold.get_or_insert(reason);
         }
+        self.includes(&module);
         let mut children = Vec::new();
         for item in &mut module.items {
-            // include! is relative to the containing source, even inside
-            // inline modules whose ordinary mod declarations use a subdir.
-            if let Item::Macro(item) = item
-                && let Some(path) = included_path(&item.mac, self.manifest_dir)
-            {
-                self.reference(module.path.with_file_name(path));
-            }
             let Item::Mod(child) = item else { continue };
+            if inactive(&child.attrs) {
+                continue;
+            }
             if child.content.is_none() {
                 let mut alternatives = BTreeSet::new();
                 for attr in &child.attrs {
@@ -449,6 +577,7 @@ pub(super) fn discover(filter: Option<&str>) -> Result<Project, String> {
         manifests: BTreeMap::new(),
         files: BTreeMap::new(),
         packages: Vec::new(),
+        unresolved: Vec::new(),
     };
     let defaults = data["workspace_default_members"]
         .as_array()
@@ -520,6 +649,8 @@ pub(super) fn discover(filter: Option<&str>) -> Result<Project, String> {
                 workspace: &project.root,
                 root: &root,
                 manifest_dir,
+                package: &found.name,
+                unresolved: &mut project.unresolved,
                 files: &mut project.files,
                 active: BTreeSet::new(),
                 target: &mut target,

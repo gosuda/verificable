@@ -252,12 +252,14 @@ fn target_filter_does_not_hide_a_second_owner_of_the_same_file() {
     }
 }
 
-#[test]
-fn a_held_workspace_member_still_owns_its_shared_tests() {
+fn stock_workspace() -> TempDir {
     let dir = tempdir().unwrap();
     let root = dir.path();
-    let file = "stock/src/checks.rs";
-    let test = "#[test] fn available() { let n = 5; assert_eq!(crate::units(n), n); }\n";
+    put(
+        root,
+        "Cargo.toml",
+        "[workspace]\nresolver='2'\nmembers=['stock','counter']\ndefault-members=['stock']\n",
+    );
     for package in ["stock", "counter"] {
         put(
             root,
@@ -270,17 +272,41 @@ fn a_held_workspace_member_still_owns_its_shared_tests() {
         "stock/src/lib.rs",
         "pub fn units(n: u8) -> u8 { n }\n#[cfg(test)] mod checks;\n",
     );
-    put(root, file, test);
+    put(
+        root,
+        "stock/src/checks.rs",
+        "#[test] fn available() { let n = 5; assert_eq!(crate::units(n), n); }\n",
+    );
+    dir
+}
+
+#[test]
+fn a_held_workspace_member_still_owns_its_shared_tests() {
+    let dir = stock_workspace();
+    let root = dir.path();
+    let file = "stock/src/checks.rs";
+    let test = read(root, file);
     let other = "pub fn units(n: u8) -> u8 { n.max(1) }\n#[cfg(test)] ";
     let path = "#[path = \"../../stock/src/checks.rs\"] mod checks;";
     let selected = "default-members=['stock']\n";
+    let unresolved = r#"macro_rules! input { () => { "../../stock/src/checks.rs" } }
+#[cfg(test)] mod cases { include!(input!()); }"#;
     for (members, defaults, load) in [
         ("'stock','counter'", "", path),
         ("'counter','stock'", selected, path),
+        ("'stock','counter'", selected, unresolved),
         (
             "'counter','stock'",
             selected,
             r#"mod checks { include!("../../stock/src/checks.rs"); }"#,
+        ),
+        (
+            "'counter','stock'",
+            selected,
+            r#"mod checks {
+                macro_rules! input { () => { "../../stock/src/checks.rs" } }
+                include!(input!());
+            }"#,
         ),
         (
             "'counter','stock'",
@@ -307,7 +333,8 @@ fn a_held_workspace_member_still_owns_its_shared_tests() {
             r#"#[cfg_attr(test, path = "../../stock/src/checks.rs")] mod checks;"#,
         ),
     ] {
-        put(root, "counter/src/lib.rs", &format!("{other}{load}\n"));
+        let consumer = format!("{other}{load}\n");
+        put(root, "counter/src/lib.rs", &consumer);
         put(
             root,
             "Cargo.toml",
@@ -322,21 +349,30 @@ fn a_held_workspace_member_still_owns_its_shared_tests() {
             &["--all-tests", "--write"],
             &["--all-tests", "--replace"],
         ] {
-            let out = generalize(root, args, 0);
+            let out = generalize(root, args, 0).replace('\\', "/");
             assert_eq!(
                 out.contains("package=counter"),
                 defaults.is_empty(),
                 "{out}"
             );
-            assert!(!out.contains("action=convert"), "{out}");
+            assert!(
+                !out.contains("action=convert") && !out.contains("Cargo passed"),
+                "{out}"
+            );
+            let reason = if load == unresolved {
+                "unresolved include! at counter/src/lib.rs:3"
+            } else {
+                "multiple Cargo targets"
+            };
             assert!(
                 out.lines()
                     .any(|line| line.contains("function=checks::available")
                         && line.contains("action=hold")
-                        && line.contains("multiple Cargo targets")),
+                        && line.contains(reason)),
                 "{out}"
             );
             assert_eq!(read(root, file), test);
+            assert_eq!(read(root, "counter/src/lib.rs"), consumer);
             assert_eq!(read(root, "Cargo.lock"), lock);
         }
         cargo(root, &["--locked", "--workspace", "--lib"], 0);
@@ -347,7 +383,7 @@ fn a_held_workspace_member_still_owns_its_shared_tests() {
 #[derive(Debug)] pub struct Entry;
 "#;
     put(root, "counter/src/lib.rs", &format!("{other}{own}"));
-    put(root, "counter/src/checks.rs", test);
+    put(root, "counter/src/checks.rs", &test);
     let written = generalize(root, &["--all-tests", "--write"], 0);
     assert!(written.contains("Updated 1 file"), "{written}");
     assert_ne!(read(root, file), test);
@@ -365,15 +401,112 @@ fn a_held_workspace_member_still_owns_its_shared_tests() {
 }
 
 #[test]
+fn ambiguous_rules_and_environment_variables_require_review_before_writing() {
+    let dir = stock_workspace();
+    let root = dir.path();
+    let file = "stock/src/checks.rs";
+    let original = read(root, file);
+
+    // Discovery cannot rely on an arbitrary environment value or a prior build.
+    put(
+        root,
+        "stock/build.rs",
+        r#"compile_error!("unexpected validation");"#,
+    );
+    put(
+        root,
+        "counter/src/lib.rs",
+        r#"include!(env!("EXAMPLE_DIR"));"#,
+    );
+    let held = result(
+        cli(root)
+            .args(["generalize", "--all-tests", "--write"])
+            .env("EXAMPLE_DIR", "unrelated.rs")
+            .output()
+            .unwrap(),
+        0,
+    );
+    assert!(
+        held.contains("unresolved include!") && held.contains("No changes needed"),
+        "{held}"
+    );
+    assert_eq!(read(root, file), original);
+    assert!(!root.join("Cargo.lock").exists() && !root.join("target").exists());
+    for source in [
+        r#"macro_rules! concat { ($x:expr) => { "own.rs" } } include!(concat!("/other.rs"));"#,
+        r#"include!(input!()); macro_rules! input { () => { "own.rs" } }"#,
+        r#"macro_rules! input { () => { "own.rs" } } macro_rules! input { () => { "own.rs" } } include!(input!());"#,
+        r#"#[cfg(test)] macro_rules! input { () => { "own.rs" } } include!(input!());"#,
+        r#"macro_rules! input { () => { "own.rs" }; ($x:expr) => { $x } } include!(input!());"#,
+        r#"macro_rules! input { () => { next!() } } include!(input!());"#,
+    ] {
+        put(root, "counter/src/lib.rs", source);
+        let out = generalize(root, &[], 0);
+        assert!(
+            out.contains("unresolved include!") && !out.contains("action=convert"),
+            "{out}"
+        );
+    }
+}
+
+#[test]
+fn inactive_and_disjoint_includes_do_not_block_other_members() {
+    let dir = stock_workspace();
+    let root = dir.path();
+    let file = "stock/src/checks.rs";
+    let original = read(root, file);
+    let lib = read(root, "stock/src/lib.rs");
+    put(
+        root,
+        "stock/src/lib.rs",
+        &format!("{lib}#[cfg(test)] mod other;\n#[cfg(any())] include!(unknown!());"),
+    );
+    put(root, "stock/src/other.rs", &original);
+    put(root, "counter/src/checks.rs", &original);
+    put(
+        root,
+        "counter/src/lib.rs",
+        r#"pub fn units(n: u8) -> u8 { n.max(1) }
+#[cfg(any())] include!(unknown!());
+#[cfg(any())] mod inactive { mod inner { include!(unknown!()); } }
+#[cfg(test)] macro_rules! folder { () => { "../../stock/src" } }
+#[cfg(test)] mod cases { include!(concat!(folder!(), "/other.rs")); }
+#[cfg(test)] mod local {
+    macro_rules! input { () => { "checks.rs" } }
+    include!(input!());
+}
+"#,
+    );
+    let preview = generalize(root, &[], 0);
+    for (name, action) in [("checks", "convert"), ("other", "hold")] {
+        assert!(
+            preview
+                .lines()
+                .any(|line| line.contains(&format!("function={name}::available"))
+                    && line.contains(&format!("action={action}"))),
+            "{preview}"
+        );
+    }
+    assert!(!root.join("Cargo.lock").exists());
+    for mode in ["--write", "--replace"] {
+        let out = generalize(root, &["--all-tests", mode], 0);
+        assert!(out.contains("Updated 1 file"), "{out}");
+        assert_eq!(read(root, "stock/src/other.rs"), original);
+        assert_eq!(read(root, "counter/src/checks.rs"), original);
+        cargo(root, &["--workspace", "--lib"], 0);
+    }
+}
+
+#[test]
 fn include_discovery_requires_a_complete_static_path() {
     let dir = package();
     let root = dir.path();
     put(root, "tests/refund.rs", REFUND);
-    // Inspect inactive paths too, without asking rustc to expand these expressions.
+    // A feature might enable this branch. Preview does not ask rustc to expand it.
     put(
         root,
         "tests/other.rs",
-        r#"#[cfg(any())] mod alternate { include!((concat!(("re"), "fund.rs"))); }"#,
+        r#"#[cfg(feature = "other")] mod alternate { include!((concat!(("re"), "fund.rs"))); }"#,
     );
     let held = generalize(root, &["--test", "refund"], 0);
     assert!(held.contains("multiple Cargo targets"), "{held}");
@@ -381,7 +514,7 @@ fn include_discovery_requires_a_complete_static_path() {
     put(
         root,
         "tests/other.rs",
-        r#"#[cfg(any())] mod alternate {
+        r#"#[cfg(feature = "other")] mod alternate {
             include!(concat!(env!("EXAMPLE_DIR"), "/tests/refund.rs"));
             include!(concat!("re", custom!(), "fund.rs"));
         }"#,

@@ -45,6 +45,7 @@ fn transparent(meta: &Meta) -> bool {
 pub(super) fn opaque(items: &[Item]) -> Option<String> {
     for item in items {
         let attrs = match item {
+            Item::Macro(m) if super::is_include(m) && super::inactive(&m.attrs) => continue,
             Item::Macro(m) if m.mac.path.is_ident("macro_rules") && m.ident.is_some() => &m.attrs,
             Item::Macro(m) => {
                 let name = &m.mac.path.segments.last()?.ident;
