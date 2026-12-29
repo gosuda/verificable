@@ -398,15 +398,15 @@ fn a_paths_override_does_not_replace_shuttle() {
 }
 
 #[test]
-fn code_whose_order_cannot_be_controlled_is_refused() {
+fn code_outside_both_isolated_async_harnesses_is_refused() {
     let body = |code: &str| format!("pub async fn f(x: &std::sync::atomic::AtomicU8) {{ {code} }}");
     let cases = [
         // Macros of other crates could hide an await or a lock.
-        (body("tokio::select! { _ = g() => {} } "), "select!"),
+        (body("tokio::select! { _ = external::g() => {} } "), "`external`"),
         (body("futures::join!(g(), g());"), "`futures`"),
         (
-            format!("use tokio::join;\n{}", body("join!(g(), g());")),
-            "tokio::join",
+            format!("use tokio::join;\n{}", body("join!(g(), tokio::fs::read(\"a\"));")),
+            "tokio::fs",
         ),
         (body("std::thread_local! { static A: u8 = 0; }"), "thread_local"),
         // The replaced type would wait forever.
@@ -453,19 +453,20 @@ fn code_whose_order_cannot_be_controlled_is_refused() {
             ),
             "completes a path that starts with std::sync in a macro",
         ),
-        // The parts of tokio without a replacement.
-        (body("tokio::spawn(async {});"), "tokio::spawn"),
+        // The Tokio PBT harness cannot create independent blocking threads
+        // or runtimes. Its dependency does not enable I/O.
+        (body("tokio::task::spawn_blocking(|| {});"), "tokio::task::spawn_blocking"),
         (
-            body("tokio::time::sleep(std::time::Duration::ZERO).await;"),
-            "tokio::time::sleep",
+            body("tokio::time::sleep(std::time::Duration::ZERO).await; std::fs::read(\"a\");"),
+            "std::fs::read",
         ),
         (
-            format!("use tokio::sync::RwLock;\n{}", body("RwLock::new(1).read().await;")),
-            "tokio::sync::RwLock",
+            format!("use tokio::runtime::Builder;\n{}", body("Builder::new_current_thread();")),
+            "tokio::runtime",
         ),
         (
-            "use std::sync::Arc;\npub async fn f(x: Arc<tokio::sync::Mutex<u8>>) { x.lock_owned().await; }".into(),
-            "lock_owned",
+            "pub async fn f(x: tokio::sync::mpsc::Sender<u8>) { x.send(1).await.unwrap(); }".into(),
+            "no input generator",
         ),
         // Effects that no invariant about the arguments can see.
         (
