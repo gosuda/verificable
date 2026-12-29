@@ -391,6 +391,10 @@ fn real_tokio_is_no_escape_from_the_source_checks() {
             "pub async fn f(tx: tokio::sync::oneshot::Sender<bool>) {}",
             "no input generator",
         ),
+        (
+            "#[hax_lib::ensures(|r| future(x) == r)] pub async fn f(x: bool) -> bool { tokio::spawn(async move { x }).await.unwrap() }",
+            "future(x)",
+        ),
     ] {
         let plan = Tester::default().plan(source, Some("f")).unwrap().json();
         let t = target(&plan, "f");
@@ -404,6 +408,20 @@ fn real_tokio_is_no_escape_from_the_source_checks() {
 }
 
 #[test]
+fn an_ill_typed_contract_keeps_the_build_error_and_does_not_count_as_a_run() {
+    let source = ECHO.replace("r == x", "r + x");
+    let value = json(&mut command(&["--prove"]), &source);
+    assert_eq!(value["exit_code"], 3, "{value}");
+    assert_eq!(value["error"]["stage"], "test-build");
+    let t = target(&value, "echo");
+    assert_eq!(t["status"], "incomplete", "{t}");
+    let pbt = method(t, "pbt");
+    assert_eq!(pbt["inputs"], 0);
+    let reason = pbt["reason"].as_str().unwrap();
+    assert!(reason.contains("did not compile") && reason.contains("dst_test!"));
+}
+
+#[test]
 fn unavailable_tokio_does_not_count_as_a_test() {
     let Some(home) = cargo_home("[net]\noffline = true") else {
         return;
@@ -414,5 +432,6 @@ fn unavailable_tokio_does_not_count_as_a_test() {
     assert_eq!(t["missing"], object!(["pbt"]));
     let pbt = method(t, "pbt");
     assert_eq!(pbt["inputs"], 0);
-    assert!(pbt["reason"].as_str().unwrap().contains("pinned Tokio"));
+    let reason = pbt["reason"].as_str().unwrap();
+    assert!(reason.contains("pinned Tokio") && reason.contains("dst_test!"));
 }
