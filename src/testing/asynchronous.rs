@@ -206,6 +206,9 @@ fn invariant_bindings(stored: &Stored<'_>, old: bool) -> String {
 }
 
 pub(super) fn checker(index: usize, name: &str, plan: &Plan) -> Result<String, String> {
+    if !plan.bindings.is_empty() {
+        return Err("async generic calls require the real Tokio PBT runner".into());
+    }
     let owner = plan.owner.as_deref();
     let stored = Stored {
         params: &plan.params,

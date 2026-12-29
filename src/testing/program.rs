@@ -274,7 +274,8 @@ fn checker(index: usize, name: &str, plan: &Plan) -> Result<String, String> {
          use crate::rt::NoDebug as _;\n\
          let mut verificable_live = make_{index}(s);\n\
          let verificable_choices = s.choices();\n\
-         let verificable_again = || make_{index}(&mut crate::choices::Source::replay(verificable_choices.clone()));\n"
+         let verificable_again = || make_{index}(&mut crate::choices::Source::replay(verificable_choices.clone()));\n{}",
+        plan.bindings
     );
     if let Some(requires) = &plan.contracts.requires {
         let condition = contract::rewrite(requires.clone(), &plan.params, owner, false)?;

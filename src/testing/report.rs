@@ -578,9 +578,14 @@ impl TestReport {
                     ));
                     continue;
                 }
+                let name = if target.name.contains("::<") {
+                    format!("'{}'", target.name)
+                } else {
+                    target.name.clone()
+                };
                 out.push_str(&format!(
                     "{failure}\n    replay: cargo verificable test{edition} --function {} --replay {} -- {file}\n",
-                    target.name, failure.replay
+                    name, failure.replay
                 ));
             }
         }
