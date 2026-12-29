@@ -1,14 +1,15 @@
 //! A real Tokio runtime executes an async property once per admitted input.
-//! Neither its scheduler nor external I/O is part of the recording.
+//! Only the explicit simulation records scheduling decisions and events.
 use super::{
     Cases, Context, DeserializeOwned, Error, Serialize, Status, Value, json,
     replay::{self, Failure},
     result,
 };
-use crate::testing::cases::Execution;
+use crate::testing::{cases::Execution, sim::Runtime};
 use std::{
     future::Future,
     panic::{AssertUnwindSafe, catch_unwind},
+    rc::Rc,
 };
 
 #[doc(hidden)]
@@ -26,6 +27,36 @@ impl Property for Result<(), String> {
     fn check(self) -> Result<(), String> {
         self
     }
+}
+
+#[doc(hidden)]
+pub fn sim<C, F>(
+    ctx: &Context<'_>,
+    cases: Cases<'_, C>,
+    property: impl Fn(C) -> F + 'static,
+) -> Result<Value, Error>
+where
+    C: Clone + Eq + Serialize + DeserializeOwned + 'static,
+    F: Future<Output: Property> + 'static,
+{
+    let property = Rc::new(property);
+    // Replays restore the effective seed (including CLI overrides) without
+    // another draw. Also check that the scenario's seed policy did not change.
+    let declared_seed = cases.declared_seed();
+    let mut event = super::model(
+        ctx,
+        cases,
+        |input| {
+            let property = Rc::clone(&property);
+            let input = input.clone();
+            Runtime::new(async move { property(input).await.check() })
+        },
+        |runtime| (declared_seed, runtime.state()),
+    )?;
+    event["schedule_controlled"] = json!(true);
+    event["replay_mode"] = json!("controlled_path");
+    event["replay_outcome"] = json!(ctx.replay.as_ref().map(|_| "same_failure"));
+    Ok(event)
 }
 
 #[doc(hidden)]

@@ -50,7 +50,7 @@ pub use ::tokio;
 pub use model::model;
 pub(super) use replay::Replay;
 #[cfg(feature = "tokio")]
-pub use runtime::tokio;
+pub use runtime::{sim, tokio};
 pub use thread::threads;
 
 use super::{
@@ -89,6 +89,26 @@ use std::{env, fs::File, path::Path};
 ///     |n| async move {
 ///         let task = tokio::spawn(async move { n });
 ///         assert_eq!(task.await.unwrap(), n);
+///     });
+/// # }
+/// ```
+///
+/// Use `sim` with the same feature for a controlled property. Build the
+/// body with `verificable::testing::sim` operations and record any additional
+/// state relevant to the property with `sim::observe`. A replay must match
+/// the decisions, observed events and failure on that path.
+///
+/// ```
+/// # #[cfg(feature = "tokio")]
+/// # mod example {
+/// use verificable::testing::{cases::Cases, sim};
+///
+/// verificable::dst_test!(scheduled, sim, Cases::fixed([1u8, 3]),
+///     |n| async move {
+///         let task = sim::spawn(async move { n });
+///         let result = task.await.unwrap();
+///         sim::observe(result.to_string());
+///         assert_eq!(result, n);
 ///     });
 /// # }
 /// ```
