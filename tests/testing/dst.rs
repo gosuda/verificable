@@ -117,7 +117,7 @@ fn cargo_and_project_execute_the_same_batch_paths_and_independent_tests() {
     let pin = fs::read(root.join("tests/verificable_tested.rs")).unwrap();
     let target_dir = root.join("target");
     assert!(!target_dir.exists());
-    let bare = app.cargo(&["test", "--", "--nocapture"], true);
+    let bare = app.cargo(&["test", "--", "--show-output"], true);
     // Some Cargo builds ignore CARGO_TARGET_DIR even for bare cargo test.
     // Set aside only its output before checking that the CLI creates none.
     if target_dir.exists() {
