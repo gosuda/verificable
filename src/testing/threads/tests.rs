@@ -1,7 +1,7 @@
 use super::*;
 use schedule::{Mismatch, Outcome};
 
-const STORE: &str = r"
+pub(crate) const STORE: &str = r"
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 
 fn refund(seller: &AtomicU64, amount: u64) -> bool {
@@ -21,7 +21,7 @@ fn main() {
 }
 ";
 
-const CAS: &str = r"
+pub(crate) const CAS: &str = r"
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 
@@ -44,7 +44,7 @@ fn scenario() {
 }
 ";
 
-const MUTEX: &str = r"
+pub(crate) const MUTEX: &str = r"
 use std::sync::Mutex;
 use std::thread::scope;
 

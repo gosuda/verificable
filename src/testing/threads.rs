@@ -43,7 +43,7 @@ mod transform;
 mod wire;
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use super::{
     harness,

@@ -4,6 +4,8 @@ use super::*;
 use serde_json::{Value, json};
 use std::process::Command;
 
+mod translated;
+
 fn operation(op: Op) -> &'static str {
     match op {
         Critical => "critical",
@@ -41,14 +43,16 @@ fn lake(args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 
-#[test]
-#[ignore = "requires the source checkout and Lean 4.36.0"]
-fn lean_matches_each_refund_step() {
-    lake(&["--wfail", "build"]);
+fn refund_paths(label: &str, amount_b: u64) -> Vec<lean::Recording> {
+    static BUILD: std::sync::Once = std::sync::Once::new();
+    BUILD.call_once(|| {
+        lake(&["--rehash", "--wfail", "build"]);
+    });
     let source = std::fs::read("examples/lean_schedule/Refund.lean").unwrap();
-    for (method, label) in [(LoadStore, "split"), (Cas, "cas"), (Mutex, "mutex")] {
-        let args = [label, "10000", "7000", "7000"];
-        let export = lake(&[
+    let b = amount_b.to_string();
+    let args = [label, "10000", "7000", &b];
+    let run = |request: &str| {
+        lake(&[
             "env",
             "lean",
             "--run",
@@ -56,12 +60,32 @@ fn lean_matches_each_refund_step() {
             label,
             "10000",
             "7000",
-            "7000",
-            "graph",
-        ]);
-        let graph = lean::Graph::from_export(&source, &serde_json::to_vec(&args).unwrap(), &export)
+            &b,
+            request,
+        ])
+    };
+    let graph =
+        lean::Graph::from_export(&source, &serde_json::to_vec(&args).unwrap(), &run("graph"))
             .unwrap();
-        let mut paths = graph.explore().unwrap().into_iter();
+    let paths = graph.explore().unwrap();
+    let choices: Vec<_> = paths.iter().map(lean::Recording::choices).collect();
+    let direct: Vec<Value> =
+        serde_json::from_str(&run(&serde_json::to_string(&choices).unwrap())).unwrap();
+    assert_eq!(
+        direct,
+        paths
+            .iter()
+            .map(lean::Recording::observations)
+            .collect::<Vec<_>>()
+    );
+    paths
+}
+
+#[test]
+#[ignore = "requires the source checkout and Lean 4.36.0"]
+fn lean_matches_each_refund_step() {
+    for (method, label) in [(LoadStore, "split"), (Cas, "cas"), (Mutex, "mutex")] {
+        let mut paths = refund_paths(label, AMOUNT).into_iter();
         let search = explore_with(
             || Refunds::new(method),
             |end, path| {

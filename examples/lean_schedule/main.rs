@@ -2,7 +2,13 @@
 //! Run `cargo run --locked --quiet --example lean_schedule` in this checkout.
 //! Append `-- record FILE` to save the first failure to a new file, `-- replay FILE`
 //! to inspect its states, or `-- cas 10000 7000 3000` to try different amounts.
-//! `bash examples/lean_schedule/check.sh` also checks the proofs and Rust control.
+//! "Rust + Lean replays" compares a Rust traversal of the exported table
+//! with direct execution of the chosen actions in Lean. Run
+//! `bash examples/lean_schedule/check.sh` to also replay every path on the
+//! transformed Rust fixtures and check the proofs. The fixtures use two
+//! scoped calls, SeqCst atomics or one lock, and amounts that fit in u64.
+//! The CAS fixture reloads after failure. The checks infer retries from
+//! that control flow and compare approvals and balances at every prefix.
 //!
 //! The theorems cover the Lean model for two buyers and natural amounts. They
 //! assume one atomic CAS or critical section and make no progress claim.
