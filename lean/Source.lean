@@ -156,7 +156,7 @@ theorem same_bind {α β : Type} {m : RustM α} {f g : α → RustM β}
     exact arg.elim
   | div => simp only [Aeneas.Std.bind_div]
 
-theorem same_branch {p : Prop} [Decidable p] {a b x y : RustM Bool}
+theorem same_branch {α : Type} {p : Prop} [Decidable p] {a b x y : RustM α}
     (h₁ : a = x) (h₂ : b = y) :
     (if p then a else b) = (if p then x else y) := by
   rw [h₁, h₂]

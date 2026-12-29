@@ -106,6 +106,25 @@ example : reused = repeated := by
   funext x candidate
   relate_source "Fixture.reused" [reused, repeated]
 
+-- The reused value can itself be the result, including when it appears
+-- under another guard.
+def cachedResult (x y : U8) : RustM U8 := do
+  if x < 255#u8 then
+    let next ← x + 1#u8
+    if y ≤ next then RustM.ok next else RustM.ok 0#u8
+  else RustM.ok 0#u8
+
+def repeatedResult (x y : U8) : RustM U8 := do
+  let test ← if x < 255#u8 then do
+      let next ← Verificable.Source.add x 1#u8
+      RustM.ok (decide (y ≤ next))
+    else RustM.ok false
+  if test then Verificable.Source.add x 1#u8 else RustM.ok 0#u8
+
+example : cachedResult = repeatedResult := by
+  funext x y
+  relate_source "Fixture.cachedResult" [cachedResult, repeatedResult]
+
 -- Rust's default i32 and both division failure conditions.
 example : Signed.add 1#i32 2#i32 = .ok 3#i32 := by rfl
 example : Signed.quotient 4#i32 0#i32 = .fail .panic := by rfl
