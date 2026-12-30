@@ -959,6 +959,8 @@ Real Tokio retries the input. Report a pass (6), same or different failure
 (7), or stale replay (8). Preserve passing cases. Run them before fresh
 inputs with `testing::corpus::file(...).check(...)` or
 `testing::corpus::scenario(...).check(...)`. Loading never approves a rewrite.
+If the same input and choice ranks produce different observations or
+decisions, preserve the original case and report the conflict (2).
 
 ### Check concurrent responses
 
@@ -1263,7 +1265,8 @@ a descendant whose parent already exited.
 Cache dependencies first. Runs are offline and use the lockfile if present.
 
 1. Select implementations with `--file`, `--package` or `--workspace`.
-   Use `--in-diff FILE` for changed implementation lines. A test-only diff
+   Use `--in-diff FILE` for changed implementation lines. Keep standard
+   `a/` and `b/` prefixes. An empty selection has no score. A test-only diff
    needs an explicit implementation selection. Limit work with `--limit N`
    and `--timeout SECONDS` per command. Rerun one ID with `--id ID`.
 2. Save `cargo verificable mutate --json` outside the project. Include
@@ -1318,7 +1321,9 @@ supported operations, held signatures and resources used by the project.
 Only in a trusted locked workspace with cached dependencies and disposable
 fixtures, run `cargo verificable fault --run --file src/lib.rs --limit 5 --json`.
 Build scripts and external effects can repeat. Observations count calls
-across the selected serial tests. The tool checks each fault twice in
+across the selected serial tests and exclude Cargo build scripts. Narrow
+the target if several tests could account for a call with a missing or
+ambiguous label. The tool checks each fault twice in
 separate copies. Use `--id ID --nth N --action fail`, `lose-response` or
 `partial-write` with the same scope and `--run`. Only a supported byte
 writer can take a short prefix. Keep a natural error distinct from injection.

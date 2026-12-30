@@ -1804,7 +1804,9 @@ The first command exits 7 on a counterexample. Run the last command
 again after fixing the function. A pass exits 6 and keeps the case for
 later. A failure exits 7 even if its cause has changed. Stale replay exits 8.
 Use one directory per target. Review inputs and messages for private data
-before sharing any report or case.
+before sharing any report or case. If the same input and choice ranks
+lead to different decisions or observations, saving exits 2 and leaves
+the earlier case intact. Compare the traces before saving a separate case.
 
 For a registered simulation, use `--package shop --scenario payment` in
 place of the file, function and edition. Models, threads and `sim` check
@@ -2156,7 +2158,10 @@ without changing the ID. Use the same Cargo scope for both runs. Check
   `--package NAME` or `--workspace`. Run one ID with `--id ID` or take
   the first N with `--limit N`. The default runs all eligible edits.
   `--in-diff FILE` selects edits on added or changed lines in a Git diff.
+  For a branch based on `main`, use
+  `git diff --src-prefix=a/ --dst-prefix=b/ --unified=0 main...HEAD > ../changes.diff`.
   When only tests changed, select the implementation with `--file`.
+  Running with no matching mutations exits 8 and produces no score.
 - By default Cargo runs ordinary tests and any registered property and
   simulation tests in scope. `--lib` runs library tests alone. Use
   `--test NAME` to select a Cargo integration target. Each command runs
@@ -2291,8 +2296,10 @@ time. A failure before payment leaves the retry to pay 100 cents. Losing
 the successful response makes the retry pay **200 cents**. The test fails
 twice and the command exits 7. Use the reported site ID with
 `--run --lib --id ID --nth 1 --action lose-response` to retry that call.
-The call number counts from one across serial Cargo tests. This rechecks
-the call, without controlling the scheduler.
+Calls are numbered from one across serial Cargo tests. Calls from Cargo
+build scripts are excluded. If several tests run and a call has no unique
+test label, narrow the run to one test target. The command checks the
+call again without controlling the scheduler.
 
 Run only trusted projects with disposable resources. Build scripts, tests
 and external effects can repeat. Run from the locked project root with
