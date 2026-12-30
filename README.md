@@ -388,7 +388,7 @@ axioms and replay status.
 $verificable generalize my Rust tests. From the workspace root, run
 cargo verificable generalize --json to preview unit and integration tests
 in Cargo's default members. Do not edit files or run tests. Show each
-candidate's location and proposed rule. For tests marked suggest or hold,
+candidate's location, proposed rule and proposal_sha256. For suggest or hold,
 group the reasons and explain how to address each one without weakening
 any assertions. List excluded modules separately.
 ```
@@ -397,8 +397,9 @@ Send this follow-up only after reviewing **all** the proposed additions.
 
 ```text
 $verificable generalize the tests in this trusted workspace. I approve
-all the candidates we reviewed. Repeat the preview at the workspace root
-and stop if it changed. Run cargo verificable generalize --all-tests --write
+all the candidates we reviewed. Repeat the JSON preview and compare the
+source, candidates and proposal_sha256 values with what we reviewed.
+Stop if anything changed. Run cargo verificable generalize --all-tests --write
 to add property tests only for those candidates. Check the diff to confirm
 every original test is intact. Run cargo test -- --show-output and report
 the names and results of the original and generated tests that ran.
@@ -1742,13 +1743,21 @@ Within a target, repeated loads of a test at the same source location
 count once. A pair of opposite feature gates can point to the same
 module. More complex configurations can still require review.
 
-| JSON field | What it counts |
+| JSON field | What it tells you |
 | --- | --- |
 | `summary.discovered` | Test rows across selected targets, including tests left alone. |
 | `summary.actions.convert` | Proposed conversions, including any that could not be installed. |
 | `summary.module_holds` | Module diagnostics, separate from individual test decisions. |
 | `summary.applied` | Conversions installed after successful validation. |
 | `summary.validated_tests` | Original and generated tests confirmed for those changes. |
+| `targets[].tests[].proposal_sha256` | Fingerprint of the proposed test body for a `convert` or `merge` decision. |
+
+Compare the source and the full JSON preview before writing. The
+fingerprint changes when a fixed argument changes even if the short
+proposal still reads `refund(...)`. It excludes the generated marker
+and treats CRLF and LF alike. The preview and `--write` describe the
+additional test. With `--replace`, both rows of a merge describe the
+combined test.
 
 Add `--json` to either edit command to see `changed_files` and the exact
 `rerun` commands. A preview has zero applied conversions. If validation
@@ -1839,6 +1848,8 @@ to list possible changes, then measure which ones the tests catch. Only
 `mutate` needs this optional tool. Run from a trusted project root with
 dependencies already cached. Cargo, build scripts and tests can run code
 with your permissions. Temporary copies do not provide OS isolation.
+The timeout bounds the command. A detached process can outlive it,
+including a Windows descendant whose parent has already exited.
 
 ```sh
 cargo install cargo-mutants --version '=27.1.0' --locked

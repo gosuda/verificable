@@ -1035,6 +1035,13 @@ Report failures with the exit code and diagnostics from stderr. The
 same source location is counted once per target, even when opposite
 feature gates both name that module.
 
+For each `convert` or `merge` row, compare the source and
+`targets[].tests[].proposal_sha256` before applying a reviewed plan.
+The digest covers the proposed test body after the marker with CRLF
+normalized to LF. A preview describes the sibling added by `--write`.
+The `--replace` report covers the combined body instead. Review changes
+even when the abbreviated proposal stayed the same.
+
 A literal byte table can supply a round trip such as
 `assert_eq!(decode(&encode(input)), Ok(input.to_vec()))`. For supported
 local codecs the generated test varies one byte at a time over 0 through
@@ -1089,7 +1096,7 @@ Report the tested inputs separately from proofs.
 $verificable generalize my Rust tests. From the workspace root, run
 cargo verificable generalize --json to preview unit and integration tests
 in Cargo's default members. Do not edit files or run tests. Show each
-candidate's location and proposed rule. For tests marked suggest or hold,
+candidate's location, proposed rule and proposal_sha256. For suggest or hold,
 group the reasons and explain how to address each one without weakening
 any assertions. List excluded modules separately.
 ```
@@ -1098,8 +1105,9 @@ Send this follow-up only after reviewing **all** the proposed additions.
 
 ```text
 $verificable generalize the tests in this trusted workspace. I approve
-all the candidates we reviewed. Repeat the preview at the workspace root
-and stop if it changed. Run cargo verificable generalize --all-tests --write
+all the candidates we reviewed. Repeat the JSON preview and compare the
+source, candidates and proposal_sha256 values with what we reviewed.
+Stop if anything changed. Run cargo verificable generalize --all-tests --write
 to add property tests only for those candidates. Check the diff to confirm
 every original test is intact. Run cargo test -- --show-output and report
 the names and results of the original and generated tests that ran.
@@ -1114,6 +1122,8 @@ requires `cargo install cargo-mutants --version '=27.1.0' --locked`.
 Preview with `cargo verificable mutate --list --file src/lib.rs --json`.
 Check excluded candidates before running. Copies protect the working
 files, but Cargo, build scripts and tests execute with local permissions.
+Detached processes can outlive a timeout. On Windows this can include
+a descendant whose parent already exited.
 Cache dependencies first. Runs are offline and use the lockfile if present.
 
 1. Select implementations with `--file`, `--package` or `--workspace`.

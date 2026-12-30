@@ -67,6 +67,7 @@ fn both_guides_offer_separate_preview_and_write_prompts() {
             "summary.actions.convert",
             "summary.applied",
             "summary.validated_tests",
+            "targets[].tests[].proposal_sha256",
             "changed_files",
             "rerun",
         ] {
@@ -74,6 +75,7 @@ fn both_guides_offer_separate_preview_and_write_prompts() {
         }
     }
     assert!(preview.contains("default members"));
+    assert!(preview.contains("proposal_sha256") && write.contains("proposal_sha256"));
     assert!(preview.contains("suggest") && preview.contains("hold"));
     assert!(!preview.contains("--write") && !preview.contains("--replace"));
     assert!(write.contains("cargo verificable generalize --all-tests --write"));
