@@ -4,7 +4,12 @@ use std::{path::Path, time::Duration};
 use verificable::testing::{Failure, Kind, Method, MethodStatus, Status, Tester};
 
 fn evaluate(observer: Observer, code: i32, value: &Value, name: &str) -> Evidence {
-    observer.evaluate(Some(code), &serde_json::to_vec(value).unwrap(), Some(name))
+    observer.evaluate(
+        Some(code),
+        &serde_json::to_vec(value).unwrap(),
+        Some(name),
+        "2024",
+    )
 }
 
 #[test]
@@ -18,6 +23,7 @@ fn commands_select_one_function_and_treat_paths_as_literals() {
                 Path::new("--json"),
                 Some("OrderLine::refund"),
                 Duration::from_millis(1200),
+                "2024",
             )
             .unwrap()
     };
@@ -27,6 +33,8 @@ fn commands_select_one_function_and_treat_paths_as_literals() {
         "test",
         "--json",
         "--pbt",
+        "--edition",
+        "2024",
         "--timeout",
         "2",
         "--function",
@@ -67,19 +75,69 @@ fn an_unknown_or_unsafe_selection_never_falls_back_to_a_file() {
         ] {
             assert!(
                 observer
-                    .command(path, path, path, name, Duration::from_secs(1))
+                    .command(path, path, path, name, Duration::from_secs(1), "2024")
                     .is_err()
             );
             assert_eq!(
-                observer.evaluate(Some(0), b"{}", name).status,
+                observer.evaluate(Some(0), b"{}", name, "2024").status,
                 "unsupported"
             );
         }
         assert!(
             observer
-                .command(path, path, path, Some("value"), Duration::ZERO)
+                .command(path, path, path, Some("value"), Duration::ZERO, "2024")
                 .is_err()
         );
+    }
+}
+
+#[test]
+fn pbt_uses_the_requested_edition_and_rejects_results_from_another() {
+    let path = Path::new("source.rs");
+    let function = Some("value");
+    for (edition, other, code, expected) in [
+        ("2018", "2024", 7, "caught"),
+        ("2021", "2024", 7, "caught"),
+        ("2024", "2021", 6, "passed"),
+    ] {
+        let command = Observer::Pbt
+            .command(path, path, path, function, Duration::from_secs(1), edition)
+            .unwrap();
+        let mut args = command.get_args();
+        assert!(args.any(|arg| arg == "--edition"));
+        assert_eq!(args.next(), Some(edition.as_ref()));
+        let mut report = pbt((code == 7).then_some(Kind::FunctionPanicked));
+        report["edition"] = json!(edition);
+        let stdout = serde_json::to_vec(&report).unwrap();
+        let result = Observer::Pbt.evaluate(Some(code), &stdout, function, edition);
+        assert_eq!(result.status, expected);
+        assert_eq!(serde_json::to_value(result).unwrap()["edition"], edition);
+        let wrong = Observer::Pbt.evaluate(Some(code), &stdout, function, other);
+        assert_eq!(wrong.status, "error");
+        assert!(wrong.edition.is_none());
+    }
+}
+
+#[test]
+fn unsupported_editions_cannot_start_an_observer_or_reuse_a_proof() {
+    let path = Path::new("source.rs");
+    let proof = serde_json::to_vec(&comparison(0, "unchanged", "verified")).unwrap();
+    for (observer, edition) in [
+        (Observer::Lean, "2021"),
+        (Observer::Lean, "2018"),
+        (Observer::Pbt, "2015"),
+        (Observer::Pbt, "--prove"),
+        (Observer::Pbt, ""),
+    ] {
+        let function = Some("value");
+        assert!(
+            observer
+                .command(path, path, path, function, Duration::from_secs(1), edition)
+                .is_err()
+        );
+        let result = observer.evaluate(Some(0), &proof, function, edition);
+        assert_eq!(result.status, "unsupported");
+        assert!(result.replayed.is_none());
     }
 }
 
@@ -134,6 +192,7 @@ fn passing_pbt_requires_the_selected_function_and_all_required_methods() {
         &report,
         &[
             ("/scope", json!("file")),
+            ("/edition", Value::Null),
             ("/targets", json!([])),
             ("/targets", json!([target, target])),
             ("/targets/0/name", json!("other")),
@@ -360,7 +419,7 @@ fn malformed_truncated_duplicate_or_inconsistent_reports_are_errors() {
         invalid.extend_from_slice(&json.as_bytes()[1..]);
         assert_eq!(
             observer
-                .evaluate(Some(code), &invalid, Some("value"))
+                .evaluate(Some(code), &invalid, Some("value"), "2024")
                 .status,
             "error"
         );
@@ -374,7 +433,7 @@ fn malformed_truncated_duplicate_or_inconsistent_reports_are_errors() {
         ] {
             assert_eq!(
                 observer
-                    .evaluate(Some(code), text.as_bytes(), Some("value"))
+                    .evaluate(Some(code), text.as_bytes(), Some("value"), "2024")
                     .status,
                 "error"
             );
@@ -382,7 +441,7 @@ fn malformed_truncated_duplicate_or_inconsistent_reports_are_errors() {
         for exit in [None, Some(101), Some(code + 256)] {
             assert_eq!(
                 observer
-                    .evaluate(exit, json.as_bytes(), Some("value"))
+                    .evaluate(exit, json.as_bytes(), Some("value"), "2024")
                     .status,
                 "error"
             );

@@ -155,15 +155,20 @@ impl Report {
             }
         }
         let c = self.counts();
-        let mut evidence = self
+        let mut observations = self
             .mutants
             .iter()
             .flat_map(|row| [&row.pbt, &row.lean])
-            .flatten()
-            .map(|o| o.changed.as_ref().unwrap_or(&o.baseline).status);
-        if c.timeout > 0 || evidence.clone().any(|s| s == "timeout") {
+            .flatten();
+        let has = |status| {
+            observations.clone().any(|o| {
+                o.baseline.status == status
+                    || o.changed.as_ref().is_some_and(|e| e.status == status)
+            })
+        };
+        if c.timeout > 0 || has("timeout") {
             ("timeout", 124)
-        } else if c.error > 0 || evidence.clone().any(|s| s == "error") {
+        } else if c.error > 0 || has("error") {
             ("tool_error", 3)
         } else if c.missed > 0 {
             ("missed", 7)
@@ -172,7 +177,12 @@ impl Report {
             || c.caught == 0
             || c.not_run > 0
             || self.comparison.as_ref().is_some_and(|d| d.comparable == 0)
-            || evidence.any(|s| !matches!(s, "caught" | "passed"))
+            || observations.any(|o| {
+                o.baseline.status != "passed"
+                    || o.changed
+                        .as_ref()
+                        .is_none_or(|e| !matches!(e.status, "caught" | "passed"))
+            })
         {
             ("incomplete", 8)
         } else {

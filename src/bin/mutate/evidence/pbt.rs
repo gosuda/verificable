@@ -1,7 +1,7 @@
 use super::Evidence;
 use serde::Deserialize;
 use std::collections::BTreeMap;
-use verificable::testing::{Class, Kind, Method, TestReport, Tester};
+use verificable::testing::{Class, Edition, Kind, Method, TestReport, Tester};
 
 #[derive(Deserialize)]
 struct Report {
@@ -60,7 +60,7 @@ struct Failure {
     reproduced: bool,
 }
 
-pub(super) fn evaluate(code: u8, stdout: &[u8], name: &str) -> Option<Evidence> {
+pub(super) fn evaluate(code: u8, stdout: &[u8], name: &str, edition: Edition) -> Option<Evidence> {
     let report: Report = super::parse(stdout)?;
     if report.version != env!("CARGO_PKG_VERSION")
         || report.exit_code != code
@@ -70,7 +70,8 @@ pub(super) fn evaluate(code: u8, stdout: &[u8], name: &str) -> Option<Evidence> 
     {
         return None;
     }
-    if report.scope.is_none() && report.targets.is_empty() && code == 2 {
+    if report.scope.is_none() && report.targets.is_empty() && code == 2 && report.edition.is_none()
+    {
         return match report.error?.kind.as_str() {
             "input" => Some(Evidence::new(
                 "unsupported",
@@ -86,13 +87,22 @@ pub(super) fn evaluate(code: u8, stdout: &[u8], name: &str) -> Option<Evidence> 
     let [target] = report.targets.as_slice() else {
         return None;
     };
-    if report.scope.as_deref() != Some("function")
-        || report.edition.as_deref() != Some("2024")
-        || target.name != name
-    {
+    if report.scope.as_deref() != Some("function") || target.name != name {
         return None;
     }
-    if let Some(error) = report.error {
+    if report.edition.as_deref() != Some(edition.as_str()) {
+        return Some(Evidence::new(
+            "error",
+            "The PBT report did not match the requested Rust edition.",
+        ));
+    }
+    let mut result = classify(code, target, report.error, report.seed?)?;
+    result.edition = Some(edition.as_str());
+    Some(result)
+}
+
+fn classify(code: u8, target: &Target, error: Option<Diagnostic>, seed: u64) -> Option<Evidence> {
+    if let Some(error) = error {
         return Some(match (code, error.kind.as_str(), error.stage.as_deref()) {
             (124, "timeout", _) => Evidence::new("timeout", "The PBT run timed out."),
             (3, "tool", Some("test-build")) => {
@@ -110,7 +120,6 @@ pub(super) fn evaluate(code: u8, stdout: &[u8], name: &str) -> Option<Evidence> 
             _ => return None,
         });
     }
-    let seed = report.seed?;
     if target.methods.is_empty() && target.failure.is_none() && target.missing.is_empty() {
         return Some(match (code, target.status.as_str()) {
             (2, "unsupported") => {

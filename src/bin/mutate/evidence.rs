@@ -7,6 +7,7 @@ mod tests;
 
 use serde::{Serialize, de::DeserializeOwned};
 use std::{path::Path, process::Command, time::Duration};
+use verificable::testing::Edition;
 
 #[derive(Debug, Clone, Copy)]
 pub enum Observer {
@@ -20,6 +21,8 @@ pub enum Observer {
 pub struct Evidence {
     pub status: &'static str,
     pub reason: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edition: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub property: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -41,6 +44,7 @@ impl Evidence {
         Self {
             status,
             reason: reason.into(),
+            edition: None,
             property: None,
             inputs: None,
             seed: None,
@@ -54,7 +58,11 @@ impl Evidence {
 
 // A file-wide success can be entirely due to an unrelated function. Never
 // drop the owner from a method or fall back to the whole file.
-fn selection(function: Option<&str>) -> Result<&str, &'static str> {
+fn selection<'a>(
+    observer: Observer,
+    function: Option<&'a str>,
+    edition: &str,
+) -> Result<(&'a str, Edition), &'static str> {
     let name = function.ok_or("No function was identified for this mutation.")?;
     let valid = |part: &str| {
         part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
@@ -63,7 +71,13 @@ fn selection(function: Option<&str>) -> Result<&str, &'static str> {
     if !name.split("::").all(valid) || name.matches("::").count() > 1 {
         return Err("The observer needs a Rust function name or Type::method.");
     }
-    Ok(name)
+    // The proof workspace uses the fixed edition in lean/input.toml.
+    // Rechecking the same text under a different edition can change its meaning.
+    let edition = Edition::named(edition).ok_or("Unsupported Rust edition for this observer.")?;
+    if matches!(observer, Observer::Lean) && edition != Edition::Rust2024 {
+        return Err("Lean rechecks only support Rust edition 2024.");
+    }
+    Ok((name, edition))
 }
 
 // Deserialize the CLI object directly so duplicate evidence fields are
@@ -84,8 +98,9 @@ impl Observer {
         file: &Path,
         function: Option<&str>,
         timeout: Duration,
+        edition: &str,
     ) -> Result<Command, String> {
-        let name = selection(function)?;
+        let (name, edition) = selection(self, function, edition)?;
         if timeout.is_zero() {
             return Err("The observer has no time remaining.".into());
         }
@@ -96,7 +111,14 @@ impl Observer {
                     .as_secs()
                     .saturating_add(u64::from(timeout.subsec_nanos() != 0));
                 command
-                    .args(["test", "--json", "--pbt", "--timeout"])
+                    .args([
+                        "test",
+                        "--json",
+                        "--pbt",
+                        "--edition",
+                        edition.as_str(),
+                        "--timeout",
+                    ])
                     .arg(seconds.to_string());
             }
             Self::Lean => {
@@ -120,16 +142,22 @@ impl Observer {
         Ok(command)
     }
 
-    pub fn evaluate(self, code: Option<i32>, stdout: &[u8], function: Option<&str>) -> Evidence {
-        let name = match selection(function) {
-            Ok(name) => name,
+    pub fn evaluate(
+        self,
+        code: Option<i32>,
+        stdout: &[u8],
+        function: Option<&str>,
+        edition: &str,
+    ) -> Evidence {
+        let (name, edition) = match selection(self, function, edition) {
+            Ok(selection) => selection,
             Err(reason) => return Evidence::new("unsupported", reason),
         };
         let Some(code) = code.and_then(|code| u8::try_from(code).ok()) else {
             return Evidence::new("error", "The observer returned no valid exit code.");
         };
         let result = match self {
-            Self::Pbt => pbt::evaluate(code, stdout, name),
+            Self::Pbt => pbt::evaluate(code, stdout, name, edition),
             Self::Lean => lean::evaluate(code, stdout, name),
         };
         result.unwrap_or_else(|| {

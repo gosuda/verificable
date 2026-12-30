@@ -147,6 +147,9 @@ fn execute(opts: &Options, report: &mut Report) -> Result<(&'static str, u8), Fa
         _ => return Ok(("baseline_failed", 8)),
     }
     let mut cache = OriginalEvidence::default();
+    if opts.pbt || opts.lean {
+        cache.editions = editions(&sandbox.fresh().map_err(tool)?, opts.timeout)?;
+    }
     for (m, row) in mutations.iter().zip(&mut report.mutants) {
         row.cargo = test_mutant(&sandbox, opts, m, &original);
         if !matches!(row.cargo.status, "caught" | "missed") {
@@ -188,8 +191,52 @@ fn test_mutant(sandbox: &Sandbox, opts: &Options, m: &Mutation, original: &Trial
     first.classify(repeat.as_ref(), Some(original))
 }
 
+// Cargo resolves workspace.package.edition, which can differ from the
+// edition of either the CLI or the package at the workspace root.
+fn editions(work: &Work, timeout: Duration) -> Result<BTreeMap<String, String>, Failure> {
+    #[derive(serde::Deserialize)]
+    struct Metadata {
+        packages: Vec<Package>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Package {
+        name: String,
+        edition: String,
+    }
+    let mut cmd = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    cmd.args([
+        "metadata",
+        "--offline",
+        "--no-deps",
+        "--format-version",
+        "1",
+    ]);
+    if work.root().join("Cargo.lock").is_file() {
+        cmd.arg("--locked");
+    }
+    let output = work.run(cmd, timeout).map_err(tool)?;
+    if output.timed_out {
+        return Err((124, "cargo metadata timed out".into()));
+    }
+    if output.code != Some(0) || output.truncated {
+        return Err(tool(
+            "could not determine package editions with cargo metadata".into(),
+        ));
+    }
+    let meta: Metadata = serde_json::from_slice(&output.stdout)
+        .map_err(|_| tool("invalid cargo metadata for mutation observers".into()))?;
+    let mut editions = BTreeMap::new();
+    for package in meta.packages {
+        if editions.insert(package.name, package.edition).is_some() {
+            return Err(tool("ambiguous package in cargo metadata".into()));
+        }
+    }
+    Ok(editions)
+}
+
 #[derive(Default)]
 struct OriginalEvidence {
+    editions: BTreeMap<String, String>,
     pbt: BTreeMap<(String, Option<String>), Evidence>,
     lean: BTreeMap<(String, Option<String>), Evidence>,
 }
@@ -202,16 +249,29 @@ impl OriginalEvidence {
         m: &Mutation,
         timeout: Duration,
     ) -> Observation {
+        let Some(edition) = self.editions.get(&m.package) else {
+            return Observation {
+                baseline: Evidence::new("unsupported", "No matching package in cargo metadata."),
+                changed: None,
+            };
+        };
         let cache = match observer {
             Observer::Pbt => &mut self.pbt,
             Observer::Lean => &mut self.lean,
         };
         let baseline = cache
             .entry((m.file.clone(), m.function.clone()))
-            .or_insert_with(|| observe(observer, sandbox, m, false, timeout))
+            .or_insert_with(|| {
+                let mut original = observe(observer, sandbox, m, false, timeout, edition);
+                if original.status == "caught" {
+                    original.status = "failed";
+                    original.reason = "The original function failed before any change.".into();
+                }
+                original
+            })
             .clone();
-        let changed =
-            (baseline.status == "passed").then(|| observe(observer, sandbox, m, true, timeout));
+        let changed = (baseline.status == "passed")
+            .then(|| observe(observer, sandbox, m, true, timeout, edition));
         Observation { baseline, changed }
     }
 }
@@ -222,13 +282,21 @@ fn observe(
     m: &Mutation,
     changed: bool,
     timeout: Duration,
+    edition: &str,
 ) -> Evidence {
     let run = || {
         let work = working_copy(sandbox, changed.then_some(m))?;
         let original = sandbox.pristine().join(&m.file);
         let cli = env::current_exe().map_err(|e| e.to_string())?;
         let function = m.function.as_deref();
-        let cmd = match observer.command(&cli, &original, Path::new(&m.file), function, timeout) {
+        let cmd = match observer.command(
+            &cli,
+            &original,
+            Path::new(&m.file),
+            function,
+            timeout,
+            edition,
+        ) {
             Ok(cmd) => cmd,
             Err(reason) => return Ok(Evidence::new("unsupported", reason)),
         };
@@ -242,7 +310,7 @@ fn observe(
                 "observer output exceeded the capture limit",
             ));
         }
-        Ok(observer.evaluate(output.code, &output.stdout, function))
+        Ok(observer.evaluate(output.code, &output.stdout, function, edition))
     };
     run().unwrap_or_else(|reason: String| Evidence::new("error", reason))
 }
