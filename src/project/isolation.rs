@@ -5,7 +5,7 @@
 //! safely while other tests run, so each test starts this program again with
 //! `child` as its only test and a complete environment of its own.
 //! ci/overflow.sh covers the same routes with the real tools.
-use super::{CRATES_IO, Pins, dependencies::sha256, extract};
+use super::{CRATES_IO, Edition, Pins, SubjectManifest, dependencies::sha256, extract};
 use crate::{Workspace, process::Runner};
 use flate2::{Compression, write::GzEncoder};
 use serde_json::{Value, json};
@@ -79,7 +79,15 @@ fn child() {
         verbose: true,
         scratch: None,
     };
-    let error = extract(&runner, include_str!("../../cases/plain.rs"), false, &pins).unwrap_err();
+    let manifest = SubjectManifest::new(Edition::default()).unwrap();
+    let error = extract(
+        &runner,
+        include_str!("../../cases/plain.rs"),
+        false,
+        &manifest,
+        &pins,
+    )
+    .unwrap_err();
     fs::write(home.join("error"), error.to_string()).unwrap();
     for (from, to) in [("fetch.log", "fetch.log"), (".cargo/config.toml", "source")] {
         let _ = fs::copy(workspace.dir().join(from), home.join("record").join(to));
@@ -152,6 +160,7 @@ impl Tools {
         let dir = self.root.dir();
         let metadata = json!({ "packages": [
             { "name": "subject", "version": "0.0.0", "source": null,
+              "edition": "2024", "targets": [{ "edition": "2024" }],
               "manifest_path": "WORKSPACE/Cargo.toml" },
             unpacked("hax-lib"),
             macros,

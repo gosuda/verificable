@@ -100,7 +100,7 @@ impl Tester {
             },
             ..self.verifier.clone()
         };
-        match verifier.verify_projection(source, &projected, function) {
+        match verifier.verify_projection(source, &projected, function, self.edition) {
             Ok(proof) => {
                 let proved = |name: &str| proof.scan.targets.iter().any(|t| t.name == name);
                 for &i in provable {
@@ -122,6 +122,7 @@ impl Tester {
                         "Lean left a goal open in this proof run. Select one function to see which one",
                     ),
                     Error::OpenGoals { .. } => (Status::OpenGoals, "Lean left a goal open"),
+                    Error::Input(reason) => (Status::ProofRequired, reason.as_str()),
                     Error::Timeout(_) => (Status::TimedOut, "the proof did not finish in time"),
                     _ => (Status::ProofRequired, "the proof tools failed"),
                 };
