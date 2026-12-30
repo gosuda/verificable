@@ -95,7 +95,7 @@ where
         return Ok(reproduced(&batch, ranks.len(), failure));
     }
 
-    let report = batch.check(ctx.name, start, observe);
+    let (report, sampling) = batch.check_with_sampling(ctx.name, start, observe);
     let failure = report
         .first_failure
         .as_ref()
@@ -110,5 +110,5 @@ where
             .record(ctx, bad.input(), report.seed)
         })
         .transpose()?;
-    Ok(result(&report, failure))
+    Ok(result(&report, failure, Some(sampling)))
 }

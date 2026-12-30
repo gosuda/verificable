@@ -3,6 +3,7 @@ use crate::testing::schedule::{Mismatch, Model};
 use std::cell::Cell;
 
 mod required;
+mod sampling;
 
 #[derive(Debug)]
 struct Bits {

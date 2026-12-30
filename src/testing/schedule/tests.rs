@@ -250,6 +250,8 @@ fn bounded_search_distinguishes_exact_empty_truncated_and_sampled() {
     };
     for (paths, samples, visited, sampled, exhaustive) in [
         (0, 0, 0, 0, false),
+        (0, 1, 1, 1, false),
+        (0, 2, 2, 2, false),
         (0, 3, 3, 3, false),
         (5, 0, 5, 0, false),
         (5, 3, 8, 3, false),
@@ -258,6 +260,7 @@ fn bounded_search_distinguishes_exact_empty_truncated_and_sampled() {
     ] {
         let result = search(paths, samples);
         assert_eq!((result.paths, result.samples), (visited, sampled));
+        assert_eq!(result.seeded_samples(), sampled.saturating_sub(2));
         assert_eq!(result.exhaustive(), exhaustive);
         assert_eq!(result.truncated, !exhaustive);
     }

@@ -43,6 +43,8 @@ fn real_tokio_starts_fresh_and_executes_the_property_once_per_input() {
     for key in ["paths", "samples", "steps"] {
         assert_eq!(event[key], 0);
     }
+    assert!(event.get("seeded_samples").is_none());
+    assert!(event.get("seeded_starts").is_none());
 }
 
 #[test]

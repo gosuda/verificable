@@ -331,7 +331,7 @@ fn empty_skipped_blocked_and_short_searches_cannot_pass() {
     app.write(interrupted);
     let bare = app.cargo(&["test", "--", "--nocapture", "--test-threads=1"], false);
     let project = app.project(&["--prove"], 8);
-    agree(&bare, &project, 9);
+    agree(&bare, &project, 10);
     let file = dst(&project);
     for (name, expected) in [
         ("blocked", "Blocked"),
@@ -355,6 +355,14 @@ fn empty_skipped_blocked_and_short_searches_cannot_pass() {
         assert_eq!(t["dst"]["status"], status);
     }
     assert_eq!(target(file, "accepted")["status"], "tested");
+    let pressure = target(file, "pressure");
+    assert_eq!(pressure["status"], "tested");
+    assert_eq!(pressure["dst"]["status"], "sampled");
+    assert_eq!(pressure["dst"]["inputs"], 40);
+    assert_eq!(pressure["dst"]["paths"], 2560);
+    assert_eq!(pressure["dst"]["samples"], 520);
+    assert_eq!(pressure["dst"]["seeded_samples"], 440);
+    assert_eq!(pressure["dst"]["seeded_starts"], 440);
     let never_returns = r#"
 fn vanish(_: &u8) -> Counter { std::process::exit(0) }
 verificable::dst_test!(missing, model, Cases::fixed([1]), vanish, observe);

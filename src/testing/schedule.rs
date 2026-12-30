@@ -171,6 +171,8 @@ pub struct Search<I, E> {
     /// Seed for the entire search, even if the first path was interrupted.
     pub seed: u64,
     pub paths: usize,
+    /// Finished samples, including round robins and failures. An interrupted
+    /// path is separate, even when it was drawn from the seed.
     pub samples: usize,
     /// The systematic path budget ran out with work left. This can be
     /// true even if sampling was disabled.
@@ -182,6 +184,12 @@ pub struct Search<I, E> {
 }
 
 impl<I, E> Search<I, E> {
+    /// Finished samples drawn from the seed for this one search. A new
+    /// search starts with its own pair of round-robin orders.
+    pub fn seeded_samples(&self) -> usize {
+        self.samples.saturating_sub(ROUND_ROBINS)
+    }
+
     /// Every branch ended in completion or an explicit model failure.
     pub fn exhaustive(&self) -> bool {
         !self.truncated && self.interrupted.is_none()
@@ -202,6 +210,7 @@ fn advance<I: Copy + Ord>(trace: &mut Vec<Decision<I>>) -> bool {
 
 const PATHS: usize = 4096;
 const SAMPLES: usize = 128;
+pub(super) const ROUND_ROBINS: usize = 2;
 pub(super) const STEPS: usize = 256;
 
 /// Per-model budgets. Each path starts from a fresh model, including samples.
@@ -210,9 +219,19 @@ pub struct Limits {
     /// Maximum depth-first paths. Zero skips straight to sampling.
     pub paths: usize,
     /// Additional paths to sample only if unexplored branches remain.
+    /// The first two slots are for round robin in opposite directions.
     pub samples: usize,
     /// Maximum decisions per path, including forced choices.
     pub steps: usize,
+}
+
+impl Limits {
+    /// Maximum samples drawn from the seed after both round robins. An
+    /// exhaustive or interrupted search may use fewer. For finished draws,
+    /// see [`Search::seeded_samples`].
+    pub fn seeded_sample_limit(&self) -> usize {
+        self.samples.saturating_sub(ROUND_ROBINS)
+    }
 }
 
 impl Default for Limits {
@@ -295,7 +314,7 @@ pub fn explore_bounded<M: Model>(
         let mut model = start();
         let path = if i < limits.paths {
             drive(&mut model, limits.steps, &prefix, |_| Some(0))
-        } else if i - limits.paths < 2 {
+        } else if i - limits.paths < ROUND_ROBINS {
             round_robin(&mut model, i - limits.paths == 1, limits.steps)
         } else {
             run(&mut model, seeds.next(), limits.steps)
