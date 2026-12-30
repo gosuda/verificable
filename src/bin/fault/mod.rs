@@ -1,5 +1,6 @@
 //! Black-box fault campaigns on copies of trusted Cargo workspaces.
 mod events;
+mod incremental;
 mod options;
 mod runner;
 mod select;
@@ -88,7 +89,13 @@ impl Report {
 
     fn print(&self, json: bool) -> Result<(), Failure> {
         if json {
-            let result = serde_json::to_string(self).map_err(|e| tool(e.to_string()))?;
+            let result = if verificable::incremental::active() {
+                let mut value = serde_json::to_value(self).map_err(|e| tool(e.to_string()))?;
+                verificable::incremental::annotate(&mut value);
+                value.to_string()
+            } else {
+                serde_json::to_string(self).map_err(|e| tool(e.to_string()))?
+            };
             if result.len() > 16 * 1024 * 1024 {
                 return Err(tool("fault report exceeds 16 MiB. Narrow the scope"));
             }
@@ -141,20 +148,24 @@ impl Report {
     }
 }
 
-fn execute(options: &Options, report: &mut Report) -> Result<(), Failure> {
+fn execute(
+    options: &Options,
+    report: &mut Report,
+) -> Result<Option<incremental::Campaign>, Failure> {
     let deadline = Instant::now() + options.timeout;
     let root = std::env::current_dir().map_err(|e| tool(e.to_string()))?;
     let sandbox = Sandbox::new(&root).map_err(tool)?;
-    report.sites = select::sites(sandbox.pristine(), options)?;
+    let (sites, key) = incremental::discover(sandbox.pristine(), options)?;
+    report.sites = sites;
     let sites: Vec<_> = report.sites.iter().filter(|s| s.reason.is_none()).collect();
     report.summary.discovered = sites.len();
     report.summary.held = report.sites.len() - sites.len();
     if !options.run {
-        return Ok(());
+        return Ok(None);
     }
     if sites.is_empty() {
         report.incomplete("no eligible fault sites");
-        return Ok(());
+        return Ok(None);
     }
     let selected: Vec<_> = sites.into_iter().take(options.limit).cloned().collect();
     report.summary.selected = selected.len();
@@ -167,7 +178,9 @@ fn execute(options: &Options, report: &mut Report) -> Result<(), Failure> {
     if report.summary.discovered > selected.len() {
         report.incomplete("site limit reached. Narrow --file, --id or --in-diff");
     }
-    runner::campaign(options, &sandbox, deadline, &selected, report)
+    let mut cache = incremental::Campaign::new(key, sandbox.pristine(), &selected, report);
+    runner::campaign(options, &sandbox, deadline, &selected, report, &mut cache)?;
+    Ok(Some(cache))
 }
 
 pub(crate) fn run(args: Vec<OsString>) -> Result<(), Failure> {
@@ -182,7 +195,13 @@ pub(crate) fn run(args: Vec<OsString>) -> Result<(), Failure> {
     let result = options.and_then(|o| execute(&o, &mut report));
     report.finish(run, result.as_ref().err());
     report.print(json)?;
-    result?;
+    // A later limit, unstable trial or failed report invalidates all new
+    // evidence, including successful pairs from earlier in this campaign.
+    if let Some(cache) = result?
+        && report.exit_code == 6
+    {
+        cache.store();
+    }
     if report.exit_code == 0 {
         Ok(())
     } else {
