@@ -235,10 +235,12 @@ impl SubjectManifest {
     pub(crate) fn new(edition: Edition) -> Result<Self, Error> {
         match edition {
             Edition::Rust2021 | Edition::Rust2024 => {}
-            Edition::Rust2018 => return Err(Error::Input(
-                "Lean proofs support Rust editions 2021 and 2024. Rust 2018 supports tests only"
-                    .into(),
-            )),
+            Edition::Rust2018 => {
+                return Err(Error::Input(
+                    "Lean proofs support Rust 2021 and 2024. Rust 2018 is supported for tests only"
+                        .into(),
+                ));
+            }
         }
         let (before, after) = include_str!("../lean/input.toml")
             .split_once("edition = \"2024\"")
@@ -257,7 +259,8 @@ impl SubjectManifest {
             packages.iter().any(|package| {
                 package["name"] == "subject"
                     && package["edition"] == edition
-                    && package["targets"][0]["edition"] == edition
+                    && matches!(package["targets"].as_array().map(Vec::as_slice),
+                        Some([lib]) if lib["edition"] == edition)
             })
         });
         if !consistent || fs::read_to_string(root.join("Cargo.toml"))? != self.text {
@@ -736,6 +739,49 @@ fn build_and_prove(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn extraction_rejects_a_manifest_or_cargo_metadata_from_another_edition() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let path = root.join("Cargo.toml");
+        for (edition, other) in [
+            (Edition::Rust2021, Edition::Rust2024),
+            (Edition::Rust2024, Edition::Rust2021),
+        ] {
+            let manifest = SubjectManifest::new(edition).unwrap();
+            fs::write(&path, &manifest.text).unwrap();
+            let metadata = json!({"packages": [{
+                "name": "subject", "edition": edition.as_str(),
+                "targets": [{"edition": edition.as_str()}],
+            }]});
+            manifest.confirm(root, &metadata).unwrap();
+            for field in ["/packages/0/edition", "/packages/0/targets/0/edition"] {
+                for value in [json!(other.as_str()), Value::Null] {
+                    let mut stale = metadata.clone();
+                    *stale.pointer_mut(field).unwrap() = value;
+                    assert!(matches!(
+                        manifest.confirm(root, &stale),
+                        Err(Error::Evidence(_))
+                    ));
+                }
+            }
+            let mut mixed = metadata.clone();
+            mixed["packages"][0]["targets"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"edition": other.as_str()}));
+            assert!(matches!(
+                manifest.confirm(root, &mixed),
+                Err(Error::Evidence(_))
+            ));
+            fs::write(&path, SubjectManifest::new(other).unwrap().text).unwrap();
+            assert!(matches!(
+                manifest.confirm(root, &metadata),
+                Err(Error::Evidence(_))
+            ));
+        }
+    }
 
     #[test]
     fn missing_modules_or_replaced_source_and_audit_scripts_fail_closed() {
