@@ -71,8 +71,8 @@ fn marker(f: &ItemFn) -> Option<String> {
     })
 }
 
-// After --replace there is no separate original to regenerate from.
-// Detect edits to either half, ignoring only checkout line endings.
+// Identify the proposed body and detect later edits to a combined test.
+// Ignore checkout line endings and the marker carrying the digest itself.
 fn body_digest(body: &str) -> String {
     use std::fmt::Write;
     let mut text = String::with_capacity(64);
@@ -144,6 +144,11 @@ fn property_loop(property: &Property, name: &str, mut body: String, format: Form
     code
 }
 
+struct Rendered {
+    text: String,
+    sha256: String,
+}
+
 struct Template<'a> {
     source: &'a Source,
     test: &'a ItemFn,
@@ -178,7 +183,7 @@ impl<'a> Template<'a> {
         }
     }
 
-    fn render(&self, replace: bool, format: Format) -> String {
+    fn render(&self, replace: bool, format: Format) -> Rendered {
         let name = if replace { &self.name } else { &self.added };
         let action = if replace { "replace" } else { "write" };
         let generated =
@@ -224,8 +229,9 @@ impl<'a> Template<'a> {
         }
         let property = indent(&property, "    ");
         text.push_str(&generated(&format!("\n    {property}\n}}")));
+        let sha256 = body_digest(&text[body_start..]);
         let digest = if replace {
-            format!(" body={}", body_digest(&text[body_start..]))
+            format!(" body={sha256}")
         } else {
             String::new()
         };
@@ -238,7 +244,7 @@ impl<'a> Template<'a> {
             );
             text.insert_str(body_start, &generated(&marker));
         }
-        text
+        Rendered { text, sha256 }
     }
 
     fn range(&self, f: &ItemFn) -> Range<usize> {
@@ -246,31 +252,41 @@ impl<'a> Template<'a> {
         (self.source.offset + r.start)..(self.source.offset + r.end)
     }
 
-    fn edits(&self, mode: Mode, sibling: Option<&ItemFn>) -> Result<Vec<Edit>, String> {
+    fn edits(
+        &self,
+        mode: Mode,
+        sibling: Option<&ItemFn>,
+        preview_body: bool,
+    ) -> Result<(Vec<Edit>, Option<String>), String> {
         let mut edits = Vec::new();
         let original = self.range(self.test);
         let separator = format!("{}{}{}", self.eol, self.eol, self.indent);
         if let Some(f) = sibling {
             let mut range = self.range(f);
             let existing = &self.source.text[range.clone()];
-            if existing != self.render(false, Format::Current)
-                && existing != self.render(false, Format::Legacy)
+            if existing != self.render(false, Format::Current).text
+                && existing != self.render(false, Format::Legacy).text
             {
                 return Err(format!(
                     "{} already exists or the generated test was edited",
                     self.added
                 ));
             }
-            if mode == Mode::Replace {
-                if self.source.text[..range.start].ends_with(&separator) {
-                    range.start -= separator.len();
-                }
-                edits.push(Edit {
-                    range,
-                    text: String::new(),
-                });
+            if mode != Mode::Replace {
+                return Ok((edits, None));
             }
-        } else if mode == Mode::Write {
+            if self.source.text[..range.start].ends_with(&separator) {
+                range.start -= separator.len();
+            }
+            edits.push(Edit {
+                range,
+                text: String::new(),
+            });
+        } else if mode == Mode::Preview && !preview_body {
+            return Ok((edits, None));
+        }
+        let rendered = self.render(mode == Mode::Replace, Format::Current);
+        if mode == Mode::Write {
             let mut at = original.end;
             let after = self.source.text[at..]
                 .split('\n')
@@ -282,16 +298,15 @@ impl<'a> Template<'a> {
             }
             edits.push(Edit {
                 range: at..at,
-                text: format!("{separator}{}", self.render(false, Format::Current)),
+                text: format!("{separator}{}", rendered.text),
             });
-        }
-        if mode == Mode::Replace {
+        } else if mode == Mode::Replace {
             edits.push(Edit {
                 range: original,
-                text: self.render(true, Format::Current),
+                text: rendered.text,
             });
         }
-        Ok(edits)
+        Ok((edits, Some(rendered.sha256)))
     }
 }
 
@@ -313,6 +328,7 @@ pub(super) fn plan<'a>(
     project: &'a Project,
     mode: Mode,
     report: &mut Report,
+    json: bool,
 ) -> Result<Plan<'a>, String> {
     let registrations = registration::collect(project)?;
     let mut edits: BTreeMap<PathBuf, Vec<Edit>> = BTreeMap::new();
@@ -436,7 +452,7 @@ pub(super) fn plan<'a>(
                         (Mode::Preview, Some(_), Some(_)) => Mode::Replace,
                         _ => mode,
                     };
-                    let mut changes = match template.edits(proposal_mode, sibling) {
+                    let (mut changes, digest) = match template.edits(proposal_mode, sibling, json) {
                         Ok(changes) => changes,
                         Err(reason) => {
                             rows.test(&location, "conflict", "review by hand", &reason);
@@ -490,7 +506,8 @@ pub(super) fn plan<'a>(
                         .map(|p| p.reason.as_str())
                         .collect::<Vec<_>>()
                         .join(", ");
-                    rows.test(&location, "convert", &proposal, &reason);
+                    rows.test(&location, "convert", &proposal, &reason)
+                        .proposal_sha256 = digest.clone();
                     if mode != Mode::Preview && !changes.is_empty() {
                         edits
                             .entry(module.path.clone())
@@ -504,7 +521,7 @@ pub(super) fn plan<'a>(
                             check.generated.push(template.added);
                         } else {
                             if sibling.is_some() {
-                                merged.insert(addition, name);
+                                merged.insert(addition, (name, digest));
                             }
                             check.generated.push(template.name);
                         }
@@ -516,13 +533,14 @@ pub(super) fn plan<'a>(
                         path: display,
                         start,
                     };
-                    if let Some(original) = merged.get(&name) {
+                    if let Some((original, digest)) = merged.get(&name) {
                         rows.test(
                             &location,
                             "merge",
                             &format!("merge into {original}"),
                             "--replace combines the property and the fixed regression",
-                        );
+                        )
+                        .proposal_sha256 = digest.clone();
                     } else {
                         rows.test(&location, "unchanged", "keep", "already generalized");
                     }

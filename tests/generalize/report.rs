@@ -1,6 +1,14 @@
 use super::*;
 use serde_json::{Value, json};
 
+fn rows(report: &Value) -> impl Iterator<Item = &Value> {
+    report["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|target| target["tests"].as_array().unwrap())
+}
+
 fn report(root: &Path, args: &[&str], code: i32) -> Value {
     let output = cli(root)
         .arg("generalize")
@@ -16,6 +24,19 @@ fn report(root: &Path, args: &[&str], code: i32) -> Value {
     assert_eq!(value["exit_code"], code);
     assert_eq!(value["verified"], false);
     assert_eq!(value["file_verified"], false);
+    for test in rows(&value) {
+        if matches!(test["action"].as_str(), Some("convert" | "merge")) {
+            let digest = test["proposal_sha256"].as_str().unwrap();
+            assert_eq!(digest.len(), 64);
+            assert!(
+                digest
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            );
+        } else {
+            assert!(test.get("proposal_sha256").is_none());
+        }
+    }
     if code != 0 {
         assert!(!stderr.is_empty());
         assert!(value["error"].as_str().is_some_and(|s| !s.is_empty()));
@@ -88,12 +109,42 @@ fn preview_separates_tests_from_module_holds_and_changes() {
 }
 
 #[test]
+fn preview_distinguishes_fixed_arguments_in_the_generated_test() {
+    let source = "use shop::refund;\n#[test] fn constant_arg() { let x = 7u8; assert!(x >= refund(x, 8)); }\n";
+    let preview = |source: &str| {
+        let dir = package();
+        let file = "tests/oracle.rs";
+        put(dir.path(), file, source);
+        let mut result = report(dir.path(), &["--test", "oracle"], 0);
+        assert_eq!(read(dir.path(), file), source);
+        assert!(!result.to_string().contains("__verificable_input"));
+        let row = &mut result["targets"][0]["tests"][0];
+        assert_eq!(row["function"], "constant_arg");
+        assert_eq!(row["reason"], "explicit assertion x >= refund(...)");
+        let digest = row["proposal_sha256"].take();
+        (result, digest)
+    };
+    let (before, eight) = preview(source);
+    let (after, nine) = preview(&source.replace("refund(x, 8)", "refund(x, 9)"));
+    assert_eq!(before, after);
+    assert_ne!(eight, nine);
+
+    // The fixed example changes, but the generated sibling is identical.
+    let same = source.replace("7u8", "6u8").replace('\n', "\r\n");
+    assert_eq!(preview(&same).1, eight);
+}
+
+#[test]
 fn report_counts_only_installed_conversions_and_exact_test_runs() {
     let dir = package();
     let root = dir.path();
     let file = "tests/refund.rs";
     put(root, file, REFUND);
+    let preview = report(root, &["--test", "refund"], 0);
+    let sibling = &preview["targets"][0]["tests"][0]["proposal_sha256"];
     let write = report(root, &["--all-tests", "--write"], 0);
+    let added = rows(&write).find(|row| row["action"] == "convert").unwrap();
+    assert_eq!(&added["proposal_sha256"], sibling);
     assert_eq!(write["mode"], "write");
     assert_eq!(write["status"], "updated");
     assert_eq!(write["changed_files"], json!([file]));
@@ -111,6 +162,13 @@ fn report_counts_only_installed_conversions_and_exact_test_runs() {
     assert_eq!(replace["summary"]["applied"], 1);
     assert_eq!(replace["summary"]["validated_tests"], 1);
     let text = read(root, file);
+    let combined = rows(&replace)
+        .find(|row| row["action"] == "convert")
+        .unwrap();
+    let merged = rows(&replace).find(|row| row["action"] == "merge").unwrap();
+    let digest = combined["proposal_sha256"].as_str().unwrap();
+    assert_eq!(merged["proposal_sha256"], digest);
+    assert!(text.contains(&format!("replace capped body={digest}\";")));
     let again = report(root, &["--all-tests", "--replace"], 0);
     assert_eq!(again["status"], "no_changes");
     assert_eq!(again["summary"]["applied"], 0);

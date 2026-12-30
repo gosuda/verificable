@@ -116,7 +116,7 @@ fn execute(
     if !json && mode == Mode::Preview {
         println!("Read-only preview. No tests run or files changed.");
     }
-    let plan = generate::plan(&project, mode, report);
+    let plan = generate::plan(&project, mode, report, json);
     if !json {
         report.print_plan();
     }
