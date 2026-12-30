@@ -32,6 +32,7 @@ mod contract;
 pub mod dst;
 mod edition;
 mod execute;
+pub mod fault;
 mod generation;
 mod generic;
 mod listing;
