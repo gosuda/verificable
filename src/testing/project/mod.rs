@@ -14,6 +14,22 @@ use std::{
     time::Instant,
 };
 
+pub(super) fn corpus_command(
+    runner: &crate::process::Runner<'_>,
+    package: &str,
+    name: &str,
+    engine: &str,
+    edition: &str,
+) -> Result<Option<impl Fn(&Path) -> std::process::Command + use<>>, Error> {
+    let root = canonical(Path::new("."))?;
+    let suites = cargo::roots(&root, runner)?.suites;
+    let mut found = suites.into_iter().filter(|s| s.package == package);
+    let (Some(suite), None) = (found.next(), found.next()) else {
+        return Ok(None);
+    };
+    suite.corpus_command(runner, name, engine, edition)
+}
+
 impl Tester {
     /// The CLI consumes this iterator once, in order. Even a file with no
     /// targets has an entry, so the command can distinguish it from a read

@@ -56,7 +56,7 @@ mod tests_runtime;
 #[cfg(feature = "tokio")]
 pub use ::tokio;
 pub use model::model;
-pub(super) use replay::Replay;
+pub(super) use replay::{Replay, digest};
 #[cfg(feature = "tokio")]
 pub use runtime::{sim, tokio};
 pub use thread::threads;
@@ -273,11 +273,19 @@ pub fn run(
                 .map_err(|_| "invalid DST request")?,
         };
     let (seed, count, token, edition) = request;
-    let replay = token
+    let mut replay = token
         .as_deref()
         .map(Replay::decode)
         .transpose()
         .map_err(|e| e.to_string())?;
+    if let Some(record) = &mut replay
+        && let Some(expected) = env::var_os(super::corpus::CONTROL)
+    {
+        record.corpus = Some(
+            serde_json::from_str(expected.to_str().ok_or("invalid corpus request")?)
+                .map_err(|_| "invalid corpus request")?,
+        );
+    }
     if let Some(r) = &replay
         && (r.package != package || r.name != name || r.engine != engine)
     {

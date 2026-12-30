@@ -169,6 +169,38 @@ fn declarations(package: &Value, manifest: &Path, path: &Path) -> Result<Vec<Tes
 }
 
 impl Suite {
+    // Reuse the same source declaration, Cargo artifact and libtest checks
+    // for every case of a single explicitly selected regression target.
+    pub(super) fn corpus_command(
+        mut self,
+        runner: &Runner<'_>,
+        name: &str,
+        engine: &str,
+        edition: &str,
+    ) -> Result<Option<impl Fn(&Path) -> std::process::Command + use<>>, Error> {
+        let declared = std::mem::replace(&mut self.declared, Ok(Vec::new()))?;
+        if self.edition.as_str() != edition
+            || !declared
+                .iter()
+                .any(|t| t.name == name && t.property == engine)
+        {
+            return Ok(None);
+        }
+        let executable = self.build(runner)?;
+        self.confirm(
+            runner,
+            &executable,
+            &declared.into_iter().map(|t| t.name).collect(),
+        )?;
+        let test = format!("{name}{SUFFIX}");
+        let threads = engine == "threads";
+        Ok(Some(move |dir: &Path| {
+            let mut cmd = build::subject(&executable, dir, threads);
+            cmd.args(["--exact", &test, "--nocapture"]);
+            cmd
+        }))
+    }
+
     pub(super) fn discover(package: &Value, edition: Edition) -> Result<Option<Self>, Error> {
         let field = |key: &str| package[key].as_str().ok_or_else(missing);
         let manifest = PathBuf::from(field("manifest_path")?);

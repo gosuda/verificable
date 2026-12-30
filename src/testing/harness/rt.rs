@@ -1067,6 +1067,40 @@ pub fn main(targets: &[Target], hints: Hints, lines: u32) {
             let (cases, limit) = (number(cases) as usize, number(limit) as usize);
             program.explore(cases, limit, &decode(fixed), scheduled == "scheduled");
         }
+        // A permanent case needs positive evidence that all arguments
+        // survived decoding, even on a passing run. Do not shrink or retry.
+        ("corpus", [token]) => {
+            let choices = decode(token);
+            let mut source = Source::replay(choices.clone());
+            let input = (program.target.input)(&mut source);
+            if source.choices() != choices {
+                event("{\"event\":\"stale\"}");
+                return;
+            }
+            let (verdict, used) = program.run(&choices);
+            let mut actual = used.choices();
+            choices::trim(&mut actual, choices.len());
+            let result = match verdict {
+                _ if actual != choices || used.expanded => None,
+                Verdict::Pass(run) if !run.idle && !run.unchecked => Some("null".into()),
+                Verdict::Fail(bad) if bad.input == input && bad.order.is_empty() => Some(format!(
+                    "[{},{},{}]",
+                    quote(bad.kind),
+                    quote(&bad.message),
+                    bad.result.as_deref().map_or("null".into(), quote)
+                )),
+                _ => None,
+            };
+            if let Some(failure) = result {
+                event(&format!(
+                    "{{\"event\":\"corpus\",\"replay\":{},\"input\":{},\"failure\":{failure}}}",
+                    quote(token),
+                    object(&input)
+                ));
+            } else {
+                event("{\"event\":\"stale\"}");
+            }
+        }
         // Run recorded inputs and simplify the first one that fails.
         ("run", [attempts, tokens @ ..]) => {
             for token in tokens {
