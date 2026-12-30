@@ -310,3 +310,90 @@ impl Verifier {
         work(&runner)
     }
 }
+
+#[cfg(test)]
+mod edition_tests {
+    use super::*;
+
+    const SOURCE: &str = "#[hax_lib::ensures(|r| r == x)] pub fn identity(x: u8) -> u8 { x }";
+    const PLAN: &[(&str, Mode)] = &[("identity", Mode::Contracts)];
+
+    // Stop at the first tool. The retained crate must already have the
+    // requested edition and exactly the original lock and dependencies.
+    fn check<T>(edition: Edition, verify: impl FnOnce(&Verifier) -> Result<T, Error>) {
+        let workspace = Workspace::create(None).unwrap();
+        let keep = workspace.dir().join("subject");
+        let verifier = Verifier {
+            keep: Some(keep.clone()),
+            timeout: Duration::ZERO,
+            ..Verifier::default()
+        };
+        let error = verify(&verifier).err().expect("no proof should run");
+        if edition == Edition::Rust2018 {
+            assert!(
+                matches!(error, Error::Input(ref why) if why.contains("2018")),
+                "{error}"
+            );
+            assert!(!keep.exists());
+            return;
+        }
+        assert!(matches!(error, Error::Timeout("hax")), "{error}");
+        let template = include_str!("../lean/input.toml");
+        let expected = match edition {
+            Edition::Rust2021 => template.replace("edition = \"2024\"", "edition = \"2021\""),
+            _ => template.to_owned(),
+        };
+        assert_eq!(
+            fs::read_to_string(keep.join("Cargo.toml")).unwrap(),
+            expected
+        );
+        assert_eq!(
+            fs::read(keep.join("Cargo.lock")).unwrap(),
+            include_bytes!("../lean/input.lock")
+        );
+    }
+
+    #[test]
+    fn explicit_editions_reach_strict_selected_and_registered_extractions() {
+        for &edition in Edition::ALL {
+            check(edition, |v| v.verify_in_edition(SOURCE, edition));
+            check(edition, |v| v.verify_contracts_in_edition(SOURCE, edition));
+            check(edition, |v| {
+                v.verify_selected_in_edition(SOURCE, Some("identity"), edition)
+            });
+            check(edition, |v| {
+                v.verify_pinned_scope_in_edition(SOURCE, None, PLAN, Scope::File, &[], edition)
+            });
+        }
+    }
+
+    #[test]
+    fn tester_passes_the_source_edition_to_proof_extraction() {
+        for &edition in Edition::ALL {
+            check(edition, |verifier| {
+                let tester = testing::Tester {
+                    edition,
+                    prove: true,
+                    verifier: verifier.clone(),
+                    ..testing::Tester::default()
+                };
+                let report = tester.test(SOURCE, None)?;
+                assert_eq!(report.edition, edition);
+                assert!(!report.file_verified);
+                report.error.map_or(Ok(()), Err)
+            });
+        }
+    }
+
+    #[test]
+    fn legacy_methods_keep_the_original_rust_2024_manifest() {
+        let edition = Edition::Rust2024;
+        check(edition, |v| v.verify(SOURCE));
+        check(edition, |v| v.verify_contracts(SOURCE));
+        check(edition, |v| v.verify_selected(SOURCE, None));
+        check(edition, |v| v.verify_pinned(SOURCE, None, PLAN));
+        check(edition, |v| {
+            v.verify_pinned_scope(SOURCE, None, PLAN, Scope::File, &[])
+        });
+    }
+}

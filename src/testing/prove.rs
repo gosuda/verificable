@@ -136,6 +136,42 @@ impl Tester {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Workspace, testing::Edition};
+    use std::fs;
+
+    #[test]
+    fn rust_2018_projects_keep_pbt_results_and_refuse_proofs() {
+        let workspace = Workspace::create(None).unwrap();
+        let root = workspace.dir();
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname='sample'\nversion='0.1.0'\nedition.workspace=true\n\
+             [workspace.package]\nedition='2018'\n[lib]\npath='lib.rs'\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("lib.rs"),
+            "pub fn half(n: u8) -> u8 { n / 2 }
+             #[hax_lib::ensures(|r| r == x)] pub fn signed(x: i32) -> i32 { x }",
+        )
+        .unwrap();
+        let tester = Tester {
+            prove: true,
+            cases: 4,
+            ..Tester::default()
+        };
+        let (_, report) = tester.project_files(root).unwrap().next().unwrap();
+        assert_eq!(report.edition, Edition::Rust2018);
+        assert_eq!(report.exit_code(), 2);
+        assert_eq!(report.targets[0].status, Status::ProofRequired);
+        assert_eq!(report.targets[1].status, Status::Tested);
+        assert!(!report.file_verified);
+        let Some(Error::Input(reason)) = &report.error else {
+            panic!("{report:?}");
+        };
+        assert!(reason.contains("2018") && reason.contains("2021") && reason.contains("2024"));
+        assert_eq!(report.targets[0].reason.as_ref(), Some(reason));
+    }
 
     #[test]
     fn a_scan_cannot_distinguish_a_same_length_change_to_the_proof_target() {
