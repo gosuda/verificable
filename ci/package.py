@@ -195,8 +195,12 @@ with tarfile.open(archive, "r:gz") as package:
           and all(f"```text\n$verificable {start}" in readme for start in prompts),
           "missing skill prompts or README anchors")
     # tests/documentation.rs runs the examples for loops and async functions.
-    plain, reading, sample, insert, bank, consumer = re.findall(
+    plain, reading, sample, insert, bank, consumer, weak = re.findall(
         r"^```rust\n(.*?)^```$", readme, flags=re.S | re.M)
+    check(weak.count("#[hax_lib::ensures(|r| r <= paid)]") == 2
+          and all(f"cargo verificable test --pbt --function {name} weak.rs" in readme
+                  and f"pub fn {name}(" in weak for name in ("refund_zero", "refund_full")),
+          "missing the weak refund contract or one of its implementations")
     snippets = re.findall(r"^~~~rust\n(.*?)^~~~$", readme, flags=re.S | re.M)
     echo, = (s for s in snippets if "pub async fn echo(" in s)
     identity, = (s for s in snippets if "pub fn id<T" in s)
@@ -267,6 +271,7 @@ with tarfile.open(archive, "r:gz") as package:
         (dest / "tests/fixtures/withdraw.rs").write_bytes(read(fixture))
         (dest / "packet.rs").write_text(sample)
         (dest / "plain.rs").write_text(plain)
+        (dest / "weak.rs").write_text(weak)
         (dest / "insert.rs").write_text(insert)
         (dest / "echo.rs").write_text(echo)
         (dest / "id.rs").write_text(identity)
