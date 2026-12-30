@@ -1634,14 +1634,24 @@ cargo verificable generalize --test refund
   an independent `hax_lib::ensures` clause or a supported byte round trip.
 - `suggest` asks for a rule. A fixed answer such as
   `assert_eq!(refund(7, 9), 7)` alone supplies none.
-- `hold` calls for review. When `include!`, an item macro,
-  `#[derive(Debug)]` or `cfg_attr` could introduce names, Verificable may
-  also hold nearby tests in that module and its children.
+- `hold` calls for review. Item macros, custom derives and `cfg_attr` can
+  introduce names in a module or its children. Built-in derives such as
+  `Debug` are fine when no import or declaration could shadow them.
+
+For scalars, the rule can compare both bounds with `&&`, swap inputs
+of the same type, or check `decode(encode(x)) == x`. A synchronous
+`Result<(), E>` test must end with an unambiguous `Ok(())`. Verificable
+holds early returns and `?` because they can bypass generated cases.
+When examples show both `Ok` and `Err`, specify which inputs should
+succeed and which error to expect on the others.
 
 For a large project, run `cargo verificable generalize --json`. Each entry
 in `targets` lists the package, Cargo target, test locations, actions,
 proposals and reasons. Its `exclusions` list covers modules that need
 review. The report includes targets with no discovered tests.
+Within a target, repeated loads of a test at the same source location
+count once. A pair of opposite feature gates can point to the same
+module. More complex configurations can still require review.
 
 | JSON field | What it counts |
 | --- | --- |
@@ -1674,10 +1684,11 @@ An unresolved `include!` path holds edits in other workspace packages.
 A final literal such as `"/checks.rs"` in `concat!` narrows that hold to
 matching filenames, ignoring ASCII case.
 
-If a macro generates the `include!` item itself, Verificable can miss
-the shared file ([issue #13](https://github.com/gosuda/verificable/issues/13)).
-In that case, move the test into a file used by only one target before
-running `--write` or `--replace`.
+Verificable also follows visible `macro_rules!` calls that emit
+`include!`, including simple paths passed through a helper. It does
+not execute macros to discover files. Check procedural macros, external
+re-exports and computed names by hand. If a test is shared, move it
+to a file used by one target before running either edit command.
 
 Verificable holds tests in shared files and edits that would change the
 production exclusions pinned by `init`. If `--write` would change those
@@ -1702,6 +1713,13 @@ back into `capped`. Look for `action=merge proposal=merge into capped`.
 After `--replace`, run `cargo test --test refund -- --exact capped`.
 It checks the original example, every pair from 0 through 15, then
 boundary values and generated pairs with seed 0.
+
+The current generator avoids integer `as` casts. A matching test added
+by 0.3.1 stays untouched on `--write`. To migrate it in place, review
+the proposed merge with `--replace`. A conflict stops the entire edit.
+New combined tests also record a digest of the test body. If you edit
+the original examples or generated cases after combining them, review
+both parts together. Older combined tests lack that check.
 
 Returning zero for every refund fails the original assertion for 10.
 Returning 1 only when `paid == 0` passes that example but fails at

@@ -1020,13 +1020,20 @@ named `refund`. Review each proposed relation, suggestion and exclusion.
 A scalar example needs an explicit relation or an independent
 `hax_lib` postcondition. `assert_eq!(refund(7, 9), 7)` alone yields a
 suggestion. It cannot tell you what other inputs should return.
+Look for explicit bounds joined by `&&`, a comparison after swapping
+same-type inputs, or a scalar round trip. A synchronous `Result<(), E>`
+test needs a final unambiguous `Ok(())` and no early return or `?`.
+For mixed `Ok` and `Err` examples, get an independent rule for success
+and the expected error.
 
 For a large project, use `cargo verificable generalize --json`. Read
 `targets[].tests` for locations, proposals and reasons. Keep module
 `exclusions` separate. A `summary.actions.convert` count describes the
 plan. Check `summary.applied`, `summary.validated_tests`, `changed_files`
 and `rerun` on the edit command with `--json` before reporting additions.
-Report failures with the exit code and diagnostics from stderr.
+Report failures with the exit code and diagnostics from stderr. The
+same source location is counted once per target, even when opposite
+feature gates both name that module.
 
 A literal byte table can supply a round trip such as
 `assert_eq!(decode(&encode(input)), Ok(input.to_vec()))`. For supported
@@ -1035,14 +1042,15 @@ local codecs the generated test varies one byte at a time over 0 through
 from distinct inputs. Tables need 1 through 256 byte positions in total.
 Do not infer a rule from a list of fixed successful and failing cases.
 
-`hold` and `suggest` leave the example unverified. If `include!`, an
-item macro, a derive such as `Debug` or a `cfg_attr` can introduce names,
-nearby tests in that module and its children can be held for review.
+`hold` and `suggest` leave the example unverified. Item macros, custom
+derives and `cfg_attr` can introduce names. A built-in derive such as
+`Debug` can also require review if its name might be shadowed.
 Check for files shared with other workspace targets, even outside the
 selection. An unresolved item-level `include!` path can hold tests in
 other packages. A known filename narrows the hold to matching files.
-Inspect macros that generate the `include!` item itself. Before running
-either edit mode, isolate any shared test in a file used by one target.
+The scan follows visible `macro_rules!` calls that emit `include!` and
+simple forwarded arguments. Check procedural macros, external re-exports
+and computed names yourself. Isolate shared tests before either edit.
 Edits that would change production exclusions recorded by `init` are
 also held. Review `--write` and `--replace` separately.
 Check which function each import or alias selects. Exit 0 with
@@ -1064,6 +1072,10 @@ Cargo and can change multiple files.
 
 After `--write`, `--replace` can report `action=merge`. Confirm that the
 original test now runs the fixed assertions and the generated cases.
+New tests avoid integer `as` casts. An exact 0.3.1 sibling stays as-is
+on `--write`. Review `--replace` to migrate it. When a new combined
+test's body changes, the saved digest flags a conflict. Preserve the
+edit and review both parts. Older combined tests have no digest.
 Both modes check the changed tests offline in a temporary copy before
 installing edits. Inspect the diff and run the full suite. An implementation
 that always returns zero satisfies the cap but fails the fixed assertion.
