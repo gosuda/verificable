@@ -1302,6 +1302,13 @@ cargo verificable inventory --trusted --package shop --lib --features refunds \
 ```
 
 Repeat for each profile, target triple and feature combination you ship.
+On complete discovery, `fingerprints.source_sha256` identifies the map of
+parsed module paths to file digests and `fingerprints.build_sha256`
+identifies the observed build settings. Compare both before interpreting
+a change in coverage. An incomplete inventory can have `fingerprints: null`.
+Neither value is a binary checksum. The header pins in `review` allow body
+edits so you can check revised implementations against the same contract.
+
 The inventory uses compiler configuration and dependency records. It runs
 Cargo offline in a copy, including build scripts and procedural macros.
 Proof setup can download dependencies. A deleted, excluded or changed
@@ -1377,6 +1384,29 @@ adds the amount, or use [separate loads and stores](https://github.com/gosuda/ve
 in `withdraw.rs`. Both commands report the same replay token for each bug.
 
 </details>
+
+**How many schedules did a seed affect?** A batch of multiple fixed
+inputs normally requests up to 64 systematic paths and 16 samples per
+input. The default shared limits are 2,560 paths and 655,360 steps. When
+an input has fewer slots, the scheduler divides them in the requested
+ratio. With both modes enabled, at least four slots and a sample cap of
+three or more, it reserves one systematic path, forward and reverse round
+robin, and a seeded sample. With fewer slots systematic paths have priority.
+An exhaustive search can finish before sampling starts.
+
+For example, with 40 fixed inputs, each gets 64 slots. An unfinished search
+can use 51 systematic paths and 13 samples. The first two samples per input
+use round robin. The other 11 use the seed. In the
+[three-worker example](https://github.com/gosuda/verificable/issues/22#issuecomment-8214744532)
+the reversed order exposes a failure that 64 systematic paths missed.
+The tradeoff is a shorter systematic prefix. Changing the seed can still
+produce the same decisions.
+
+For registered `model`, `threads` and `sim` scenarios, `dst.seeded_samples`
+counts seeded paths that completed or failed. `dst.seeded_starts` also
+counts an interrupted seeded path. Both exclude round robin. For library
+models use `Cases::check_with_sampling` or `Batch::check_with_sampling`.
+Real Tokio retries have no controlled schedule count.
 
 For `model` and `threads`, use `cargo verificable test --dst-replay TOKEN`
 to repeat the first failing path. Omit the file, `--function`, `--seed`,

@@ -654,7 +654,14 @@ both the return values and state after each step.
   `Cases::any` or `Cases::generate`. Call `prepare()` once to share inputs.
   Pass a versioned model ID, a constructor and an observer to `Batch::check`.
   Include every relevant field in the observation. Report the input count,
-  rejected inputs, paths, samples and status. `Passed` covers the admitted
+  rejected inputs, paths, samples and status. Use `Batch::check_with_sampling`
+  to count actual seeded starts and completed or failed seeded paths. The
+  first two samples per input use round robin. Check `dst.seeded_starts`
+  and `dst.seeded_samples` in registered model, threads and sim reports.
+  Under a shared limit the systematic prefix can shrink to retain samples.
+  A different seed cannot affect a run that never starts a seeded path,
+  assuming the same fixed inputs. Real Tokio has no controlled schedules.
+  `Passed` covers the admitted
   fixed inputs. `Sampled` covers only the inputs and orders tried. Check
   `report.interruption` even if an earlier failure took priority. Distinguish
   `Budget` (an input could not start), `PathLimit` (incomplete coverage),
@@ -1056,6 +1063,10 @@ build scripts and procedural macros with your permissions. Use `--bin NAME`
 instead of `--lib` for a binary. Check excluded and unresolved items against
 the expected target, features, profile and Rust edition. Repeat for every
 configuration you need. Report generated items that prevented full discovery.
+Compare `fingerprints.source_sha256` for parsed sources and
+`fingerprints.build_sha256` for the observed settings. A missing fingerprint
+leaves the comparison incomplete. These identifiers cannot certify a binary
+or replace a new proof after a body change.
 
 Have the owner review the `review` object. Keep the approved nonempty set
 of targets and their header hashes outside the proposed changes. Repeat
