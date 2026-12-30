@@ -4,6 +4,7 @@ mod failures;
 mod properties;
 mod registration;
 mod resolution;
+mod sharing;
 
 use std::{
     fs,
