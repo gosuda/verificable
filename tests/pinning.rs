@@ -16,7 +16,7 @@ const EXTRAS: &str = "use other::A;\nfn parse(s: &str) -> usize { s.len() }";
 const HEADER: &str = "registered contract or signature changed";
 const EXCLUSIONS: &str = "registered production exclusions changed";
 // Reaching this error means the registration accepted the input and tried
-// to prove it. The empty PATH prevents any extraction or download.
+// to prove it. Keep cargo-hax off PATH and out of CARGO_HOME/bin.
 const PROOF: &str = if cfg!(windows) {
     "WSL"
 } else {
@@ -117,6 +117,7 @@ fn registered_contracts_signatures_and_exclusions_are_checked_before_proving() {
         let out = Command::new(&tests[name])
             .current_dir(root)
             .env("PATH", "")
+            .env("CARGO_HOME", root)
             .output()
             .unwrap();
         let log = format!(

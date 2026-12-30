@@ -14,6 +14,7 @@ fn run(dir: &Path, args: &[&str], input: &str) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_cargo-verificable"))
         .current_dir(dir)
         .env("PATH", dir)
+        .env("CARGO_HOME", dir)
         .arg("verificable")
         .args(args)
         .stdin(Stdio::piped())

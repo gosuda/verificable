@@ -15,6 +15,7 @@ fn run(root: &Path, args: &[&str]) -> Output {
         .args(["verificable", "compare"])
         .args(args)
         .env("PATH", root)
+        .env("CARGO_HOME", root)
         .env_remove("CARGO")
         .current_dir(root)
         .output()

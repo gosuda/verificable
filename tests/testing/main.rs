@@ -610,8 +610,11 @@ fn provable_functions_are_never_downgraded_to_tested() {
     // Without tools, the proof run reports the missing tool, not a test.
     let only = planned("pub fn half(x: u32) -> u32 { x / 2 }");
     assert_eq!(target(&only, "half")["status"], "proof_required");
+    let home = tempfile::tempdir().unwrap();
     let proof = json(
-        command(&["--prove"]).env("PATH", ""),
+        command(&["--prove"])
+            .env("PATH", "")
+            .env("CARGO_HOME", home.path()),
         "pub fn half(x: u32) -> u32 { x / 2 }",
     );
     assert_eq!(
