@@ -2757,9 +2757,9 @@ Verificable still trusts these parts of your setup:
 [Platforms](https://github.com/gosuda/verificable/actions/workflows/platforms.yml)
 and [Windows](https://github.com/gosuda/verificable/actions/workflows/windows.yml)
 use [Depot's GitHub Actions cache](https://depot.dev/docs/cache/integrations/github-actions)
-for public downloads and for compiled crates.io dependencies. These are two
-separate caches. Each key includes the OS, architecture, pinned tool versions,
-dependency manifests, lockfiles and cache scripts.
+for public downloads and compiled crates.io dependencies. Verify and
+Platforms also share a separate cache of Lean dependency objects. The
+keys separate platforms, toolchains and the inputs to each build.
 
 - All four hosts reuse crates.io archives after checking their SHA-256
   against `Cargo.lock` or `lean/input.lock`.
@@ -2772,27 +2772,34 @@ dependency manifests, lockfiles and cache scripts.
   The cache accepts only crates named in `Cargo.lock` or `lean/input.lock`.
   Its key also covers the runner image and the C compiler version. If an
   entry is missing or damaged, CI compiles the dependencies from source.
+- On Linux and macOS the [Lean cache](https://github.com/gosuda/verificable/blob/main/.github/actions/lean-cache/action.yml)
+  holds selected hax and Aeneas module outputs. Its key includes the pinned
+  sources, platform, build mode, Lake manifest, tactic sources and cache code.
+  CI checks out both pinned revisions, checks the file list, sizes, digests
+  and traces, then installs a complete graph in a private directory. Lake
+  checks dependencies again and can rebuild individual modules. A damaged
+  archive leaves the job with a fresh build. The cache assumes a trusted
+  producer. Checksums alone cannot establish the author's identity.
 
 CI saves new entries only on pushes to `main`, after the job's checks pass.
 To check reuse, run the same workflow on `main` with `registry` set to
-`false`. This run reads both caches and reports `cache-hit` and restored
-file counts. Tools download any missing files as usual. Pull requests skip
-the download cache. They can read the compiled dependencies from `main`, but
-they never save any. Contract review and published-crate checks use neither
-cache.
+`false`. Compare restore time, the number of files restored and the work
+Lake actually reused. A cache hit can still trigger compilation. Pull
+requests skip the download cache and can read compiled dependencies from
+`main`. Contract review and published-crate checks skip these caches.
 
 On pull requests, Verify runs the Rust suites and proof regressions on
 separate runners. Pushes and manual runs use one runner for both. The
 integration job requires all scheduled checks to pass.
 
-Even after a cache hit, Verify starts with an empty Verificable cache.
-After checking cold and warm builds and recovery from damage, it copies
-only the checked Lake packages and Vermilion build outputs to a second
-local cache. Separate locks let two checks run in parallel. Both caches
-stay on that runner. Each verification starts from the current Rust,
-generates its own extraction, source model, proofs and audit, and repeats
-the kernel checks. CI never reuses compiled Verificable code or verification
-results across runs.
+A push to `main` always starts the proof job with an empty Verificable
+cache. Cross-run archives exclude path-dependent modules, native libraries
+and Vermilion. After checking first and repeated builds and recovery from
+damage, Verify can copy local Lake packages and checked Vermilion outputs
+to a second cache on the same runner. Separate locks allow parallel checks.
+Every verification generates its own extraction, source model, proofs and
+audit from the current Rust and repeats the kernel checks. No subject,
+proof result or compiled Verificable code travels between runs.
 
 ## Scope and trust
 

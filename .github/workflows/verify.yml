@@ -23,7 +23,7 @@ env:
 
 jobs:
   # Only PRs use two runners. Each installs the candidate independently.
-  # A push or dispatch runs both groups here, before either main cache save.
+  # A push or dispatch runs both groups here before saving any shared caches.
   suites:
     name: ${{ github.event_name == 'pull_request' && 'Rust and external projects' || 'Rust, proofs and external projects' }}
     runs-on: depot-ubuntu-24.04-4
@@ -52,7 +52,7 @@ jobs:
       - name: Test the Cargo installer, cache filters and contract review decision
         if: &rust github.job == 'suites'
         run: |
-          for suite in install_cargo download_cache build_cache contract_review verify results; do
+          for suite in install_cargo download_cache build_cache lean_objects lean_cache contract_review verify results; do
             python3 -B "ci/test_$suite.py"
           done
       - name: Install the pinned Cargo fork
@@ -66,6 +66,10 @@ jobs:
         id: builds
         if: ${{ !inputs.registry }}
         uses: ./.github/actions/build-cache
+      - name: Restore common Lean objects in a fresh dependency graph
+        id: lean
+        if: ${{ !inputs.registry }}
+        uses: ./.github/actions/lean-cache
       - name: Compare vendored tactic sources to the pinned upstream
         if: &proof github.event_name != 'pull_request' || github.job == 'proofs'
         run: bash ci/upstream.sh
@@ -102,13 +106,17 @@ jobs:
       - name: Test independent quota expectations against shared mistakes
         if: *rust
         run: PATH="$RUNNER_TEMP/install/bin:$PATH" python3 ci/intent.py
-      - name: Verify twice and compare cold and warm Lake artifacts
+      - name: Verify fresh subjects and check dependency reuse and recovery
         if: *proof
         id: cold
+        env:
+          LEAN_RESTORED: ${{ steps.lean.outputs.restored }}
         run: |
           export PATH="$RUNNER_TEMP/install/bin:$PATH"
           cargo verificable --version
-          python3 -B ci/cache.py "$RUNNER_TEMP" --parallel
+          flags=(--parallel)
+          if [[ $LEAN_RESTORED == true ]]; then flags+=(--restored); fi
+          python3 -B ci/cache.py "$RUNNER_TEMP" "${flags[@]}"
           cd "$RUNNER_TEMP/good"
           cat hax.log extract.log
           cat proofs/lean/Subject/Extraction/{Funs,Specs,ProofObligations}.lean
@@ -143,7 +151,7 @@ jobs:
           assert result["file_verified"] is True and result["replayed"] == 1
           assert [item["target"] for item in result["theorems"]] == ["refund"]
           PY
-      # On a PR the Rust suites have their own empty cache. They never warm
+      # On a PR the Rust suites have their own private graph. They never warm
       # the proof runner or see the installed CLI during bootstrap.
       - name: Run the full suite and replay the repository contract on Rust 1.89
         if: *rust
@@ -350,6 +358,11 @@ jobs:
         uses: ./.github/actions/build-cache
         with:
           save-key: ${{ steps.builds.outputs.missing-key }}
+      - name: Save validated common Lean objects after a clean build
+        if: success() && github.ref == 'refs/heads/main' && github.event_name == 'push' && steps.lean.outputs.missing-key != ''
+        uses: ./.github/actions/lean-cache
+        with:
+          save-key: ${{ steps.lean.outputs.missing-key }}
       - name: Show proof diagnostics on failure
         if: failure()
         run: |

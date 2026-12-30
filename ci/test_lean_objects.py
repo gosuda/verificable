@@ -19,7 +19,7 @@ AENEAS = Path("packages/aeneas/backends/lean")
 MODULES = {
     HAX: ("Hax", "Hax/Tactic", "CoreModels", "CoreModels/Core/Funs", "CoreModels/Core/Types",
           "CoreModels/Spec/RustPrimitives/Arithmetic"),
-    AENEAS: ("Aeneas", "Aeneas/Std", "AeneasMeta", "AeneasMeta/Async"),
+    AENEAS: ("Aeneas", "Aeneas/Std", "AeneasMeta/Async"),
 }
 LOCAL = ("CoreModels/RustPrimitives/Funs", "CoreModels/RustPrimitives/Types",
          "CoreModels/Core/FunsEpilogue", "CoreModels/Core/FunsPrologue")
@@ -36,6 +36,7 @@ def put(path, data=PRIVATE):
 
 
 def checkout(graph):
+    put(graph / AENEAS / "AeneasMeta.lean")
     for package, names in MODULES.items():
         for name in names:
             put(graph / package / f"{name}.lean")
@@ -141,6 +142,16 @@ class LeanObjects(unittest.TestCase):
                 self.assertEqual(data, old.read_bytes())
         self.assertEqual((self.dest / HAX / "Hax.lean").read_bytes(), PRIVATE)
         self.assertFalse((self.dest / "lock").exists())
+
+    def test_ci_skips_the_optional_meta_root_and_preserves_its_children(self):
+        optional = self.graph / AENEAS_LIB / "AeneasMeta.olean"
+        self.assertFalse(optional.exists())
+        self.assertEqual(self.save(), len(self.files))
+        self.assertTrue((self.stage / AENEAS_LIB / "AeneasMeta/Async.olean").is_file())
+        put(optional, PRIVATE)
+        self.stage = self.root / "with-meta"
+        self.assertEqual(self.save(), len(self.files))
+        self.assertFalse((self.stage / AENEAS_LIB / "AeneasMeta.olean").exists())
 
     def test_rebuild_path_dependent_modules_and_the_entire_vermilion_generation(self):
         local = build(self.graph, include_local=True) - self.files

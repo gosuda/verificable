@@ -16,9 +16,12 @@ PACKAGES = {
     Path("packages/hax"): ("Hax", "CoreModels"),
     Path("packages/aeneas/backends/lean"): ("Aeneas", "AeneasMeta"),
 }
-# These .olean files embed absolute source paths. Leave every output and
-# trace for each module to the next Lake build, even on a different host.
+# Exclude every output and trace for these modules, even on hosts that
+# happen to have built them. The four CoreModels embed absolute paths.
 REBUILD = {
+    # CI disables native precompilation and never builds this aggregate.
+    # Its individual submodules still participate in the proof build.
+    "AeneasMeta",
     "CoreModels/RustPrimitives/Funs",
     "CoreModels/RustPrimitives/Types",
     "CoreModels/Core/FunsEpilogue",

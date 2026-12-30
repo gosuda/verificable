@@ -1454,6 +1454,11 @@ delete exactly what the message names and rerun.
 The shared cache reuses dependencies only. Each run generates a fresh
 extraction, source model and proofs. Damaged shared tactic objects trigger
 a private rebuild that leaves the cache intact.
+In this repository, Verify and Platforms can also restore common hax and
+Aeneas outputs from a passing main build. Compare the actual Lake rebuilds
+and total times. A restored file count alone cannot establish a speedup.
+Skip cross-run reuse for published-crate checks. Keep subjects, replay
+records and audit results out of dependency caches.
 For cache errors retry with a new absolute `XDG_CACHE_HOME` or `--no-cache`.
 After an interruption, leave the lock file in place and check that earlier
 builds have stopped. Use `--timeout SECONDS`
