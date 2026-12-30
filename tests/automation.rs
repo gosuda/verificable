@@ -404,6 +404,48 @@ mod script {
             }
         }
 
+        // Use the same diff and limits as the job, but run the local CLI
+        // against a locked, dependency-free Cargo project.
+        fn campaign(&mut self, source: &str, code: i32) -> Value {
+            let root = self.repo.path();
+            fs::write(root.join("src/lib.rs"), source).unwrap();
+            fs::write(
+                root.join("Cargo.lock"),
+                "version = 4\n\n[[package]]\nname='sample'\nversion='0.1.0'\n",
+            )
+            .unwrap();
+            self.head = commit(root);
+            let patch = self.runner.path().join("source.diff");
+            let diff = git(
+                root,
+                &[
+                    "diff",
+                    "--unified=0",
+                    &self.base,
+                    &self.head,
+                    "--",
+                    ":(glob)**/src/**/*.rs",
+                ],
+            );
+            fs::write(&patch, diff).unwrap();
+            let output = Command::new(env!("CARGO_BIN_EXE_cargo-verificable"))
+                .current_dir(root)
+                .args([
+                    "verificable",
+                    "fault",
+                    if code == 0 { "--list" } else { "--run" },
+                    "--in-diff",
+                ])
+                .arg(patch)
+                .args(["--limit", "5", "--timeout", "180", "--json"])
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(code), "{output:?}");
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report["exit_code"], code);
+            report
+        }
+
         fn sample(
             &self,
             check: &str,
@@ -450,7 +492,7 @@ mod script {
         }
     }
 
-    fn fault(status: &str, code: i32, counts: [usize; 8]) -> Value {
+    fn fault_summary(counts: [usize; 8]) -> Value {
         let [
             discovered,
             selected,
@@ -461,12 +503,9 @@ mod script {
             not_reached,
             incomplete,
         ] = counts;
-        json!({
-            "status":status, "exit_code":code, "replay":"private",
-            "summary":{"discovered":discovered, "selected":selected, "attempted":attempted,
-                "injected":injected, "passed":passed, "failed":failed,
-                "not_reached":not_reached, "incomplete":incomplete}
-        })
+        json!({"discovered":discovered, "held":0, "selected":selected, "attempted":attempted,
+            "injected":injected, "passed":passed, "failed":failed,
+            "not_reached":not_reached, "incomplete":incomplete})
     }
 
     fn mutation(status: &str, code: i32, outcomes: &[&str]) -> Value {
@@ -477,15 +516,18 @@ mod script {
             .iter()
             .enumerate()
             .map(|(i, outcome)| {
-                let mut row = json!({
+                let suggestion = match *outcome {
+                    "caught" | "missed" => "unavailable",
+                    _ => "incomplete",
+                };
+                json!({
                     "id": format!("{i:064x}"), "status":outcome, "name":"private",
+                    "package":"sample", "file":"src/private.rs", "function":"private",
+                    "line":1, "column":1, "genre":"FnValue", "reason":"private",
+                    "suggestion":{"status":suggestion,"reason":"private"},
                     "tests":usize::from(matches!(*outcome, "caught" | "missed")),
                     "failed_tests":if *outcome == "caught" { vec!["private"] } else { vec![] }
-                });
-                if *outcome == "missed" {
-                    row["suggestion"] = json!({"status":"confirmed","source":"private"});
-                }
-                row
+                })
             })
             .collect();
         let mut data = json!({
@@ -496,7 +538,7 @@ mod script {
             "selection":{"file":null,"id":null,"diff":true,"limit":5},
             "summary":{"discovered":n, "selected":n, "attempted":n-count("not_run"),
                 "skipped":0, "outside_selection":0, "score":(viable > 0).then(|| count("caught") as f64 / viable as f64)},
-            "skipped":[], "mutants":rows, "baseline":{"status":"passed","tests":1,"failed_tests":[]}
+            "skipped":[], "mutants":rows, "baseline":{"status":"passed","tests":1,"failed_tests":[],"reason":"private"}
         });
         for key in [
             "caught", "missed", "unviable", "unstable", "not_run", "error", "timeout",
@@ -555,7 +597,12 @@ mod script {
             7,
             &["missed", "missed", "missed", "caught", "unviable"],
         );
-        report["mutants"][1]["suggestion"]["status"] = json!("unavailable");
+        report["mutants"][0]["suggestion"] = json!({
+            "status":"confirmed", "reason":"private", "test":"private", "code":"private",
+            "input":{"x":"0"}, "property":"private", "command":"private", "seed":0,
+            "basis":{"kind":"assertion","file":"src/private.rs","line":1,"column":1,"expression":"private"},
+            "original_inputs":1, "original_passes":2, "mutant_failures":2, "limitations":"private"
+        });
         report["mutants"][2]["suggestion"]["status"] = json!("incomplete");
         let summary = job.sample(
             "mutate",
@@ -572,8 +619,18 @@ mod script {
         ] {
             assert!(summary.contains(count), "{summary}");
         }
-        report["mutants"][0]["suggestion"]["status"] = json!("private");
-        job.sample("mutate", 7, &report.to_string(), false, "inconsistent");
+        for (field, bad) in [
+            ("status", json!("private")),
+            ("seed", json!(false)),
+            ("original_inputs", json!(false)),
+            ("original_passes", json!(1)),
+            ("mutant_failures", json!(0)),
+            ("code", Value::Null),
+        ] {
+            let mut invalid = report.clone();
+            invalid["mutants"][0]["suggestion"][field] = bad;
+            job.sample("mutate", 7, &invalid.to_string(), false, "inconsistent");
+        }
         for (status, rows, expected) in [
             ("empty", vec![], "Zero mutations"),
             ("baseline_failed", vec!["not_run"], "No mutations attempted"),
@@ -592,44 +649,142 @@ mod script {
             }
             job.sample("mutate", 8, &report.to_string(), false, expected);
         }
+        for (status, code, outcome, message) in [
+            ("tool_error", 3, "error", "Tool error"),
+            ("timeout", 124, "timeout", "Timed out"),
+        ] {
+            let report = mutation(status, code, &["caught", outcome]);
+            let summary = job.sample("mutate", code, &report.to_string(), false, message);
+            assert!(summary.contains("attempted: 2"), "{summary}");
+            let bad = mutation(status, code, &["caught"]);
+            job.sample("mutate", code, &bad.to_string(), false, "inconsistent");
+        }
     }
 
     #[test]
     fn a_fault_point_can_have_several_attempts_but_no_preview_or_partial_pass() {
-        let job = Job::new();
-        for (status, code, counts, message) in [
-            (
-                "tested",
-                6,
-                [1, 1, 2, 2, 2, 0, 0, 0],
-                "All selected fault checks passed",
-            ),
-            (
-                "failed",
-                7,
-                [2, 2, 2, 2, 1, 1, 0, 0],
-                "Fault failure observed",
-            ),
-            ("failed", 7, [2, 2, 2, 1, 0, 1, 1, 1], "Partial sample"),
-            (
-                "incomplete",
-                8,
-                [2, 2, 1, 0, 0, 0, 1, 2],
-                "Incomplete fault sample",
-            ),
-            (
-                "incomplete",
-                8,
-                [1, 1, 0, 0, 0, 0, 0, 1],
-                "No fault checks attempted",
-            ),
-            ("incomplete", 8, [0; 8], "Zero fault points"),
-            ("preview", 0, [1, 1, 0, 0, 0, 0, 0, 0], "Preview only"),
-            ("error", 3, [2, 2, 1, 1, 1, 0, 0, 1], "Tool error"),
-            ("timeout", 124, [2, 2, 1, 1, 1, 0, 0, 1], "Timed out"),
+        let mut job = Job::new();
+        let passing = job.campaign(
+            r#"fn private() -> Result<(), String> { Ok(()) }
+pub fn save(on: bool) -> Result<(), String> { if on { private() } else { Err("offline".into()) } }
+pub fn write(buf: &[u8]) -> std::io::Result<usize> { Ok(buf.len()) }
+#[test]
+fn retry() {
+    assert!(save(false).is_err());
+    assert!(save(true).or_else(|_| save(true)).is_ok());
+    let _ = write(&[1, 2, 3]);
+}
+"#,
+            6,
+        );
+        assert_eq!(passing["summary"]["held"], 1);
+        assert_eq!(passing["attempts"][0]["nth"], 2);
+        assert_eq!(passing["attempts"][4]["prefix_bytes"], 1);
+        let summary = job.sample(
+            "fault",
+            6,
+            &passing.to_string(),
+            true,
+            "All selected fault checks passed",
+        );
+        assert!(summary.contains("attempted: 5") && summary.contains("passed: 5"));
+        for (key, wrong) in [
+            ("/sites/0/reason", Value::Null),
+            ("/sites/1/id", passing["sites"][0]["id"].clone()),
+            ("/sites/1/write", json!(true)),
+            ("/sites/2/write", json!(false)),
+            ("/observations/0/id", passing["sites"][0]["id"].clone()),
+            ("/observations/1/id", passing["sites"][1]["id"].clone()),
+            ("/attempts/1/id", passing["sites"][0]["id"].clone()),
+            ("/attempts/4/prefix_bytes", json!(0)),
+            ("/attempts/4/action", json!("fail")),
+            ("/summary/held", json!(0)),
+            ("/summary/selected", json!(1)),
         ] {
-            let data = fault(status, code, counts);
-            job.sample("fault", code, &data.to_string(), code == 6, message);
+            let mut bad = passing.clone();
+            *bad.pointer_mut(key).unwrap() = wrong;
+            job.sample("fault", 6, &bad.to_string(), false, "inconsistent");
+        }
+        // Five passes can still leave a successful call without either plan.
+        let mut limited = passing.clone();
+        limited["observations"][1]["calls"] = json!(2);
+        limited["observations"][1]["successful"] = json!(2);
+        job.sample("fault", 6, &limited.to_string(), false, "inconsistent");
+        limited["status"] = json!("incomplete");
+        limited["exit_code"] = json!(8);
+        limited["summary"]["incomplete"] = json!(1);
+        limited["notes"] = json!(["private"]);
+        job.sample(
+            "fault",
+            8,
+            &limited.to_string(),
+            false,
+            "Incomplete fault sample",
+        );
+
+        let failure = job.campaign(
+            r#"pub fn save() -> Result<(), String> { Ok(()) }
+pub fn unused() -> Result<(), String> { Ok(()) }
+#[test]
+fn private() { save().unwrap(); }
+"#,
+            7,
+        );
+        assert_eq!(failure["summary"]["not_reached"], 1);
+        job.sample(
+            "fault",
+            7,
+            &failure.to_string(),
+            false,
+            "Fault failure observed. Partial sample",
+        );
+        let mut missing = failure.clone();
+        missing["attempts"][0]["failed_tests"] = json!([]);
+        job.sample("fault", 7, &missing.to_string(), false, "inconsistent");
+        let mut complete = failure;
+        complete["sites"].as_array_mut().unwrap().pop();
+        complete["observations"].as_array_mut().unwrap().pop();
+        complete["summary"] = fault_summary([1, 1, 2, 2, 0, 2, 0, 0]);
+        let summary = job.sample(
+            "fault",
+            7,
+            &complete.to_string(),
+            false,
+            "Fault failure observed.",
+        );
+        assert!(!summary.contains("Partial sample"));
+        let no_checks = job.campaign("pub fn unused() -> Result<(), String> { Ok(()) }\n", 8);
+        job.sample(
+            "fault",
+            8,
+            &no_checks.to_string(),
+            false,
+            "No fault checks attempted",
+        );
+        let empty = job.campaign("pub fn other() {}\n", 8);
+        job.sample("fault", 8, &empty.to_string(), false, "Zero fault points");
+        let preview = job.campaign("pub fn save() -> Result<(), String> { Ok(()) }\n", 0);
+        job.sample("fault", 0, &preview.to_string(), false, "Preview only");
+
+        for (status, code, message) in [
+            ("incomplete", 8, "Incomplete fault sample"),
+            ("error", 3, "Tool error"),
+            ("timeout", 124, "Timed out"),
+        ] {
+            let mut data = passing.clone();
+            data["status"] = json!(status);
+            data["exit_code"] = json!(code);
+            data["attempts"][4]["status"] = if code == 8 {
+                json!("unconfirmed")
+            } else {
+                data["notes"] = json!(["private"]);
+                json!("interrupted")
+            };
+            data["summary"]["incomplete"] = json!(1);
+            data["summary"]["injected"] = json!(4);
+            data["summary"]["passed"] = json!(4);
+            let summary = job.sample("fault", code, &data.to_string(), false, message);
+            assert!(summary.contains("incomplete: 1"), "{summary}");
         }
         let calls = fs::read_to_string(job.runner.path().join("bin/cargo.calls")).unwrap();
         assert!(calls.contains("fetch --locked\nverificable fault --run --in-diff"));
@@ -645,6 +800,13 @@ mod script {
         for (key, wrong) in [
             ("/mutants/0/failed_tests", json!([])),
             ("/mutants/0/status", json!("missed")),
+            ("/mutants/0/suggestion", Value::Null),
+            ("/mutants/0/suggestion/status", json!("confirmed")),
+            ("/mutants/0/line", json!(false)),
+            ("/mutants/0/file", json!("")),
+            ("/mutants/0/tests", json!(true)),
+            ("/mutants/0/reason", Value::Null),
+            ("/mutants/0/id", json!("private")),
             ("/baseline/tests", json!(0)),
             ("/baseline/status", json!("unstable")),
             ("/exit_code", json!(7)),
@@ -660,6 +822,71 @@ mod script {
             *bad.pointer_mut(key).unwrap() = wrong;
             job.sample("mutate", 0, &bad.to_string(), false, "inconsistent");
         }
+        for field in ["pbt", "lean", "before"] {
+            let mut bad = valid.clone();
+            bad["mutants"][0][field] = json!({"status":"private"});
+            job.sample("mutate", 0, &bad.to_string(), false, "inconsistent");
+        }
+    }
+
+    #[test]
+    fn fault_counts_cannot_stand_in_for_execution() {
+        let job = Job::new();
+        let mut report = json!({
+            "status":"tested", "exit_code":6, "summary":fault_summary([1,1,1,1,1,0,0,0]),
+            "original_tests":0, "sites":[], "observations":[], "attempts":[]
+        });
+        job.sample("fault", 6, &report.to_string(), false, "inconsistent");
+        report["summary"].as_object_mut().unwrap().remove("held");
+        job.sample("fault", 6, &report.to_string(), false, "inconsistent");
+
+        let id = "a".repeat(64);
+        let valid = json!({
+            "status":"tested", "exit_code":6, "summary":fault_summary([1,1,2,2,2,0,0,0]),
+            "original_tests":1, "sites":[{"id":id,"file":"src/private.rs","function":"private",
+                "line":1,"end_line":1,"reason":null,"write":false}],
+            "observations":[{"id":id,"status":"observed","calls":1,"successful":1}],
+            "attempts":[{"id":id,"nth":1,"action":"fail","status":"passed"},
+                        {"id":id,"nth":1,"action":"lose-response","status":"passed"}]
+        });
+        job.sample(
+            "fault",
+            6,
+            &valid.to_string(),
+            true,
+            "All selected fault checks passed",
+        );
+        for (key, wrong) in [
+            ("/original_tests", json!(0)),
+            ("/original_tests", json!(true)),
+            ("/sites", json!([])),
+            ("/sites/0/reason", json!("private")),
+            ("/sites/0/id", json!("private")),
+            ("/observations", json!([])),
+            ("/observations/0/status", json!("not_reached")),
+            ("/observations/0/calls", json!(0)),
+            ("/observations/0/successful", json!(0)),
+            ("/observations/0/successful", json!(true)),
+            ("/attempts", json!([])),
+            ("/attempts/0/nth", json!(true)),
+            ("/attempts/1/nth", json!(2)),
+            ("/attempts/0/status", json!("unconfirmed")),
+            ("/attempts/1/status", json!("failed")),
+            ("/attempts/1/action", json!("fail")),
+            ("/attempts/0/id", json!("b".repeat(64))),
+            ("/status", json!("failed")),
+        ] {
+            let mut bad = valid.clone();
+            *bad.pointer_mut(key).unwrap() = wrong;
+            job.sample("fault", 6, &bad.to_string(), false, "inconsistent");
+        }
+        let mut bad = valid.clone();
+        bad["attempts"][0]["failed_tests"] = json!(["private"]);
+        job.sample("fault", 6, &bad.to_string(), false, "inconsistent");
+        bad = valid.clone();
+        bad["attempts"].as_array_mut().unwrap().pop();
+        bad["summary"] = fault_summary([1, 1, 1, 1, 1, 0, 0, 0]);
+        job.sample("fault", 6, &bad.to_string(), false, "inconsistent");
         for counts in [
             [0; 8],
             [1, 1, 0, 0, 0, 0, 0, 0],
@@ -672,10 +899,11 @@ mod script {
             [1, 2, 2, 2, 2, 0, 0, 0],
             [1, 1, 6, 6, 6, 0, 0, 0],
         ] {
-            let data = fault("tested", 6, counts);
-            job.sample("fault", 6, &data.to_string(), false, "inconsistent");
+            let mut bad = valid.clone();
+            bad["summary"] = fault_summary(counts);
+            job.sample("fault", 6, &bad.to_string(), false, "inconsistent");
         }
-        let good = fault("tested", 6, [1, 1, 1, 1, 1, 0, 0, 0]).to_string();
+        let good = valid.to_string();
         let duplicate = good.replacen('{', r#"{"status":"private","#, 1);
         job.sample("fault", 6, &duplicate, false, "inconsistent");
         job.sample("fault", 7, &good, false, "inconsistent");

@@ -98,11 +98,12 @@ jobs:
           import subprocess
           import sys
           import tempfile
-          from collections import Counter
+          from collections import Counter, deque
 
           # This job is advisory. Accept only a fresh, internally consistent
           # sample. Print constant labels and bounded counts, never report text.
           errors = {2: "Input rejected.", 3: "Tool error.", 124: "Timed out."}
+          sample_limit = 5
           scope = ("discovered", "selected", "attempted")
           outcomes = ("caught", "missed", "unviable", "unstable", "not_run", "error", "timeout")
           suggestions = ("confirmed", "unavailable", "incomplete")
@@ -119,21 +120,137 @@ jobs:
           def number(n):
               return type(n) is int and 0 <= n <= sys.maxsize
 
-          def counts(data, keys):
+          def positive(n):
+              return number(n) and n > 0
+
+          def text(value):
+              return type(value) is str and bool(value)
+
+          def identify(row, ids):
+              require(re.fullmatch("[0-9a-f]{64}", row["id"]) and row["id"] not in ids)
+              ids.add(row["id"])
+              require(text(row["file"]) and text(row["function"]) and positive(row["line"]))
+
+          def failures(names, tests, failed):
+              require(type(names) is list and len(names) <= tests and bool(names) == failed)
+              require(all(text(name) for name in names))
+
+          def counts(data, code, keys):
+              require(number(data["exit_code"]) and data["exit_code"] == code)
               s = data["summary"]
               require(all(number(s[k]) for k in keys))
-              require(s["selected"] <= min(5, s["discovered"]) and s["attempted"] <= 5)
+              require(s["selected"] <= min(sample_limit, s["discovered"]) and s["attempted"] <= sample_limit)
               require(s["selected"] or not s["attempted"])
               return {k: s[k] for k in keys}
 
+          def fault_selection(data, s, code):
+              sites = data["sites"]
+              held = data["summary"]["held"]
+              require(type(sites) is list and number(held) and len(sites) == s["discovered"] + held <= 4096)
+              ids = set()
+              eligible = []
+              for site in sites:
+                  identify(site, ids)
+                  require(number(site["end_line"]) and site["end_line"] >= site["line"])
+                  require(type(site["write"]) is bool)
+                  if site["reason"] is None:
+                      require(site["write"] == (site["function"].rsplit("::", 1)[-1] == "write"))
+                      eligible.append(site)
+                  else:
+                      require(text(site["reason"]) and not site["write"])
+              require(len(eligible) == s["discovered"])
+              selected = [] if code == 0 else eligible[:sample_limit]
+              require(len(selected) == s["selected"])
+              return selected
+
+          def fault_plans(site, observation, pending):
+              # --run has no action or call filter here. Natural errors can
+              # leave gaps in the call numbers. Only long writes add a prefix.
+              natural_errors = observation["calls"] - observation["successful"]
+              previous = 0
+              for i in range(1, observation["successful"] + 1):
+                  if not pending:
+                      return False
+                  nth = pending[0]["nth"]
+                  require(previous < nth <= i + natural_errors)
+                  previous = nth
+                  for action in ("fail", "lose-response", "partial-write"):
+                      if action == "partial-write":
+                          if not pending or pending[0]["action"] != action:
+                              break
+                          require(site["write"])
+                      if not pending:
+                          return False
+                      row = pending.popleft()
+                      require(row["id"] == site["id"] and row["nth"] == nth and row["action"] == action)
+              return True
+
+          def fault_attempts(data, s, code):
+              attempts = data["attempts"]
+              require(type(attempts) is list and len(attempts) == s["attempted"])
+              for row in attempts:
+                  require(positive(row["nth"]))
+                  if row["action"] == "partial-write":
+                      require(positive(row["prefix_bytes"]))
+                  else:
+                      require("prefix_bytes" not in row)
+                  status = row["status"]
+                  if status == "interrupted":
+                      require(code in (3, 124) and row is attempts[-1])
+                  else:
+                      require(status in ("passed", "failed", "unviable", "unstable", "inventory_changed", "unconfirmed"))
+                  failures(row.get("failed_tests", []), min(32, data["original_tests"]), status == "failed")
+              results = Counter(row["status"] for row in attempts)
+              require(all(results[k] == s[k] for k in ("passed", "failed")))
+              require(s["passed"] + s["failed"] == s["injected"])
+              return attempts
+
           def fault(data, code):
-              s = counts(data, scope + ("injected", "passed", "failed", "not_reached", "incomplete"))
-              require(s["not_reached"] <= min(s["selected"], s["incomplete"]))
-              require(s["passed"] + s["failed"] == s["injected"] <= s["attempted"])
+              s = counts(data, code, scope + ("injected", "passed", "failed", "not_reached", "incomplete"))
+              selected = fault_selection(data, s, code)
+              tests = data["original_tests"]
+              observations = data["observations"]
+              require(type(observations) is list and len(observations) <= len(selected))
+              require(number(tests) and (not observations or tests > 0) and (selected or tests == 0))
+              attempts = fault_attempts(data, s, code)
+              pending = deque(attempts)
+              complete = True
+              incomplete = len(attempts) - s["injected"]
+              for site, obs in zip(selected, observations):
+                  require(complete and (pending or len(attempts) < sample_limit))
+                  require(obs["id"] == site["id"])
+                  calls, successful = obs["calls"], obs["successful"]
+                  require(number(calls) and number(successful) and successful <= calls <= 1024)
+                  if obs["status"] == "observed":
+                      require(successful)
+                      complete = fault_plans(site, obs, pending)
+                  else:
+                      require(obs["status"] in ("unviable", "unstable", "baseline_changed", "not_reached", "operation_error"))
+                      require(not successful and bool(calls) == (obs["status"] == "operation_error"))
+                      incomplete += 1
+              require(not pending)
+              require(sum(obs["status"] == "not_reached" for obs in observations) == s["not_reached"])
+              # Limits and missing baselines add one note each. A terminal
+              # error adds a note without incrementing the incomplete count.
+              notes = data.get("notes", [])
+              require(type(notes) is list and all(text(note) for note in notes))
+              require(len(notes) >= int(code in errors))
+              require(s["incomplete"] == incomplete + len(notes) - int(code in errors))
               if code == 0:
-                  require(data["status"] == "preview" and not s["attempted"])
+                  require(data["status"] == "preview" and not s["incomplete"])
                   return "Preview only. No fault check ran.", s
-              # One selected point can have several distinct injection attempts.
+              if code not in errors:
+                  limited = int(s["discovered"] > sample_limit)
+                  if not observations:
+                      require(len(notes) == limited + 1)
+                  elif not complete or len(observations) < len(selected):
+                      require(len(attempts) == sample_limit and len(notes) == limited + 1)
+                  else:
+                      # Buffer lengths aren't reported. The last write may
+                      # still have needed a partial-write beyond the limit.
+                      last_write = (len(attempts) == sample_limit and selected[-1]["write"]
+                                    and attempts[-1]["action"] == "lose-response")
+                      require(limited <= len(notes) <= limited + int(last_write))
               if code == 6:
                   require(data["status"] == "tested" and not s["failed"] and not s["incomplete"])
                   require(0 < s["selected"] <= s["injected"] == s["attempted"])
@@ -152,6 +269,24 @@ jobs:
               require(data["status"] == {2: "input_error", 3: "error", 124: "timeout"}[code])
               return errors[code], s
 
+          def suggestion(row):
+              proposal = row["suggestion"]
+              kind = proposal["status"]
+              require(kind in suggestions and text(proposal["reason"]))
+              if row["status"] != "missed":
+                  require(kind == ("unavailable" if row["status"] == "caught" else "incomplete"))
+              if kind == "confirmed":
+                  require(positive(proposal["original_inputs"]))
+                  require(all(number(proposal[k]) and proposal[k] == 2 for k in ("original_passes", "mutant_failures")))
+                  require(number(proposal["seed"]) and proposal["seed"] == 0)
+                  require(all(text(proposal[k]) for k in ("test", "code", "property", "command", "limitations")))
+                  inputs = proposal["input"]
+                  require(type(inputs) is dict and inputs and all(text(k) and text(v) for k, v in inputs.items()))
+                  basis = proposal["basis"]
+                  require(basis["file"] == row["file"] and positive(basis["line"]) and positive(basis["column"]))
+                  require(basis["kind"] in ("assertion", "hax_lib::ensures") and text(basis["expression"]))
+              return kind
+
           def mutation(data, code):
               require(data["schema"] == "verificable.mutate.v1" and data["command"] == "mutate")
               require(data["version"] == "@VERSION@" and data["backend"] == "cargo-mutants 27.1.0")
@@ -161,38 +296,47 @@ jobs:
               require(cargo["package"] is None and cargo["workspace"] is False)
               require(cargo["lib"] is False and cargo["test"] is None)
               selection = data["selection"]
-              require(selection["diff"] is True and number(selection["limit"]) and selection["limit"] == 5)
+              require(selection["diff"] is True and number(selection["limit"]) and selection["limit"] == sample_limit)
               require(selection["file"] is None and selection["id"] is None)
-              s = counts(data, scope + ("skipped", "outside_selection") + outcomes)
+              s = counts(data, code, scope + ("skipped", "outside_selection") + outcomes)
               rows = data["mutants"]
               require(type(rows) is list and len(rows) == s["selected"])
               require(s["attempted"] == len(rows) - s["not_run"])
               require(type(data["skipped"]) is list and len(data["skipped"]) == s["skipped"])
-              require(len(rows) + s["skipped"] + s["outside_selection"] == s["discovered"])
-              require(not s["outside_selection"] or len(rows) == 5)
+              require(len(rows) + s["skipped"] + s["outside_selection"] == s["discovered"] <= 65536)
+              require(not s["outside_selection"] or len(rows) == sample_limit)
+              for skipped in data["skipped"]:
+                  require(text(skipped["file"]) and text(skipped["reason"]))
+                  require(positive(skipped["line"]) and positive(skipped["column"]))
               statuses = Counter(row["status"] for row in rows)
               require(all(statuses[k] == s[k] for k in outcomes) and set(statuses) <= set(outcomes))
               viable = s["caught"] + s["missed"]
               score = data["summary"]["score"]
               require(type(score) is not bool and score == (s["caught"] / viable if viable else None))
               baseline = data["baseline"]
-              if s["attempted"]:
-                  require(baseline["status"] == "passed" and baseline["failed_tests"] == [])
-                  require(number(baseline["tests"]) and baseline["tests"] > 0)
+              if not rows:
+                  require(baseline is None)
+              else:
+                  require(number(baseline["tests"]) and text(baseline["reason"]))
+                  failures(baseline["failed_tests"], baseline["tests"], baseline["status"] == "failed")
+                  if s["attempted"]:
+                      require(not s["not_run"] and baseline["status"] == "passed" and baseline["tests"])
+                  else:
+                      require(bool(baseline["tests"]) == (baseline["status"] == "failed"))
               ids = set()
               suggested = Counter()
               for row in rows:
-                  require(re.fullmatch("[0-9a-f]{64}", row["id"]) and row["id"] not in ids)
-                  ids.add(row["id"])
+                  identify(row, ids)
+                  require(positive(row["column"]) and text(row["package"]) and text(row["genre"]) and text(row["name"]))
+                  require(not any(k in row for k in ("pbt", "lean", "before")))
+                  require(number(row["tests"]) and text(row["reason"]))
+                  failures(row["failed_tests"], row["tests"], row["status"] == "caught")
                   if row["status"] in ("caught", "missed"):
-                      require(number(row["tests"]) and row["tests"] == baseline["tests"])
-                      failed = row["failed_tests"]
-                      require(type(failed) is list and len(failed) <= row["tests"])
-                      require(all(type(name) is str and name for name in failed))
-                      require(bool(failed) == (row["status"] == "caught"))
+                      require(row["tests"] == baseline["tests"])
+                  else:
+                      require(not row["tests"])
+                  kind = suggestion(row)
                   if row["status"] == "missed":
-                      kind = row["suggestion"]["status"]
-                      require(kind in suggestions)
                       suggested[kind] += 1
               if code == 0:
                   require(data["status"] == "caught" and 0 < s["caught"] == len(rows))
@@ -207,11 +351,18 @@ jobs:
                       require(data["status"] == "empty")
                       return "Zero mutations selected. No result.", s
                   if not s["attempted"]:
-                      require(data["status"] in ("unstable_baseline", "baseline_failed", "incomplete"))
+                      require(baseline["status"] in ("unstable", "failed", "empty", "unviable"))
+                      require(data["status"] == ("unstable_baseline" if baseline["status"] == "unstable" else "baseline_failed"))
                       return "No mutations attempted. Incomplete.", s
                   require(data["status"] == "incomplete" and s["caught"] < len(rows))
                   return "Incomplete mutation sample.", s
               require(data["status"] == {2: "input_error", 3: "tool_error", 124: "timeout"}[code])
+              if not rows:
+                  require(text(data["error"]))
+              elif s["attempted"]:
+                  require(code == (124 if s["timeout"] else 3 if s["error"] else None))
+              else:
+                  require(baseline["status"] == {3: "error", 124: "timeout"}[code])
               return errors[code], s
 
           check = sys.argv[1]
@@ -226,7 +377,6 @@ jobs:
                   raw = out.read(limit + 1)
                   require(len(raw) <= limit)
               report = json.loads(raw.decode("utf-8"), object_pairs_hook=unique, parse_constant=lambda _: require(False))
-              require(number(report["exit_code"]) and report["exit_code"] == code)
               message, totals = (mutation if check == "mutate" else fault)(report, code)
           except (OSError, KeyError, ValueError, TypeError, RecursionError, OverflowError):
               print(errors.get(code, "No reliable result."), "Report unavailable or inconsistent.")
