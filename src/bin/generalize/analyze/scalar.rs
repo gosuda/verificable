@@ -10,14 +10,15 @@ use syn::{
 pub(super) fn ty(ty: &Type) -> Option<String> {
     let Type::Path(p) = ty else { return None };
     let name = p.path.get_ident()?.to_string();
-    primitive(&name).then_some(name)
+    (p.qself.is_none() && primitive(&name)).then_some(name)
 }
 
+pub(super) const PRIMITIVES: &[&str] = &[
+    "u8", "u16", "u32", "u64", "usize", "i8", "i16", "i32", "i64", "isize", "bool",
+];
+
 fn primitive(name: &str) -> bool {
-    matches!(
-        name,
-        "u8" | "u16" | "u32" | "u64" | "usize" | "i8" | "i16" | "i32" | "i64" | "isize" | "bool"
-    )
+    PRIMITIVES.contains(&name)
 }
 
 pub(super) fn binding(pat: &Pat) -> Option<String> {
@@ -51,17 +52,31 @@ pub(super) fn fixed(expr: &Expr) -> bool {
     match expr {
         Expr::Lit(l) => l.attrs.is_empty() && matches!(l.lit, Lit::Int(_) | Lit::Bool(_)),
         Expr::Unary(u) => {
-            matches!(u.op, syn::UnOp::Neg(_)) && matches!(u.expr.as_ref(), Expr::Lit(_))
+            u.attrs.is_empty()
+                && matches!(u.op, syn::UnOp::Neg(_))
+                && matches!(u.expr.as_ref(), Expr::Lit(l) if l.attrs.is_empty() && matches!(l.lit, Lit::Int(_)))
         }
         Expr::Path(p) => limit(p),
         _ => false,
     }
 }
 
+fn primitive_member(p: &syn::ExprPath) -> Option<&syn::Ident> {
+    let segments = &p.path.segments;
+    if !p.attrs.is_empty()
+        || p.qself.is_some()
+        || p.path.leading_colon.is_some()
+        || segments.len() != 2
+        || !segments.iter().all(|s| s.arguments.is_none())
+        || !primitive(&segments[0].ident.to_string())
+    {
+        return None;
+    }
+    Some(&segments[1].ident)
+}
+
 fn limit(p: &syn::ExprPath) -> bool {
-    p.path.segments.len() == 2
-        && primitive(&p.path.segments[0].ident.to_string())
-        && matches!(p.path.segments[1].ident.to_string().as_str(), "MIN" | "MAX")
+    primitive_member(p).is_some_and(|id| id == "MIN" || id == "MAX")
 }
 
 #[derive(Default)]
@@ -108,13 +123,12 @@ impl<'ast> Visit<'ast> for Scalar {
                             | "swap_bytes"
                     ) => {}
             Expr::Call(c)
-                if matches!(c.func.as_ref(), Expr::Path(p)
-                if p.path.segments.len() == 2 && primitive(&p.path.segments[0].ident.to_string())
-                    && p.path.segments[1].ident == "from") =>
+                if c.attrs.is_empty()
+                    && c.args.len() == 1
+                    && matches!(c.func.as_ref(), Expr::Path(p)
+                    if primitive_member(p).is_some_and(|id| id == "from")) =>
             {
-                for arg in &c.args {
-                    self.visit_expr(arg);
-                }
+                self.visit_expr(&c.args[0]);
                 return;
             }
             _ => {
@@ -139,8 +153,10 @@ pub(super) fn variables(expr: &Expr) -> Option<BTreeSet<String>> {
     (!visitor.unsupported).then_some(visitor.names)
 }
 
+#[derive(Clone)]
 pub(super) struct Function {
     pub types: Vec<String>,
+    pub output: String,
     pub requires: Option<String>,
     pub ensures: Option<String>,
 }
@@ -160,7 +176,11 @@ fn predicate(code: &str, expr: &Expr, params: &[String], result: Option<&str>) -
     let mut used = variables(expr)?;
     // A postcondition independent of the result cannot check this call.
     let bind_result = if let Some(name) = result {
-        if !used.remove(name) || params.iter().any(|p| p == name) {
+        if !used.remove(name)
+            || params
+                .iter()
+                .any(|p| p.trim_start_matches("r#") == name.trim_start_matches("r#"))
+        {
             return None;
         }
         format!("let {name} = __verificable_value; ")
@@ -185,7 +205,7 @@ pub(super) fn function(f: &ItemFn, code: &str) -> Option<Function> {
     let ReturnType::Type(_, output) = &f.sig.output else {
         return None;
     };
-    ty(output)?;
+    let output = ty(output)?;
     if !plain(f) || !(1..=4).contains(&f.sig.inputs.len()) {
         return None;
     }
@@ -257,6 +277,7 @@ pub(super) fn function(f: &ItemFn, code: &str) -> Option<Function> {
     }
     Some(Function {
         types,
+        output,
         requires,
         ensures,
     })
