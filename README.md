@@ -1,6 +1,6 @@
 # Verificable
 
-**Lean + Property Based Testing + Deterministic Simulation Testing == Verificable**
+**Lean + Property Based Testing + Deterministic Simulation Testing + Mutation Testing + Fault Injection == Verificable**
 
 <p align="center">
   <a href="https://github.com/gosuda/verificable/actions/workflows/verify.yml"><img src="https://github.com/gosuda/verificable/actions/workflows/verify.yml/badge.svg" alt="Verify"></a>&nbsp;

@@ -110,7 +110,8 @@ with tarfile.open(archive, "r:gz") as package:
           "expected proptest only as a minimal development dependency")
     readme = read("README.md").decode()
     intro, _, rest = readme.partition("## Why Verificable?")
-    formula = "Lean + Property Based Testing + Deterministic Simulation Testing == Verificable"
+    formula = ("Lean + Property Based Testing + Deterministic Simulation Testing "
+               "+ Mutation Testing + Fault Injection == Verificable")
     title, _, badges = intro.partition('<p align="center">')
     badge_block, _, after_badges = badges.partition("</p>")
     rows = badge_block.split("<br>")
@@ -120,7 +121,10 @@ with tarfile.open(archive, "r:gz") as package:
           "expected the Verificable equation, Verify and crates.io, then Built with Depot")
     check(f"**Verificable {release}**" in intro and "experimental branch" not in intro
           and all(token in intro for token in ("₩7,000", "₩10,000", "₩3,000", "₩14,000",
-                                               "4/6", "0/6", "0/2"))
+                                               "4/6", "0/6", "0/2", "1/2", "2/2",
+                                               "100 cents", "200 cents",
+                                               "[Mutation testing](#mutation-testing)",
+                                               "[Fault injection](#fault-injection)"))
           and "Give your agent a Rust project or file." in intro,
           "missing refund introduction or project/file guidance")
     why = rest.partition("## Agent Skill")[0]
