@@ -71,9 +71,11 @@ fn separator_treats_options_and_subcommands_as_literal_paths() {
 
 #[test]
 fn missing_tool_cannot_attest_an_input() {
+    let home = tempfile::tempdir().unwrap();
     for flags in [vec![], vec!["--no-cache"]] {
         let output = cli()
             .env("PATH", "")
+            .env("CARGO_HOME", home.path())
             .args(flags)
             .arg("cases/packet.rs")
             .output()
