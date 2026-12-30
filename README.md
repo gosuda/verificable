@@ -108,6 +108,14 @@ helps it report what it proved, what it tested and what it skipped.
 
 ## Why Verificable?
 
+Verificable is a **unified testing harness for Rust**. For a refund, you
+can prove the balance calculation in Lean, run generated requests through
+different schedules, and drop a reply to exercise retries. Then change one
+operation with mutation testing to see whether your tests catch it.
+Verificable reports which contracts it proved, which cases it tested
+and which checks remain incomplete.
+[Compare Verificable with other testing libraries](#references-and-comparisons-with-other-testing-libraries).
+
 **Start with an existing `#[test]`.** The [CLI](#install-the-cli) alone gives
 you a [read-only preview](#generalize-an-existing-rust-test). No config file
 or `init` step is required.
@@ -2825,3 +2833,41 @@ bash ci/upstream.sh
 cargo test --locked
 (cd lean && ELAN_TOOLCHAIN=leanprover/lean4:v4.36.0 python3 ../ci/diagnostics.py)
 ```
+
+## References and comparisons with other testing libraries
+
+Which part of a refund could go wrong? A proof can establish that one
+debit leaves the right balance. To check two buyers racing for that
+balance, run the same inputs under several schedules. To check retries,
+let the store commit the debit and lose the reply.
+
+| Project | Language | When to use it |
+| --- | --- | --- |
+| **Verificable** | Rust | [Prove a contract](#scope-and-trust), vary inputs and schedules in a [registered scenario](#register-deterministic-simulations), and check how the same project handles faults and code changes. |
+| [hax](https://github.com/pereq-dev/hax) | Rust | Translate supported Rust into a proof language such as Lean, F\* or Rocq. |
+| [Vermilion](https://github.com/ilyasergey/vermilion) | Rust and Lean | Turn Verus verification conditions into Lean theorems and work on the proofs in Lean. |
+| [Kani](https://github.com/model-checking/kani) | Rust | Check assertions over symbolic inputs within the bounds of a model checking harness. |
+| [Proptest](https://github.com/proptest-rs/proptest) | Rust | Define a strategy for generating values and shrinking a failing input. |
+| [Loom](https://github.com/tokio-rs/loom) | Rust | Explore how thread interleavings and atomic memory orderings affect a small concurrency test. |
+| [Shuttle](https://github.com/awslabs/shuttle) | Rust | Sample thread or task schedules and replay a failing execution. |
+| [tokio-rs/simulation](https://github.com/tokio-rs/simulation) | Rust | Study an archived design for deterministic scheduling, virtual time and an in-memory network. |
+| [Tear](https://github.com/anomalyco/tear) | Multiple, including Rust and TypeScript | Drive an application through sequences of actions and inspect a failing run in the viewer. |
+| [Homun](https://github.com/ironpark/homun) | **Go** | Generate and shrink stateful tests, check linearizability and simulate network or storage behavior in a Go project. |
+| [cargo-mutants](https://github.com/sourcefrog/cargo-mutants) | Rust | Change the source one mutation at a time and find changes that the Cargo test suite misses. |
+| [fail-rs](https://github.com/tikv/fail-rs) | Rust | Instrument a named point in the application and configure its behavior at runtime. |
+
+Verificable uses [hax and selected Vermilion tactics](#pinned-components)
+to prove supported Rust contracts. [Shuttle](#test-an-async-function)
+explores overlapping calls in supported async tests.
+[`cargo verificable mutate`](#mutation-testing) uses cargo-mutants to
+list changes, then reruns the selected checks in disposable copies.
+[Fault injection](#fault-injection) keeps the code under test fixed and
+changes what happens at a call you wrap, such as the first save.
+
+For a Go service, Homun brings property tests and deterministic simulation
+to Go's test runner. In Rust, Verificable lets you register scenarios with
+Cargo and prove a pure helper separately. A proof of that helper covers
+its contract. The scenarios cover the inputs and schedules they ran.
+You can replay a recorded simulation path exactly. On real Tokio,
+[replaying a case](#register-tokio-scenarios) retries the input and
+leaves scheduling to the runtime.
