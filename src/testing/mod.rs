@@ -36,6 +36,7 @@ mod execute;
 pub mod fault;
 mod generation;
 mod generic;
+pub mod history;
 mod listing;
 mod mentions;
 mod names;
