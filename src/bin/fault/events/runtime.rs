@@ -29,6 +29,12 @@ pub fn begin(point: &str, len: Option<usize>) -> Attempt {
 }
 
 fn configured(point: &str, len: Option<usize>) -> Option<Attempt> {
+    // Cargo sets CARGO_CFG_* for build scripts, including ones which
+    // compile the same file as the test. Their children inherit it too.
+    // OUT_DIR can also be set on tests and a test child need not run libtest.
+    if env::var_os(BUILD_CFG).is_some() {
+        return None;
+    }
     let dir = PathBuf::from(env::var_os(DIRECTORY)?);
     let name = capture_name(&dir)?;
     let mut policy = open(&dir.join("policy")).ok()?;
@@ -123,7 +129,7 @@ fn prefix(nth: usize, len: Option<usize>) -> String {
     let current = thread::current();
     let test = current
         .name()
-        .filter(|name| test_path(name))
+        .filter(|name| test_label(name))
         .filter(|_| {
             env::args_os()
                 .skip(1)

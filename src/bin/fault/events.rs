@@ -26,7 +26,7 @@ pub(super) struct Call {
     pub nth: usize,
     pub len: Option<usize>,
     pub outcome: String,
-    /// A short ASCII module path from a thread under `--test-threads=1`.
+    /// A short ASCII name or path from a thread under `--test-threads=1`.
     /// This label alone cannot establish the identity of a test.
     pub test: Option<String>,
 }
@@ -71,9 +71,10 @@ impl Capture {
         })
     }
 
-    /// Configure the parent after clearing its environment, before spawning it.
+    /// Let Cargo supply the build-script marker even if the caller inherited it.
     pub fn configure(&self, command: &mut Command) {
         command
+            .env_remove(wire::BUILD_CFG)
             .env(DIRECTORY, self.dir.path())
             .env(POLICY, &self.policy);
     }
@@ -140,7 +141,7 @@ impl Capture {
         };
         let test = match fields.next()? {
             "-" => None,
-            name if wire::test_path(name) => Some(name.to_owned()),
+            name if wire::test_label(name) => Some(name.to_owned()),
             _ => return None,
         };
         let outcome = fields.next()?;

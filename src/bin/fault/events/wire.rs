@@ -7,11 +7,13 @@ use ::std::{
 
 pub(super) const DIRECTORY: &str = "VERIFICABLE_FAULT_CAPTURE";
 pub(super) const POLICY: &str = "VERIFICABLE_FAULT_POLICY";
+pub(super) const BUILD_CFG: &str = "CARGO_CFG_TARGET_ARCH";
 pub(super) const PREFIX: &str = "verificable-fault-";
 pub(super) const MAX_CALLS: usize = 1024;
 pub(super) const BUSY: &str = "overlapping fault calls";
 pub(super) const LIMIT: &str = "too many fault calls";
 pub(super) const INCOMPATIBLE: &str = "partial write requires a strict, nonempty prefix";
+const MAX_LABEL: usize = 128;
 // Four digits, a usize length, a 128-byte test path, an outcome and spaces.
 pub(super) const SLOT: usize = 192;
 
@@ -42,17 +44,23 @@ pub(super) fn reservations(state: &str, policy: &str) -> Option<usize> {
     (marks.len() <= MAX_CALLS && marks.bytes().all(|b| b == b'.')).then_some(marks.len())
 }
 
+fn identifier(part: &str) -> bool {
+    let mut bytes = part.bytes();
+    part != "_"
+        && bytes
+            .next()
+            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
 pub(super) fn test_path(name: &str) -> bool {
-    name.len() <= 128
-        && name.contains("::")
-        && name.split("::").all(|part| {
-            let mut bytes = part.bytes();
-            part != "_"
-                && bytes
-                    .next()
-                    .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
-                && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        })
+    name.len() <= MAX_LABEL && name.contains("::") && name.split("::").all(identifier)
+}
+
+// A bare identifier may also name a top-level test. The runner checks
+// candidates against the actual libtest inventory before accepting a run.
+pub(super) fn test_label(name: &str) -> bool {
+    test_path(name) || (name.len() <= MAX_LABEL && identifier(name))
 }
 
 #[derive(Clone, Copy)]
