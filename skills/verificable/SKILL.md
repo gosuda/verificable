@@ -1107,6 +1107,83 @@ If no property tests ran, say so even on exit 0. Repeat the write command
 and confirm it makes no further changes.
 ```
 
+## Measure test effectiveness
+
+Use `cargo verificable mutate` from a trusted Cargo root. Only this command
+requires `cargo install cargo-mutants --version '=27.1.0' --locked`.
+Preview with `cargo verificable mutate --list --file src/lib.rs --json`.
+Check excluded candidates before running. Copies protect the working
+files, but Cargo, build scripts and tests execute with local permissions.
+Cache dependencies first. Runs are offline and use the lockfile if present.
+
+1. Select implementations with `--file`, `--package` or `--workspace`.
+   Use `--in-diff FILE` for changed implementation lines. A test-only diff
+   needs an explicit implementation selection. Limit work with `--limit N`
+   and `--timeout SECONDS` per command. Rerun one ID with `--id ID`.
+2. Save `cargo verificable mutate --json` outside the project. Include
+   registered PBT and DST through Cargo. `--lib` omits integration tests.
+   `--test NAME` runs one integration target. Check that the same original
+   tests pass twice. Only repeatable failures count as caught.
+3. Keep contracts and implementation fixed. Review survivors against the
+   requirements. After adding approved tests, repeat with the same Cargo
+   scope and `--compare BEFORE.json`. Report `comparison.newly_caught`,
+   `no_longer_caught` and unmatched counts. Added or moved tests need
+   not change the edit ID. Do not compare scores from different selections.
+4. Report `caught` and `missed` separately from `unviable`, `unstable`,
+   `timeout`, `error`, `not_run` and skipped sites. Only caught and missed
+   enter the score. Check the exit code. A listing or completed detection
+   gives 0, a survivor 7, an empty or incomplete run 8, invalid input 2,
+   a tool error 3 and a timeout 124. A PR sample of up to five changed
+   library mutations is advisory. A score cannot establish a proof.
+
+With `mutate --pbt --lean`, read each observer's baseline and changed
+result separately. A reproduced PBT counterexample does not change the
+Cargo score. A Lean failure with open goals is `unproven`. To test one
+function independently even if Lean supports it, use
+`cargo verificable test --pbt --function NAME FILE.rs`. This opt-in
+experiment cannot satisfy a proof. It excludes `--prove` and project mode.
+
+## Inject and replay application failures
+
+Use a local test double. Carry `verificable::testing::fault::Plan` in
+`Cases` and start a new injector on every path. A point counts attempts
+from one. `Action::Fail` fails before a call. `Action::PartialWrite(n)`
+writes a nonempty strict prefix through `write`. For a lost reply use
+`Plan::new().on("refund.save", 1, Action::LoseResponse)`. Wrap the actual
+save in `call` or `call_async`. Check `Error::ResponseLost` separately from
+`Error::Operation`. Retry the same ID and assert the stored state and the
+total paid. Inspect `trace()` and require `finish()` to catch unused rules
+and unfinished attempts.
+
+Run `cargo run --locked --features tokio --example fault_refund` from a
+checkout. Verify 100 cents once per ID and 200 for the broken store.
+Use `plan.injector()` with real Tokio. Only the input and plan repeat.
+Use `plan.sim_injector()` in a controlled task to record fault events
+and `sim::observe` for application state. For registered cases use the
+printed `--dst-replay` command. Claim exact replay only for controlled
+decisions and observations.
+
+### Example prompts
+
+```text
+$verificable Find gaps in the tests for src/lib.rs in this trusted project.
+Run cargo verificable mutate --list --file src/lib.rs --json first. If the
+pinned tool is missing, tell me how to install it. Run up to five mutations
+with --limit 5 --json. Save the report outside the project. For each
+survivor, propose an input and an expected result from the requirements.
+Keep source and contracts intact. After I add tests, rerun with --compare
+and report only the matching IDs that changed outcome.
+```
+
+```text
+$verificable Check refund retries in a local test store. Use a fault Plan
+with Action::LoseResponse on the first refund.save call. Retry the same
+request ID, check the receipt and total paid, and require finish() to
+succeed. Compare the correct implementation with a test double that pays
+twice. Use the same cases in Tokio and sim. Report the Tokio input retry
+separately from exact sim replay with --dst-replay.
+```
+
 ## Compare a proposed change
 
 Get `OLD.rs` from a protected, independently reviewed revision. Record its

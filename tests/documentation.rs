@@ -83,6 +83,50 @@ fn both_guides_offer_separate_preview_and_write_prompts() {
 }
 
 #[test]
+fn both_guides_show_mutation_and_fault_experiments_with_their_limits() {
+    for prefix in [
+        "$verificable Find gaps",
+        "$verificable Check refund retries",
+    ] {
+        let prompt = README
+            .split("```text\n")
+            .find(|block| block.starts_with(prefix))
+            .unwrap()
+            .split_once("\n```")
+            .unwrap()
+            .0;
+        assert!(SKILL.contains(prompt));
+    }
+    let help = printed("--help");
+    for guide in [README, SKILL] {
+        for part in [
+            "cargo install cargo-mutants --version '=27.1.0' --locked",
+            "cargo verificable mutate --list --file src/lib.rs",
+            "cargo verificable test --pbt --function NAME FILE.rs",
+            "comparison.newly_caught",
+            "unproven",
+            "cargo run --locked --features tokio --example fault_refund",
+            "Action::Fail",
+            "Action::PartialWrite(n)",
+            "Action::LoseResponse",
+            "plan.sim_injector()",
+            "finish()",
+            "--dst-replay",
+        ] {
+            assert!(guide.contains(part), "missing {part}");
+        }
+    }
+    for part in [
+        "cargo verificable mutate",
+        "--compare",
+        "--pbt",
+        "testing::fault",
+    ] {
+        assert!(help.contains(part), "missing {part}");
+    }
+}
+
+#[test]
 fn omitting_the_path_tests_the_project_as_both_documents_say() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(

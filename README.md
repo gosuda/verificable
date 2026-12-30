@@ -197,6 +197,41 @@ Both versions used the same pinned Vermilion revision without SMT.
 
 </details>
 
+### How far could an AI agent take an existing test suite?
+
+In [bitcoin-rs at `dd053c9b`](https://github.com/gosuda/bitcoin-rs/tree/dd053c9b4a8520538af4bc6f1191084571202aa2),
+**150 of 300 sampled tests** looked suitable for both a Lean model and
+property-based testing in a deterministic simulation (PBT in DST).
+At that rate, an AI agent could help extend **about 770 existing tests**
+across the 1,533 flagged for concurrency, networking or Tokio.
+
+Consider [a failed announcement followed by a successful delivery](https://github.com/gosuda/bitcoin-rs/blob/dd053c9b4a8520538af4bc6f1191084571202aa2/crates/node/src/p2p/block_announce.rs#L1909-L1941).
+An agent could write a contract and a small Lean model for the rule
+that a successful delivery clears the pending retry. A Rust test could
+then vary when a peer disconnects, when its replacement connects and
+when a new block arrives. After delivery, another retry should send nothing.
+
+<details>
+<summary>How we estimated the scope</summary>
+
+A read-only `generalize` preview across seven workspaces found 6,974
+distinct tests and one candidate for automatic `--write`. The estimate
+above assumes an agent also writes contracts, Lean models and test adapters.
+We did not convert tests or run proofs in bitcoin-rs for this estimate.
+
+We sorted the 1,533 flagged tests by SHA-256 of the repository-relative
+path, a colon and the one-based declaration line, then sampled the first
+300. Two AI reviewers independently read each test. We counted it only
+if both found a rule to model, an event the test could control and an
+observable result to check as inputs or event order changed. Retrying
+an input on real Tokio alone did not qualify.
+
+The estimate counts test functions. Several can share one model.
+A proof about a model covers its stated rules. The Rust simulation
+checks only the inputs and schedules it explores.
+
+</details>
+
 ## Agent Skill
 
 Install the [Verificable skill](https://github.com/gosuda/verificable/tree/main/skills/verificable)
@@ -343,6 +378,27 @@ every original test is intact. Run cargo test -- --show-output and report
 the names and results of the original and generated tests that ran.
 If no property tests ran, say so even on exit 0. Repeat the write command
 and confirm it makes no further changes.
+```
+
+### Check test coverage and retry behavior
+
+```text
+$verificable Find gaps in the tests for src/lib.rs in this trusted project.
+Run cargo verificable mutate --list --file src/lib.rs --json first. If the
+pinned tool is missing, tell me how to install it. Run up to five mutations
+with --limit 5 --json. Save the report outside the project. For each
+survivor, propose an input and an expected result from the requirements.
+Keep source and contracts intact. After I add tests, rerun with --compare
+and report only the matching IDs that changed outcome.
+```
+
+```text
+$verificable Check refund retries in a local test store. Use a fault Plan
+with Action::LoseResponse on the first refund.save call. Retry the same
+request ID, check the receipt and total paid, and require finish() to
+succeed. Compare the correct implementation with a test double that pays
+twice. Use the same cases in Tokio and sim. Report the Tokio input retry
+separately from exact sim replay with --dst-replay.
 ```
 
 ### Set up verification and fix failing tests
@@ -1549,11 +1605,18 @@ overrides the generated count. Fixed lists stay intact.
 
 ### Combine tests and proofs
 
-A function that Lean can check is never tested instead. It is listed as
-`proof_required` and the command exits 8. Add `--prove` to prove these functions
+By default a function that Lean can check is listed as `proof_required`
+and the command exits 8. Add `--prove` to prove these functions
 after the required tests in their file pass, or select one function with
 `--function NAME` and a file path. If a required test is incomplete,
 proofs in that file stay `proof_required`. Read the test's reason first.
+
+For a separate experiment on one function, use
+`cargo verificable test --pbt --function NAME FILE.rs`. This explicitly
+samples even a proof candidate. Passing the inputs gives exit 6 and
+leaves `verified=false`. It cannot satisfy a proof requirement or be
+combined with `--prove`.
+
 With `--prove` a file can mix contracts that Lean checks with contracts
 that it cannot.
 `cargo verificable FILE.rs` refuses such a file.
@@ -1724,6 +1787,139 @@ both parts together. Older combined tests lack that check.
 Returning zero for every refund fails the original assertion for 10.
 Returning 1 only when `paid == 0` passes that example but fails at
 `seed=0 input=(0, 0)`.
+
+## Find gaps with mutation tests
+
+Does a passing test distinguish a correct answer from a plausible mistake?
+In a scratch Cargo library, put this example in `src/lib.rs`.
+
+~~~rust
+pub fn cap(input: u8) -> u8 {
+    input.min(1)
+}
+
+#[test]
+fn caps_two() {
+    let input = 2u8;
+    let amount = cap(input);
+    assert_eq!(amount, 1);
+    assert!(amount <= input);
+}
+~~~
+
+Returning `1` for every input passes `caps_two`. It breaks the rule
+`cap(input) <= input` at zero. Use [cargo-mutants](https://mutants.rs/)
+to list possible changes, then measure which ones the tests catch. Only
+`mutate` needs this optional tool. Run from a trusted project root with
+dependencies already cached. Cargo, build scripts and tests can run code
+with your permissions. Temporary copies do not provide OS isolation.
+
+```sh
+cargo install cargo-mutants --version '=27.1.0' --locked
+cargo verificable mutate --list --file src/lib.rs
+cargo verificable mutate --lib --json > ../before.json
+```
+
+The last command exits 7. Changing the result to `0` fails the example.
+Changing it to `1` goes undetected. Review the proposed property in the
+scratch library, add the test and compare the same implementation edits.
+
+```sh
+cargo verificable generalize --json
+cargo verificable generalize --all-tests --write
+cargo verificable mutate --lib --compare ../before.json --json
+```
+
+Both changes now fail tests. `comparison.newly_caught` names the one
+previously missed ID. `no_longer_caught` tracks regressions. IDs use the
+package, file, enclosing implementation including its contract, relative
+edit location and replacement. An unrelated test can move the function
+without changing the ID. Use the same Cargo scope for both runs. Check
+`comparable`, `before_only` and `current_only` before drawing conclusions.
+
+- Preview with `--list`. Narrow the implementation with `--file GLOB`,
+  `--package NAME` or `--workspace`. Run one ID with `--id ID` or take
+  the first N with `--limit N`. The default runs all eligible edits.
+  `--in-diff FILE` selects edits on added or changed lines in a Git diff.
+  When only tests changed, select the implementation with `--file`.
+- By default Cargo runs ordinary tests and any registered property and
+  simulation tests in scope. `--lib` runs library tests alone. Use
+  `--test NAME` to select a Cargo integration target. Each command runs
+  offline with a separate source copy and uses the existing lockfile
+  when present. `--timeout SECONDS` bounds each command, default 120.
+- Verificable checks source spans and changes one supported implementation
+  site per copy. It excludes test bodies, contracts, generated registrations
+  and sites it cannot resolve. Review `skipped` in the JSON. Keep projects
+  self-contained. Symlinks and special files can prevent copying.
+- The original must pass twice. A runnable mutation must repeat the
+  same test inventory and failures. `summary.score` is `caught / (caught +
+  missed)`, or `null` without a repeatable result. Inspect `unviable`
+  (did not compile), `unstable`, `timeout`, `error` and `not_run` separately.
+  A survivor may be equivalent to the original for all allowed inputs.
+- Add `--pbt` or `--lean` for separate checks on supported standalone
+  functions. Each requires its own passing baseline. PBT looks for a
+  reproduced counterexample. Lean rechecks the original contract against
+  the edited body. Open goals are `unproven`. Neither changes the Cargo
+  score. No mutation report verifies a function.
+
+Exit 0 means a listing or a completed run with every selected mutation
+caught. A survivor gives 7. An empty or incomplete run, including a
+mutation that cannot compile, gives 8. Invalid arguments give 2,
+a tool error gives 3 and a timeout gives
+124. Check the JSON for partial results. In this repository the advisory
+[PR report](https://github.com/gosuda/verificable/blob/v0.4.0/.github/workflows/mutation.yml)
+samples at most five changes to library lines. It does not gate a merge.
+
+## Inject a fault at a named call
+
+A timeout can arrive after a write succeeded. If the caller retries,
+checking only the second receipt can miss a double payment. Wrap the
+operation in a local test store and check the total too.
+
+~~~rust
+use verificable::testing::fault::{Action, Error, Plan};
+
+#[test]
+fn a_lost_receipt_does_not_double_the_refund() {
+    let plan = Plan::new().on("refund.save", 1, Action::LoseResponse);
+    let mut faults = plan.injector().unwrap();
+    let mut receipts = std::collections::BTreeMap::new();
+    let mut paid = 0u32;
+    let mut save = || {
+        let receipt = receipts.entry(7).or_insert_with(|| {
+            paid += 100;
+            paid
+        });
+        Ok::<_, &str>(*receipt)
+    };
+    assert_eq!(faults.call("refund.save", &mut save), Err(Error::ResponseLost));
+    assert_eq!(faults.call("refund.save", save), Ok(100));
+    faults.finish().unwrap();
+    assert_eq!(paid, 100);
+}
+~~~
+
+Calls at each point count from one. `Action::Fail` skips the operation.
+`Action::PartialWrite(n)` uses `faults.write` to write a nonempty strict
+prefix of the buffer. `Action::LoseResponse` runs the operation and drops
+a successful reply. A real error remains `Error::Operation`. Use
+`call_async` for futures. Inspect `trace()` and require `finish()` on every
+path so an unused rule or unfinished call cannot silently pass.
+
+From a Verificable checkout, run the normal and broken stores together.
+
+```sh
+cargo run --locked --features tokio --example fault_refund
+```
+
+The [example](https://github.com/gosuda/verificable/blob/v0.4.0/examples/fault_refund.rs)
+pays 100 cents once for ID 7 with deduplication and 200 without it.
+Include the plan in `Cases` and create a fresh injector on each path.
+Real Tokio uses `plan.injector()` and retries the input and plan only.
+In a controlled simulation, `plan.sim_injector()` records the plan,
+attempts and outcomes. Record application state with `sim::observe` too.
+For registered scenarios, use the printed `--dst-replay` command.
+Only the controlled path checks exact schedule and observation replay.
 
 ## Run with cargo test
 
