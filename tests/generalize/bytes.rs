@@ -262,3 +262,33 @@ fn a_plain_super_glob_must_resolve_to_an_unambiguous_codec() {
         assert!(!generalize(root, &[], 0).contains("action=convert"));
     }
 }
+
+#[test]
+fn edited_merged_samples_or_properties_are_never_reported_as_current() {
+    let dir = package();
+    let root = dir.path();
+    let file = "src/lib.rs";
+    put(root, file, CODEC);
+    generalize(root, &["--all-tests", "--replace"], 0);
+    let merged = read(root, file);
+    for changed in [
+        merged.replace(r#"b"x""#, r#"b"xx""#),
+        merged.replace("&[120]", "&[0]"),
+    ] {
+        assert_ne!(merged, changed);
+        put(root, file, &changed);
+        assert!(generalize(root, &[], 0).contains("action=conflict"));
+        for mode in ["--write", "--replace"] {
+            let result = generalize(root, &["--all-tests", mode], 2);
+            assert!(
+                result.contains("edited") && result.contains("No files changed"),
+                "{result}"
+            );
+            assert_eq!(read(root, file), changed);
+        }
+    }
+    let crlf = merged.replace('\n', "\r\n");
+    put(root, file, &crlf);
+    assert!(generalize(root, &["--all-tests", "--replace"], 0).contains("action=unchanged"));
+    assert_eq!(read(root, file), crlf);
+}

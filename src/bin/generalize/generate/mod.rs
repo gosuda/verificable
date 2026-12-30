@@ -10,6 +10,7 @@ use super::{
     report::{Location, Report},
 };
 use inputs::Format;
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     ops::Range,
@@ -58,6 +59,17 @@ fn marker(f: &ItemFn) -> Option<String> {
         }
         None
     })
+}
+
+// After --replace there is no separate original to regenerate from.
+// Detect edits to either half, ignoring only checkout line endings.
+fn body_digest(body: &str) -> String {
+    use std::fmt::Write;
+    let mut text = String::with_capacity(64);
+    for byte in Sha256::digest(body.replace("\r\n", "\n")) {
+        write!(text, "{byte:02x}").expect("writing to a string");
+    }
+    text
 }
 
 fn indent(text: &str, prefix: &str) -> String {
@@ -156,13 +168,10 @@ impl<'a> Template<'a> {
     fn render(&self, replace: bool, format: Format) -> String {
         let name = if replace { &self.name } else { &self.added };
         let action = if replace { "replace" } else { "write" };
-        let marker = format!(
-            "#[rustfmt::skip]\n#[doc = \"{MARKER} {action} {}\"]\n",
-            self.name
-        );
         let generated =
             |s: &str| indent(&s.replace("\r\n", "\n"), self.indent).replace('\n', self.eol);
-        let mut text = generated(&marker);
+        let mut text = String::new();
+        let mut body_start = 0;
         let returns_result = replace
             && matches!(&self.test.sig.output, syn::ReturnType::Type(_, ty)
                 if matches!(ty.as_ref(), syn::Type::Path(_)));
@@ -171,6 +180,7 @@ impl<'a> Template<'a> {
             let body = self.test.block.span().byte_range();
             let code = self.source.code();
             text.push_str(&code[start..body.start]);
+            body_start = text.len();
             text.push_str(&generated("{\n    // Original fixed regression.\n    "));
             if returns_result {
                 text.push_str("let __verificable_fixed = ");
@@ -194,6 +204,16 @@ impl<'a> Template<'a> {
         }
         let property = indent(&property, "    ");
         text.push_str(&generated(&format!("\n    {property}\n}}")));
+        let digest = if replace {
+            format!(" body={}", body_digest(&text[body_start..]))
+        } else {
+            String::new()
+        };
+        let marker = format!(
+            "#[rustfmt::skip]\n#[doc = \"{MARKER} {action} {}{digest}\"]\n",
+            self.name
+        );
+        text.insert_str(0, &generated(&marker));
         text
     }
 
@@ -313,6 +333,20 @@ pub(super) fn plan<'a>(
                         start,
                     };
                     if let Some(mark) = marker(test) {
+                        if mark.starts_with(" replace ")
+                            && let Some((_, expected)) = mark.split_once(" body=")
+                            && expected
+                                != body_digest(&source.code()[test.block.span().byte_range()])
+                        {
+                            rows.test(
+                                &location,
+                                "conflict",
+                                "review the fixed examples and the generated cases together",
+                                "the combined test was edited after --replace",
+                            );
+                            conflict = true;
+                            continue;
+                        }
                         // A matching sibling can precede its original. Wait
                         // until its exact bytes and any pins have been checked.
                         if mode == Mode::Replace && mark.starts_with(" write ") {
