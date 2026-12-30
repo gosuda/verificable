@@ -1,6 +1,7 @@
 mod compare;
 mod corpus;
 mod doctor;
+mod fault;
 mod generalize;
 mod init;
 mod inventory;
@@ -29,7 +30,8 @@ cargo verificable timeline [--scenario [PACKAGE::]NAME] [--format text|html] [--
 cargo verificable corpus save --from REPORT.json --dir DIR TARGET [--json]
 cargo verificable corpus run --dir DIR TARGET [--json]
 cargo verificable generalize [--json] [--test NAME | --all-tests [--write | --replace]]
-cargo verificable mutate [--json] [--list] [--package NAME | --workspace] [--file GLOB] [--in-diff FILE] [--lib | --test NAME] [--limit N] [--timeout SECONDS] [--pbt] [--lean] [--compare BEFORE.json] [--id ID]
+cargo verificable mutate [--json] [--list | --suggest] [--package NAME | --workspace] [--file GLOB] [--in-diff FILE] [--lib | --test NAME] [--limit N] [--timeout SECONDS] [--pbt] [--lean] [--compare BEFORE.json] [--id ID]
+cargo verificable fault [--list | --run] [--file PATH | --in-diff FILE] [--package NAME] [--lib | --test NAME] [--limit N] [--timeout SECONDS] [--id ID] [--nth N] [--action ACTION] [--json]
 cargo verificable test [--json] [--prove | --pbt] [--function NAME] [--cases N] [--miri-cases N] [--seed N] [--edition YEAR] [--replay TOKEN] [--dst-replay TOKEN] [--timeout SECONDS] [--keep NEW_DIR] [--no-cache] [--verbose] [--] [FILE.rs]
 cargo verificable scan [--json] [--function NAME] [--] FILE.rs
 cargo verificable compare --baseline OLD.rs [--json] [--recheck [--edition 2021|2024]] [--function NAME] [--] NEW.rs
@@ -52,6 +54,8 @@ Both changes run Cargo tests first. Only use them on trusted projects.
 Shared files and edits that change init's production exclusions need review.
 mutate uses cargo-mutants 27.1.0 to check which implementation changes tests catch.
 Use mutate --list to preview and mutate --help for test scope and exit codes.
+mutate --suggest checks possible regression tests for missed edits in copies.
+fault lists possible faults. Use --run only on trusted projects to inject in copies.
 timeline renders a saved project report or fault trace locally. It runs no tests.
 corpus saves a failing input or scenario for regression tests. See corpus --help.
 inventory runs Cargo for one trusted target. Use --help for build and proof scope.
@@ -121,6 +125,7 @@ fn run() -> Result<(), (u8, String)> {
     type Command = fn(Vec<OsString>) -> Result<(), (u8, String)>;
     let command: Option<Command> = match args.peek().and_then(|arg| arg.to_str()) {
         Some("compare") => Some(compare::run),
+        Some("fault") => Some(fault::run),
         Some("corpus") => Some(corpus::run),
         Some("generalize") => Some(generalize::run),
         Some("inventory") => Some(inventory::run),

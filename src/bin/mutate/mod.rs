@@ -1,11 +1,11 @@
 //! Use cargo-mutants for discovery, then test one edit at a time in fresh
 //! Cargo projects so every observer sees the same changed implementation.
-mod cargo;
+pub(super) mod cargo;
 mod discover;
 mod evidence;
 mod options;
 mod report;
-mod sandbox;
+pub(super) mod sandbox;
 mod suggest;
 
 use cargo::{Outcome, Trial};

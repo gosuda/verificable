@@ -4,7 +4,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum Trial {
+pub(crate) enum Trial {
     Tests(Vec<Suite>),
     Unviable,
     Timeout,
@@ -31,9 +31,17 @@ impl Outcome {
 }
 
 pub(super) fn run(work: &Work, options: &Options) -> Trial {
-    let mut command = options.cargo_test(work.root().join("Cargo.lock").is_file());
+    let command = options.cargo_test(work.root().join("Cargo.lock").is_file());
+    run_command(work, command, options.timeout)
+}
+
+pub(crate) fn run_command(
+    work: &Work,
+    mut command: std::process::Command,
+    timeout: std::time::Duration,
+) -> Trial {
     command.env_remove("RUST_TEST_NOCAPTURE");
-    match work.run(command, options.timeout) {
+    match work.run(command, timeout) {
         Err(message) => Trial::Error(message),
         Ok(run) if run.timed_out => Trial::Timeout,
         Ok(run) if run.truncated => Trial::Error("Cargo output exceeded the capture limit".into()),
@@ -44,18 +52,22 @@ pub(super) fn run(work: &Work, options: &Options) -> Trial {
 // Pretty libtest output identifies a binary only by its position in the
 // stream. Keep its inventory and failures together, even for an empty run.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub(super) struct Suite {
+pub(crate) struct Suite {
     names: Vec<String>,
     failed: Vec<String>,
     ignored: Vec<String>,
 }
 
 impl Suite {
-    fn inventory(&self) -> (&[String], &[String]) {
+    pub(crate) fn inventory(&self) -> (&[String], &[String]) {
         (&self.names, &self.ignored)
     }
 
-    fn ran(&self) -> usize {
+    pub(crate) fn failures(&self) -> &[String] {
+        &self.failed
+    }
+
+    pub(crate) fn ran(&self) -> usize {
         self.names.len() - self.ignored.len()
     }
 
@@ -182,7 +194,7 @@ impl Trial {
         matches!(self, Self::Tests(_))
     }
 
-    pub fn classify(&self, repeat: Option<&Self>, original: Option<&Self>) -> Outcome {
+    pub(super) fn classify(&self, repeat: Option<&Self>, original: Option<&Self>) -> Outcome {
         for trial in std::iter::once(self).chain(repeat) {
             match trial {
                 Self::Timeout => return Outcome::new("timeout", "Cargo exceeded the time limit"),
