@@ -22,7 +22,7 @@ impl Context<'_> {
         let mut segments: Vec<_> = path.segments.iter().collect();
         if constructor {
             if !segments.iter().all(|s| s.arguments.is_none())
-                || !segments.pop().is_some_and(|s| s.ident == "Ok")
+                || segments.pop().is_none_or(|s| s.ident != "Ok")
             {
                 return false;
             }
@@ -30,7 +30,7 @@ impl Context<'_> {
                 return path.leading_colon.is_none() && self.unshadowed("Ok");
             }
         }
-        if !segments.pop().is_some_and(|s| s.ident == "Result") {
+        if segments.pop().is_none_or(|s| s.ident != "Result") {
             return false;
         }
         match segments.as_slice() {
