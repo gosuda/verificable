@@ -15,7 +15,7 @@ jobs:
     name: Sample changed library lines
     runs-on: depot-ubuntu-24.04-4
     continue-on-error: true
-    timeout-minutes: 15
+    timeout-minutes: 20
     defaults:
       run:
         shell: bash
@@ -55,7 +55,9 @@ jobs:
 
           result="$RUNNER_TEMP/mutation.json"
           code=0
-          "${clean[@]}" CARGO_NET_OFFLINE=true timeout -k 10s 210s cargo verificable mutate \
+          # The CLI bounds individual commands. Leave time for both baseline
+          # runs and two independent runs of each runnable mutant.
+          "${clean[@]}" CARGO_NET_OFFLINE=true timeout -k 10s 900s cargo verificable mutate \
             --in-diff "$patch" --limit 5 --lib --timeout 180 --json >"$result" 2>/dev/null || code=$?
           python3 -I ci/mutation.py report "$code" "$result" >> "$GITHUB_STEP_SUMMARY"
       - name: Mark unavailable results

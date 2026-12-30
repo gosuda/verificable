@@ -20,7 +20,11 @@ def result(*outcomes):
     selected = len(outcomes) - summary["skipped"]
     summary.update(discovered=len(outcomes), selected=selected,
                    attempted=selected - summary["not_run"])
-    return dict(status="private", summary=summary, mutants=[
+    status, code = ("missed", 7) if summary["missed"] else ("caught", 0)
+    if selected != summary["caught"] + summary["missed"] and not summary["missed"]:
+        status, code = "incomplete", 8
+    return dict(status=status, exit_code=code, command="mutate", schema="verificable.mutate.v1",
+                baseline={"status": "passed"}, summary=summary, mutants=[
         dict(status=kind, file="private.rs", line=1, reason="private", replay="private")
         for kind in outcomes if kind != "skipped"])
 
@@ -48,6 +52,7 @@ class Report(unittest.TestCase):
     def test_no_attempts_and_no_output_are_inconclusive(self):
         for code in (0, 8):
             for data in (result(), result("skipped"), result("not_run")):
+                data.update(status="empty" if code == 8 else "caught", exit_code=code)
                 self.assertIn("No coverage result", self.render(code, data))
         for code, reason in ((2, "input"), (3, "tool"), (124, "timed out"), (101, "Unexpected")):
             report = self.render(code, b"private")
@@ -56,7 +61,10 @@ class Report(unittest.TestCase):
 
     def test_missing_inconsistent_and_unsafe_counts_cannot_report_detection(self):
         bad = [None, b"", b"\xff", {}, result("missed"), result(*(["caught"] * 6)),
-               dict(result("caught"), exit_code=7), dict(result("caught"), mutants=[])]
+               dict(result("caught"), exit_code=7), dict(result("caught"), mutants=[]),
+               dict(result("caught"), status="tool_error"),
+               dict(result("caught"), baseline={"status": "unstable"}),
+               dict(result("caught"), command="test"), dict(result("caught"), schema="wrong")]
         for key, value in (("caught", True), ("selected", -1), ("attempted", 1.0),
                            ("timeout", "private"), ("discovered", 0)):
             data = result("caught")

@@ -10,6 +10,14 @@ import sys
 SCOPE = ("discovered", "selected", "attempted", "skipped")
 OUTCOMES = ("caught", "missed", "unviable", "timeout", "unstable", "error", "not_run")
 MAX_REPORT = 32 * 1024 * 1024
+VERDICTS = {
+    0: ("caught",),
+    2: ("input_error",),
+    3: ("tool_error",),
+    7: ("missed",),
+    8: ("incomplete", "empty", "unstable_baseline", "baseline_failed"),
+    124: ("timeout",),
+}
 MESSAGES = {
     2: "The CLI rejected the input.",
     3: "A tool failed.",
@@ -80,9 +88,11 @@ def diff(base, head, output):
 
 
 def counts(data, code):
-    if not isinstance(data, dict) or not isinstance(data.get("status"), str) or not data["status"]:
+    if (not isinstance(data, dict) or data.get("command") != "mutate"
+            or data.get("schema") != "verificable.mutate.v1"
+            or data.get("status") not in VERDICTS.get(code, ())):
         raise ValueError
-    reported = data.get("exit_code", code)
+    reported = data.get("exit_code")
     if type(reported) is not int or reported != code:
         raise ValueError
     values = data.get("summary")
@@ -100,7 +110,10 @@ def counts(data, code):
             or values["attempted"] != len(rows) - values["not_run"]
             or set(statuses).difference(OUTCOMES)
             or any(statuses[key] != values[key] for key in OUTCOMES)
+            or (values["attempted"] and (not isinstance(data.get("baseline"), dict)
+                or data["baseline"].get("status") != "passed"))
             or (code == 7 and not values["missed"])
+            or (code == 7 and (values["error"] or values["timeout"]))
             or (code == 0 and values["attempted"] and values["caught"] != len(rows))):
         raise ValueError
     return values
