@@ -1236,6 +1236,37 @@ src/lib.rs` lists `mod part` as `unsupported` and leaves `src/part.rs` out.
 accepts no directory or second path. `cargo verificable init --test` still
 registers one file per package.
 
+### Which functions does Cargo build?
+
+A proof for a file can miss a function that ships only with a feature
+enabled. For a trusted, locked workspace, check the Cargo target you ship.
+This example selects the library in the `shop` package with `refunds` enabled.
+
+```sh
+cargo verificable inventory --trusted --package shop --lib --features refunds --json > build.json
+jq '.review' build.json
+```
+
+Inspect the active functions, excluded modules and unresolved items. Review
+the `review.targets` list and save the approved `review` object with at least
+one target as `required.json` outside the proposed changes. Then require
+fresh proofs in that configuration.
+
+```sh
+cargo verificable inventory --trusted --package shop --lib --features refunds \
+  --prove --required ../required.json
+```
+
+Repeat for each profile, target triple and feature combination you ship.
+The inventory uses compiler configuration and dependency records. It runs
+Cargo offline in a copy, including build scripts and procedural macros.
+Proof setup can download dependencies. A deleted, excluded or changed
+required declaration cannot borrow evidence from the earlier report.
+Incomplete discovery, including unresolved generated items, can exit 8.
+Exit 0 from a plain inventory means discovery completed. With `--prove`,
+each proof covers the selected standalone source under its reported
+assumptions. The linked executable remains outside that claim.
+
 ### Register deterministic simulations
 
 For this example, add Verificable 0.5.0 as a direct dev-dependency in a
@@ -1647,6 +1678,33 @@ again. Changing argument types can change the input those choices produce.
 default to seed 0. Try a new seed in CI, such as `--seed "$GITHUB_RUN_ID"`.
 For registered scenarios, `--seed` overrides each seed and `--cases`
 overrides the generated count. Fixed lists stay intact.
+
+### Keep a failure as a regression test
+
+Keep the smallest input that exposed the bug and run it before generating
+new cases. For a Rust 2021 function named `fee`, inspect the counterexample
+in the failing command's JSON before saving it.
+
+```sh
+cargo verificable test --edition 2021 --function fee --json src/lib.rs > failure.json
+cargo verificable corpus save --from failure.json --dir tests/fees \
+  --file src/lib.rs --function fee --edition 2021
+cargo verificable corpus run --dir tests/fees --file src/lib.rs --function fee --edition 2021
+```
+
+The first command exits 7 on a counterexample. Run the last command
+again after fixing the function. A pass exits 6 and keeps the case for
+later. A failure exits 7 even if its cause has changed. Stale replay exits 8.
+Use one directory per target. Review inputs and messages for private data
+before sharing any report or case.
+
+For a registered simulation, use `--package shop --scenario payment` in
+place of the file, function and edition. Models, threads and `sim` check
+recorded decisions and observations. Real Tokio retries only the input.
+File cases cover safe single calls. For a Cargo regression test, use
+`verificable::testing::corpus::file(...).check(...)` or
+`verificable::testing::corpus::scenario(...).check(...)` before drawing
+new inputs. Neither operation updates the saved cases.
 
 ### Check a concurrent history
 

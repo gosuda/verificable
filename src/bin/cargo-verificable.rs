@@ -1,4 +1,5 @@
 mod compare;
+mod corpus;
 mod doctor;
 mod generalize;
 mod init;
@@ -25,6 +26,8 @@ cargo verificable [--json] [--strict|--function NAME] [--edition 2021|2024] [--k
 cargo verificable doctor
 cargo verificable inventory --trusted [--package NAME] [--lib | --bin NAME] [--target TRIPLE] [--features LIST] [--no-default-features] [--all-features] [--release] [--prove [--timeout SECONDS]] [--required FILE] [--json]
 cargo verificable timeline [--scenario [PACKAGE::]NAME] [--format text|html] [--] FILE
+cargo verificable corpus save --from REPORT.json --dir DIR TARGET [--json]
+cargo verificable corpus run --dir DIR TARGET [--json]
 cargo verificable generalize [--json] [--test NAME | --all-tests [--write | --replace]]
 cargo verificable mutate [--json] [--list] [--package NAME | --workspace] [--file GLOB] [--in-diff FILE] [--lib | --test NAME] [--limit N] [--timeout SECONDS] [--pbt] [--lean] [--compare BEFORE.json] [--id ID]
 cargo verificable test [--json] [--prove | --pbt] [--function NAME] [--cases N] [--miri-cases N] [--seed N] [--edition YEAR] [--replay TOKEN] [--dst-replay TOKEN] [--timeout SECONDS] [--keep NEW_DIR] [--no-cache] [--verbose] [--] [FILE.rs]
@@ -49,6 +52,7 @@ Shared files and edits that change init's production exclusions need review.
 mutate uses cargo-mutants 27.1.0 to check which implementation changes tests catch.
 Use mutate --list to preview and mutate --help for test scope and exit codes.
 timeline renders a saved project report or fault trace locally. It runs no tests.
+corpus saves a failing input or scenario for regression tests. See corpus --help.
 inventory runs Cargo for one trusted target. Use --help for build and proof scope.
 Register named I/O failures, short writes and lost responses with testing::fault.
 test runs contracts as property-based tests on functions that cannot be proved.
@@ -114,6 +118,7 @@ fn run() -> Result<(), (u8, String)> {
     type Command = fn(Vec<OsString>) -> Result<(), (u8, String)>;
     let command: Option<Command> = match args.peek().and_then(|arg| arg.to_str()) {
         Some("compare") => Some(compare::run),
+        Some("corpus") => Some(corpus::run),
         Some("generalize") => Some(generalize::run),
         Some("inventory") => Some(inventory::run),
         Some("mutate") => Some(mutate::run),

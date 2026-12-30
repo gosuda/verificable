@@ -919,6 +919,25 @@ and message. Non-text panics share a single marker.
 `passed` means `not_reproduced` and leaves the check incomplete (8).
 Never infer a Tokio schedule from a seed or from the failure recurring.
 
+### Keep regression inputs
+
+Inspect a complete failure from `cargo verificable test --json` before
+saving it. Keep reports and cases private until you have checked their
+arguments, tokens and messages. Use a separate directory for each target.
+
+```sh
+cargo verificable corpus save --from failure.json --dir tests/fees --file src/lib.rs --function fee --edition 2021
+cargo verificable corpus run --dir tests/fees --file src/lib.rs --function fee --edition 2021
+```
+
+Supply the exact path, function and edition for a safe single-call case.
+For a registered `dst_test!` replace those flags with `--package shop
+--scenario payment`. Models, threads and `sim` check decisions and observations.
+Real Tokio retries the input. Report a pass (6), same or different failure
+(7), or stale replay (8). Preserve passing cases. Run them before fresh
+inputs with `testing::corpus::file(...).check(...)` or
+`testing::corpus::scenario(...).check(...)`. Loading never approves a rewrite.
+
 ### Check concurrent responses
 
 Use `verificable::testing::history::History` for a small complete
@@ -1013,6 +1032,22 @@ real sockets or progress.
 With GNU `timeout`, run `bash examples/lean_schedule/check.sh` to check
 the two-buyer model's proofs and compare model steps with Rust. Report
 these proofs separately from tests of the Rust implementation.
+
+## Check the Cargo build you ship
+
+Use `cargo verificable inventory --trusted --package shop --lib --features refunds --json`
+only in a trusted locked workspace. The offline Cargo build runs dependencies,
+build scripts and procedural macros with your permissions. Use `--bin NAME`
+instead of `--lib` for a binary. Check excluded and unresolved items against
+the expected target, features, profile and Rust edition. Repeat for every
+configuration you need. Report generated items that prevented full discovery.
+
+Have the owner review the `review` object. Keep the approved nonempty set
+of targets and their header hashes outside the proposed changes. Repeat
+the command with `--prove --required ../required.json`. Preserve failures
+for removed or altered declarations. An inventory alone establishes no proof.
+The proof rechecks the standalone source. List its assumptions separately
+from what Cargo built. Never upgrade partial or missing evidence to success.
 
 ## Register checks in a repository
 
