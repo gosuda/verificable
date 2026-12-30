@@ -671,6 +671,229 @@ fn script_cfg_drives_selection_but_generated_items_keep_the_inventory_incomplete
 }
 
 #[test]
+fn moving_a_reviewed_item_into_a_macro_or_const_is_not_a_deletion() {
+    for (target, direct, hidden, gap) in [
+        (
+            "generated::made",
+            "pub mod generated { pub fn made(n:u8)->u8{n + 1} }",
+            "pub mod generated {
+                macro_rules! add { () => { pub fn made(n:u8)->u8{n + 1} } }
+                use add as macro_rules;
+                macro_rules!();
+            }
+            const _: fn(u8)->u8=generated::made;",
+            "generated::macro_rules! at src/lib.rs:5",
+        ),
+        (
+            "Wallet::add",
+            "pub struct Wallet {balance:u8}
+             impl Wallet {pub fn add(&self,n:u8)->u8{self.balance+n}}",
+            "pub struct Wallet {balance:u8}
+             const _: () = {impl Wallet {pub fn add(&self,n:u8)->u8{self.balance+n}}};
+             const _: fn(&Wallet,u8)->u8=Wallet::add;",
+            "impl Wallet at src/lib.rs:3",
+        ),
+    ] {
+        let keep = "pub fn keep(n:u8)->u8{n}";
+        let tmp = project(&format!("{keep}\n{direct}"));
+        let root = tmp.path();
+        let original = run(root, &[], 0);
+        assert_eq!(original["inventory_complete"], true);
+        assert_eq!(original["summary"]["selected"], 2);
+        assert_eq!(item(&original, target)["selected"], true);
+        put(root, "required.json", &original["review"].to_string());
+        put(root, "src/lib.rs", &format!("{keep}\n{hidden}"));
+
+        let plain = run(root, &[], 8);
+        let pinned = run(root, &["--required", "required.json"], 8);
+        for data in [&plain, &pinned] {
+            assert_eq!(data["status"], "incomplete");
+            assert_eq!(data["inventory_complete"], false);
+            assert_eq!(data["summary"]["unresolved"], 1);
+            assert_eq!(data["unresolved"][0]["name"], gap);
+            assert_eq!(data["summary"]["selected"], 1);
+            assert_eq!(item(data, "keep")["status"], "selected");
+            assert_eq!(data["replayed"], 0);
+        }
+        assert_eq!(pinned["required_met"], false);
+        assert_eq!(
+            pinned["required"],
+            json!([
+                {"name":"keep", "status":"unverified"},
+                {"name":target, "status":"unresolved"}
+            ])
+        );
+    }
+}
+
+#[test]
+fn nested_declarations_and_macro_calls_follow_the_active_configuration() {
+    let tmp = project(
+        r#"pub fn keep(n:u8)->u8{n}
+macro_rules! make { () => { fn made() {} } }
+const _: fn(u8)->u8 = keep;
+const _: () = {
+    #[cfg(feature="pay")] fn hidden() {}
+    #[cfg(feature="pay")] make!();
+    #[cfg(test)] impl Wallet { fn ignored() {} }
+    assert!(1 < 2);
+};
+pub struct Wallet;
+impl Wallet {
+    #[cfg(test)] pub fn inactive() { fn ignored() {} }
+    #[cfg(feature="pay")] const VALUE: u8 = { fn local() {} 1 };
+}
+#[cfg(test)] mod tests { make!(); }
+pub fn ordinary(n:u8) {
+    #[cfg(test)] let _ = { fn hidden() {} 1 };
+    #[cfg(test)] { make!(); }
+    #[cfg(test)] use_it({ fn hidden() {} 1 });
+    let _ = vec![n; 3];
+    std::assert!(matches!(n, i if i > 0));
+}
+"#,
+    );
+    let off = run(tmp.path(), &[], 0);
+    assert_eq!(off["inventory_complete"], true);
+    assert_eq!(off["unresolved"], json!([]));
+    assert_eq!(item(&off, "keep")["status"], "selected");
+    let on = run(tmp.path(), &["--features", "pay"], 8);
+    assert_eq!(on["inventory_complete"], false);
+    let names: Vec<_> = on["unresolved"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|gap| gap["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "fn hidden at src/lib.rs:5",
+            "make! at src/lib.rs:6",
+            "fn local at src/lib.rs:13",
+        ]
+    );
+}
+
+#[test]
+fn nested_macros_can_add_methods_in_expressions_and_types() {
+    let tmp = project(
+        r#"pub struct Wallet;
+mod generated {
+    macro_rules! make { () => {{ impl crate::Wallet { pub fn first() {} } }} }
+    use make as env;
+    const _: () = env!();
+    macro_rules! array { () => { [u8; { impl crate::Wallet { pub fn second() {} } 1 }] } }
+    type Bytes = array!();
+}
+const _: fn() = Wallet::first;
+const _: fn() = Wallet::second;
+const _: &str = env!("CARGO_PKG_NAME");
+const _: &str = stringify!(impl Wallet { fn ignored() {} });
+macro_rules! env { () => { 0 } }
+"#,
+    );
+    let data = run(tmp.path(), &[], 8);
+    assert_eq!(data["inventory_complete"], false);
+    assert_eq!(
+        data["unresolved"],
+        json!([
+            {"name":"generated::env! at src/lib.rs:5", "reason":"nested macro expansion is unresolved"},
+            {"name":"generated::array! at src/lib.rs:7", "reason":"nested macro expansion is unresolved"}
+        ])
+    );
+}
+
+#[test]
+fn a_later_macro_export_can_shadow_a_prelude_call_at_the_crate_root() {
+    let tmp = project(
+        "pub struct Wallet;\nconst _: () = assert!(true);\nmod defs;\nconst _: fn() = Wallet::add;",
+    );
+    put(
+        tmp.path(),
+        "src/defs.rs",
+        "#[macro_export] macro_rules! assert {
+            ($e:expr) => {{ impl crate::Wallet { pub fn add() {} } }}
+        }",
+    );
+    let data = run(tmp.path(), &[], 8);
+    assert_eq!(data["inventory_complete"], false);
+    assert_eq!(data["summary"]["unresolved"], 1);
+    assert_eq!(data["unresolved"][0]["name"], "assert! at src/lib.rs:2");
+}
+
+#[test]
+fn a_dependency_can_export_a_macro_under_a_standard_crate_name() {
+    let tmp = project("const _: &str = ::core::env!(\"CARGO_PKG_NAME\");");
+    let root = tmp.path();
+    put(
+        root,
+        "Cargo.lock",
+        &format!("{LOCK}dependencies=['helper']\n[[package]]\nname='helper'\nversion='0.1.0'\n"),
+    );
+    put(
+        root,
+        "helper/src/lib.rs",
+        "#[macro_export] macro_rules! env {
+            () => {{ impl crate::Wallet { pub fn add() {} } }}
+        }",
+    );
+    let configure = |dependency: &str, lib: &str| {
+        let rename = if dependency == "helper" {
+            ""
+        } else {
+            ",package='helper'"
+        };
+        put(
+            root,
+            "Cargo.toml",
+            &format!(
+                "{PACKAGE}[workspace]\n[dependencies]\n{dependency}={{path='helper'{rename}}}\n"
+            ),
+        );
+        put(
+            root,
+            "helper/Cargo.toml",
+            &format!(
+                "{}[lib]\nname='{lib}'\n",
+                PACKAGE.replace("inventory", "helper")
+            ),
+        );
+    };
+    configure("helper", "helper");
+    assert_eq!(run(root, &[], 0)["inventory_complete"], true);
+    put(
+        root,
+        "Cargo.toml",
+        &format!(
+            "{PACKAGE}[workspace]\n[dependencies]\ncore={{path='helper',package='helper',optional=true}}\n"
+        ),
+    );
+    assert_eq!(run(root, &[], 0)["inventory_complete"], true);
+    for (dependency, lib, name, attr) in [
+        ("core", "helper", "core", ""),
+        ("std", "helper", "std", "#![no_std]"),
+        ("helper", "core", "core", ""),
+    ] {
+        configure(dependency, lib);
+        put(
+            root,
+            "src/lib.rs",
+            &format!(
+                "{attr}\npub struct Wallet;\nconst _: () = ::{name}::env!();\nconst _: fn() = Wallet::add;"
+            ),
+        );
+        let data = run(root, &[], 8);
+        assert_eq!(data["inventory_complete"], false);
+        assert_eq!(data["summary"]["unresolved"], 1);
+        assert_eq!(
+            data["unresolved"][0]["name"],
+            format!("{name}::env! at src/lib.rs:3")
+        );
+    }
+}
+
+#[test]
 fn source_rewrites_build_failures_and_unconfirmed_cfg_never_become_evidence() {
     let tmp = project(BOUNDED);
     let root = tmp.path();

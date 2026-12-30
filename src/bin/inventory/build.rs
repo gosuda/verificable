@@ -65,6 +65,7 @@ pub(super) struct Build {
     pub context: Context,
     pub cfg: Cfg,
     pub files: BTreeSet<PathBuf>,
+    pub shadowed_crates: BTreeSet<String>,
 }
 
 #[derive(Deserialize)]
@@ -87,6 +88,8 @@ struct Package {
 #[derive(Deserialize)]
 struct Dependency {
     path: Option<PathBuf>,
+    rename: Option<String>,
+    kind: Option<String>,
 }
 
 #[derive(Deserialize, PartialEq)]
@@ -228,6 +231,7 @@ struct Artifact {
     features: Vec<String>,
     profile: CargoProfile,
     build_cfg: Vec<String>,
+    shadowed_crates: BTreeSet<String>,
 }
 
 // Admit only the documented settings here. Never hash or print an opaque
@@ -276,6 +280,16 @@ fn artifact(
     let mut found = None;
     let mut build_cfg = None;
     let mut finished = false;
+    // A dependency can expose macros as std:: or core:: through either
+    // a manifest rename or its library target name. Keep this local to discovery.
+    let aliases: Vec<_> = package
+        .dependencies
+        .iter()
+        .filter(|d| d.kind.is_none())
+        .filter_map(|d| Some((d.rename.as_deref()?, d.path.as_deref())))
+        .filter(|(name, _)| matches!(*name, "std" | "core"))
+        .collect();
+    let mut shadowed_crates = BTreeSet::new();
     for line in bytes.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
         let json: Value = serde_json::from_slice(line).map_err(|_| invalid())?;
         if finished {
@@ -287,6 +301,25 @@ fn artifact(
             }
             finished = true;
             continue;
+        }
+        if json["reason"] == "compiler-artifact"
+            && (json["package_id"] != package.id || target.kind() == Some("bin"))
+            && matches!(
+                json["target"]["kind"][0].as_str(),
+                Some("lib" | "rlib" | "dylib" | "proc-macro")
+            )
+        {
+            if let Some(name @ ("std" | "core")) = json["target"]["name"].as_str() {
+                shadowed_crates.insert(name.to_owned());
+            }
+            let dir = json["manifest_path"]
+                .as_str()
+                .and_then(|p| Path::new(p).parent());
+            for &(name, path) in &aliases {
+                if path.is_none() || dir.is_none() || path == dir {
+                    shadowed_crates.insert(name.to_owned());
+                }
+            }
         }
         if json["package_id"] != package.id {
             continue;
@@ -326,6 +359,7 @@ fn artifact(
         features: sorted(features),
         profile,
         build_cfg: sorted(build_cfg.unwrap_or_default()),
+        shadowed_crates,
     })
 }
 
@@ -494,6 +528,7 @@ impl Build {
             context,
             cfg,
             files,
+            shadowed_crates: compiled.shadowed_crates,
         })
     }
 }
