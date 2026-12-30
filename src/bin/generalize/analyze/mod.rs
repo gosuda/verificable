@@ -1,5 +1,6 @@
 //! Look for an independent, executable rule. A literal on the expected
 //! side stays in the regression. It never becomes a constant policy.
+mod bytes;
 mod resolve;
 mod scalar;
 
@@ -381,6 +382,9 @@ impl<'a> Context<'a> {
             {
                 return Decision::Hold("conditional or custom test attribute");
             }
+        }
+        if let Some(property) = bytes::round_trip(self, &test.block.stmts) {
+            return Decision::Convert(vec![property]);
         }
         match self.example(test) {
             Some(rules) if !rules.is_empty() => Decision::Convert(rules),

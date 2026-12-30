@@ -1,4 +1,5 @@
 //! Run conversions only in disposable packages, using Cargo and its test harness.
+mod bytes;
 mod discovery;
 mod failures;
 mod properties;

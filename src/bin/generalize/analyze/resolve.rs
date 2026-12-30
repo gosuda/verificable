@@ -125,6 +125,37 @@ enum Base {
 }
 
 impl<'a> Context<'a> {
+    // A glob from a known parent can be checked in place. An unresolved
+    // import might replace a standard type or one of its constructors.
+    pub(super) fn unshadowed(&self, id: &str) -> bool {
+        let value = matches!(id, "Ok" | "Err" | "Some" | "None");
+        let mut scope = Scope {
+            target: self.target,
+            module: self.module,
+        };
+        loop {
+            let Some((None, imports)) = scope.declarations(id, value) else {
+                return false;
+            };
+            match imports.as_slice() {
+                [] => return true,
+                [i] if i.glob
+                    && !i.absolute
+                    && !i.conditional
+                    && i.parts == ["super", id]
+                    && !scope.module.name.is_empty() =>
+                {
+                    let parent = scope.module.name.rsplit_once("::").map_or("", |(p, _)| p);
+                    let Some(outer) = Scope::find(self.target, parent) else {
+                        return false;
+                    };
+                    scope = outer;
+                }
+                _ => return false,
+            }
+        }
+    }
+
     pub(super) fn shadowed_macro(&self, id: &Ident) -> bool {
         let first = name(id);
         self.target.modules.iter().any(|module| {
