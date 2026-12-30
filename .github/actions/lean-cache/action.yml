@@ -1,0 +1,54 @@
+name: Reuse pinned Lean dependencies
+description: Copy checked common build products into a fresh job or save them after a main push
+inputs:
+  save-key:
+    description: Exact key from a cache miss on the same main push
+    required: false
+    default: ''
+outputs:
+  missing-key:
+    description: Key to populate when the current main build passes
+    value: ${{ steps.restore.outputs.cache-hit != 'true' && steps.identity.outputs.key || '' }}
+  restored:
+    description: Whether the cache was checked and installed in this job
+    value: ${{ steps.seed.outputs.ready == 'true' && 'true' || 'false' }}
+runs:
+  using: composite
+  steps:
+    - name: Identify the common Lean graph
+      id: identity
+      shell: bash
+      if: inputs.save-key == '' && env.REGISTRY == 'false'
+      run: python3 -B ci/lean_cache.py key
+    - name: Look up this platform and graph
+      id: restore
+      if: steps.identity.outcome == 'success'
+      continue-on-error: true
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/verificable-lean-objects
+        key: ${{ steps.identity.outputs.key }}
+        # Keep every main push independent of prior Lean builds.
+        lookup-only: ${{ github.event_name == 'push' }}
+    - name: Check the archive and prepare a private graph
+      id: seed
+      if: github.event_name != 'push' && steps.restore.outcome == 'success' && steps.restore.outputs.cache-hit == 'true' && steps.restore.outputs.cache-matched-key == steps.identity.outputs.key
+      shell: bash
+      env:
+        KEY: ${{ steps.identity.outputs.key }}
+        START: ${{ steps.identity.outputs.start }}
+      run: python3 -B ci/lean_cache.py restore
+    - name: Select common Lean objects only
+      id: stage
+      if: success() && inputs.save-key != '' && env.REGISTRY == 'false' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+      shell: bash
+      env:
+        KEY: ${{ inputs.save-key }}
+      run: python3 -B ci/lean_cache.py save
+    - name: Publish the checked dependency archive
+      if: success() && steps.stage.outputs.ready == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+      continue-on-error: true
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/verificable-lean-objects
+        key: ${{ inputs.save-key }}

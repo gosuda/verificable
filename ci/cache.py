@@ -185,12 +185,52 @@ def prepare_parallel(cache, before, home):
     print(f"Prepared a private Lake dependency copy in {time.monotonic() - start:.2f} s")
 
 
+def common_objects(cache):
+    graphs = list(cache.glob("lake-v1-*"))
+    check(len(graphs) == 1, "expected one restored graph")
+    graph = graphs[0]
+    check(not list(graph.glob("vrml-v2-*")), "tactics must build locally")
+    common = {
+        "hax": graph / "packages/hax/.lake/build/lib/lean/Hax.olean",
+        "aeneas": graph / "packages/aeneas/backends/lean/.lake/build/lib/lean/Aeneas.olean",
+    }
+    result = {}
+    for name, root in common.items():
+        check(root.is_file(), f"missing {name} library")
+        result[name] = {p: object_stamp(p) for p in root.parent.rglob("*.olean")}
+    return result
+
+
+def object_stamp(path):
+    info = path.stat()
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
+def unchanged(objects):
+    return sum(path.is_file() and object_stamp(path) == stamp
+               for path, stamp in objects.items())
+
+
 if __name__ == "__main__":
     xdg = Path(os.getenv("XDG_CACHE_HOME", ""))
     cache = ((xdg if xdg.is_absolute() else Path.home() / ".cache") / "verificable").resolve()
-    check(not cache.exists(), "requires a disposable runner with an empty Verificable cache")
-    cold, first = run("good")
-    before = snapshot(cold, cache)
+    restored = "--restored" in sys.argv[2:]
+    if restored:
+        check(os.environ.get("GITHUB_EVENT_NAME") in {"pull_request", "workflow_dispatch"}
+              and os.environ.get("REGISTRY") == "false"
+              and cache.is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)),
+              "only checked job-local CI caches may be restored")
+        previous_objects = common_objects(cache)
+        print("First proof starts with checked cross-run dependencies.")
+    else:
+        check(not cache.exists(), "requires a disposable runner with an empty Verificable cache")
+        print("First proof starts with an empty Verificable cache.")
+    good, first = run("good")
+    before = snapshot(good, cache)
+    if restored:
+        for library, objects in previous_objects.items():
+            print(f"{library} modules unchanged after Lake checks: "
+                  f"{unchanged(objects)}/{len(objects)}")
     warm, second = run("warm")
     after = snapshot(warm, cache)
     check(before == after, "shared objects or their Vermilion record changed")
@@ -198,8 +238,8 @@ if __name__ == "__main__":
     print("Reused four common objects. Both runs built private subjects and checked fresh proofs.")
     check_recovery(cache, before, first)
     check(snapshot(warm, cache) == before, "recovery modified the original cache")
-    for previous in (cold, warm):
+    for previous in (good, warm):
         check_private(previous)
         check_evidence(previous)
-    if sys.argv[2:] == ["--parallel"]:
+    if "--parallel" in sys.argv[2:]:
         prepare_parallel(cache, before, Path(sys.argv[1]) / "parallel-cache")

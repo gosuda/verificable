@@ -19,12 +19,13 @@ def check(condition, reason):
 
 
 archive = Path(sys.argv[1])
-release = "0.4.0"
+release = "0.5.0"
 prefix = f"verificable-{release}/"
 tracked = git("ls-tree", "-r", "--name-only", "HEAD", "--", "src", "tests", "lean",
               "cases", "examples/network.rs", "examples/lean_schedule",
               "examples/refund_schedule", "examples/tokio_refund.rs", "examples/fault_refund.rs",
-              "skills/verificable",
+              "examples/minimal_scenario.rs", "examples/refund_history.rs",
+              "examples/refund_recovery.rs", "skills/verificable",
               "demo/quota/quota.rs", "demo/quota/reproduce.sh",
               "demo/check.sh", "demo/grid", "demo/packet", "demo/refund", "demo/seller-balance",
               "README.md", "Cargo.lock", "LICENSE", "NOTICE").decode().splitlines()
@@ -90,10 +91,12 @@ with tarfile.open(archive, "r:gz") as package:
     examples = {e["name"]: e["path"] for e in manifest.get("example", [])}
     check(examples.get("network") == "examples/network.rs"
           and examples.get("lean_schedule") == "examples/lean_schedule/main.rs"
+          and examples.get("minimal_scenario") == "examples/minimal_scenario.rs"
           and examples.get("refund_schedule") == "examples/refund_schedule/main.rs"
           and all(path in names for path in examples.values()),
           "missing network, Lean or refund example or packaged example source")
-    for name in ("tokio_refund", "fault_refund"):
+    check("cases/refund_history.rs" in names, "missing sequential refund contract")
+    for name in ("tokio_refund", "fault_refund", "refund_history", "refund_recovery"):
         check(any(e["name"] == name and e["path"] == f"examples/{name}.rs"
                   and e.get("required-features") == ["tokio"] for e in manifest["example"]),
               f"expected {name} behind the tokio feature")
@@ -119,6 +122,11 @@ with tarfile.open(archive, "r:gz") as package:
              for section in sections]
     check(sections and contents.strip() == "\n".join(links) + "\n\n</details>",
           "expected a collapsed link to each README section in order above the badges")
+    headings = re.findall(r"^#{1,6} (.+)$", readme, re.M)
+    labels = [re.sub(r"\[([^]]+)\]\([^)]+\)", r"\1", heading) for heading in headings]
+    anchors = {re.sub(r"[^\w -]", "", label.lower()).replace(" ", "-") for label in labels}
+    missing = set(re.findall(r"\]\(#([^)]+)\)", readme)) - anchors
+    check(not missing, f"missing README headings for links to {sorted(missing)}")
     badge_block, _, after_badges = badges.partition("</p>")
     rows = badge_block.split("<br>")
     check(title.strip() == f"# Verificable\n\n**{formula}**"
@@ -192,8 +200,12 @@ with tarfile.open(archive, "r:gz") as package:
           and all(f"```text\n$verificable {start}" in readme for start in prompts),
           "missing skill prompts or README anchors")
     # tests/documentation.rs runs the examples for loops and async functions.
-    plain, reading, sample, insert, bank, consumer = re.findall(
+    plain, reading, sample, insert, bank, consumer, weak = re.findall(
         r"^```rust\n(.*?)^```$", readme, flags=re.S | re.M)
+    check(weak.count("#[hax_lib::ensures(|r| r <= paid)]") == 2
+          and all(f"cargo verificable test --pbt --function {name} weak.rs" in readme
+                  and f"pub fn {name}(" in weak for name in ("refund_zero", "refund_full")),
+          "missing the weak refund contract or one of its implementations")
     snippets = re.findall(r"^~~~rust\n(.*?)^~~~$", readme, flags=re.S | re.M)
     echo, = (s for s in snippets if "pub async fn echo(" in s)
     identity, = (s for s in snippets if "pub fn id<T" in s)
@@ -264,6 +276,7 @@ with tarfile.open(archive, "r:gz") as package:
         (dest / "tests/fixtures/withdraw.rs").write_bytes(read(fixture))
         (dest / "packet.rs").write_text(sample)
         (dest / "plain.rs").write_text(plain)
+        (dest / "weak.rs").write_text(weak)
         (dest / "insert.rs").write_text(insert)
         (dest / "echo.rs").write_text(echo)
         (dest / "id.rs").write_text(identity)

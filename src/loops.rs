@@ -237,9 +237,13 @@ mod tests {
             .replace("walk_loop", "caller")
             .replace("(n :", "(n y :")
             .replace("caller.spec n :=", "caller.spec n y :=");
-        other
-            .direct_calls
-            .insert("caller".into(), ("walk".into(), vec![0, 1]));
+        other.direct_calls.insert(
+            "caller".into(),
+            crate::input::calls::sites(
+                &syn::parse_str("fn caller(n:u16,y:u16)->u16{walk(n,y)}").unwrap(),
+            )
+            .unwrap(),
+        );
         assert!(proof::scripts_for(&other.targets, &template, &[], &other.direct_calls).is_err());
     }
 }

@@ -4,10 +4,11 @@ set -euo pipefail
 mkdir "$1"
 cp cases/calls.rs "$1/original.rs"
 cd "$1"
-code=0
-cargo verificable --function forward original.rs 2> rejected.txt || code=$?
-test "$code" = 2
-grep -F 'prove both' rejected.txt
+cargo verificable --function forward original.rs | tee selected.txt
+for target in choose forward; do
+  grep -F "verified subject.$target.spec.proof " selected.txt
+done
+grep -F 'replayed 2 theorem(s)' selected.txt
 
 cargo verificable --keep good original.rs | tee report.txt
 cmp original.rs good/src/lib.rs

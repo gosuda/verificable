@@ -1,10 +1,14 @@
 mod compare;
+mod corpus;
 mod doctor;
+mod fault;
 mod generalize;
 mod init;
+mod inventory;
 mod mutate;
 mod output;
 mod testing;
+mod timeline;
 
 use output::Failure;
 use std::{
@@ -15,18 +19,24 @@ use std::{
     process::ExitCode,
     time::Duration,
 };
-use verificable::{Error, Scan, Scope, SelectionReport, Verifier, testing::Edition};
+use verificable::{CallGraph, Error, Scan, Scope, SelectionReport, Verifier, testing::Edition};
 
 const HELP: &str = concat!(
     "\
 cargo verificable [--json] [--strict|--function NAME] [--edition 2021|2024] [--keep NEW_DIR] [--timeout SECONDS] [--no-cache] [--verbose] [--] FILE.rs
 cargo verificable doctor
+cargo verificable inventory --trusted [--package NAME] [--lib | --bin NAME] [--target TRIPLE] [--features LIST] [--no-default-features] [--all-features] [--release] [--prove [--timeout SECONDS]] [--required FILE] [--json]
+cargo verificable timeline [--scenario [PACKAGE::]NAME] [--format text|html] [--] FILE
+cargo verificable corpus save --from REPORT.json --dir DIR TARGET [--json]
+cargo verificable corpus run --dir DIR TARGET [--json]
 cargo verificable generalize [--json] [--test NAME | --all-tests [--write | --replace]]
-cargo verificable mutate [--json] [--list] [--package NAME | --workspace] [--file GLOB] [--in-diff FILE] [--lib | --test NAME] [--limit N] [--timeout SECONDS] [--pbt] [--lean] [--compare BEFORE.json] [--id ID]
+cargo verificable mutate [--json] [--list | --suggest] [--package NAME | --workspace] [--file GLOB] [--in-diff FILE] [--lib | --test NAME] [--limit N] [--timeout SECONDS] [--pbt] [--lean] [--compare BEFORE.json] [--id ID]
+cargo verificable fault [--list | --run] [--file PATH | --in-diff FILE] [--package NAME] [--lib | --test NAME] [--limit N] [--timeout SECONDS] [--id ID] [--nth N] [--action ACTION] [--json]
 cargo verificable test [--json] [--prove | --pbt] [--function NAME] [--cases N] [--miri-cases N] [--seed N] [--edition YEAR] [--replay TOKEN] [--dst-replay TOKEN] [--timeout SECONDS] [--keep NEW_DIR] [--no-cache] [--verbose] [--] [FILE.rs]
 cargo verificable scan [--json] [--function NAME] [--] FILE.rs
 cargo verificable compare --baseline OLD.rs [--json] [--recheck [--edition 2021|2024]] [--function NAME] [--] NEW.rs
 cargo verificable init [--test] [--function NAME] [--] [FILE.rs]
+cargo verificable init --automation [--write] [--json]
 cargo verificable update-reduced [--apply]
 cargo verificable {--help|--version|--print-skill}
 
@@ -44,6 +54,11 @@ Both changes run Cargo tests first. Only use them on trusted projects.
 Shared files and edits that change init's production exclusions need review.
 mutate uses cargo-mutants 27.1.0 to check which implementation changes tests catch.
 Use mutate --list to preview and mutate --help for test scope and exit codes.
+mutate --suggest checks possible regression tests for missed edits in copies.
+fault lists possible faults. Use --run only on trusted projects to inject in copies.
+timeline renders a saved project report or fault trace locally. It runs no tests.
+corpus saves a failing input or scenario for regression tests. See corpus --help.
+inventory runs Cargo for one trusted target. Use --help for build and proof scope.
 Register named I/O failures, short writes and lost responses with testing::fault.
 test runs contracts as property-based tests on functions that cannot be proved.
 test --pbt --function NAME FILE.rs also samples a proof candidate. It never verifies it.
@@ -67,7 +82,11 @@ compare checks contracts and scope against a reviewed file without running proof
 Exit 5 means the comparison needs independent review, even after a successful recheck.
 doctor checks local prerequisites offline. It does not install tools or run proofs.
 Use native Linux GNU x86-64/arm64 or macOS arm64 for proofs. On Windows use WSL.
---function selects exactly one source name. --strict requires a standalone file.
+Proofs with --function select one root and all its same-file scalar dependencies.
+Calls in scalar expressions take and return bool, u8, u16, u32 or u64 by value.
+Each helper needs its own proof. Calls in contracts, recursion and imports are unsupported.
+For a same-file caller, --replay checks one recorded test. Run --prove separately.
+--strict requires a standalone file without helper calls.
 Automatic partial verification reports its exclusions and exits 4.
 Use - for stdin. Mixed and incomplete contracts are rejected.
 Proofs require cargo-hax 0.5.1, rustup, elan/Lake, Git, curl and a C toolchain.
@@ -80,6 +99,8 @@ Run cargo add --dev 'verificable@=",
     env!("CARGO_PKG_VERSION"),
     "' first. init itself does not verify the file.
 init --test registers a test that also runs the property-based tests.
+init --automation previews advisory PR checks for mutations and faults.
+Add --write to install them in a new workflow.
 update-reduced previews changes to the generated test. Only --apply writes them.
 Review contract changes before applying. Run cargo test to verify the result.
 scan and registration comparisons require no hax or Lean build.
@@ -105,21 +126,21 @@ fn run() -> Result<(), (u8, String)> {
         args.next();
     }
     let usage = || (2, HELP.to_owned());
-    if args.peek().is_some_and(|a| a == "mutate") {
+    type Command = fn(Vec<OsString>) -> Result<(), (u8, String)>;
+    let command: Option<Command> = match args.peek().and_then(|arg| arg.to_str()) {
+        Some("compare") => Some(compare::run),
+        Some("fault") => Some(fault::run),
+        Some("corpus") => Some(corpus::run),
+        Some("generalize") => Some(generalize::run),
+        Some("inventory") => Some(inventory::run),
+        Some("mutate") => Some(mutate::run),
+        Some("test") => Some(testing::run),
+        Some("timeline") => Some(timeline::run),
+        _ => None,
+    };
+    if let Some(run_command) = command {
         args.next();
-        return mutate::run(args.collect());
-    }
-    if args.peek().is_some_and(|a| a == "generalize") {
-        args.next();
-        return generalize::run(args.collect());
-    }
-    if args.peek().is_some_and(|a| a == "compare") {
-        args.next();
-        return compare::run(args.collect());
-    }
-    if args.peek().is_some_and(|a| a == "test") {
-        args.next();
-        return testing::run(args.collect());
+        return run_command(args.collect());
     }
     if args.peek().is_some_and(|a| a == "update-reduced") {
         args.next();
@@ -138,6 +159,10 @@ fn run() -> Result<(), (u8, String)> {
     }
     if args.peek().is_some_and(|a| a == "init") {
         args.next();
+        if args.peek().is_some_and(|arg| arg == "--automation") {
+            args.next();
+            return init::automation::run(args.collect());
+        }
         let tested = args.peek().is_some_and(|arg| arg == "--test");
         let register = if tested {
             args.next();
@@ -288,7 +313,7 @@ fn verify_source(
 ) -> Result<(), (u8, String)> {
     // Preserve the inventory even when a later stage fails. On success use
     // the exact selection that was sent to the verifier.
-    let inventory = verificable::scan(source, function).ok();
+    let inventory = verificable::scan_with_calls(source, function).ok();
     if !json
         && let Some(scan) = &inventory
         && scan.blockers.is_empty()
@@ -313,7 +338,7 @@ fn verify_source(
                     })
                     .ok_or_else(|| Error::Evidence("verification inventory mismatch".into()))?;
                 Ok(SelectionReport {
-                    scan: scan.clone(),
+                    scan: scan.scan.clone(),
                     report,
                 })
             })
@@ -332,13 +357,25 @@ fn verify_source(
             failure(error)
         }
     })?;
+    let Some(graph) = inventory.filter(|graph| graph.scan == selected.scan) else {
+        let error = Error::Evidence("proof selection differs from the call inventory".into());
+        return Err(if json {
+            output::reject(strict, None, Failure::Verify(&error), Some(edition))
+        } else {
+            failure(error)
+        });
+    };
     if json {
-        return output::verified(strict, &selected, edition);
+        return output::verified(strict, &selected, &graph, edition);
     }
     let SelectionReport { scan, report } = selected;
     let scope = scan.scope;
-    if !strict && (scope != Scope::File || scan.targets.iter().any(|t| t.name != t.extracted)) {
-        describe(&scan);
+    if !strict
+        && (scope != Scope::File
+            || !graph.calls.is_empty()
+            || scan.targets.iter().any(|t| t.name != t.extracted))
+    {
+        describe_graph(&graph);
     }
     for (theorem, target) in report.theorems.iter().zip(&scan.targets) {
         println!(
@@ -413,6 +450,34 @@ fn diagnostics(scan: &Scan) {
     }
 }
 
+fn describe_graph(scan: &CallGraph) {
+    describe(scan);
+    for t in &scan.targets {
+        if let Some(contract) = scan.contracts.get(&t.name) {
+            let pre = contract
+                .requires
+                .as_ref()
+                .map_or_else(|| "-".to_owned(), |r| format!("{r:?}"));
+            println!(
+                "contract {} requires={pre} ensures={:?}",
+                t.name, contract.ensures
+            );
+        }
+        for site in scan.calls.get(&t.name).into_iter().flatten() {
+            let args = site
+                .arguments
+                .iter()
+                .map(|r| format!("{}..{}", r.start, r.end))
+                .collect::<Vec<_>>()
+                .join(",");
+            println!(
+                "call {} -> {} bytes={}..{} arguments={args}",
+                t.name, site.callee, site.range.start, site.range.end
+            );
+        }
+    }
+}
+
 fn describe(scan: &Scan) {
     println!(
         "scope={} targets={} excluded={} (standalone source semantics)",
@@ -449,7 +514,7 @@ fn describe(scan: &Scan) {
 }
 
 fn inspect_source(source: &str, function: Option<&str>, json: bool) -> Result<(), (u8, String)> {
-    let scan = verificable::scan(source, function).map_err(|error| {
+    let scan = verificable::scan_with_calls(source, function).map_err(|error| {
         if json {
             println!(
                 "{}",
@@ -463,7 +528,7 @@ fn inspect_source(source: &str, function: Option<&str>, json: bool) -> Result<()
         println!("{}", scan.json());
     } else {
         println!("scan only, no proofs run");
-        describe(&scan);
+        describe_graph(&scan);
         diagnostics(&scan);
     }
     if !scan.blockers.is_empty() {

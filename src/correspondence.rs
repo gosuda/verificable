@@ -11,8 +11,11 @@ use crate::{
     input::{Input, Target},
 };
 use eval::Eval;
-use std::fmt::Write;
-use syn::{Expr, FnArg, Item, Stmt, Type};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt::Write,
+};
+use syn::{Expr, FnArg, Item, Type};
 
 /// Names in the symbolic store are Rust places. Their initial values and the
 /// final postcondition inputs are projections of positional Lean binders.
@@ -98,41 +101,29 @@ fn contracts(
     Ok((pre, post.unwrap_or_else(|| "  RustM.ok true".into())))
 }
 
-// Call a separately related source definition. Read arguments in syntax
-// order, including repetitions, not from the direct-call audit plan.
-fn call(model: &Model<'_>, edge: &(String, Vec<usize>)) -> Result<(String, String), String> {
-    let [Stmt::Expr(Expr::Call(c), None)] = model.block.stmts.as_slice() else {
-        return Err("missing source call".into());
-    };
-    let Expr::Path(path) = &*c.func else {
-        return Err("expected a direct source call".into());
-    };
-    let callee = path.path.get_ident().ok_or("indirect source call")?;
-    if callee != &edge.0 || c.args.len() != edge.1.len() {
-        return Err("inconsistent source call".into());
-    }
-    let mut args = Vec::new();
-    for (expr, &index) in c.args.iter().zip(&edge.1) {
-        let Expr::Path(path) = expr else {
-            return Err("expected a source parameter".into());
-        };
-        let arg = path.path.get_ident().ok_or("qualified source argument")?;
-        let (position, (_, _, value)) = model
-            .bindings
-            .iter()
-            .enumerate()
-            .find(|(_, (key, _, _))| arg == key)
-            .ok_or("unbound source argument")?;
-        if position != index {
-            return Err("inconsistent direct-call parameter".into());
+// Read signatures from Rust at each boundary. In particular correspondence
+// never infers the result type of a call from the hax output or its caller.
+#[derive(Default)]
+pub(crate) struct Signatures(HashMap<String, (Vec<String>, String)>);
+
+impl Signatures {
+    pub(crate) fn read(file: &syn::File) -> Self {
+        let mut signatures = Self::default();
+        for item in &file.items {
+            if let Item::Fn(f) = item
+                && let Ok(m) = state::scalar_function(f)
+            {
+                signatures
+                    .0
+                    .insert(f.sig.ident.to_string(), (m.inputs, m.result));
+            }
         }
-        args.push(value.as_str());
+        signatures
     }
-    let function = format!("_root_.Verificable.Source.«{callee}».body");
-    Ok((
-        format!("  {function} {}", args.join(" ")),
-        format!("{function}_eq"),
-    ))
+
+    pub(crate) fn check(&self, f: &syn::ItemFn) -> Result<(), String> {
+        Eval::body(&state::scalar_function(f)?, false, Some(self)).map(drop)
+    }
 }
 
 fn equation(
@@ -196,6 +187,7 @@ fn target_script(
     input: &Input<'_>,
     target: &Target,
     selected: Option<&Selected>,
+    signatures: &Signatures,
     script: &mut String,
 ) -> Result<(), String> {
     let name = &target.name;
@@ -207,19 +199,40 @@ fn target_script(
         script.push_str(&state::layout(file, method)?);
     }
     let (pre, post) = contracts(&model, input.mode, target.requires)?;
-    let body = if let Some(edge) = input.direct_calls.get(name) {
-        let (rhs, hint) = call(&model, edge)?;
-        model.unfold.push(hint);
-        rhs
-    } else {
-        if target.scalar_loop.is_some() {
-            model.unfold.push(format!("_root_.subject.{name}_loop"));
-            model
-                .unfold
-                .push(format!("_root_.subject.{name}_loop.body"));
+    let calls = input.direct_calls.get(name);
+    if let Some(sites) = calls {
+        let f = file
+            .items
+            .iter()
+            .find_map(|item| match item {
+                Item::Fn(f) if f.sig.ident == name => Some(f),
+                _ => None,
+            })
+            .ok_or("missing scalar caller")?;
+        if crate::input::calls::sites(f)? != *sites {
+            return Err("inconsistent source calls".into());
         }
-        Eval::body(&model, target.scalar_loop.is_some())?
-    };
+        let mut seen = HashSet::new();
+        for call in sites {
+            if seen.insert(&call.callee) {
+                model.unfold.push(format!(
+                    "_root_.Verificable.Source.«{}».body_eq",
+                    call.callee
+                ));
+            }
+        }
+    }
+    if target.scalar_loop.is_some() {
+        model.unfold.push(format!("_root_.subject.{name}_loop"));
+        model
+            .unfold
+            .push(format!("_root_.subject.{name}_loop.body"));
+    }
+    let body = Eval::body(
+        &model,
+        target.scalar_loop.is_some(),
+        calls.map(|_| signatures),
+    )?;
     equation(script, name, &model, "body", &body, &model.unfold);
     if let Some(pre) = pre {
         equation(script, name, &model, "pre", &pre, &[]);
@@ -250,17 +263,33 @@ set_option linter.unusedVariables false
 set_option linter.unusedSimpArgs false
 "#,
     );
-    // Direct helpers have no further callees. Emit them before callers even
-    // if the Rust definition comes later in the file.
-    let mut order: Vec<_> = input.targets.iter().enumerate().collect();
-    order.sort_by_key(|(_, t)| input.direct_calls.contains_key(&t.name));
-    for (i, t) in order {
-        target_script(&file, input, t, selected.get(i), &mut script).map_err(|why| {
-            Error::Evidence(format!(
-                "unsupported source correspondence for {}: {why}",
-                t.name
-            ))
-        })?;
+    let signatures = Signatures::read(&file);
+    let index: HashMap<_, _> = input
+        .targets
+        .iter()
+        .enumerate()
+        .map(|(i, t)| (t.name.as_str(), i))
+        .collect();
+    let order = crate::input::calls::order(
+        input.targets.iter().map(|t| t.name.as_str()),
+        &input.direct_calls,
+    );
+    if order.len() != input.targets.len() || index.len() != input.targets.len() {
+        return Err(Error::Evidence(
+            "incomplete or recursive source call graph".into(),
+        ));
+    }
+    for name in order {
+        let i = index[name];
+        let t = &input.targets[i];
+        target_script(&file, input, t, selected.get(i), &signatures, &mut script).map_err(
+            |why| {
+                Error::Evidence(format!(
+                    "unsupported source correspondence for {}: {why}",
+                    t.name
+                ))
+            },
+        )?;
     }
     script.push_str("\nend Verificable.Source\n");
     Ok(script)

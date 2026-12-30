@@ -48,8 +48,9 @@
 //!
 //! let start = |&value: &u64| Publication { value, written: false, read: None };
 //! let observe = |m: &Publication| (m.value, m.written, m.read);
-//! let fixed = Cases::fixed([0]).check("publish-v1", start, observe);
+//! let (fixed, sampling) = Cases::fixed([0]).check_with_sampling("publish-v1", start, observe);
 //! assert_eq!((fixed.status, fixed.paths), (Status::Passed, 2));
+//! assert_eq!(sampling.seeded_samples, 0); // DFS exhausted both orders.
 //! let report = Cases::any::<u64>().seed(42).check("publish-v1", start, observe);
 //! assert_eq!(report.status, Status::Failed);
 //! let original = report.first_failure.unwrap();
@@ -125,6 +126,9 @@
 //! after you count decisions in the visitor.
 //! The same limits apply per sweep. Direct iteration leaves checking
 //! coverage, precondition exhaustion and errors to the caller.
+//! [`Limits::seeded_sample_limit`] is a per-plan upper bound. Use
+//! [`Batch::check_with_sampling`] to count the seeded paths actually tried.
+//! Each input starts sampling with its own two round-robin orders.
 //!
 //! A single fixed input uses [`Config::single`]. Other batches default to
 //! 1024 attempts including rejects and duplicates, 64 systematic paths
@@ -161,14 +165,14 @@ pub use input::{Arbitrary, Generator};
 pub use model::ModelFailure;
 pub(super) use recording::Observed;
 pub use recording::{Failure, ReplayError};
-pub use report::{Execution, Interruption, Report, Shrink, Status};
+pub use report::{Execution, Interruption, Report, Sampling, Shrink, Status};
 use required::Conditions;
 #[doc(hidden)]
 pub use required::{Argument as __Argument, guided as __guided};
 
 use super::{
     harness::choices::Rng,
-    schedule::{Limits, Seed},
+    schedule::{Limits, ROUND_ROBINS, Seed},
 };
 
 /// Bounds for one batch. Defaults allow 32 distinct generated inputs and
@@ -425,6 +429,25 @@ pub struct Plan<'a, C> {
     pub limits: Limits,
 }
 
+fn split_paths(limits: Limits, capacity: usize) -> (usize, usize) {
+    // A u128 holds two usize counts and the rounded product even on 64-bit
+    // targets. No addition or multiplication of user limits may wrap.
+    let requested = limits.paths as u128 + limits.samples as u128;
+    if requested <= capacity as u128 {
+        return (limits.paths, limits.samples);
+    }
+    let first_seeded = ROUND_ROBINS + 1;
+    if limits.paths == 0 || limits.samples == 0 || capacity <= first_seeded {
+        let paths = limits.paths.min(capacity);
+        return (paths, capacity - paths);
+    }
+    let share = (capacity as u128 * limits.samples as u128 + requested / 2) / requested;
+    let samples = (share as usize)
+        .max(first_seeded.min(limits.samples))
+        .min(capacity - 1);
+    (capacity - samples, samples)
+}
+
 impl<C> Batch<'_, C> {
     fn add(&mut self, input: C, choices: Option<Vec<u64>>)
     where
@@ -448,8 +471,12 @@ impl<C> Batch<'_, C> {
 
     /// Reserve each input's share before running any model. The same plans
     /// apply even if another executor finishes its paths sooner. Each path
-    /// reserves its full step limit. Systematic paths take priority over
-    /// samples. A smaller number of plans than inputs signals interruption.
+    /// reserves its full step limit. Under pressure, split slots in the
+    /// requested ratio, rounded to the nearest sample. With both modes
+    /// enabled and at least four slots, keep at least one systematic path,
+    /// both round robins and one seeded draw, subject to each mode's cap.
+    /// For one to three slots systematic paths keep priority. A smaller
+    /// number of plans than inputs signals interruption.
     pub fn plans(&self) -> impl ExactSizeIterator<Item = Plan<'_, C>> {
         let Config {
             limits,
@@ -468,8 +495,7 @@ impl<C> Batch<'_, C> {
                 let share = |total: usize| total / n + usize::from(index < total % n);
                 let steps = limits.steps.min(share(max_steps));
                 let capacity = share(max_paths).min(share(max_steps) / steps);
-                let paths = limits.paths.min(capacity);
-                let samples = limits.samples.min(capacity - paths);
+                let (paths, samples) = split_paths(limits, capacity);
                 Plan {
                     input,
                     seed: self.seed.wrapping_add(index as u64),

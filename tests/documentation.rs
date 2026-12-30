@@ -126,6 +126,7 @@ fn both_guides_show_mutation_and_fault_experiments_with_their_limits() {
         }
     }
     for prefix in [
+        "$verificable Preview cargo verificable init --automation",
         "$verificable Find gaps",
         "$verificable Check refund retries",
     ] {
@@ -143,6 +144,9 @@ fn both_guides_show_mutation_and_fault_experiments_with_their_limits() {
         for part in [
             "cargo install cargo-mutants --version '=27.1.0' --locked",
             "cargo verificable mutate --list --file src/lib.rs",
+            "cargo verificable mutate --lib --suggest --json",
+            "cargo verificable fault --list --file src/lib.rs --json",
+            "cargo verificable init --automation",
             "cargo verificable test --pbt --function NAME FILE.rs",
             "comparison.newly_caught",
             "unproven",
@@ -258,6 +262,45 @@ fn both_documents_and_the_help_explain_every_exit_code() {
 fn the_readme_explains_every_kind_of_failure() {
     for kind in Kind::ALL {
         assert!(section(README).contains(&format!("- `{kind}`: ")), "{kind}");
+    }
+}
+
+#[test]
+fn independent_refund_examples_expose_two_implementations_allowed_by_a_weak_contract() {
+    let section = README
+        .split_once("### Can a wrong refund pass verification?")
+        .unwrap()
+        .1;
+    let source = block(section, "rust");
+    let strengthened = section
+        .split_once("Replace each postcondition with\n`")
+        .unwrap()
+        .1
+        .split_once('`')
+        .unwrap()
+        .0;
+    let precise = source.replace("#[hax_lib::ensures(|r| r <= paid)]", strengthened);
+    let tester = Tester::default();
+    for function in ["refund_zero", "refund_full"] {
+        let weak = tester.sample(source, function).unwrap();
+        assert_eq!(weak.exit_code(), 6, "{}", weak.text("weak.rs"));
+        let strong = tester.sample(&precise, function).unwrap();
+        assert_eq!(strong.exit_code(), 7, "{}", strong.text("precise.rs"));
+        let failure = strong.targets[0].failure.as_ref().unwrap();
+        assert!(failure.reproduced);
+        assert_eq!(failure.kind, Kind::EnsuresViolated);
+        let input = |name| {
+            failure
+                .input
+                .iter()
+                .find(|(key, _)| key == name)
+                .unwrap()
+                .1
+                .parse::<u64>()
+                .unwrap()
+        };
+        let result = failure.result.as_ref().unwrap().parse::<u64>().unwrap();
+        assert_ne!(result, input("paid").min(input("requested")));
     }
 }
 

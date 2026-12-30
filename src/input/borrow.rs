@@ -8,6 +8,7 @@ pub(super) struct Access<'a> {
     reference: Option<&'a Ident>,
     mutable: bool,
     post: bool,
+    pub(super) calls: bool,
 }
 
 impl<'a> Access<'a> {

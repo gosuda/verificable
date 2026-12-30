@@ -30,12 +30,14 @@ mod analyze;
 mod asynchronous;
 pub mod cases;
 mod contract;
+pub mod corpus;
 pub mod dst;
 mod edition;
 mod execute;
 pub mod fault;
 mod generation;
 mod generic;
+pub mod history;
 mod listing;
 mod mentions;
 mod names;
@@ -46,9 +48,11 @@ mod project;
 mod prove;
 mod report;
 mod run;
+pub mod scenario;
 pub mod schedule;
 #[cfg(feature = "tokio")]
 pub mod sim;
+pub mod storage;
 pub mod threads;
 mod types;
 
@@ -94,6 +98,8 @@ pub struct Tester {
     /// that contains it, because the same code can behave differently.
     pub edition: Edition,
     /// Run only this recorded input. Needs exactly one selected function.
+    /// Same-file callers retain their earlier test recordings even when
+    /// they now qualify for proof. Replay and prove them separately.
     pub replay: Option<String>,
     /// Prove the functions that Lean can check, after the tests pass.
     pub prove: bool,
@@ -131,6 +137,7 @@ pub struct Pin<'a> {
 impl Tester {
     /// List what [`Self::test`] would do, without running anything. Tested
     /// functions are `incomplete` here and provable ones `proof_required`.
+    /// A named proof includes its transitive helpers, each with its own header.
     pub fn plan(&self, source: &str, function: Option<&str>) -> Result<TestReport, Error> {
         let selection = generic::Selection::new(function)?;
         let file = analyze::selected(source, &selection)?;
@@ -144,7 +151,27 @@ impl Tester {
         function: Option<&str>,
         sample: bool,
     ) -> Result<(TestReport, Vec<&'a analyze::Function>), Error> {
-        let named = |f: &&analyze::Function| function.is_none_or(|name| f.name == name);
+        // A caller that now qualifies for proof may have an earlier failure
+        // recorded without --pbt. Replay that exact input as a test.
+        let replay_call = self.replay.is_some()
+            && function.is_some_and(|name| file.scan.calls.contains_key(name));
+        if replay_call && self.prove {
+            return Err(Error::Input(
+                "choose either replay or proof for a same-file caller".into(),
+            ));
+        }
+        let sample = sample || replay_call;
+        // Pin and report the same definitions the proof actually needs.
+        // An explicit sample or recording still runs one function.
+        let dependencies = function
+            .filter(|name| !sample && file.scan.calls.contains_key(*name))
+            .map(|root| crate::input::calls::reachable(root, &file.scan.calls));
+        let named = |f: &&analyze::Function| {
+            function.is_none_or(|name| f.name == name)
+                || dependencies
+                    .as_ref()
+                    .is_some_and(|d| d.contains(f.name.as_str()))
+        };
         let mut selected: Vec<_> = file.functions.iter().filter(named).collect();
         // `Type::method` can also be the name of a function inside another.
         if function.is_some() && selected.iter().any(|f| f.callable) {

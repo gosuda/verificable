@@ -99,6 +99,29 @@ impl<F> Execution<F> {
     }
 }
 
+/// Actual seeded paths across the inputs visited by [`Batch::check_with_sampling`].
+/// Excludes round robins, input generation, shrinking and exact replay.
+/// A custom [`Batch::run`] executor can have its own sampling policy.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Sampling {
+    /// Seeded starts, including a possible final interrupted path.
+    pub seeded_starts: usize,
+    /// Seeded paths that completed or failed, a subset of [`Report::samples`].
+    pub seeded_samples: usize,
+}
+
+impl Sampling {
+    pub(in crate::testing) fn observe<I, E>(&mut self, run: &Run<I, E>) {
+        if run.seed.is_some() {
+            self.seeded_starts += 1;
+            self.seeded_samples += usize::from(matches!(
+                run.outcome,
+                Outcome::Complete | Outcome::Failed(_)
+            ));
+        }
+    }
+}
+
 /// Extra work spent reducing the first failure, separate from search counts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Shrink {
@@ -128,6 +151,8 @@ pub struct Report<F> {
     pub probes: usize,
     pub exhausted: bool,
     pub paths: usize,
+    /// Finished samples, including failures. The built-in scheduler starts
+    /// with up to two round robins per input. See [`Sampling`] for seeded draws.
     pub samples: usize,
     pub steps: usize,
     pub failures: usize,

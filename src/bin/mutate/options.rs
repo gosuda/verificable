@@ -3,20 +3,31 @@ use serde::Serialize;
 use std::{ffi::OsString, path::PathBuf, process::Command, time::Duration};
 
 pub(super) const HELP: &str = "\
-cargo verificable mutate [--json] [--list] [--package NAME | --workspace]
+cargo verificable mutate [--json] [--list | --suggest] [--package NAME | --workspace]
     [--file GLOB] [--in-diff FILE] [--lib | --test NAME] [--limit N]
     [--timeout SECONDS] [--pbt] [--lean] [--compare BEFORE.json] [--id ID]
 
 Run from the root of a trusted Cargo project. Requires cargo-mutants 27.1.0.
 --list discovers mutations without running tests. Only implementations change.
 --file and --in-diff restrict the code to change. --lib and --test restrict tests.
---id selects one reported mutation. --limit selects at most N mutations.
+--id selects one reported mutation. --limit selects at most N (default all).
 --timeout bounds each command in seconds (default 120). Cargo runs offline.
 Tests and build scripts can run arbitrary code. Copies are not security sandboxes.
 
 The original and each runnable mutation must give repeatable Cargo outcomes.
 --pbt and --lean report separate evidence for supported standalone functions.
 Both use the package edition. Lean rechecks support Rust 2021 and 2024.
+--suggest looks for one regression per missed edit. It never writes the project.
+Use one package and library tests (no --test). Start with --lib --limit 5.
+Use a single-expression function at the library root with 1 to 4 bool or
+fixed-width integer inputs and a scalar result (up to 64 bits). Supply
+hax_lib::ensures or a direct unit-test comparison to a named input.
+PBT samples one rule with seed 0 and honors hax_lib::requires. Each sample
+and each Cargo command gets --timeout. Only the new test runs in each replay.
+Confirmed means two original passes and two matching assertion failures
+on that edit. Review the rule before copying it. The score stays unchanged.
+Unavailable means no supported witness. Incomplete means a check did not
+finish reliably. See each suggestion for the reason. No test is installed.
 --compare matches IDs from an earlier mutate --json run with the same test scope.
 When adding tests alone, select the original implementation with --file.
 Exit 0 means listed or all selected mutations caught, 7 missed, 8 incomplete,
@@ -24,16 +35,17 @@ Exit 0 means listed or all selected mutations caught, 7 missed, 8 incomplete,
 
 #[derive(Debug, Default, Serialize)]
 pub(super) struct Scope {
-    package: Option<String>,
-    workspace: bool,
+    pub package: Option<String>,
+    pub workspace: bool,
     lib: bool,
-    test: Option<String>,
+    pub test: Option<String>,
 }
 
 #[derive(Debug)]
 pub(super) struct Options {
     pub scope: Scope,
     pub list: bool,
+    pub suggest: bool,
     pub pbt: bool,
     pub lean: bool,
     pub compare: Option<PathBuf>,
@@ -49,6 +61,7 @@ impl Options {
         let mut opts = Self {
             scope: Scope::default(),
             list: false,
+            suggest: false,
             pbt: false,
             lean: false,
             compare: None,
@@ -74,6 +87,7 @@ impl Options {
             match flag {
                 "--json" => {}
                 "--list" => opts.list = true,
+                "--suggest" => opts.suggest = true,
                 "--pbt" => opts.pbt = true,
                 "--lean" => opts.lean = true,
                 "--file" => opts.file = Some(value()?),
@@ -111,6 +125,9 @@ impl Options {
         if opts.scope.lib && opts.scope.test.is_some() {
             return Err("choose either --lib or --test".into());
         }
+        if opts.list && opts.suggest {
+            return Err("choose either --list or --suggest".into());
+        }
         if opts.list && (opts.pbt || opts.lean || opts.compare.is_some()) {
             return Err("--list cannot run observers or compare results".into());
         }
@@ -125,19 +142,10 @@ impl Options {
         Ok(opts)
     }
 
-    fn packages(&self, command: &mut Command) {
-        if self.scope.workspace {
-            command.arg("--workspace");
-        }
-        if let Some(p) = &self.scope.package {
-            command.args(["--package", p]);
-        }
-    }
-
     pub fn discovery(&self) -> Command {
         let mut cmd = Command::new("cargo-mutants");
         cmd.args(["mutants", "--list", "--json", "--no-config"]);
-        self.packages(&mut cmd);
+        self.scope.packages(&mut cmd);
         if let Some(file) = &self.file {
             cmd.args(["--file", file]);
         }
@@ -148,6 +156,32 @@ impl Options {
     }
 
     pub fn cargo_test(&self, locked: bool) -> Command {
+        self.scope.cargo_test(locked)
+    }
+}
+
+impl Scope {
+    fn packages(&self, command: &mut Command) {
+        if self.workspace {
+            command.arg("--workspace");
+        }
+        if let Some(p) = &self.package {
+            command.args(["--package", p]);
+        }
+    }
+
+    pub fn regression(package: &str, locked: bool, name: &str) -> Command {
+        let library = Self {
+            package: Some(package.to_owned()),
+            lib: true,
+            ..Self::default()
+        };
+        let mut cmd = library.cargo_test(locked);
+        cmd.args(["--exact", name]);
+        cmd
+    }
+
+    fn cargo_test(&self, locked: bool) -> Command {
         let mut cmd = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
         cmd.args([
             "test",
@@ -161,10 +195,10 @@ impl Options {
         if locked {
             cmd.arg("--locked");
         }
-        if self.scope.lib {
+        if self.lib {
             cmd.arg("--lib");
         }
-        if let Some(name) = &self.scope.test {
+        if let Some(name) = &self.test {
             cmd.args(["--test", name]);
         }
         cmd.args([

@@ -14,7 +14,7 @@ use std::{
 };
 use tempfile::TempDir;
 
-pub(super) struct Sandbox {
+pub(crate) struct Sandbox {
     pristine: PathBuf,
     storage: Arc<Storage>,
 }
@@ -24,7 +24,7 @@ struct Storage {
     last_run: Mutex<Option<SystemTime>>,
 }
 
-pub(super) struct Work {
+pub(crate) struct Work {
     dir: TempDir,
     root: PathBuf,
     inputs: Vec<PathBuf>,
@@ -32,7 +32,7 @@ pub(super) struct Work {
 }
 
 #[derive(Debug, Default)]
-pub(super) struct Run {
+pub(crate) struct Run {
     pub code: Option<i32>,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,

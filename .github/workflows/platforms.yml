@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       registry:
-        description: Verify Verificable 0.4.0 from crates.io after publication
+        description: Verify Verificable 0.5.0 from crates.io after publication
         type: boolean
         default: false
 permissions:
@@ -56,6 +56,10 @@ jobs:
         id: builds
         if: ${{ !inputs.registry }}
         uses: ./.github/actions/build-cache
+      - name: Restore common Lean objects in a fresh dependency graph
+        id: lean
+        if: ${{ !inputs.registry }}
+        uses: ./.github/actions/lean-cache
       - name: Check the native host and install pinned proof tools
         run: bash ci/arm/tools.sh "${{ matrix.host }}"
       - name: Check the source-built CLI, full Rust suite and repository proof
@@ -65,7 +69,7 @@ jobs:
       - name: Test Tokio properties and replay the refund simulation
         run: |
           cargo test --locked --features tokio --lib -- testing::sim:: testing::dst:: testing::fault::
-          cargo test --locked --features tokio --test fault_refund
+          cargo test --locked --features tokio --test fault_refund --test history --test recovery
           cargo run --locked --features tokio --example tokio_refund
           cargo run --locked --features tokio --example fault_refund
       - name: Inspect the archive and install the CLI and library outside the checkout
@@ -86,3 +90,8 @@ jobs:
         uses: ./.github/actions/build-cache
         with:
           save-key: ${{ steps.builds.outputs.missing-key }}
+      - name: Save validated common Lean objects after a clean build
+        if: success() && github.ref == 'refs/heads/main' && github.event_name == 'push' && steps.lean.outputs.missing-key != ''
+        uses: ./.github/actions/lean-cache
+        with:
+          save-key: ${{ steps.lean.outputs.missing-key }}

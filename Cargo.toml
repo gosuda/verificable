@@ -1,6 +1,6 @@
 [package]
 name = "verificable"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.89"
 description = "Verify Rust contracts with Lean 4. Find bugs with property-based testing, deterministic simulation, mutation testing, and fault injection. Replay failing cases."
@@ -13,6 +13,7 @@ include = [
     "/src/**/*.rs", "/src/testing/harness/shuttle.lock", "/src/testing/harness/tokio.lock",
     "/tests/**/*.rs", "/cases/*.rs",
     "/examples/network.rs", "/examples/tokio_refund.rs", "/examples/fault_refund.rs",
+    "/examples/minimal_scenario.rs", "/examples/refund_history.rs", "/examples/refund_recovery.rs",
     "/examples/refund_schedule/*.rs",
     "/examples/lean_schedule/*.rs", "/examples/lean_schedule/*.lean",
     "/examples/lean_schedule/lakefile.toml", "/examples/lean_schedule/lake-manifest.json",
@@ -40,6 +41,16 @@ required-features = ["tokio"]
 [[example]]
 name = "fault_refund"
 path = "examples/fault_refund.rs"
+required-features = ["tokio"]
+
+[[example]]
+name = "refund_history"
+path = "examples/refund_history.rs"
+required-features = ["tokio"]
+
+[[example]]
+name = "refund_recovery"
+path = "examples/refund_recovery.rs"
 required-features = ["tokio"]
 
 [dependencies]

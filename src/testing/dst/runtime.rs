@@ -60,7 +60,8 @@ where
     // Replays restore the effective seed (including CLI overrides) without
     // another draw. Also check that the scenario's seed policy did not change.
     let declared_seed = cases.declared_seed();
-    let mut event = super::model(
+    let regression = ctx.replay.as_ref().is_some_and(|r| r.corpus.is_some());
+    let mut event = super::model::check(
         ctx,
         cases,
         |input| {
@@ -69,7 +70,20 @@ where
             Runtime::new(async move { property(input).await.check() })
         },
         |runtime| (declared_seed, runtime.state()),
+        |(_, state)| {
+            // Only a successful root returns through finish(). Permit that
+            // one new terminal marker in the last step of a completed replay.
+            let root = crate::testing::sim::Event::Completed(Default::default());
+            let Some(index) = state.events.iter().position(|event| *event == root) else {
+                return false;
+            };
+            state.events.remove(index);
+            true
+        },
     )?;
+    if regression {
+        return Ok(event);
+    }
     event["schedule_controlled"] = json!(true);
     event["replay_mode"] = json!("controlled_path");
     event["replay_outcome"] = json!(ctx.replay.as_ref().map(|_| "same_failure"));
@@ -127,12 +141,28 @@ where
             first_failure: failure.map(|reason| (plan.input.clone(), reason)),
         })
     });
+    if let Some(expected) = ctx.replay.as_ref().and_then(|r| r.corpus.as_ref()) {
+        if report.inputs != 1
+            || report.paths != 1
+            || report.attempts != 1
+            || report.interrupted
+            || report.exhausted
+            || report.error.is_some()
+        {
+            return Err(Error::Evidence("incomplete Tokio regression".into()));
+        }
+        return match (report.status, report.first_failure) {
+            (Status::Sampled, None) => Ok(expected.input_only(None)),
+            (Status::Failed, Some((_, reason))) => Ok(expected.input_only(Some(&reason))),
+            _ => Err(replay::changed()),
+        };
+    }
     let failure = report
         .first_failure
         .as_ref()
         .map(|(input, reason)| Failure::input_only(reason).record(ctx, input, batch.seed))
         .transpose()?;
-    let mut event = result(&report, failure);
+    let mut event = result(&report, failure, None);
     // The batch counts executions as samples for input budgeting. The
     // public path and step counts refer only to controlled schedules.
     event["paths"] = json!(0);

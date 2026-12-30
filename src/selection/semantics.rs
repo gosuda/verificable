@@ -6,12 +6,12 @@ use std::borrow::Cow;
 
 fn selected<'a>(source: &'a str, name: Option<&str>) -> Selection<'a> {
     let plan = select(source, name).unwrap();
-    plan.scan.validate().unwrap();
+    plan.graph.validate().unwrap();
     plan
 }
 
 fn render(source: &str, plan: &Selection<'_>) -> String {
-    script(source, &plan.input, &plan.scan.targets).unwrap()
+    script(source, &plan.input, &plan.graph.targets).unwrap()
 }
 
 #[test]
@@ -49,12 +49,12 @@ fn missing_or_inconsistent_contracts_and_targets_cannot_produce_evidence() {
         src.repeat(2),
     ] {
         assert!(matches!(
-            script(&wrong, &plan.input, &plan.scan.targets),
+            script(&wrong, &plan.input, &plan.graph.targets),
             Err(Error::Evidence(_))
         ));
     }
     plan.input.targets[0].arity += 1;
-    assert!(script(src, &plan.input, &plan.scan.targets).is_err());
+    assert!(script(src, &plan.input, &plan.graph.targets).is_err());
 }
 
 #[test]
@@ -64,7 +64,7 @@ fn boolean_normalization_still_compares_against_the_original_equality() {
                #[hax_lib::ensures(|r| r == x)]
                fn other(x: u8) -> u8 { x }";
     let plan = selected(src, Some("bit"));
-    assert!(plan.scan.targets[0].normalized_postcondition);
+    assert!(plan.graph.targets[0].normalized_postcondition);
     assert!(!plan.input.source.contains("(r < 1) == b"));
     let lean = render(src, &plan);
     assert!(lean.contains("decide ((decide (p0 < n0)) = v0)"));
@@ -145,13 +145,38 @@ fn callers_use_the_independently_related_helper_in_source_argument_order() {
     for args in ["v1 v0", "v0 v0"] {
         assert!(lean.contains(&format!("_root_.Verificable.Source.«choose».body {args}")));
     }
-    plan.input
-        .direct_calls
-        .get_mut("relay")
+    plan.input.direct_calls.get_mut("relay").unwrap()[0]
+        .forwarding
+        .as_mut()
         .unwrap()
-        .1
         .reverse();
-    assert!(script(src, &plan.input, &plan.scan.targets).is_err());
+    assert!(script(src, &plan.input, &plan.graph.targets).is_err());
+}
+
+#[test]
+fn nested_calls_use_the_original_arguments_results_and_assumptions() {
+    let src = "#[hax_lib::requires(x < 11)]
+               #[hax_lib::ensures(|r| r == x)]
+               fn relay(x:u8,y:u8)->u8 { if x < 10 { choose(x,y) } else { x } }
+               #[hax_lib::requires(a < 10)]
+               #[hax_lib::ensures(|r| r == a)]
+               fn choose(a:u8,b:u8)->u8 { a }";
+    let expected = render(src, &selected(src, Some("relay")));
+    assert!(expected.contains("«choose».body v0 v1"));
+    for (old, new) in [
+        ("choose(x,y)", "choose(y,x)"),
+        ("else { x }", "else { y }"),
+        ("x < 11", "x < 10"),
+        ("a < 10", "a < 11"),
+        ("r == x", "r == y"),
+    ] {
+        let copy = src.replace(old, new);
+        let plan = selected(&copy, Some("relay"));
+        // Every byte offset and the call graph still match. They must
+        // never supply the semantics of an argument or the input domain.
+        assert_eq!(render(src, &plan), expected);
+        assert_ne!(render(&copy, &plan), expected);
+    }
 }
 
 #[test]

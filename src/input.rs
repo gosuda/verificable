@@ -1,8 +1,10 @@
 //! Validate a small scalar language before preparing a temporary extraction copy.
 mod borrow;
+pub(crate) mod calls;
 use self::borrow::Access;
 use crate::{Error, Mode, Precondition};
-use std::{borrow::Cow, collections::BTreeMap};
+pub(crate) use calls::DirectCalls;
+use std::borrow::Cow;
 use syn::spanned::Spanned;
 use syn::{BinOp, Block, Expr, FnArg, Item, Lit, Pat, ReturnType, Stmt, Type, UnOp};
 
@@ -98,6 +100,12 @@ fn expression(expr: &Expr, access: Access<'_>) -> bool {
                 && expression(&e.right, access)
         }
         Expr::Block(e) => e.attrs.is_empty() && e.label.is_none() && body(&e.block, access),
+        Expr::Call(c) => {
+            access.calls
+                && c.attrs.is_empty()
+                && simple_name(&c.func).is_some()
+                && c.args.iter().all(|a| expression(a, access))
+        }
         Expr::If(e) => {
             e.attrs.is_empty()
                 && expression(&e.cond, access)
@@ -109,9 +117,6 @@ fn expression(expr: &Expr, access: Access<'_>) -> bool {
         _ => false,
     }
 }
-
-/// Caller -> (helper, zero-based indices into the caller's parameters).
-pub(crate) type DirectCalls = BTreeMap<String, (String, Vec<usize>)>;
 
 pub(crate) struct Input<'a> {
     pub mode: Mode,
@@ -212,36 +217,19 @@ pub(crate) fn parse(source: &str) -> Result<Input<'_>, Error> {
     Ok(input)
 }
 
-/// A call can only occupy the entire body of a selected free function.
-/// Never extend the expression grammar used by contracts or helper bodies.
-pub(crate) fn tail_call(block: &Block) -> Option<(&syn::Ident, &syn::ExprCall)> {
-    let [Stmt::Expr(Expr::Call(call), None)] = block.stmts.as_slice() else {
-        return None;
-    };
-    if !call.attrs.is_empty() {
-        return None;
+// Reparse every site in the caller's own byte slice. Only the body gets
+// permission to call helpers. Contract expressions keep the strict grammar.
+fn matches_body(f: &syn::ItemFn, mut access: Access<'_>, calls: &DirectCalls) -> bool {
+    if let Some(expected) = calls.get(&f.sig.ident.to_string()) {
+        if !access.by_value()
+            || expected.is_empty()
+            || !calls::sites(f).is_ok_and(|actual| actual == *expected)
+        {
+            return false;
+        }
+        access.calls = true;
     }
-    Some((simple_name(&call.func)?, call))
-}
-
-// Recheck the caller's own byte slice, including the exact argument order,
-// against the edge resolved from the complete file. Never admit other calls.
-fn matches_body(f: &syn::ItemFn, access: Access<'_>, edge: Option<&(String, Vec<usize>)>) -> bool {
-    let Some((expected, args)) = edge else {
-        return body(&f.block, access);
-    };
-    let Some((name, call)) = tail_call(&f.block) else {
-        return false;
-    };
-    access.by_value()
-        && name == expected
-        && call.args.len() == args.len()
-        && call.args.iter().zip(args).all(|(arg, &i)| {
-            let Some(FnArg::Typed(param)) = f.sig.inputs.get(i) else {
-                return false;
-            };
-            matches!(&*param.pat, Pat::Ident(id) if simple_name(arg) == Some(&id.ident))
-        })
+    body(&f.block, access)
 }
 
 /// Selection supplies only edges between original, statically checked items.
@@ -299,7 +287,7 @@ pub(crate) fn parse_with_calls(
             || sig.generics.where_clause.is_some()
             || sig.inputs.is_empty()
             || !matches!(&sig.output, ReturnType::Type(_, ty) if scalar(ty).is_some())
-            || (scalar_loop.is_none() && !matches_body(&f, access, direct_calls.get(&name)))
+            || (scalar_loop.is_none() && !matches_body(&f, access, &direct_calls))
         {
             return Err(Error::Input(format!(
                 "{name} uses an unsupported signature or expression"

@@ -4,7 +4,7 @@ use super::{
     reproduced, result,
 };
 use crate::testing::{
-    cases::{Execution, Interruption},
+    cases::{Execution, Interruption, Sampling},
     schedule::Outcome,
     threads::{self, Input, Plan},
 };
@@ -60,6 +60,24 @@ pub fn threads<C: Eq + Serialize + DeserializeOwned>(
         }
         let mut path = program.replay_input(&input, &trace)?;
         path.run.seed = record.path_seed;
+        if let Some(expected) = &record.corpus {
+            // A worker can panic during setup, before its first shared
+            // operation. Completing without a decision cannot establish a pass.
+            let finished = match path.run.outcome {
+                Outcome::Failed(()) => true,
+                Outcome::Complete => !trace.is_empty(),
+                _ => false,
+            };
+            if !finished || path.run.trace != trace {
+                return Err(replay::changed());
+            }
+            let reason = violation(&input, &path, &check);
+            return expected.controlled(
+                format_args!("{:?}", path.run.trace),
+                format_args!("{input:?} {:?} {:?}", path.states, path.run.outcome),
+                reason.as_deref(),
+            );
+        }
         let reason = violation(&input, &path, &check).ok_or_else(replay::changed)?;
         let bad = failure(&input, &path, record.schedule_seed, reason)
             .record(ctx, plan.input, batch.seed)?;
@@ -75,6 +93,7 @@ pub fn threads<C: Eq + Serialize + DeserializeOwned>(
         .collect();
     let searches = program.explore_batch(&plans)?;
     let mut searches = searches.iter();
+    let mut sampling = Sampling::default();
     let mut report = batch.run(|plan| {
         let search = searches.next().ok_or("missing thread exploration")?;
         let input = &search.plan.input;
@@ -89,6 +108,7 @@ pub fn threads<C: Eq + Serialize + DeserializeOwned>(
             first_failure: None,
         };
         for path in &search.executions {
+            sampling.observe(&path.run);
             run.steps += path.run.trace.len();
             let stopped = match &path.run.outcome {
                 Outcome::StepLimit => Some(Interruption::StepLimit),
@@ -119,5 +139,5 @@ pub fn threads<C: Eq + Serialize + DeserializeOwned>(
             failure(input, path, seed, reason).record(ctx, case, report.seed)
         })
         .transpose()?;
-    Ok(result(&report, bad))
+    Ok(result(&report, bad, Some(sampling)))
 }

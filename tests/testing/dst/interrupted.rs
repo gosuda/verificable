@@ -57,3 +57,4 @@ verificable::dst_test!(
 );
 verificable::dst_test!(duplicates, model, Cases::generate(|_| 2), start, observe,);
 verificable::dst_test!(accepted, model, Cases::fixed([1]), start, observe);
+verificable::dst_test!(pressure, model, Cases::fixed(vec![7; 40]), start, observe);

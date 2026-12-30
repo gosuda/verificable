@@ -24,6 +24,23 @@ where
     M::Failure: Eq + Debug,
     S: Clone + Eq + Debug,
 {
+    check(ctx, cases, start, observe, |_| false)
+}
+
+pub(super) fn check<C, M, S>(
+    ctx: &Context<'_>,
+    cases: Cases<'_, C>,
+    start: impl Fn(&C) -> M,
+    observe: impl Fn(&M) -> S,
+    completed: impl FnOnce(&mut S) -> bool,
+) -> Result<Value, Error>
+where
+    C: Clone + Eq + Serialize + DeserializeOwned,
+    M: Model,
+    M::Id: Debug,
+    M::Failure: Eq + Debug,
+    S: Clone + Eq + Debug,
+{
     let batch = ctx.prepare(cases)?;
     if let Some(record) = &ctx.replay {
         let plan = batch.plans().next().ok_or_else(replay::changed)?;
@@ -38,12 +55,34 @@ where
                 .ok()
                 .filter(|&rank| rank < ready.len())
         });
-        let Outcome::Failed(kind) = run.outcome else {
-            return Err(replay::changed());
-        };
         if run.trace.len() != ranks.len() {
             return Err(replay::changed());
         }
+        if let Some(expected) = &record.corpus {
+            let reason = match run.outcome {
+                Outcome::Complete if !run.trace.is_empty() => None,
+                Outcome::Failed(ref kind) => Some(format!("{kind:?}")),
+                _ => return Err(replay::changed()),
+            };
+            let compare = |states: &[S]| {
+                expected.controlled(
+                    format_args!("{:?}", run.trace),
+                    format_args!("{states:?}"),
+                    reason.as_deref(),
+                )
+            };
+            let verdict = compare(&model.states);
+            if verdict.is_err()
+                && reason.is_none()
+                && model.states.last_mut().is_some_and(completed)
+            {
+                return compare(&model.states);
+            }
+            return verdict;
+        }
+        let Outcome::Failed(kind) = run.outcome else {
+            return Err(replay::changed());
+        };
         let failure = Failure::new(
             record.schedule_seed,
             record.path_seed,
@@ -56,7 +95,7 @@ where
         return Ok(reproduced(&batch, ranks.len(), failure));
     }
 
-    let report = batch.check(ctx.name, start, observe);
+    let (report, sampling) = batch.check_with_sampling(ctx.name, start, observe);
     let failure = report
         .first_failure
         .as_ref()
@@ -71,5 +110,5 @@ where
             .record(ctx, bad.input(), report.seed)
         })
         .transpose()?;
-    Ok(result(&report, failure))
+    Ok(result(&report, failure, Some(sampling)))
 }

@@ -1,11 +1,12 @@
 //! Use cargo-mutants for discovery, then test one edit at a time in fresh
 //! Cargo projects so every observer sees the same changed implementation.
-mod cargo;
+pub(super) mod cargo;
 mod discover;
 mod evidence;
 mod options;
 mod report;
-mod sandbox;
+pub(super) mod sandbox;
+mod suggest;
 
 use cargo::{Outcome, Trial};
 use discover::Mutation;
@@ -61,7 +62,7 @@ pub(super) fn run(args: Vec<OsString>) -> Result<(), Failure> {
     }
 }
 
-fn backend(work: &Work, cmd: Command, timeout: Duration) -> Result<Vec<u8>, Failure> {
+fn backend(work: &Work, cmd: Command, timeout: Duration) -> Result<sandbox::Run, Failure> {
     let run = work.run(cmd, timeout).map_err(|e| tool(format!(
         "cannot run cargo-mutants. Install with cargo install cargo-mutants --version '=27.1.0' --locked. {e}"
     )))?;
@@ -81,7 +82,24 @@ fn backend(work: &Work, cmd: Command, timeout: Duration) -> Result<Vec<u8>, Fail
             .unwrap_or("check the package and diff");
         return Err(tool(format!("cargo-mutants discovery failed. {hint}")));
     }
-    Ok(run.stdout)
+    Ok(run)
+}
+
+fn listing(run: sandbox::Run, in_diff: bool) -> Vec<u8> {
+    // cargo-mutants 27.1.0 exits before its JSON writer on these three
+    // successful diff outcomes. Other missing or broken output is an error.
+    if in_diff
+        && run.stdout.is_empty()
+        && matches!(
+            String::from_utf8_lossy(&run.stderr).trim(),
+            "INFO No mutants to filter"
+                | "INFO Diff file is empty"
+                | "INFO Diff changes no Rust source files"
+        )
+    {
+        return b"[]".to_vec();
+    }
+    run.stdout
 }
 
 fn execute(opts: &Options, report: &mut Report) -> Result<(&'static str, u8), Failure> {
@@ -95,17 +113,18 @@ fn execute(opts: &Options, report: &mut Report) -> Result<(&'static str, u8), Fa
     let mut version = Command::new("cargo-mutants");
     version.args(["mutants", "--version"]);
     let output = backend(&sandbox.fresh().map_err(tool)?, version, opts.timeout)?;
-    if String::from_utf8_lossy(&output).trim() != BACKEND {
+    if String::from_utf8_lossy(&output.stdout).trim() != BACKEND {
         return Err(tool(format!(
             "mutate requires {BACKEND} to interpret source spans"
         )));
     }
     report.backend = Some(BACKEND.to_owned());
-    let raw = backend(
+    let run = backend(
         &sandbox.fresh().map_err(tool)?,
         opts.discovery(),
         opts.timeout,
     )?;
+    let raw = listing(run, opts.diff.is_some());
     let found = discover::discover(sandbox.pristine(), &raw).map_err(tool)?;
     drop(raw);
     let mut mutations = found.mutants;
@@ -162,6 +181,9 @@ fn execute(opts: &Options, report: &mut Report) -> Result<(&'static str, u8), Fa
             row.lean = Some(cache.observe(Observer::Lean, &sandbox, m, opts.timeout));
         }
     }
+    if opts.suggest {
+        suggest::add(&sandbox, opts, &mutations, &mut report.mutants);
+    }
     Ok(report.finish())
 }
 
@@ -191,24 +213,30 @@ fn test_mutant(sandbox: &Sandbox, opts: &Options, m: &Mutation, original: &Trial
     first.classify(repeat.as_ref(), Some(original))
 }
 
-// Cargo resolves workspace.package.edition, which can differ from the
-// edition of either the CLI or the package at the workspace root.
-fn editions(work: &Work, timeout: Duration) -> Result<BTreeMap<String, String>, Failure> {
-    #[derive(serde::Deserialize)]
-    struct Metadata {
-        packages: Vec<Package>,
-    }
-    #[derive(serde::Deserialize)]
-    struct Package {
-        name: String,
-        edition: String,
-        targets: Vec<Target>,
-    }
-    #[derive(serde::Deserialize)]
-    struct Target {
-        kind: Vec<String>,
-        edition: String,
-    }
+#[derive(serde::Deserialize)]
+struct Metadata {
+    packages: Vec<Package>,
+    #[serde(default)]
+    workspace_default_members: Vec<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct Package {
+    name: String,
+    id: Option<String>,
+    edition: String,
+    targets: Vec<Target>,
+}
+
+#[derive(serde::Deserialize)]
+struct Target {
+    kind: Vec<String>,
+    edition: String,
+    src_path: Option<std::path::PathBuf>,
+    test: Option<bool>,
+}
+
+fn metadata(work: &Work, timeout: Duration) -> Result<Metadata, Failure> {
     let mut cmd = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
     cmd.args([
         "metadata",
@@ -229,8 +257,14 @@ fn editions(work: &Work, timeout: Duration) -> Result<BTreeMap<String, String>, 
             "could not determine package editions with cargo metadata".into(),
         ));
     }
-    let meta: Metadata = serde_json::from_slice(&output.stdout)
-        .map_err(|_| tool("invalid cargo metadata for mutation observers".into()))?;
+    serde_json::from_slice(&output.stdout)
+        .map_err(|_| tool("invalid cargo metadata for mutation observers".into()))
+}
+
+// Cargo resolves workspace.package.edition, which can differ from the
+// edition of either the CLI or the package at the workspace root.
+fn editions(work: &Work, timeout: Duration) -> Result<BTreeMap<String, String>, Failure> {
+    let meta = metadata(work, timeout)?;
     let mut editions = BTreeMap::new();
     for package in meta.packages {
         // A module can be shared by two targets. Do not interpret it in

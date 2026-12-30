@@ -56,6 +56,85 @@ fn context() -> Context<'static> {
 }
 
 #[test]
+fn an_interrupted_seeded_order_started_but_did_not_finish() {
+    // Both round robins finish in one step. The first seeded path chooses
+    // the middle worker, which still needs a second step.
+    struct Middle(bool);
+    impl Model for Middle {
+        type Id = u8;
+        type Failure = ();
+        fn runnable(&self) -> Option<Vec<u8>> {
+            self.0.then(|| vec![0, 1, 2])
+        }
+        fn step(&mut self, id: u8) -> Result<(), ()> {
+            self.0 = id == 1;
+            Ok(())
+        }
+    }
+    let ctx = Context {
+        seed: Some(2),
+        ..context()
+    };
+    let cases = Cases::fixed([(), ()]).with(Config {
+        limits: Limits {
+            paths: 0,
+            samples: 8,
+            steps: 1,
+        },
+        ..Config::default()
+    });
+    let event = model(&ctx, cases, |_| Middle(true), |m| m.0).unwrap();
+    assert_eq!(event["status"], "interrupted");
+    assert_eq!(event["interruption"], "StepLimit");
+    assert_eq!(event["inputs"], 1);
+    assert_eq!(event["paths"], 3);
+    assert_eq!(event["samples"], 2);
+    assert_eq!(event["seeded_starts"], 1);
+    assert_eq!(event["seeded_samples"], 0);
+}
+
+#[test]
+fn thread_counts_stop_at_the_first_failing_input() {
+    use crate::testing::threads::{Input, tests::MUTEX};
+    let ctx = Context {
+        engine: "threads",
+        edition: Some(Edition::default()),
+        ..context()
+    };
+    let cases = Cases::fixed([0, 1, 2]).with(Config {
+        limits: Limits {
+            paths: 0,
+            samples: 5,
+            steps: 2,
+        },
+        ..Config::default()
+    });
+    let event = threads(
+        &ctx,
+        cases,
+        MUTEX,
+        |&initial| Input {
+            initial,
+            amounts: vec![1; 2],
+        },
+        |input, _| {
+            if input.initial == 1 {
+                Err("stop".into())
+            } else {
+                Ok(())
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(event["status"], "failed");
+    assert_eq!(event["inputs"], 2);
+    assert_eq!(event["paths"], 10);
+    assert_eq!(event["samples"], 10);
+    assert_eq!(event["seeded_samples"], 6);
+    assert_eq!(event["seeded_starts"], 6);
+}
+
+#[test]
 fn wide_inputs_keep_their_digits_and_their_encoding_is_checked() {
     fn failure<C: Clone + Eq + Serialize + DeserializeOwned>(input: C) -> (Replay, Value) {
         let mut event = model(&context(), Cases::fixed([input]), |_| start(&1), observe).unwrap();
@@ -97,6 +176,9 @@ fn replay_consumes_one_saved_input_without_generating_or_resampling() {
         ..Config::default()
     });
     let event = model(&ctx, cases, start, observe).unwrap();
+    assert_eq!(event["samples"], 64);
+    assert_eq!(event["seeded_samples"], 60);
+    assert_eq!(event["seeded_starts"], 60);
     let bad = &event["failure"];
     let token = bad["replay"].as_str().unwrap();
     let record = Replay::decode(token).unwrap();
@@ -124,6 +206,10 @@ fn replay_consumes_one_saved_input_without_generating_or_resampling() {
     assert_eq!(again["seed"], u64::MAX);
     assert_eq!(again["inputs"], 1);
     assert_eq!(again["paths"], 1);
+    assert_eq!(again["samples"], 0);
+    assert_eq!(again["seeded_samples"], 0);
+    assert_eq!(again["seeded_starts"], 0);
+    assert_eq!(again["failure"]["path_seed"], bad["path_seed"]);
     assert_eq!(again["failure"]["replay"], token);
     assert_eq!(again["failure"]["reproduced"], true);
 
