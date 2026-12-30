@@ -155,7 +155,7 @@ fn generalize_catches_a_survivor_without_changing_the_implementation() {
     .unwrap();
     let lib = root.join("src/lib.rs");
     let original = include_str!("../README.md")
-        .split_once("## Find gaps with mutation tests")
+        .split_once("## Mutation testing")
         .unwrap()
         .1
         .split_once("~~~rust\n")

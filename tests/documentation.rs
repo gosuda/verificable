@@ -84,6 +84,20 @@ fn both_guides_offer_separate_preview_and_write_prompts() {
 
 #[test]
 fn both_guides_show_mutation_and_fault_experiments_with_their_limits() {
+    let intro = README
+        .split_once("Review the LLM's [Rust contract]")
+        .unwrap()
+        .1
+        .split_once("\n\n")
+        .unwrap()
+        .0;
+    for title in ["Mutation testing", "Fault injection"] {
+        let anchor = title.to_ascii_lowercase().replace(' ', "-");
+        assert!(intro.contains(&format!("[{title}](#{anchor})")));
+        for guide in [README, SKILL] {
+            assert!(guide.lines().any(|line| line == format!("## {title}")));
+        }
+    }
     for prefix in [
         "$verificable Find gaps",
         "$verificable Check refund retries",

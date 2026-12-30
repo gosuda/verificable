@@ -21,6 +21,10 @@ for one debit per approval. `hax_lib::requires` defines valid inputs.
 `hax_lib::ensures` constrains results. hax automatically translates
 supported Rust functions and contracts into Lean for proof. Verificable
 tests other supported contracts with generated inputs.
+[Mutation testing](#mutation-testing) changes one operation in a copy of
+the code to see whether your tests catch the mistake. [Fault injection](#fault-injection)
+lets you drop a reply after a refund succeeds and check that retrying
+the same request pays the buyer only once.
 
 - **Lean 4** proves the contract for the pure `next_balance` calculation.
   In a separate [two-buyer model](https://github.com/gosuda/verificable/blob/v0.4.0/examples/lean_schedule/Proofs.lean),
@@ -196,6 +200,21 @@ Both versions used the same pinned Vermilion revision without SMT.
 | Threshold discount (`bulk_savings`) | 41 | Verified | Verified with `nlinarith` on goal 33 |
 
 </details>
+
+### Would your tests catch a double refund?
+
+In a small store that pays a single 100-cent refund, we changed
+`paid < cents` to `paid <= cents`. A test that checked only the first
+payment passed both versions.
+
+We then dropped the reply after the first payment and retried the
+same request. The original store paid 100 cents in total. The mutant
+paid 200. Both the real Tokio test and the deterministic simulation
+caught the same mutation.
+
+Use [fault injection](#fault-injection) to exercise the retry, then
+[mutation testing](#mutation-testing) to check that the test catches
+a broken payment rule.
 
 ### How far could an AI agent take an existing test suite?
 
@@ -1788,7 +1807,7 @@ Returning zero for every refund fails the original assertion for 10.
 Returning 1 only when `paid == 0` passes that example but fails at
 `seed=0 input=(0, 0)`.
 
-## Find gaps with mutation tests
+## Mutation testing
 
 Does a passing test distinguish a correct answer from a plausible mistake?
 In a scratch Cargo library, put this example in `src/lib.rs`.
@@ -1870,7 +1889,7 @@ a tool error gives 3 and a timeout gives
 [PR report](https://github.com/gosuda/verificable/blob/v0.4.0/.github/workflows/mutation.yml)
 samples at most five changes to library lines. It does not gate a merge.
 
-## Inject a fault at a named call
+## Fault injection
 
 A timeout can arrive after a write succeeded. If the caller retries,
 checking only the second receipt can miss a double payment. Wrap the

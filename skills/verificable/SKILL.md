@@ -1107,7 +1107,7 @@ If no property tests ran, say so even on exit 0. Repeat the write command
 and confirm it makes no further changes.
 ```
 
-## Measure test effectiveness
+## Mutation testing
 
 Use `cargo verificable mutate` from a trusted Cargo root. Only this command
 requires `cargo install cargo-mutants --version '=27.1.0' --locked`.
@@ -1143,7 +1143,7 @@ function independently even if Lean supports it, use
 `cargo verificable test --pbt --function NAME FILE.rs`. This opt-in
 experiment cannot satisfy a proof. It excludes `--prove` and project mode.
 
-## Inject and replay application failures
+## Fault injection
 
 Use a local test double. Carry `verificable::testing::fault::Plan` in
 `Cases` and start a new injector on every path. A point counts attempts
