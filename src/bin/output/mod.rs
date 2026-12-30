@@ -1,7 +1,7 @@
 //! Verification output is separate from the scan protocol. Only a Report,
 //! which the library returns after audit and replay, can supply theorems.
 use serde_json::{Value, json};
-use verificable::{Error, Scan, Scope, SelectionReport, Theorem, testing::Edition};
+use verificable::{CallGraph, Error, Scope, SelectionReport, Theorem, testing::Edition};
 
 pub(super) fn closer(theorem: &Theorem) -> &'static str {
     if theorem.used_vrml() {
@@ -69,8 +69,8 @@ pub(super) fn diagnostic(error: &Error) -> Value {
 }
 
 // Use the scalar inventory from the library, but never the scan's status.
-fn base(strict: bool, scan: Option<&Scan>, edition: Option<Edition>) -> Value {
-    let mut value = scan.map(Scan::json).unwrap_or_else(|| {
+fn base(strict: bool, scan: Option<&CallGraph>, edition: Option<Edition>) -> Value {
+    let mut value = scan.map(CallGraph::json).unwrap_or_else(|| {
         json!({
             "scope": null, "targets": [], "excluded": [], "blockers": [], "excludes_debug": false,
         })
@@ -88,7 +88,7 @@ fn base(strict: bool, scan: Option<&Scan>, edition: Option<Edition>) -> Value {
 
 pub(super) fn reject(
     strict: bool,
-    scan: Option<&Scan>,
+    scan: Option<&CallGraph>,
     failure: Failure<'_>,
     edition: Option<Edition>,
 ) -> (u8, String) {
@@ -128,10 +128,11 @@ pub(super) fn correspondence(target: &verificable::Selected) -> Value {
 pub(super) fn verified(
     strict: bool,
     selection: &SelectionReport,
+    graph: &CallGraph,
     edition: Edition,
 ) -> Result<(), (u8, String)> {
     let SelectionReport { report, scan } = selection;
-    let mut value = base(strict, Some(scan), Some(edition));
+    let mut value = base(strict, Some(graph), Some(edition));
     let mut theorems = Vec::new();
     let assumed = value["targets"].as_array().into_iter().flatten();
     for ((target, theorem), assumed) in scan.targets.iter().zip(&report.theorems).zip(assumed) {
@@ -145,6 +146,23 @@ pub(super) fn verified(
             "axioms": theorem.axioms,
             "correspondence": correspondence(target),
         }));
+    }
+    for site in value
+        .get_mut("calls")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(caller) = site["caller"].as_str().map(str::to_owned) {
+            site["mapping"] = if site["forwarding"].is_array() {
+                json!("auditDirect")
+            } else {
+                json!(format!("Verificable.Source.{caller}.calls_eq"))
+            };
+            if site["requires"] == true {
+                site["domain"] = json!(format!("subject.{caller}.calls.proof"));
+            }
+        }
     }
     value["theorems"] = Value::Array(theorems);
     value["replayed"] = json!(report.theorems.len());

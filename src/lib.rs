@@ -54,8 +54,8 @@ pub use workspace::Workspace;
 
 pub use preconditions::Status as Precondition;
 pub use selection::{
-    Excluded, Scan, Scope, Selected, SelectionReport, plan, scan, verify_pinned,
-    verify_pinned_scope, verify_selected,
+    CallContract, CallGraph, CallSite, Excluded, Scan, Scope, Selected, SelectionReport, plan,
+    scan, scan_with_calls, verify_pinned, verify_pinned_scope, verify_selected,
 };
 
 use std::{
@@ -126,9 +126,10 @@ pub enum Error {
 pub struct Theorem {
     /// Fully qualified Lean declaration.
     pub name: String,
-    /// Goals remaining immediately after hax_mvcgen.
+    /// Goals remaining after hax_mvcgen, including any additional proof
+    /// that all reached calls satisfy their callees' preconditions.
     pub conditions: usize,
-    /// Transitive dependencies of this contract proof reported by
+    /// Union of the contract and call precondition proof dependencies reported by
     /// Lean.collectAxioms. Correspondence proofs are audited separately
     /// against the same allowlist.
     pub axioms: Vec<String>,
@@ -136,7 +137,7 @@ pub struct Theorem {
 
 impl Theorem {
     /// Whether Vermilion discharged residual goals. A false value means that
-    /// hax_mvcgen closed the original goal, with the same audit and replay.
+    /// hax_mvcgen closed every goal, with the same audit and replay.
     pub fn used_vrml(&self) -> bool {
         self.conditions > 0
     }
@@ -264,7 +265,7 @@ impl Verifier {
         start: Instant,
         original: &str,
         input: &input::Input<'_>,
-        scope: Option<&Scan>,
+        scope: Option<&CallGraph>,
         edition: Edition,
     ) -> Result<Report, Error> {
         let manifest = project::SubjectManifest::new(edition)?;
@@ -277,7 +278,7 @@ impl Verifier {
                 original,
                 input,
                 self.reuse_dependencies,
-                scope,
+                scope.map(|graph| &graph.scan),
                 &manifest,
             )
         })

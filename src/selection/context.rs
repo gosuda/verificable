@@ -172,6 +172,7 @@ impl Context {
 struct Locals {
     bound: Vec<String>,
     missing: Option<String>,
+    calls: bool,
 }
 
 impl Locals {
@@ -183,6 +184,22 @@ impl Locals {
 }
 
 impl<'ast> Visit<'ast> for Locals {
+    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+        if !self.calls {
+            return visit::visit_expr_call(self, call);
+        }
+        // A function name is available only in callee position. A local
+        // binding wins even if the file also declares a suitable function.
+        if let Some(id) = crate::input::simple_name(&call.func)
+            && self.bound.iter().any(|name| id == name)
+        {
+            self.missing = Some(format!("{id} (shadowed callee)"));
+        }
+        for arg in &call.args {
+            self.visit_expr(arg);
+        }
+    }
+
     fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
         if let Some(id) = path.path.get_ident()
             && !self.bound.iter().any(|name| id == name)
@@ -219,9 +236,8 @@ fn borrowed(sig: &syn::Signature) -> bool {
     matches!(sig.inputs.first(), Some(FnArg::Typed(p)) if matches!(&*p.ty, syn::Type::Reference(_)))
 }
 
-// Only the single, resolved tail call can refer to a function name. The
-// caller's contracts must close over their own scalar bindings as before.
-pub(super) fn closed(f: &ItemFn, callee: Option<&str>) -> Result<(), String> {
+// The caller's contracts must close over their own scalar bindings.
+pub(super) fn closed(f: &ItemFn, calls: bool) -> Result<(), String> {
     let mut scope = Locals::default();
     // The grammar has already restricted this marker to *future(x) in the
     // postcondition of one mutable scalar reference.
@@ -239,9 +255,7 @@ pub(super) fn closed(f: &ItemFn, callee: Option<&str>) -> Result<(), String> {
             scope.visit_expr(&expr);
         }
     }
-    if let Some(name) = callee {
-        scope.bound.push(name.to_owned());
-    }
+    scope.calls = calls;
     scope.visit_block(&f.block);
     match scope.missing {
         Some(id) => Err(format!("depends on external or unbound name {id}")),

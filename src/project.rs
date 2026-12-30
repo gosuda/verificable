@@ -706,8 +706,14 @@ fn build_and_prove(
         ],
         lock,
     )?;
-    proof::check_calls(selected, &audit, &input.direct_calls)?;
-    let audited = proof::checked(input.mode, &input.targets, &log, &audit)?;
+    let audited = proof::checked_with_calls(
+        input.mode,
+        &input.targets,
+        selected,
+        &input.direct_calls,
+        &log,
+        &audit,
+    )?;
     let replayed = runner.run_with_lock(
         lean,
         "correspondence-replay",

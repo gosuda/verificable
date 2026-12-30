@@ -193,7 +193,8 @@ def auditLoop (fn : Name) (width : String) (bound : Nat) (argument : Bool)
 
 /-- A direct call must be the entire body. Compare zero-based Rust argument
     positions to the Lean binders without unfolding or simplifying the call. -/
-def auditDirect (caller callee : Name) (arity : Nat) (positions : Array Nat) :
+def auditDirect (caller callee : Name) (arity : Nat) (positions : Array Nat)
+    (dependencies : Array Name := #[]) :
     Elab.Command.CommandElabM Unit := do
   let env ← getEnv
   let kernel := env.checked.get
@@ -206,9 +207,90 @@ def auditDirect (caller callee : Name) (arity : Nat) (positions : Array Nat) :
   let args := positions.map fun i => mkBVar (arity - 1 - i)
   unless fn.value.getLambdaBody == mkAppN (mkConst callee) args do
     throwError "wrong direct call from {caller} to {callee}"
-  checkLeaf env caller.getPrefix helper
+  checkLeaf env caller.getPrefix helper dependencies
   let indices := String.intercalate "," (positions.toList.map toString)
   IO.println s!"VERIFICABLE CALL {caller} {callee} {indices}"
+
+-- Do not memoize this traversal. Equal subterms can denote distinct
+-- occurrences, and every occurrence must be accounted for.
+private def abstractSites (names shared : Array Name) (e : Expr) (depth : Nat) :
+    StateT (Nat × Array Name) Elab.Command.CommandElabM Expr := do
+  match e with
+  | .const n _ =>
+    if !names.contains n then return e
+    let (i, seen) ← get
+    let some offset := (names.extract i names.size).idxOf? n
+      | throwError "unexpected call to {n} at site {i}"
+    set (i + offset + 1, seen.push n)
+    let pos := if shared.contains n then names.idxOf n else i + offset
+    return mkBVar (depth + names.size - 1 - pos)
+  | .app f a =>
+    return mkApp (← abstractSites names shared f depth) (← abstractSites names shared a depth)
+  | .lam x t b bi => return .lam x t (← abstractSites names shared b (depth + 1)) bi
+  | .letE x t v b nondep =>
+    return .letE x t (← abstractSites names shared v depth)
+      (← abstractSites names shared b (depth + 1)) nondep
+  | .mdata d b => return .mdata d (← abstractSites names shared b depth)
+  | .proj n i b => return .proj n i (← abstractSites names shared b depth)
+  | _ => return e
+
+private def opened (fn label : Name) (sites shared : Array Name) (exact : Bool) :
+    Elab.Command.CommandElabM DefinitionVal := do
+  let env := (← getEnv).checked.get
+  let some (.defnInfo decl) := env.find? fn | throwError "missing caller {fn}"
+  let (body, (_, seen)) ← (abstractSites sites shared decl.value 0).run (0, #[])
+  unless !sites.isEmpty && sites.all seen.contains && (!exact || seen == sites) do
+    throwError "missing calls in {fn}"
+  let mut value := body
+  let mut ty := decl.type
+  for n in sites.reverse do
+    let some (.defnInfo helper) := env.find? n | throwError "missing helper {n}"
+    value := mkLambda `callee .default helper.type value
+    ty := mkForall `callee .default helper.type ty
+  return { decl with «name» := label, type := ty, value }
+
+private def callBodies (fn : Name) (sites : Array Name) :
+    Elab.Command.CommandElabM (DefinitionVal × DefinitionVal) := do
+  let env ← getEnv
+  let some (.defnInfo decl) := env.checked.get.find? fn | throwError "missing caller {fn}"
+  checkLeaf env fn.getPrefix decl sites
+  let source := fun (n : Name) => Name.str `Verificable.Source n.getString!
+  let model := fun n => source n ++ `body
+  -- Aeneas can reuse a prior result. Only for such a helper, use one
+  -- arbitrary function across its occurrences. Equality must still hold
+  -- for every interpretation, including failures and guarded calls.
+  let (_, (_, seen)) ← (abstractSites sites #[] decl.value 0).run (0, #[])
+  let shared := sites.filter fun n => sites.count n != seen.count n
+  let actual ← opened fn (source fn ++ `extractedCalls) sites shared false
+  let expected ← opened (model fn) (source fn ++ `sourceCalls)
+    (sites.map model) (shared.map model) true
+  return (actual, expected)
+
+/-- Keep the original functions intact. Compare their entire computations
+    again with arbitrary RustM functions in place of the calls. -/
+def prepareSites (fn : Name) (sites : Array Name) : Elab.Command.CommandElabM Unit := do
+  let (actual, expected) ← callBodies fn sites
+  for decl in #[actual, expected] do
+    Elab.Command.liftCoreM <| addDecl <| .defnDecl decl
+    Elab.Command.liftCoreM <| enableRealizationsForConst decl.name
+
+def auditSites (fn : Name) (sites : Array Name) : Elab.Command.CommandElabM Unit := do
+  let env := (← getEnv).checked.get
+  let (actual, expected) ← callBodies fn sites
+  for d in #[actual, expected] do
+    let some (.defnInfo checked) := env.find? d.name | throwError "missing {d.name}"
+    unless checked.type == d.type && checked.value == d.value do
+      throwError "wrong call abstraction in {d.name}"
+  let proof := expected.name.getPrefix ++ `calls_eq
+  let some (.thmInfo thm) := env.find? proof | throwError "missing {proof}"
+  unless thm.type.isAppOfArity ``Eq 3 && thm.type.getArg! 1 == mkConst actual.name &&
+      thm.type.appArg! == mkConst expected.name do
+    throwError "wrong call correspondence for {fn}"
+  for ax in ← collectAxioms proof do
+    unless #[`propext, `Classical.choice, `Quot.sound].contains ax do
+      throwError "unapproved axiom {ax} in {proof}"
+  for callee in sites, i in [:sites.size] do
+    IO.println s!"VERIFICABLE SITE {fn} {i} {callee}"
 
 end Verificable
 

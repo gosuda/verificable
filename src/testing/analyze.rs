@@ -94,7 +94,7 @@ pub(super) struct File {
     /// The byte order mark that syn leaves out of its positions.
     pub offset: usize,
     /// What the proof commands accept.
-    pub scan: crate::Scan,
+    pub scan: crate::CallGraph,
 }
 
 pub(super) enum Piece {
@@ -975,7 +975,7 @@ pub(super) fn analyze(source: &str) -> Result<File, Error> {
 }
 
 pub(super) fn selected(source: &str, selection: &generic::Selection<'_>) -> Result<File, Error> {
-    let scan = crate::scan(source, None)?;
+    let scan = crate::scan_with_calls(source, None)?;
     let original = source.strip_prefix('\u{feff}').unwrap_or(source);
     let offset = source.len() - original.len();
     let file = syn::parse_file(original)?;
