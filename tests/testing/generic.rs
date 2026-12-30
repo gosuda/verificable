@@ -267,9 +267,11 @@ fn a_registration_pins_the_original_header_and_the_concrete_call() {
         String::from_utf8_lossy(&old.stderr).contains("0.3.1 or newer"),
         "{old:?}"
     );
-    manifest(env!("CARGO_PKG_VERSION"));
-    let output = register(name);
-    assert!(output.status.success(), "{output:?}");
+    for version in ["0.3.1", env!("CARGO_PKG_VERSION")] {
+        manifest(version);
+        let output = register(name);
+        assert!(output.status.success(), "{version}: {output:?}");
+    }
     let file = root.join("tests/verificable_tested.rs");
     let test = fs::read_to_string(&file).unwrap();
     assert!(

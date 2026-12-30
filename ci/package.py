@@ -19,7 +19,7 @@ def check(condition, reason):
 
 
 archive = Path(sys.argv[1])
-release = "0.3.1"
+release = "0.4.0"
 prefix = f"verificable-{release}/"
 tracked = git("ls-tree", "-r", "--name-only", "HEAD", "--", "src", "tests", "lean",
               "cases", "examples/network.rs", "examples/lean_schedule",
