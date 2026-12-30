@@ -139,6 +139,7 @@ different schedules, and drop a reply to exercise retries. Then change one
 operation with mutation testing to see whether your tests catch it.
 Verificable reports which contracts it proved, which cases it tested
 and which checks remain incomplete.
+[See what a proof can miss](#can-a-wrong-refund-pass-verification).
 [Compare Verificable with other testing libraries](#references-and-comparisons-with-other-testing-libraries).
 
 **Start with an existing `#[test]`.** The [CLI](#install-the-cli) alone gives
@@ -2899,15 +2900,54 @@ The controls cover free functions, methods, scalar borrows and calls.
 
 ### What the proof assumes
 
-The proof depends on source selection, the Rust parser and interpreter,
-the scalar and [hax models](https://pereq.dev/hax/manual/faq/trust/),
-Aeneas's `RustM` and loop semantics, the toolchain, imported libraries,
-the audit code and Lean's kernel. Verification requires all the proofs.
-A failed equality can mean the checker could not establish a match.
-The checks leave general compiler correctness, compiled binaries and
-arbitrary Rust outside their scope. Sampled Rust
-tests and schedule comparisons cover only the cases observed. Check the
-contract against the intended behavior separately.
+The **trusted computing base** depends on the claim you want to make.
+When reviewing a result, keep the following boundaries visible.
+
+| Claim | Evidence and assumptions | What still needs checking |
+| --- | --- | --- |
+| A theorem holds in Lean | Lean's kernel checks the term against imported definitions. The audit checks theorem names, goals and allowed axioms. | Whether the definitions and statement express the intended rule. |
+| The theorem applies to the selected Rust | Verificable compares the extracted definitions and contracts with a source model. This relies on selection, parsing, the independent interpreter, scalar and [hax models](https://pereq.dev/hax/manual/faq/trust/), Aeneas's `RustM` and loop semantics, the toolchain and the audit code. | Compiler and binary behavior, unsupported Rust, external effects and any shared modeling error. A failed equality can mean that the checker could not establish a match. |
+| The build includes a checked function | An [inventory](#which-functions-does-cargo-build) records the chosen Cargo configuration and the source declarations it can account for. | Other feature sets, generated items and the code emitted by optimization. |
+| A concurrent system follows a policy | A model proof covers the stated model. A simulation exercises the operations, schedules and observations that its adapter controls. | The adapter's agreement with production, memory ordering, real timers, storage and network behavior. Finite comparisons leave other executions open. |
+| The tests detect a fault | A repeatable result identifies a particular mutation or injected event and the tests that observed it. | Other faults, unobserved calls and missing requirements. A surviving mutation might preserve behavior. |
+
+Keep source, tool versions, configuration and scope with the report. A successful
+kernel replay still relies on the selected definitions, the reported audit
+and the environment in which the tools ran. See [how the proof runs](#how-the-proof-runs).
+
+### Can a wrong refund pass verification?
+
+Suppose an approved refund pays the smaller of the request and the amount
+paid. Write an independent example first. For a payment of 10,000 and a
+request for 100, the customer should receive 100. Save this as `weak.rs`.
+
+```rust
+#[hax_lib::ensures(|r| r <= paid)]
+pub fn refund_zero(paid: u64, requested: u64) -> u64 { 0 }
+
+#[hax_lib::ensures(|r| r <= paid)]
+pub fn refund_full(paid: u64, requested: u64) -> u64 { paid }
+```
+
+```sh
+cargo verificable --json weak.rs
+cargo verificable test --pbt --function refund_zero weak.rs
+cargo verificable test --pbt --function refund_full weak.rs
+```
+
+Both theorems replay. Both functions also pass the generated tests because
+the same weak upper bound supplies the expected property. Neither returns
+100 in the reviewed example. Replace each postcondition with
+`#[hax_lib::ensures(|r| r == (if requested < paid { requested } else { paid }))]`.
+Keep both bodies unchanged and rerun. The proof leaves open goals and the
+two tests find counterexamples. For instance, zero fails for `(1, 1)` and
+the full amount fails for `(1, 0)`. Implement the agreed rule and recheck
+the independent examples as well as the strengthened contract.
+
+[Checking a precondition](#check-the-assumptions) can rule out an impossible
+domain. One witness still leaves open whether the domain excludes valid
+requests or a clause never fires. Preserve reviewed examples outside the
+proposed change and [compare the contract](#what-guards-a-contract-change).
 
 ### How the proof runs
 

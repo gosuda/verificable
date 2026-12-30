@@ -230,6 +230,18 @@ Rust 2021 file use `cargo verificable --edition 2021 packet.rs` or
 `edition` in JSON. Standalone proofs default to Rust 2024. Rust 2018
 supports testing only.
 
+Keep a separate record of the requirement, accepted and rejected examples,
+the build configuration, the selected Rust functions and any model used.
+Before accepting a contract, challenge it with an incorrect implementation
+in a disposable copy. For a refund of the smaller of two amounts, both zero
+and the full payment satisfy `r <= paid`. Check `(10000, 100) -> 100` against
+the independent rule. Try each guard both ways. A precondition witness says
+nothing about whether all intended inputs remain admissible. Separate a
+missing oracle, an unreachable guard and a search that ran out of budget.
+Report trusted assumptions and gaps, including real I/O or unmodeled state.
+Only attribute a Lean result to its audited target. A simulated history or
+a hand-written model needs a separate check against production behavior.
+
 Use lowercase ASCII function names and scalar `u8`, `u16`,
 `u32`, `u64` or `bool` values. Free functions need at least one parameter
 and a scalar return. Parameters pass by value except for an optional first

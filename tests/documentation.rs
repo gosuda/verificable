@@ -266,6 +266,45 @@ fn the_readme_explains_every_kind_of_failure() {
 }
 
 #[test]
+fn independent_refund_examples_expose_two_implementations_allowed_by_a_weak_contract() {
+    let section = README
+        .split_once("### Can a wrong refund pass verification?")
+        .unwrap()
+        .1;
+    let source = block(section, "rust");
+    let strengthened = section
+        .split_once("Replace each postcondition with\n`")
+        .unwrap()
+        .1
+        .split_once('`')
+        .unwrap()
+        .0;
+    let precise = source.replace("#[hax_lib::ensures(|r| r <= paid)]", strengthened);
+    let tester = Tester::default();
+    for function in ["refund_zero", "refund_full"] {
+        let weak = tester.sample(source, function).unwrap();
+        assert_eq!(weak.exit_code(), 6, "{}", weak.text("weak.rs"));
+        let strong = tester.sample(&precise, function).unwrap();
+        assert_eq!(strong.exit_code(), 7, "{}", strong.text("precise.rs"));
+        let failure = strong.targets[0].failure.as_ref().unwrap();
+        assert!(failure.reproduced);
+        assert_eq!(failure.kind, Kind::EnsuresViolated);
+        let input = |name| {
+            failure
+                .input
+                .iter()
+                .find(|(key, _)| key == name)
+                .unwrap()
+                .1
+                .parse::<u64>()
+                .unwrap()
+        };
+        let result = failure.result.as_ref().unwrap().parse::<u64>().unwrap();
+        assert_ne!(result, input("paid").min(input("requested")));
+    }
+}
+
+#[test]
 fn the_readme_examples_print_the_documented_results() {
     let text = section(README);
     let report = Tester::default().test(block(text, "rust"), None).unwrap();
