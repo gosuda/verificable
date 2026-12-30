@@ -126,6 +126,7 @@ fn both_guides_show_mutation_and_fault_experiments_with_their_limits() {
         }
     }
     for prefix in [
+        "$verificable Preview cargo verificable init --automation",
         "$verificable Find gaps",
         "$verificable Check refund retries",
     ] {
@@ -143,6 +144,9 @@ fn both_guides_show_mutation_and_fault_experiments_with_their_limits() {
         for part in [
             "cargo install cargo-mutants --version '=27.1.0' --locked",
             "cargo verificable mutate --list --file src/lib.rs",
+            "cargo verificable mutate --lib --suggest --json",
+            "cargo verificable fault --list --file src/lib.rs --json",
+            "cargo verificable init --automation",
             "cargo verificable test --pbt --function NAME FILE.rs",
             "comparison.newly_caught",
             "unproven",

@@ -186,6 +186,7 @@ fn patch_filters_use_current_lines_and_do_not_run_build_scripts() {
     change(2, "    *paid += 200;");
     project.run(&cmd, 2);
     project.run(&["--file", "../lib.rs"], 2);
+    project.run(&["--file", "build.rs"], 2);
     project.run(&["--run", "--list"], 2);
     project.run(&["--run", "--nth", "0"], 2);
     project.run(&["--limit", "0"], 2);
@@ -205,4 +206,41 @@ fn the_budget_and_the_call_selector_cannot_turn_missing_work_into_a_pass() {
     let missing = project.run(&["--run", "--id", id, "--nth", "2"], 8);
     assert_eq!(missing["summary"]["attempted"], 0);
     assert_eq!(missing["summary"]["injected"], 0);
+}
+
+#[test]
+fn an_async_boundary_counts_natural_errors_but_only_injects_on_a_success() {
+    let project = Project::new(
+        r#"pub async fn try_save(active: bool) -> Result<u8, &'static str> {
+    if !active { return Err("offline"); }
+    Ok(9)
+}
+#[test]
+fn serial() {
+    use std::{future::Future, pin::pin, task::{Context, Poll, Waker}};
+    let mut cx = Context::from_waker(Waker::noop());
+    assert_eq!(pin!(try_save(false)).poll(&mut cx), Poll::Ready(Err("offline")));
+    assert_eq!(pin!(try_save(true)).poll(&mut cx), Poll::Ready(Ok(9)));
+}
+"#,
+    );
+    let preview = project.run(&[], 0);
+    let id = preview["sites"][0]["id"].as_str().unwrap();
+    let observed = project.run(&["--run", "--id", id, "--nth", "2", "--action", "fail"], 7);
+    assert_eq!(observed["observations"][0]["calls"], 2);
+    assert_eq!(observed["observations"][0]["successful"], 1);
+    assert_eq!(observed["attempts"][0]["nth"], 2);
+    let rejected = project.run(&["--run", "--id", id, "--nth", "1", "--action", "fail"], 8);
+    assert_eq!(rejected["summary"]["attempted"], 0);
+}
+
+#[test]
+fn a_timeout_is_never_a_reproduced_failure() {
+    let project = Project::new(&PAY.replace(
+        "let mut paid = 0;",
+        "std::thread::sleep(std::time::Duration::from_secs(4)); let mut paid = 0;",
+    ));
+    let result = project.run(&["--run", "--timeout", "1"], 124);
+    assert_eq!(result["summary"]["injected"], 0);
+    assert_eq!(result["status"], "timeout");
 }

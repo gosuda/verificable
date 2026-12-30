@@ -443,6 +443,14 @@ and confirm it makes no further changes.
 ### Check test coverage and retry behavior
 
 ```text
+$verificable Preview cargo verificable init --automation --json in this
+trusted repository. Show me the proposed workflow, its permissions, how
+it picks changed lines and which tests might touch external services.
+Wait for my approval before writing it. Report missed mutations and
+unreached fault sites separately. Keep my existing registrations intact.
+```
+
+```text
 $verificable Find gaps in the tests for src/lib.rs in this trusted project.
 Run cargo verificable mutate --list --file src/lib.rs --json first. If the
 pinned tool is missing, tell me how to install it. Run up to five mutations
@@ -2105,6 +2113,25 @@ a tool error gives 3 and a timeout gives
 [PR report](https://github.com/gosuda/verificable/blob/v0.5.0/.github/workflows/mutation.yml)
 samples at most five changes to library lines. It does not gate a merge.
 
+### Ask for a regression test
+
+On the original `cap` example, before adding a property, run
+`cargo verificable mutate --lib --suggest --json`. The existing
+`amount <= input` assertion supplies an independent expectation. At
+`input = 0u8`, returning a constant 1 violates that rule. Verificable
+tries the proposed test twice on the original and twice on the same
+mutation in separate copies. In this example the original passed both
+runs and the mutation failed both.
+
+A `confirmed` suggestion includes the input, the rule it used and Rust
+test code. The mutation stays `missed` until you add a test and check
+again. An `unavailable` suggestion lacks a supported rule or candidate.
+An `incomplete` check needs investigation. Neither writes your files.
+Review the expectation against the requirement before adopting it.
+The first version handles single-expression functions in a library root
+with one to four boolean or fixed-width integer arguments up to 64 bits.
+It needs a supported postcondition or explicit relation in a unit test.
+
 ## Fault injection
 
 A timeout can arrive after a write succeeded. If the caller retries,
@@ -2155,6 +2182,82 @@ In a controlled simulation, `plan.sim_injector()` records the plan,
 attempts and outcomes. Record application state with `sim::observe` too.
 For registered scenarios, use the printed `--dst-replay` command.
 Only the controlled path checks exact schedule and observation replay.
+
+### Inject faults into ordinary Cargo tests
+
+You can try a lost response without changing the test or adding a
+library dependency. In a scratch Cargo library with a lockfile, put
+this code in `src/lib.rs`.
+
+~~~rust
+pub fn pay(paid: &mut u32) -> Result<(), &'static str> {
+    *paid += 100;
+    Ok(())
+}
+
+#[test]
+fn retry() {
+    let mut paid = 0;
+    if pay(&mut paid).is_err() {
+        pay(&mut paid).unwrap();
+    }
+    assert_eq!(paid, 100);
+}
+~~~
+
+```sh
+cargo verificable fault --list --file src/lib.rs --json
+cargo verificable fault --run --lib --file src/lib.rs --json
+```
+
+The first command only scans source. The second repeats the original
+tests, observes calls in instrumented copies, then tries one fault at a
+time. A failure before payment leaves the retry to pay 100 cents. Losing
+the successful response makes the retry pay **200 cents**. The test fails
+twice and the command exits 7. Use the reported site ID with
+`--run --lib --id ID --nth 1 --action lose-response` to retry that call.
+The call number counts from one across serial Cargo tests. This rechecks
+the call, without controlling the scheduler.
+
+Run only trusted projects with disposable resources. Build scripts, tests
+and external effects can repeat. Run from the locked project root with
+dependencies cached. The default scope is workspace unit and integration
+tests. Use `--package NAME`, `--lib` or `--test NAME` to narrow the tests.
+`--file` and `--in-diff` filter operation definitions under `src/`.
+
+The scanner recognizes supported public sync and async functions and
+methods returning I/O, `String` or `&'static str` errors. For a supported
+byte writer it also tries `partial-write` with a strict prefix of the
+buffer. Only successful calls in the baseline qualify. Use an explicit
+`Plan` for other operations or precise application-level fault semantics.
+
+The defaults cap sites and attempts at five each and the run at 180
+seconds. Adjust `--limit` and `--timeout` to suit the project. Review
+`observations`, `attempts` and `summary.incomplete` even when a test
+failed. Exit 6 means the selected observed faults passed the existing
+assertions. Exit 8 covers missing calls, budget limits and unstable runs.
+A passing test can still lack an assertion about the final state.
+
+### Run both checks on pull requests
+
+At the Git and Cargo root, preview the workflow and review it before
+installing it.
+
+```sh
+cargo verificable init --automation
+cargo verificable init --automation --write
+```
+
+Commit `.github/workflows/verificable-checks.yml` to enable two advisory
+jobs. Each PR samples added or edited Rust lines under `src/` for
+`mutate --suggest` and `fault --run`. Both run the existing Cargo tests,
+including registered properties and simulations in scope. They report
+counts separately and never install a suggested test. Repeating setup
+preserves an identical workflow and rejects a different one.
+
+Use a committed lockfile and public dependencies. The jobs run PR code
+on GitHub-hosted Linux with read-only repository permissions. Keep
+secrets, real services and shared writable caches out of these jobs.
 
 ### Test recovery across a restart
 

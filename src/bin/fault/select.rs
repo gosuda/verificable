@@ -146,10 +146,8 @@ pub(super) fn sites(root: &Path, options: &Options) -> Result<Vec<Site>, Failure
                     .to_str()
                     .ok_or_else(|| tool("expected a UTF-8 path"))?
                     .replace(std::path::MAIN_SEPARATOR, "/");
-                if options
-                    .file
-                    .as_ref()
-                    .map_or(under_src, |pattern| *pattern == name)
+                if under_src
+                    && options.file.as_ref().is_none_or(|pattern| *pattern == name)
                     && changes
                         .as_ref()
                         .is_none_or(|patch| patch.contains_key(&name))

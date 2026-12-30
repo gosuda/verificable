@@ -1263,6 +1263,15 @@ function independently even if Lean supports it, use
 `cargo verificable test --pbt --function NAME FILE.rs`. This opt-in
 experiment cannot satisfy a proof. It excludes `--prove` and project mode.
 
+For a missed mutation try `cargo verificable mutate --lib --suggest --json`.
+Inspect `suggestion.basis` and the input before proposing the test. A
+`confirmed` suggestion passed twice on the original and failed twice on
+the same mutation. It uses an existing independent relation or supported
+postcondition. Explain `unavailable` or `incomplete` results. The candidate
+still counts as missed. Never derive the expected value by running or
+copying the implementation. Review the rule before adding the test and
+compare the same mutation IDs afterwards.
+
 ## Fault injection
 
 Use a local test double. Carry `verificable::testing::fault::Plan` in
@@ -1275,6 +1284,27 @@ save in `call` or `call_async`. Check `Error::ResponseLost` separately from
 total paid. Inspect `trace()` and require `finish()` to catch unused rules
 and unfinished attempts.
 
+To try existing Cargo tests without editing them, preview
+`cargo verificable fault --list --file src/lib.rs --json`. Check the
+supported operations, held signatures and resources used by the project.
+Only in a trusted locked workspace with cached dependencies and disposable
+fixtures, run `cargo verificable fault --run --file src/lib.rs --limit 5 --json`.
+Build scripts and external effects can repeat. Observations count calls
+across the selected serial tests. The tool checks each fault twice in
+separate copies. Use `--id ID --nth N --action fail`, `lose-response` or
+`partial-write` with the same scope and `--run`. Only a supported byte
+writer can take a short prefix. Keep a natural error distinct from injection.
+Report failed assertions (7), tested cases (6), incomplete or unobserved
+calls (8), timeouts (124) and tool errors separately. Review incomplete
+counts even on exit 7. Use explicit plans for controlled path replay.
+
+For PR automation, preview `cargo verificable init --automation --json`
+in the Git and Cargo root. With approval, add `--write` and inspect
+`.github/workflows/verificable-checks.yml`. Preserve other workflows and
+registrations. The two advisory jobs check changed Rust lines under
+`src/` against existing tests with a committed lockfile, read-only access
+and public dependencies. Keep secrets and shared writable caches separate.
+
 Run `cargo run --locked --features tokio --example fault_refund` from a
 checkout. Verify 100 cents once per ID and 200 for the broken store.
 Use `plan.injector()` with real Tokio. Only the input and plan repeat.
@@ -1284,6 +1314,14 @@ printed `--dst-replay` command. Claim exact replay only for controlled
 decisions and observations.
 
 ### Example prompts
+
+```text
+$verificable Preview cargo verificable init --automation --json in this
+trusted repository. Show me the proposed workflow, its permissions, how
+it picks changed lines and which tests might touch external services.
+Wait for my approval before writing it. Report missed mutations and
+unreached fault sites separately. Keep my existing registrations intact.
+```
 
 ```text
 $verificable Find gaps in the tests for src/lib.rs in this trusted project.
