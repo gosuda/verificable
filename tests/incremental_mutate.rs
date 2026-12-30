@@ -190,7 +190,7 @@ fn repeated_ci_sample_skips_all_four_trials_but_rediscovers_and_checks_the_diff(
     counts(&fresh, 0, 1, 0);
     assert_eq!(fresh["incremental"]["mode"], "refresh");
     counts(&p.run(&flags, 0, &[]), 1, 0, 0);
-    assert!(p.run(&flags[1..], 0, CAUGHT).get("incremental").is_none());
+    counts(&p.run(&flags[1..], 0, &[]), 1, 0, 0);
     let list = p.run(&["--incremental", "--list"], 0, &[]);
     assert!(list["baseline"].is_null());
     counts(&list, 0, 0, 0);

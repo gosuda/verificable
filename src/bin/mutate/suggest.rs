@@ -285,7 +285,15 @@ enum Sample {
 // result are private until Cargo reproduces the specific assertion.
 fn sample(tester: &Tester, rule: &Rule, source: &str) -> Check<Sample> {
     let subject = rule.subject(source)?;
-    let mut report = tester.sample(&subject, &rule.name).map_err(pbt_error)?;
+    // The paired samples are internal evidence for one suggestion.
+    // Do not reuse them or count them as independent user-requested PBT.
+    use verificable::incremental::{self, Mode};
+    let mut report = incremental::run(Mode::Refresh, || {
+        incremental::bypass();
+        tester.sample(&subject, &rule.name)
+    })
+    .0
+    .map_err(pbt_error)?;
     if let Some(error) = report.error {
         return Err(pbt_error(error));
     }

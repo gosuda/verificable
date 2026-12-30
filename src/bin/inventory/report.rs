@@ -125,17 +125,16 @@ impl Review {
 
 pub(super) fn failure(review: Option<&Review>, (code, reason): &Failure) {
     let checks = review.map(|r| r.check(&[], false)).unwrap_or_default();
-    println!(
-        "{}",
-        json!({
-            "version": env!("CARGO_PKG_VERSION"),
-            "scope": "cargo-target", "verified": false, "project_verified": false,
-            "inventory_complete": false, "exit_code": code, "error": reason,
-            "status": if *code == 2 { "input_error" } else { "tool_error" },
-            "build": null, "fingerprints": null, "items": [], "replayed": 0,
-            "required": checks, "required_met": review.map(|_| false),
-        })
-    );
+    let mut value = json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "scope": "cargo-target", "verified": false, "project_verified": false,
+        "inventory_complete": false, "exit_code": code, "error": reason,
+        "status": if *code == 2 { "input_error" } else { "tool_error" },
+        "build": null, "fingerprints": null, "items": [], "replayed": 0,
+        "required": checks, "required_met": review.map(|_| false),
+    });
+    verificable::incremental::annotate(&mut value);
+    println!("{value}");
 }
 
 pub(super) fn print(

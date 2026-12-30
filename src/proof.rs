@@ -2,7 +2,7 @@ mod calls;
 mod evidence;
 
 // Only count tactics available in the exact Lean code bundled with the CLI.
-const NATIVE_TACTICS: &[&str] = &[
+pub(crate) const NATIVE_TACTICS: &[&str] = &[
     "grind",
     "omega",
     "simp_all",

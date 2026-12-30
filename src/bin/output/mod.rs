@@ -107,6 +107,7 @@ fn write_error(mut value: Value, failure: Failure<'_>) -> (u8, String) {
     });
     value["exit_code"] = json!(code);
     value["error"] = json!({"kind": kind, "stage": stage, "message": message});
+    verificable::incremental::annotate(&mut value);
     println!("{value}");
     (code, message.into())
 }
@@ -176,6 +177,7 @@ pub(super) fn verified(
     value["status"] = json!("verified");
     value["exit_code"] = json!(0);
     value["error"] = Value::Null;
+    verificable::incremental::annotate(&mut value);
     println!("{value}");
     Ok(())
 }

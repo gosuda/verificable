@@ -238,7 +238,7 @@ fn exposed_by(dir: &Path, user: u32) -> io::Result<Option<String>> {
 }
 
 #[cfg(unix)]
-fn own_group(gid: u32, user: u32) -> bool {
+pub(crate) fn own_group(gid: u32, user: u32) -> bool {
     let read = |path| fs::read_to_string(path).unwrap_or_default();
     only_member(&read("/etc/group"), &read("/etc/passwd"), gid, user)
 }

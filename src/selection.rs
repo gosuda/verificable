@@ -2,6 +2,7 @@
 //! Both scan and verification use this same analysis of the same input bytes.
 mod calls;
 mod context;
+mod partition;
 #[cfg(test)]
 mod semantics;
 
@@ -277,6 +278,14 @@ struct Candidate<'a> {
 }
 
 fn select<'a>(source: &'a str, function: Option<&str>) -> Result<Selection<'a>, Error> {
+    select_group(source, function, None)
+}
+
+fn select_group<'a>(
+    source: &'a str,
+    function: Option<&str>,
+    group: Option<HashSet<&str>>,
+) -> Result<Selection<'a>, Error> {
     crate::guard::source(source)?;
     let file = syn::parse_file(source)?;
     let ctx = Context::new(&file);
@@ -360,6 +369,8 @@ fn select<'a>(source: &'a str, function: Option<&str>) -> Result<Selection<'a>, 
     let (scan, input) = if let Some(root) = function {
         let requested = input::calls::reachable(root, &edges);
         assemble(None, items, ctx.blockers, function, Some(requested))
+    } else if group.is_some() {
+        assemble(None, items, ctx.blockers, None, group)
     } else {
         let original = input::parse_with_calls(source, edges).ok();
         assemble(original, items, ctx.blockers, None, None)
@@ -740,10 +751,20 @@ impl Verifier {
         let start = Instant::now();
         let Selection { graph, input } = select(projection, function)?;
         validate(&graph)?;
-        let report = self.run(start, original, &input, Some(&graph), edition)?;
-        Ok(SelectionReport {
-            report,
-            scan: graph.scan,
+        crate::incremental::automatic(self.keep.is_none() && self.reuse_dependencies, || {
+            let parts =
+                (crate::incremental::active() && self.keep.is_none() && self.reuse_dependencies)
+                    .then(|| partition::split(projection, &graph))
+                    .flatten();
+            let report = if let Some(parts) = parts {
+                partition::verify(self, start, original, &graph, parts, edition)?
+            } else {
+                self.run(start, original, &input, Some(&graph), edition)?
+            };
+            Ok(SelectionReport {
+                report,
+                scan: graph.scan,
+            })
         })
     }
 }

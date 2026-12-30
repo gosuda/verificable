@@ -7,6 +7,7 @@ mod init;
 mod inventory;
 mod mutate;
 mod output;
+mod reuse;
 mod testing;
 mod timeline;
 
@@ -93,6 +94,11 @@ Proofs require cargo-hax 0.5.1, rustup, elan/Lake, Git, curl and a C toolchain.
 The first proof can download several GB. The default timeout is 2700 seconds.
 --keep retains the workspace and logs after input validation.
 --no-cache builds dependencies in the fresh workspace instead of sharing them.
+For proofs, test, inventory --prove, compare --recheck, mutate and fault --run:
+--incremental (default) reuses matching successes from trusted, deterministic runs.
+--fresh forces a new run and replaces the selected successes. Set VERIFICABLE_INCREMENTAL=off
+to disable both reads and writes. --keep, --no-cache and replays always run fresh.
+Only use VERIFICABLE_INCREMENTAL_DIR outside a checkout with trusted writers.
 --print-skill prints the bundled Agent Skill without running verification.
 init registers a cargo test for FILE.rs (default src/lib.rs) in the current package.
 Run cargo add --dev 'verificable@=",
@@ -125,6 +131,11 @@ fn run() -> Result<(), (u8, String)> {
     if args.peek().is_some_and(|a| a == "verificable") {
         args.next();
     }
+    reuse::run(args.collect(), dispatch)
+}
+
+fn dispatch(args: Vec<OsString>) -> Result<(), (u8, String)> {
+    let mut args = args.into_iter().peekable();
     let usage = || (2, HELP.to_owned());
     type Command = fn(Vec<OsString>) -> Result<(), (u8, String)>;
     let command: Option<Command> = match args.peek().and_then(|arg| arg.to_str()) {
@@ -389,7 +400,12 @@ fn verify_source(
         );
     }
     println!(
-        "replayed {} theorem(s) vrml={}",
+        "{} {} theorem(s) vrml={}",
+        if verificable::incremental::reused_theorems() {
+            "replay evidence for"
+        } else {
+            "replayed"
+        },
         report.theorems.len(),
         if report.rungs.is_empty() {
             "unused".to_string()

@@ -107,6 +107,9 @@ impl Work {
             .env("CARGO_TARGET_DIR", &target)
             .env("CARGO_BUILD_TARGET_DIR", &target)
             .env("CARGO_BUILD_BUILD_DIR", &target)
+            // The original and altered trials each need independent evidence.
+            .env("VERIFICABLE_INCREMENTAL", "off")
+            .env_remove("VERIFICABLE_INCREMENTAL_DIR")
             .env("CARGO_NET_OFFLINE", "true")
             .env("CARGO_INCREMENTAL", "0")
             .env("CARGO_TERM_COLOR", "never")

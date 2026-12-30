@@ -26,7 +26,7 @@ const MANIFEST: &str = include_str!("../lean/lake-manifest.json");
 const HAX_REV: &str = "commit=c11a456ec29ac39154cd5e98bc5a9dab26496b39";
 const LEAN_REV: &str = "611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9";
 // The toolchain and Cargo that hax 0.5.1 always uses to compile the subject.
-const HAX_TOOLCHAIN: &str = "nightly-2026-11-25";
+pub(crate) const HAX_TOOLCHAIN: &str = "nightly-2026-11-25";
 const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
 const MACROS: [&str; 3] = ["hax-lib", "hax-lib-macros", "hax-lib-macros-types"];
 

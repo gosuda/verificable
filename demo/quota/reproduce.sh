@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run from this checkout with cargo-verificable 0.5.0 on PATH.
+# Run from this checkout with cargo-verificable 0.6.0 on PATH.
 # Pass a fresh directory to retain the two proof workspaces and logs.
 set -euo pipefail
 demo=$(cd "$(dirname "$0")" && pwd)

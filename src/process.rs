@@ -19,7 +19,7 @@ pub(crate) fn cargo_home() -> Option<PathBuf> {
 
 // Find cargo-hax as Cargo does, but without an alias from the settings: first
 // in the Cargo home, unless PATH lists that directory in a place of its own.
-fn cargo_hax() -> io::Result<PathBuf> {
+pub(crate) fn cargo_hax() -> io::Result<PathBuf> {
     let name = format!("cargo-hax{}", env::consts::EXE_SUFFIX);
     let path = env::var_os("PATH").unwrap_or_default();
     let mut dirs: Vec<_> = env::split_paths(&path).collect();

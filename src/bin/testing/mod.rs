@@ -171,6 +171,7 @@ pub(super) fn run(args: Vec<OsString>) -> Result<(), (u8, String)> {
         if let Some(error) = &report.error {
             value["error"] = output::diagnostic(error);
         }
+        verificable::incremental::annotate(&mut value);
         println!("{value}");
     } else {
         print!("{}", report.text(&file.to_string_lossy()));

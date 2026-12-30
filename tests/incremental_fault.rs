@@ -100,9 +100,7 @@ fn private_test() {{
         if code != 124 {
             assert_eq!(fs::read(log).unwrap().len(), runs, "{report}");
         }
-        if mode.is_empty() {
-            assert!(report.get("incremental").is_none());
-        } else {
+        {
             let stats = &report["incremental"];
             assert_eq!(stats["schema"], 1);
             let expected = if mode == "--fresh" {
@@ -157,7 +155,8 @@ fn only_complete_real_pairs_are_reused_and_fresh_repeats_them_all() {
     }
     p.run("--fresh", PARTIAL, 6, 8);
     p.check(PARTIAL, 6, 0);
-    p.run("", PARTIAL, 6, 8);
+    let default = p.run("", PARTIAL, 6, 0);
+    assert!(default["incremental"]["reused"].as_u64().unwrap() > 0);
     p.check(&["--list"], 0, 0);
     let old = hit["sites"][0]["id"].as_str().unwrap();
     fs::write(

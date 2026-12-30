@@ -259,53 +259,58 @@ impl Tester {
         start: Instant,
         sample: bool,
     ) -> Result<TestReport, Error> {
-        let (mut report, selected) = self.prepare(file, function, sample)?;
-        let with = |report: &TestReport, status| -> Vec<usize> {
-            let targets = report.targets.iter().enumerate();
-            targets
-                .filter(|(_, t)| t.status == status)
-                .map(|(i, _)| i)
-                .collect()
-        };
-        let runnable = with(&report, Status::Incomplete);
-        let tested = !runnable.is_empty();
-        if tested {
-            let work = incremental::Work::new(
-                self,
-                source,
-                file,
-                &selected,
-                runnable,
-                &mut report,
-                sample,
-            );
-            for pending in &work.batches {
-                let result = self.verifier.workspace(start, |runner| {
-                    self.execute(source, file, runner, &selected, pending, &mut report)
-                });
-                if let Err(error) = result {
-                    report.error = Some(error);
-                    break;
+        let reusable = self.replay.is_none()
+            && self.verifier.keep.is_none()
+            && self.verifier.reuse_dependencies;
+        crate::incremental::automatic(reusable, || {
+            let (mut report, selected) = self.prepare(file, function, sample)?;
+            let with = |report: &TestReport, status| -> Vec<usize> {
+                let targets = report.targets.iter().enumerate();
+                targets
+                    .filter(|(_, t)| t.status == status)
+                    .map(|(i, _)| i)
+                    .collect()
+            };
+            let runnable = with(&report, Status::Incomplete);
+            let tested = !runnable.is_empty();
+            if tested {
+                let work = incremental::Work::new(
+                    self,
+                    source,
+                    file,
+                    &selected,
+                    runnable,
+                    &mut report,
+                    sample,
+                );
+                for pending in &work.batches {
+                    let result = self.verifier.workspace(start, |runner| {
+                        self.execute(source, file, runner, &selected, pending, &mut report)
+                    });
+                    if let Err(error) = result {
+                        report.error = Some(error);
+                        break;
+                    }
+                }
+                generic::finish(&mut report);
+                if report.error.is_none() {
+                    work.store(&report);
                 }
             }
-            generic::finish(&mut report);
-            if report.error.is_none() {
-                work.store(&report);
+            let provable = with(&report, Status::ProofRequired);
+            if !provable.is_empty() {
+                self.prove(
+                    source,
+                    file,
+                    function,
+                    start,
+                    tested,
+                    &mut report,
+                    &provable,
+                );
             }
-        }
-        let provable = with(&report, Status::ProofRequired);
-        if !provable.is_empty() {
-            self.prove(
-                source,
-                file,
-                function,
-                start,
-                tested,
-                &mut report,
-                &provable,
-            );
-        }
-        Ok(report)
+            Ok(report)
+        })
     }
 
     /// Check that the source still matches the registration, then test and

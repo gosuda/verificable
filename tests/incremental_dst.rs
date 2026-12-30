@@ -115,7 +115,7 @@ fn registered_scenarios_reuse_only_confirmed_controlled_successes() {
     let reuse = &["--incremental"];
     let cold = run(reuse, 6, controlled);
     assert_eq!(cold["incremental"]["executed"], controlled.len());
-    let warm = run(reuse, 6, "");
+    let warm = run(&[], 6, "");
     assert_eq!(cold["files"], warm["files"]);
     assert_eq!(warm["incremental"]["reused"], controlled.len());
     assert_eq!(

@@ -34,6 +34,7 @@ mod correspondence;
 mod dependencies;
 mod environment;
 mod guard;
+pub mod incremental;
 mod input;
 mod loops;
 mod methods;
@@ -257,7 +258,9 @@ impl Verifier {
                 "explicit hax_lib::ensures contracts required".into(),
             ));
         }
-        self.run(start, source, &input, None, edition)
+        incremental::automatic(self.keep.is_none() && self.reuse_dependencies, || {
+            self.run(start, source, &input, None, edition)
+        })
     }
 
     fn run(
@@ -269,7 +272,12 @@ impl Verifier {
         edition: Edition,
     ) -> Result<Report, Error> {
         let manifest = project::SubjectManifest::new(edition)?;
-        self.workspace(start, |runner| {
+        let mut entry = incremental::lean::entry(self, original, input, scope, edition);
+        if let Some(report) = entry.lookup(|value| incremental::lean::decode(value, input)) {
+            incremental::theorems(report.theorems.len(), true);
+            return Ok(report);
+        }
+        let report = self.workspace(start, |runner| {
             if let Some(scan) = scope {
                 fs::write(runner.dir.join("selection.json"), scan.json().to_string())?;
             }
@@ -281,7 +289,12 @@ impl Verifier {
                 scope.map(|graph| &graph.scan),
                 &manifest,
             )
-        })
+        })?;
+        if incremental::active() {
+            incremental::theorems(report.theorems.len(), false);
+            entry.store(&incremental::lean::encode(&report));
+        }
+        Ok(report)
     }
 
     /// Proofs and tests share the private directory, its cleanup after an

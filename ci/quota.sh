@@ -3,7 +3,7 @@
 # after the fix to compare its obligation with that of the broken method.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-package=target/package/verificable-0.5.0
+package=target/package/verificable-0.6.0
 bash "$package/demo/quota/reproduce.sh" "$1"
 cd "$1"
 grep -F '1 passed' ordinary.log

@@ -19,13 +19,14 @@ def check(condition, reason):
 
 
 archive = Path(sys.argv[1])
-release = "0.5.0"
+release = "0.6.0"
 prefix = f"verificable-{release}/"
 tracked = git("ls-tree", "-r", "--name-only", "HEAD", "--", "src", "tests", "lean",
               "cases", "examples/network.rs", "examples/lean_schedule",
               "examples/refund_schedule", "examples/tokio_refund.rs", "examples/fault_refund.rs",
               "examples/minimal_scenario.rs", "examples/refund_history.rs",
-              "examples/refund_recovery.rs", "skills/verificable",
+              "examples/refund_recovery.rs", "examples/schedule_cost.rs", "examples/schedule_cost",
+              "skills/verificable",
               "demo/quota/quota.rs", "demo/quota/reproduce.sh",
               "demo/check.sh", "demo/grid", "demo/packet", "demo/refund", "demo/seller-balance",
               "README.md", "Cargo.lock", "LICENSE", "NOTICE").decode().splitlines()
@@ -91,6 +92,7 @@ with tarfile.open(archive, "r:gz") as package:
     examples = {e["name"]: e["path"] for e in manifest.get("example", [])}
     check(examples.get("network") == "examples/network.rs"
           and examples.get("lean_schedule") == "examples/lean_schedule/main.rs"
+          and examples.get("schedule_cost") == "examples/schedule_cost.rs"
           and examples.get("minimal_scenario") == "examples/minimal_scenario.rs"
           and examples.get("refund_schedule") == "examples/refund_schedule/main.rs"
           and all(path in names for path in examples.values()),

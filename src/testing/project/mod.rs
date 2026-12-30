@@ -55,10 +55,14 @@ impl Tester {
         }
         let dir = canonical(directory)?;
         let replay = options.replay.as_deref().map(Replay::decode).transpose()?;
-        let (project, snapshot) = self.verifier.workspace(start, |runner| {
-            let project = cargo::roots(&dir, runner)?;
-            let snapshot = dst::snapshot(runner, &project.suites, self, &options);
-            Ok((project, snapshot))
+        let reusable =
+            replay.is_none() && self.replay.is_none() && self.verifier.reuse_dependencies;
+        let (project, snapshot) = crate::incremental::automatic(reusable, || {
+            self.verifier.workspace(start, |runner| {
+                let project = cargo::roots(&dir, runner)?;
+                let snapshot = dst::snapshot(runner, &project.suites, self, &options);
+                Ok((project, snapshot))
+            })
         })?;
         let cargo::Project {
             mut roots,
@@ -81,7 +85,9 @@ impl Tester {
                 .strip_prefix(&here)
                 .unwrap_or(&suite.path)
                 .to_owned();
-            let report = suite.run(self, start, &options, replay.as_ref(), snapshot.as_ref());
+            let report = crate::incremental::automatic(reusable, || {
+                suite.run(self, start, &options, replay.as_ref(), snapshot.as_ref())
+            });
             (path, report)
         });
         let sources = files.into_iter().map(move |source| {

@@ -110,7 +110,7 @@ fn sampling_keeps_its_own_literal_hints_and_current_source_positions() {
 fn signed(x: i32) -> i32 { x }";
     let cold = p.file(source, &["--cases", "24"], 6);
     let ordinary = p.run(&["--function", "signed", "--cases", "24", "input.rs"], 6);
-    assert!(ordinary.get("incremental").is_none());
+    assert_eq!(ordinary["incremental"]["mode"], "reuse");
     assert_eq!(ordinary["targets"][0], cold["targets"][1]);
     let edited = source.replace("123456", "654321\n");
     let warm = p.file(&edited, &["--cases", "24"], 6);

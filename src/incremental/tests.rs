@@ -1,0 +1,130 @@
+use super::*;
+use serde_json::json;
+use std::{fs, panic::catch_unwind, path::Path};
+
+fn scope<T>(directory: &Path, mode: Mode, check: impl FnOnce() -> T) -> (T, Summary) {
+    run(mode, || {
+        SESSION.with_borrow_mut(|state| {
+            let s = state.as_mut().unwrap();
+            s.directory = OnceCell::from(Some(directory.to_path_buf()));
+            s.identities.insert(Method::Pbt, Some([3; 32]));
+        });
+        check()
+    })
+}
+
+fn entry(left: &str, right: &str) -> Entry {
+    let mut key = Key::new();
+    key.add(left).add(right);
+    Entry::new(Method::Pbt, "probe", Some(key))
+}
+
+#[test]
+fn scoped_accounting_survives_panic_and_never_reaches_children() {
+    assert!(!active());
+    let (_, stats) = run(Mode::Refresh, || {
+        assert!(active());
+        assert!(!std::thread::spawn(active).join().unwrap());
+        assert!(catch_unwind(|| run(Mode::Reuse, || panic!("nested"))).is_err());
+        for i in 0..520 {
+            Entry::new(Method::Fault, &i.to_string(), None);
+        }
+    });
+    assert!(!active());
+    assert_eq!(stats.mode, Mode::Refresh);
+    assert_eq!(stats.bypassed, 520);
+    assert!(stats.truncated);
+    assert_eq!(stats.units.len(), 512);
+}
+
+#[test]
+fn refresh_retires_the_previous_success_even_when_the_new_check_fails() {
+    let root = tempfile::tempdir().unwrap();
+    let attempt = |mode, save| {
+        scope(root.path(), mode, || {
+            let mut item = entry("ab", "c");
+            let hit = item.lookup(|v| v.as_bool().filter(|&valid| valid));
+            if save {
+                item.store(&json!(true));
+            }
+            hit.is_some()
+        })
+    };
+    let (reused, cold) = attempt(Mode::Reuse, true);
+    assert!(!reused);
+    assert_eq!((cold.executed, cold.stored), (1, 1));
+    let (reused, warm) = attempt(Mode::Reuse, true);
+    assert!(reused);
+    assert_eq!((warm.executed, warm.reused, warm.stored), (0, 1, 0));
+    scope(root.path(), Mode::Reuse, || {
+        assert!(entry("a", "bc").lookup(Value::as_bool).is_none());
+        bind(b"different configuration");
+        assert!(entry("ab", "c").lookup(Value::as_bool).is_none());
+    });
+    assert!(!attempt(Mode::Refresh, false).0);
+    assert!(!attempt(Mode::Reuse, false).0);
+}
+
+#[test]
+fn a_record_must_match_the_key_shape_size_and_checksum() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = storage::path(dir.path(), [2; 32]);
+    let other = storage::path(dir.path(), [1; 32]);
+    let v = json!({"ok":true,"count":2});
+    storage::write(&path, &v).unwrap();
+    assert_eq!(storage::read(&path), Some(v));
+    fs::copy(&path, &other).unwrap();
+    assert!(storage::read(&other).is_none());
+    let s = fs::read_to_string(&path).unwrap();
+    for broken in [
+        s.replace("true", "false"),
+        s.replace("\"schema\":1", "\"schema\":3"),
+        format!("{s}\n"),
+        "{}".to_owned(),
+        s[..s.len() - 2].to_owned(),
+    ] {
+        fs::write(&path, broken).unwrap();
+        assert!(storage::read(&path).is_none());
+    }
+    fs::File::create(&path)
+        .unwrap()
+        .set_len((1 << 20) + 1)
+        .unwrap();
+    assert!(storage::read(&path).is_none());
+    assert!(storage::write(&path, &json!("x".repeat(1 << 20))).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn never_follow_a_record_symlink_or_replace_its_destination() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = storage::path(dir.path(), [2; 32]);
+    let original = dir.path().join("outside");
+    storage::write(&path, &json!(true)).unwrap();
+    fs::rename(&path, &original).unwrap();
+    std::os::unix::fs::symlink(&original, &path).unwrap();
+    assert_eq!(storage::read(&path), None);
+    assert!(!storage::invalidate(&path));
+    assert!(storage::write(&path, &json!(false)).is_err());
+    assert!(path.is_symlink());
+    assert!(fs::read_to_string(original).unwrap().contains("true"));
+}
+
+#[test]
+fn concurrent_successes_leave_one_whole_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = storage::path(dir.path(), [7; 32]);
+    std::thread::scope(|thread| {
+        for n in 0..4 {
+            let path = &path;
+            thread.spawn(move || {
+                storage::write(path, &json!([n, n])).unwrap();
+                if let Some(v) = storage::read(path) {
+                    assert_eq!(v[0], v[1]);
+                }
+            });
+        }
+    });
+    let value = storage::read(&path).unwrap();
+    assert_eq!(value[0], value[1]);
+}

@@ -156,19 +156,18 @@ impl Comparison {
         let baseline = self.baseline_scope.map(|s| s.to_string());
         let current = self.current_scope.map(|s| s.to_string());
         if json {
-            println!(
-                "{}",
-                json!({
-                    "version": env!("CARGO_PKG_VERSION"), "function": self.function,
-                    "status": status(code), "exit_code": code, "review_required": review,
-                    "baseline_scope": baseline, "current_scope": current,
-                    "changes": self.changes, "implication": "unknown", "message": message,
-                    "recheck": {
-                        "status": self.recheck, "edition": self.edition.map(Edition::as_str),
-                        "replayed": self.theorems.len(), "theorems": self.theorems,
-                    },
-                })
-            );
+            let mut value = json!({
+                "version": env!("CARGO_PKG_VERSION"), "function": self.function,
+                "status": status(code), "exit_code": code, "review_required": review,
+                "baseline_scope": baseline, "current_scope": current,
+                "changes": self.changes, "implication": "unknown", "message": message,
+                "recheck": {
+                    "status": self.recheck, "edition": self.edition.map(Edition::as_str),
+                    "replayed": self.theorems.len(), "theorems": self.theorems,
+                },
+            });
+            verificable::incremental::annotate(&mut value);
+            println!("{value}");
             return;
         }
         println!(

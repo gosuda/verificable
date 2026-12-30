@@ -1,4 +1,4 @@
-//! Reports are never proof inputs. Only a fresh library result with an
+//! Reports are never proof inputs. Only an audited library result with an
 //! exact, ordered source selection can promote an inventory row to proved.
 use super::{
     options::Options,
