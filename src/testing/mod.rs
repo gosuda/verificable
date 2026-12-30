@@ -1,7 +1,8 @@
 //! Run contracts as property-based tests on functions outside the proof
 //! language. A [`Status::Tested`] function passed on the inputs that were
-//! tried. It is never a proof, and a function that Lean could prove is
-//! reported as [`Status::ProofRequired`] instead of being tested.
+//! tried. By default, functions that Lean can prove are reported as
+//! [`Status::ProofRequired`]. [`Tester::sample`] explicitly requests a
+//! separate experiment on one function. It can never establish a proof.
 //!
 //! A Rust `#[hax_lib::requires(...)]` can guide input generation. Integer
 //! comparisons, guarded sums and differences, and indices bounded by a
@@ -32,6 +33,7 @@ mod contract;
 pub mod dst;
 mod edition;
 mod execute;
+pub mod fault;
 mod generation;
 mod generic;
 mod listing;
@@ -132,7 +134,7 @@ impl Tester {
     pub fn plan(&self, source: &str, function: Option<&str>) -> Result<TestReport, Error> {
         let selection = generic::Selection::new(function)?;
         let file = analyze::selected(source, &selection)?;
-        self.prepare(&file, selection.name())
+        self.prepare(&file, selection.name(), false)
             .map(|(report, _)| report)
     }
 
@@ -140,6 +142,7 @@ impl Tester {
         &self,
         file: &'a analyze::File,
         function: Option<&str>,
+        sample: bool,
     ) -> Result<(TestReport, Vec<&'a analyze::Function>), Error> {
         let named = |f: &&analyze::Function| function.is_none_or(|name| f.name == name);
         let mut selected: Vec<_> = file.functions.iter().filter(named).collect();
@@ -161,7 +164,10 @@ impl Tester {
             },
             seed: self.seed,
             edition: self.edition,
-            targets: selected.iter().map(|f| report::target(f, file)).collect(),
+            targets: selected
+                .iter()
+                .map(|f| report::target(f, file, sample))
+                .collect(),
             error: None,
             file_verified: false,
         };
@@ -172,6 +178,25 @@ impl Tester {
     /// `Err` means the request itself is invalid. Test results, including
     /// failures and timeouts, are in the report.
     pub fn test(&self, source: &str, function: Option<&str>) -> Result<TestReport, Error> {
+        self.test_selected(source, function, false)
+    }
+
+    /// Run property tests on a single function even when it is eligible for
+    /// proof. This keeps the test method fixed across implementation edits.
+    /// The result never satisfies a proof or a registered proof requirement.
+    pub fn sample(&self, source: &str, function: &str) -> Result<TestReport, Error> {
+        if self.prove {
+            return Err(Error::Input("choose either sampling or proof".into()));
+        }
+        self.test_selected(source, Some(function), true)
+    }
+
+    fn test_selected(
+        &self,
+        source: &str,
+        function: Option<&str>,
+        sample: bool,
+    ) -> Result<TestReport, Error> {
         let start = Instant::now();
         let selection = generic::Selection::new(function)?;
         let function = selection.name();
@@ -181,7 +206,7 @@ impl Tester {
         }
         tester.validate(function)?;
         let file = analyze::selected(source, &selection)?;
-        tester.test_file(source, &file, function, start)
+        tester.test_file(source, &file, function, start, sample)
     }
 
     fn validate(&self, function: Option<&str>) -> Result<(), Error> {
@@ -204,8 +229,9 @@ impl Tester {
         file: &analyze::File,
         function: Option<&str>,
         start: Instant,
+        sample: bool,
     ) -> Result<TestReport, Error> {
-        let (mut report, selected) = self.prepare(file, function)?;
+        let (mut report, selected) = self.prepare(file, function, sample)?;
         let with = |report: &TestReport, status| -> Vec<usize> {
             let targets = report.targets.iter().enumerate();
             targets

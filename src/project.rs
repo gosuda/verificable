@@ -2,7 +2,9 @@ use crate::{
     Error, Report, Scan, Selected, dependencies, environment,
     input::Input,
     process::{Clock, Runner, cargo_home},
-    proof, tools,
+    proof,
+    testing::Edition,
+    tools,
     workspace::{private_directory, shared_cache},
 };
 use serde_json::Value;
@@ -126,7 +128,7 @@ pub(crate) fn check_dependencies(
     root: &Path,
     local: &[&str],
     pinned: &[&str],
-) -> Result<(), Error> {
+) -> Result<Value, Error> {
     let unconfirmed = |what: String| {
         Error::Evidence(format!(
             "{what}. Cargo must use the copies that Verificable unpacked from archives matching \
@@ -184,7 +186,7 @@ pub(crate) fn check_dependencies(
             return Err(unconfirmed(format!("cargo metadata does not list {name}")));
         }
     }
-    Ok(())
+    Ok(metadata)
 }
 
 fn check_llbc(bytes: &[u8]) -> Result<(), Error> {
@@ -222,6 +224,54 @@ fn check_llbc(bytes: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
+/// Change only the subject's edition. Preserve the pinned dependencies and
+/// check both the manifest and the edition Cargo resolved for the library.
+pub(crate) struct SubjectManifest {
+    edition: Edition,
+    text: String,
+}
+
+impl SubjectManifest {
+    pub(crate) fn new(edition: Edition) -> Result<Self, Error> {
+        match edition {
+            Edition::Rust2021 | Edition::Rust2024 => {}
+            Edition::Rust2018 => {
+                return Err(Error::Input(
+                    "Lean proofs support Rust 2021 and 2024. Rust 2018 is supported for tests only"
+                        .into(),
+                ));
+            }
+        }
+        let (before, after) = include_str!("../lean/input.toml")
+            .split_once("edition = \"2024\"")
+            .ok_or_else(|| {
+                Error::Evidence("missing edition in the pinned subject manifest".into())
+            })?;
+        Ok(Self {
+            edition,
+            text: format!("{before}edition = \"{edition}\"{after}"),
+        })
+    }
+
+    fn confirm(&self, root: &Path, metadata: &Value) -> Result<(), Error> {
+        let edition = self.edition.as_str();
+        let consistent = metadata["packages"].as_array().is_some_and(|packages| {
+            packages.iter().any(|package| {
+                package["name"] == "subject"
+                    && package["edition"] == edition
+                    && matches!(package["targets"].as_array().map(Vec::as_slice),
+                        Some([lib]) if lib["edition"] == edition)
+            })
+        });
+        if !consistent || fs::read_to_string(root.join("Cargo.toml"))? != self.text {
+            return Err(Error::Evidence(format!(
+                "cannot confirm the subject manifest for Rust edition {edition}"
+            )));
+        }
+        Ok(())
+    }
+}
+
 /// What an extraction must use. Only tests use anything but the constants.
 struct Pins<'a> {
     lock: &'a str,
@@ -232,12 +282,13 @@ fn extract(
     runner: &Runner<'_>,
     source: &str,
     excludes_debug: bool,
+    manifest: &SubjectManifest,
     Pins { lock, tools }: &Pins<'_>,
 ) -> Result<PathBuf, Error> {
     let root = runner.dir;
     fs::create_dir(root.join("src"))?;
     fs::write(root.join("src/lib.rs"), source)?;
-    fs::write(root.join("Cargo.toml"), include_str!("../lean/input.toml"))?;
+    fs::write(root.join("Cargo.toml"), &manifest.text)?;
     fs::write(root.join("Cargo.lock"), lock)?;
     // hax ships Lean backends for Linux and macOS. Never silently forward
     // source files to a different installation or treat a scan as a proof.
@@ -287,7 +338,8 @@ fn extract(
             "host-tuple",
         ],
     )?;
-    check_dependencies(&metadata, root, &["subject"], &MACROS)?;
+    let metadata = check_dependencies(&metadata, root, &["subject"], &MACROS)?;
+    manifest.confirm(root, &metadata)?;
     let lean = root.join("proofs/lean");
     if fs::read_to_string(root.join("Cargo.lock"))? != *lock
         || fs::read_to_string(root.join("src/lib.rs"))? != source
@@ -521,12 +573,14 @@ pub(crate) fn verify(
     input: &Input<'_>,
     reuse: bool,
     scope: Option<&Scan>,
+    manifest: &SubjectManifest,
 ) -> Result<Report, Error> {
     let selected: &[Selected] = scope.map_or(&[], |scan| &scan.targets);
     let lean = extract(
         runner,
         &input.source,
         scope.is_some_and(|s| s.excludes_debug),
+        manifest,
         &Pins {
             lock: LOCK,
             tools: tools::official(env::consts::OS, env::consts::ARCH),
@@ -685,6 +739,49 @@ fn build_and_prove(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn extraction_rejects_a_manifest_or_cargo_metadata_from_another_edition() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let path = root.join("Cargo.toml");
+        for (edition, other) in [
+            (Edition::Rust2021, Edition::Rust2024),
+            (Edition::Rust2024, Edition::Rust2021),
+        ] {
+            let manifest = SubjectManifest::new(edition).unwrap();
+            fs::write(&path, &manifest.text).unwrap();
+            let metadata = json!({"packages": [{
+                "name": "subject", "edition": edition.as_str(),
+                "targets": [{"edition": edition.as_str()}],
+            }]});
+            manifest.confirm(root, &metadata).unwrap();
+            for field in ["/packages/0/edition", "/packages/0/targets/0/edition"] {
+                for value in [json!(other.as_str()), Value::Null] {
+                    let mut stale = metadata.clone();
+                    *stale.pointer_mut(field).unwrap() = value;
+                    assert!(matches!(
+                        manifest.confirm(root, &stale),
+                        Err(Error::Evidence(_))
+                    ));
+                }
+            }
+            let mut mixed = metadata.clone();
+            mixed["packages"][0]["targets"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"edition": other.as_str()}));
+            assert!(matches!(
+                manifest.confirm(root, &mixed),
+                Err(Error::Evidence(_))
+            ));
+            fs::write(&path, SubjectManifest::new(other).unwrap().text).unwrap();
+            assert!(matches!(
+                manifest.confirm(root, &metadata),
+                Err(Error::Evidence(_))
+            ));
+        }
+    }
 
     #[test]
     fn missing_modules_or_replaced_source_and_audit_scripts_fail_closed() {

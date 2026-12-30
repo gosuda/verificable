@@ -2,6 +2,7 @@ mod compare;
 mod doctor;
 mod generalize;
 mod init;
+mod mutate;
 mod output;
 mod testing;
 
@@ -14,30 +15,38 @@ use std::{
     process::ExitCode,
     time::Duration,
 };
-use verificable::{Error, Scan, Scope, SelectionReport, Verifier};
+use verificable::{Error, Scan, Scope, SelectionReport, Verifier, testing::Edition};
 
 const HELP: &str = concat!(
     "\
-cargo verificable [--json] [--strict|--function NAME] [--keep NEW_DIR] [--timeout SECONDS] [--no-cache] [--verbose] [--] FILE.rs
+cargo verificable [--json] [--strict|--function NAME] [--edition 2021|2024] [--keep NEW_DIR] [--timeout SECONDS] [--no-cache] [--verbose] [--] FILE.rs
 cargo verificable doctor
-cargo verificable generalize [--test NAME | --all-tests [--write | --replace]]
-cargo verificable test [--json] [--prove] [--function NAME] [--cases N] [--miri-cases N] [--seed N] [--edition YEAR] [--replay TOKEN] [--dst-replay TOKEN] [--timeout SECONDS] [--keep NEW_DIR] [--no-cache] [--verbose] [--] [FILE.rs]
+cargo verificable generalize [--json] [--test NAME | --all-tests [--write | --replace]]
+cargo verificable mutate [--json] [--list] [--package NAME | --workspace] [--file GLOB] [--in-diff FILE] [--lib | --test NAME] [--limit N] [--timeout SECONDS] [--pbt] [--lean] [--compare BEFORE.json] [--id ID]
+cargo verificable test [--json] [--prove | --pbt] [--function NAME] [--cases N] [--miri-cases N] [--seed N] [--edition YEAR] [--replay TOKEN] [--dst-replay TOKEN] [--timeout SECONDS] [--keep NEW_DIR] [--no-cache] [--verbose] [--] [FILE.rs]
 cargo verificable scan [--json] [--function NAME] [--] FILE.rs
-cargo verificable compare --baseline OLD.rs [--json] [--recheck] [--function NAME] NEW.rs
+cargo verificable compare --baseline OLD.rs [--json] [--recheck [--edition 2021|2024]] [--function NAME] [--] NEW.rs
 cargo verificable init [--test] [--function NAME] [--] [FILE.rs]
 cargo verificable update-reduced [--apply]
 cargo verificable {--help|--version|--print-skill}
 
 Verify explicit hax_lib contracts or panic freedom for closed scalar targets.
+File proofs and compare --recheck default to Rust 2024. Use --edition 2021 for Rust 2021.
+Rust 2018 is supported for testing only.
 --json returns one result. Only file_verified=true covers the whole file.
 scan inventories targets and exclusions without proof tools or verification.
 generalize and generalize --all-tests preview ordinary Rust tests without writing.
 --test NAME previews one Cargo integration target. Changes require --all-tests.
+generalize --json lists each decision and counts confirmed changes separately.
 generalize --all-tests --write adds property tests beside the originals.
 generalize --all-tests --replace keeps each example as a regression in place.
 Both changes run Cargo tests first. Only use them on trusted projects.
 Shared files and edits that change init's production exclusions need review.
+mutate uses cargo-mutants 27.1.0 to check which implementation changes tests catch.
+Use mutate --list to preview and mutate --help for test scope and exit codes.
+Register named I/O failures, short writes and lost responses with testing::fault.
 test runs contracts as property-based tests on functions that cannot be proved.
+test --pbt --function NAME FILE.rs also samples a proof candidate. It never verifies it.
 Use test --function 'id::<u8>' id.rs to test one concrete generic function.
 File tests using tokio::select! run on Tokio. --replay retries the input only.
 Shuttle still checks supported uses of tokio::sync::Mutex and yield_now.
@@ -96,6 +105,10 @@ fn run() -> Result<(), (u8, String)> {
         args.next();
     }
     let usage = || (2, HELP.to_owned());
+    if args.peek().is_some_and(|a| a == "mutate") {
+        args.next();
+        return mutate::run(args.collect());
+    }
     if args.peek().is_some_and(|a| a == "generalize") {
         args.next();
         return generalize::run(args.collect());
@@ -179,17 +192,20 @@ fn run() -> Result<(), (u8, String)> {
             .iter()
             .take_while(|a| *a != "--")
             .any(|a| a == "--json");
-    let request_usage = || {
+    let invalid = |reason: Option<&'static str>| {
         if requested_json {
-            output::reject(false, None, Failure::Usage)
+            let message = reason.unwrap_or("Invalid arguments. See cargo verificable --help.");
+            output::reject(false, None, Failure::Usage(message), None)
         } else {
-            usage()
+            (2, reason.unwrap_or(HELP).to_owned())
         }
     };
+    let request_usage = || invalid(None);
     let mut args = args.into_iter();
     let mut json = false;
     let mut strict = false;
     let mut function = None;
+    let mut edition = None;
     let mut verifier = Verifier::default();
     let mut file: Option<OsString> = None;
     while let Some(arg) = args.next() {
@@ -203,10 +219,22 @@ fn run() -> Result<(), (u8, String)> {
             Some("--function") if !strict && function.is_none() => {
                 function = Some(function_name(args.next()).ok_or_else(request_usage)?);
             }
+            Some("--edition") if !inspect => {
+                set_proof_edition(&mut edition, args.next())
+                    .map_err(|reason| invalid(Some(reason)))?;
+            }
             Some("--verbose") if !inspect => verifier.verbose = true,
             Some("--no-cache") if !inspect => verifier.reuse_dependencies = false,
             Some("--keep") if !inspect => {
-                verifier.keep = Some(args.next().ok_or_else(request_usage)?.into())
+                // Never consume --edition as the directory and prove a file
+                // named after the year using the default edition.
+                let dir = args.next().ok_or_else(request_usage)?;
+                if dir.as_encoded_bytes().starts_with(b"--") {
+                    return Err(invalid(Some(
+                        "--keep needs a directory path. Use ./--name for a directory named --name.",
+                    )));
+                }
+                verifier.keep = Some(dir.into());
             }
             Some("--timeout") if !inspect => {
                 let seconds = args
@@ -222,6 +250,7 @@ fn run() -> Result<(), (u8, String)> {
         }
     }
     let path = file.ok_or_else(request_usage)?;
+    let edition = edition.unwrap_or_default();
     let source = if path == "-" {
         let mut text = String::new();
         io::stdin().read_to_string(&mut text).map(|_| text)
@@ -230,7 +259,7 @@ fn run() -> Result<(), (u8, String)> {
     }
     .map_err(|error| {
         if json && !inspect {
-            output::reject(strict, None, Failure::Read)
+            output::reject(strict, None, Failure::Read, Some(edition))
         } else {
             (2, format!("cannot read {path:?}: {error}"))
         }
@@ -238,7 +267,14 @@ fn run() -> Result<(), (u8, String)> {
     if inspect {
         inspect_source(&source, function.as_deref(), json)
     } else {
-        verify_source(&verifier, &source, function.as_deref(), strict, json)
+        verify_source(
+            &verifier,
+            &source,
+            function.as_deref(),
+            strict,
+            json,
+            edition,
+        )
     }
 }
 
@@ -248,6 +284,7 @@ fn verify_source(
     function: Option<&str>,
     strict: bool,
     json: bool,
+    edition: Edition,
 ) -> Result<(), (u8, String)> {
     // Preserve the inventory even when a later stage fails. On success use
     // the exact selection that was sent to the verifier.
@@ -261,35 +298,42 @@ fn verify_source(
     let selected = if strict {
         // Strict verification does not return an inventory. Match the exact
         // extracted names before associating any assumptions with theorems.
-        verifier.verify(source).and_then(|report| {
-            let scan = inventory
-                .as_ref()
-                .filter(|s| {
-                    s.scope == Scope::File
-                        && s.blockers.is_empty()
-                        && s.targets
-                            .iter()
-                            .map(|t| format!("subject.{}.spec.proof", t.extracted))
-                            .eq(report.theorems.iter().map(|t| t.name.as_str()))
+        verifier
+            .verify_in_edition(source, edition)
+            .and_then(|report| {
+                let scan = inventory
+                    .as_ref()
+                    .filter(|s| {
+                        s.scope == Scope::File
+                            && s.blockers.is_empty()
+                            && s.targets
+                                .iter()
+                                .map(|t| format!("subject.{}.spec.proof", t.extracted))
+                                .eq(report.theorems.iter().map(|t| t.name.as_str()))
+                    })
+                    .ok_or_else(|| Error::Evidence("verification inventory mismatch".into()))?;
+                Ok(SelectionReport {
+                    scan: scan.clone(),
+                    report,
                 })
-                .ok_or_else(|| Error::Evidence("verification inventory mismatch".into()))?;
-            Ok(SelectionReport {
-                scan: scan.clone(),
-                report,
             })
-        })
     } else {
-        verifier.verify_selected(source, function)
+        verifier.verify_selected_in_edition(source, function, edition)
     }
     .map_err(|error| {
         if json {
-            output::reject(strict, inventory.as_ref(), Failure::Verify(&error))
+            output::reject(
+                strict,
+                inventory.as_ref(),
+                Failure::Verify(&error),
+                Some(edition),
+            )
         } else {
             failure(error)
         }
     })?;
     if json {
-        return output::verified(strict, &selected);
+        return output::verified(strict, &selected, edition);
     }
     let SelectionReport { scan, report } = selected;
     let scope = scan.scope;
@@ -322,6 +366,23 @@ fn verify_source(
             "partial verification only. Review exclusions or select a specific --function".into(),
         ));
     }
+    Ok(())
+}
+
+fn set_proof_edition(
+    edition: &mut Option<Edition>,
+    arg: Option<OsString>,
+) -> Result<(), &'static str> {
+    if edition.is_some() {
+        return Err("Specify --edition only once.");
+    }
+    let year = arg.as_deref().and_then(|s| Edition::named(s.to_str()?));
+    if !matches!(year, Some(Edition::Rust2021 | Edition::Rust2024)) {
+        return Err(
+            "--edition requires 2021 or 2024 for proofs. Rust 2018 is supported for testing only.",
+        );
+    }
+    *edition = year;
     Ok(())
 }
 

@@ -55,11 +55,11 @@ names! {
 }
 
 names! {
-    /// The Rust edition that a test program uses for your code. Proofs always
-    /// use 2024.
+    /// The Rust edition used for the source in tests and proof extraction.
+    /// Lean proofs support Rust 2021 and 2024.
     #[derive(Default)]
     Edition {
-        /// Has `async`, but not the prelude and the captures of 2021.
+        /// Tests only. Has `async`, but not the prelude and the captures of 2021.
         Rust2018 = "2018",
         /// A temporary value in a condition lives through the `else` branch.
         Rust2021 = "2021",
@@ -504,7 +504,7 @@ pub struct TestReport {
     /// The seed for inputs. Files with mixed DST seeds retain the project
     /// default. Each scenario reports its actual seed in `dst`.
     pub seed: u64,
-    /// The edition that the test programs used for the source.
+    /// The source edition selected for tests and proof extraction.
     pub edition: Edition,
     /// In source order.
     pub targets: Vec<TestTarget>,
@@ -629,8 +629,13 @@ impl TestReport {
                 } else {
                     target.name.clone()
                 };
+                let pbt = if target.outside_proof.is_none() {
+                    " --pbt"
+                } else {
+                    ""
+                };
                 out.push_str(&format!(
-                    "{failure}\n    replay: cargo verificable test{edition} --function {} --replay {} -- {file}\n",
+                    "{failure}\n    replay: cargo verificable test{pbt}{edition} --function {} --replay {} -- {file}\n",
                     name, failure.replay
                 ));
             }
@@ -689,7 +694,7 @@ fn replay_path(path: &str) -> String {
 }
 
 /// The part of a target that is known before anything runs.
-pub(super) fn target(function: &Function, file: &analyze::File) -> TestTarget {
+pub(super) fn target(function: &Function, file: &analyze::File, sample: bool) -> TestTarget {
     let mut target = TestTarget {
         name: function.name.clone(),
         line: function.line,
@@ -717,11 +722,12 @@ pub(super) fn target(function: &Function, file: &analyze::File) -> TestTarget {
             "panic_freedom"
         }
     };
-    if let Some(proof) = file
-        .scan
-        .targets
-        .iter()
-        .find(|t| t.start == function.range.start)
+    if !sample
+        && let Some(proof) = file
+            .scan
+            .targets
+            .iter()
+            .find(|t| t.start == function.range.start)
     {
         target.status = Status::ProofRequired;
         target.property = contracts(proof.mode == crate::Mode::Contracts);
@@ -730,6 +736,11 @@ pub(super) fn target(function: &Function, file: &analyze::File) -> TestTarget {
         target.reason =
             Some("Lean can check this function, so a test does not count. Add --prove".into());
         return target;
+    }
+    if sample && function.outside_proof.is_none() {
+        target.notes.push(
+            "Explicit PBT only. A separate Lean proof is still required for verification.".into(),
+        );
     }
     let plan = match super::program::check(function) {
         Ok(plan) => plan,

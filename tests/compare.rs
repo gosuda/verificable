@@ -15,6 +15,7 @@ fn run(root: &Path, args: &[&str]) -> Output {
         .args(["verificable", "compare"])
         .args(args)
         .env("PATH", root)
+        .env("CARGO_HOME", root)
         .env_remove("CARGO")
         .current_dir(root)
         .output()
@@ -111,6 +112,7 @@ fn identical_headers_and_body_only_edits_need_no_tools() {
         assert_eq!(v["review_required"], false);
         assert_eq!(v["changes"], json!([]));
         assert_eq!(v["recheck"]["status"], "not_requested");
+        assert!(v["recheck"]["edition"].is_null());
     }
     let v = compare(&source, &edited.replace("🦀", "게"), &[], 5);
     assert_eq!(change(&v, "header")["target"], "ident");
@@ -120,10 +122,11 @@ fn identical_headers_and_body_only_edits_need_no_tools() {
 fn review_is_required_when_targets_coverage_or_matching_types_change() {
     let pair = format!("{IDENT}\n{OTHER}");
     let renamed = IDENT.replace("ident", "same");
-    let v = compare(IDENT, &renamed, &["--recheck"], 5);
+    let v = compare(IDENT, &renamed, &["--recheck", "--edition", "2021"], 5);
     assert_eq!(change(&v, "target_removed")["target"], "ident");
     assert_eq!(change(&v, "target_added")["target"], "same");
     assert_eq!(v["recheck"]["status"], "unavailable");
+    assert_eq!(v["recheck"]["edition"], "2021");
     for (old, new, kind) in [
         (pair, IDENT.to_owned(), "target_removed"),
         (IDENT.to_owned(), IDENT.replace("u8", "u16"), "signature"),
@@ -186,7 +189,45 @@ fn compatible_rechecks_propagate_missing_tool_failures() {
     assert_eq!(v["status"], "tool_error");
     assert_eq!(v["review_required"], true);
     assert_eq!(v["recheck"]["status"], "tool_error");
+    assert_eq!(v["recheck"]["edition"], "2024");
     assert_eq!(change(&v, "ensures")["target"], "Quota::try_reserve");
+}
+
+#[test]
+fn edition_requires_a_recheck_and_one_supported_year() {
+    for (flags, reason) in [
+        (&["--edition", "2021"][..], "requires --recheck"),
+        (&["--edition", "2024"], "requires --recheck"),
+        (&["--recheck", "--edition", "2018"], "testing only"),
+        (&["--edition", "PRIVATE", "--recheck"], "2021 or 2024"),
+        (
+            &["--edition", "2021", "--recheck", "--edition", "2024"],
+            "only once",
+        ),
+        (
+            &["--recheck", "--edition", "2024", "--edition", "2024"],
+            "only once",
+        ),
+        (&["--recheck", "--edition"], "2021 or 2024"),
+    ] {
+        let v = compare(IDENT, IDENT, flags, 2);
+        assert_eq!(v["status"], "input_error");
+        assert!(v["recheck"]["edition"].is_null());
+        assert_eq!(
+            v["recheck"]["status"],
+            if flags.contains(&"--recheck") {
+                "unavailable"
+            } else {
+                "not_requested"
+            }
+        );
+        let message = v["message"].as_str().unwrap();
+        assert!(
+            message.contains("--edition") && message.contains(reason),
+            "{message}"
+        );
+        assert!(!message.contains("PRIVATE"));
+    }
 }
 
 #[cfg(unix)]
@@ -202,33 +243,48 @@ fn only_recheck_launches_tools_and_hands_over_the_old_contract_on_the_new_body()
         let path = root.join(tool);
         fs::write(
             &path,
-            "#!/bin/sh\n/bin/cat src/lib.rs > \"$0.called\"\necho PRIVATE >&2\nexit 17\n",
+            "#!/bin/sh\n/bin/cat src/lib.rs > \"$0.called\"\n/bin/cat Cargo.toml > \"$0.manifest\"\necho PRIVATE >&2\nexit 17\n",
         )
         .unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
     }
-    let mut args = vec!["--json", "--baseline", "base.rs", "now.rs"];
-    result(run(root, &args), 5);
+    let args = &["--json", "--baseline", "base.rs", "now.rs"][..];
+    result(run(root, args), 5);
     assert_eq!(fs::read_dir(root).unwrap().count(), 6);
-    args.push("--recheck");
-    let out = run(root, &args);
-    assert!(!String::from_utf8_lossy(&out.stderr).contains("PRIVATE"));
-    let v = result(out, 3);
-    assert!(!v.to_string().contains("PRIVATE"));
-    assert!(v["message"].as_str().unwrap().contains("hax"));
-    assert_eq!(
-        fs::read_to_string(root.join("cargo-hax.called"))
-            .unwrap()
-            .trim(),
-        body
-    );
+    for (flags, year) in [
+        (&["--recheck"][..], "2024"),
+        (
+            &["--edition", "2021", "--recheck", "--function", "ident"],
+            "2021",
+        ),
+        (&["--recheck", "--edition", "2024"], "2024"),
+    ] {
+        let out = run(root, &[args, flags].concat());
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("PRIVATE"));
+        let v = result(out, 3);
+        assert!(!v.to_string().contains("PRIVATE"));
+        assert!(v["message"].as_str().unwrap().contains("hax"));
+        assert_eq!(v["recheck"]["status"], "tool_error");
+        assert_eq!(v["recheck"]["edition"], year);
+        assert!(v.get("edition").is_none());
+        assert_eq!(v["review_required"], true);
+        let manifest = fs::read_to_string(root.join("cargo-hax.manifest")).unwrap();
+        let manifest: toml::Table = toml::from_str(&manifest).unwrap();
+        assert_eq!(manifest["package"]["edition"].as_str(), Some(year));
+        assert_eq!(
+            fs::read_to_string(root.join("cargo-hax.called"))
+                .unwrap()
+                .trim(),
+            body
+        );
+    }
 }
 
 #[test]
 fn rejects_ambiguous_arguments_and_treats_paths_after_the_separator_literally() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
-    for path in ["a.rs", "--json"] {
+    for path in ["a.rs", "--json", "--edition", "--recheck"] {
         fs::write(root.join(path), IDENT).unwrap();
     }
     for args in [
@@ -237,6 +293,14 @@ fn rejects_ambiguous_arguments_and_treats_paths_after_the_separator_literally() 
         &["--baseline", "a.rs", "--baseline", "a.rs", "--json", "a.rs"],
         &["--baseline", "a.rs", "--json", "--json", "a.rs"],
         &["--baseline", "a.rs", "--function", "--json", "a.rs"],
+        &[
+            "--baseline",
+            "a.rs",
+            "--recheck",
+            "--edition",
+            "--json",
+            "a.rs",
+        ],
         &["--apply", "--json", "--baseline", "a.rs", "a.rs"],
         &["--baseline", "a.rs", "--json", "a.rs", "a.rs"],
         &["--baseline", "PRIVATE", "--json", "a.rs"],
@@ -248,4 +312,9 @@ fn rejects_ambiguous_arguments_and_treats_paths_after_the_separator_literally() 
     let out = run(root, &["--baseline", "a.rs", "--", "--json"]);
     assert!(out.status.success(), "{out:?}");
     assert!(serde_json::from_slice::<Value>(&out.stdout).is_err());
+    for path in ["--edition", "--recheck"] {
+        let v = result(run(root, &["--baseline", "a.rs", "--json", "--", path]), 0);
+        assert_eq!(v["recheck"]["status"], "not_requested");
+        assert!(v["recheck"]["edition"].is_null());
+    }
 }

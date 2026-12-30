@@ -19,11 +19,12 @@ def check(condition, reason):
 
 
 archive = Path(sys.argv[1])
-release = "0.3.1"
+release = "0.4.0"
 prefix = f"verificable-{release}/"
 tracked = git("ls-tree", "-r", "--name-only", "HEAD", "--", "src", "tests", "lean",
               "cases", "examples/network.rs", "examples/lean_schedule",
-              "examples/refund_schedule", "examples/tokio_refund.rs", "skills/verificable",
+              "examples/refund_schedule", "examples/tokio_refund.rs", "examples/fault_refund.rs",
+              "skills/verificable",
               "demo/quota/quota.rs", "demo/quota/reproduce.sh",
               "demo/check.sh", "demo/grid", "demo/packet", "demo/refund", "demo/seller-balance",
               "README.md", "Cargo.lock", "LICENSE", "NOTICE").decode().splitlines()
@@ -51,7 +52,9 @@ with tarfile.open(archive, "r:gz") as package:
         "src/testing/harness/shuttle.lock", "src/testing/harness/tokio.rs",
         "src/testing/harness/tokio.lock", "src/testing/harness/tokio_pbt.rs",
         "src/testing/dst/runtime.rs", "src/testing/sim/mod.rs", "src/testing/sim/select.rs",
-        "examples/tokio_refund.rs",
+        "examples/tokio_refund.rs", "examples/fault_refund.rs", "src/testing/fault.rs",
+        "src/bin/mutate/mod.rs", "src/bin/mutate/evidence.rs", "src/bin/mutate/discover.rs",
+        "src/bin/mutate/sandbox.rs", "tests/mutate.rs", "tests/fault_refund.rs",
     }
     check(testing <= nonempty, f"missing or empty testing files: {sorted(testing - nonempty)}")
     expected = tracked + [".cargo_vcs_info.json", "Cargo.toml.orig", "Cargo.toml"]
@@ -69,7 +72,7 @@ with tarfile.open(archive, "r:gz") as package:
     manifest = tomllib.loads(read("Cargo.toml").decode())
     metadata = manifest["package"]
     check(metadata["name"] == "verificable" and metadata["version"] == release
-          and metadata["description"] == "Lean 4 + property-based testing + deterministic simulation testing for Rust. Replay failures with the exact inputs, thread schedules, and network faults. Start with zero configuration."
+          and metadata["description"] == "Verify Rust contracts with Lean 4. Find bugs with property-based testing, deterministic simulation, mutation testing, and fault injection. Replay failing cases."
           and metadata["license"] == "Apache-2.0" and metadata["build"] is False,
           "unexpected package metadata")
     lock = tomllib.loads(read("Cargo.lock").decode())
@@ -90,9 +93,10 @@ with tarfile.open(archive, "r:gz") as package:
           and examples.get("refund_schedule") == "examples/refund_schedule/main.rs"
           and all(path in names for path in examples.values()),
           "missing network, Lean or refund example or packaged example source")
-    check(any(e["name"] == "tokio_refund" and e["path"] == "examples/tokio_refund.rs"
-              and e.get("required-features") == ["tokio"] for e in manifest["example"]),
-          "expected the Tokio refund example behind the tokio feature")
+    for name in ("tokio_refund", "fault_refund"):
+        check(any(e["name"] == name and e["path"] == f"examples/{name}.rs"
+                  and e.get("required-features") == ["tokio"] for e in manifest["example"]),
+              f"expected {name} behind the tokio feature")
     check(manifest["dependencies"]["hax-lib"]["version"] == "=0.5.1",
           "the evidence contracts require the pinned hax-lib dependency")
     features = manifest.get("features", {})
@@ -106,7 +110,8 @@ with tarfile.open(archive, "r:gz") as package:
           "expected proptest only as a minimal development dependency")
     readme = read("README.md").decode()
     intro, _, rest = readme.partition("## Why Verificable?")
-    formula = "Lean + Property Based Testing + Deterministic Simulation Testing == Verificable"
+    formula = ("Lean + Property Based Testing + Deterministic Simulation Testing "
+               "+ Mutation Testing + Fault Injection == Verificable")
     title, _, badges = intro.partition('<p align="center">')
     badge_block, _, after_badges = badges.partition("</p>")
     rows = badge_block.split("<br>")
@@ -116,7 +121,10 @@ with tarfile.open(archive, "r:gz") as package:
           "expected the Verificable equation, Verify and crates.io, then Built with Depot")
     check(f"**Verificable {release}**" in intro and "experimental branch" not in intro
           and all(token in intro for token in ("₩7,000", "₩10,000", "₩3,000", "₩14,000",
-                                               "4/6", "0/6", "0/2"))
+                                               "4/6", "0/6", "0/2", "1/2", "2/2",
+                                               "100 cents", "200 cents",
+                                               "[Mutation testing](#mutation-testing)",
+                                               "[Fault injection](#fault-injection)"))
           and "Give your agent a Rust project or file." in intro,
           "missing refund introduction or project/file guidance")
     why = rest.partition("## Agent Skill")[0]
@@ -173,8 +181,9 @@ with tarfile.open(archive, "r:gz") as package:
                  "verificable-on.cast", "verificable-off.cast"]:
         check(readme.count(f"]({viewer}{file})") == 1 and readme.count(file) == 1,
               f"expected one pinned GitHub file link for {file}")
+    prompts = ("A shopper", "Check packet.rs", "Set up Verificable", "Review the entire repository")
     check("## Agent Skill" in readme and "## Why Verificable?" in readme
-          and readme.count("```text\n$verificable ") == 4,
+          and all(f"```text\n$verificable {start}" in readme for start in prompts),
           "missing skill prompts or README anchors")
     # tests/documentation.rs runs the examples for loops and async functions.
     plain, reading, sample, insert, bank, consumer = re.findall(
@@ -204,6 +213,8 @@ with tarfile.open(archive, "r:gz") as package:
           and b"## Benchmark" in read(seller), "missing seller demo or benchmark link")
     skill = read("skills/verificable/SKILL.md").decode()
     for name, doc in (("README", readme), ("skill", skill)):
+        check(doc.count("```text\n$verificable generalize ") == 2,
+              f"{name} must include both generalize prompts")
         for pattern in (r"--version '=([^']+)' verificable\b", r"verificable@=([\w.+-]+)",
                         r"cargo update -p verificable --precise ([\w.+-]+)"):
             check(set(re.findall(pattern, doc)) == {release},
@@ -218,6 +229,13 @@ with tarfile.open(archive, "r:gz") as package:
           and all(f"{command} -- {op} refunds.json" in skill for op in ("record", "replay"))
           and "testing::threads::compile" in skill and "schedule::replay" in skill,
           "missing library simulation or replay guidance in the skill")
+    for guide in (readme, skill):
+        check(all(command in guide for command in (
+            "cargo verificable generalize --all-tests --write",
+            "cargo verificable mutate --list --file src/lib.rs",
+            "cargo run --locked --features tokio --example fault_refund",
+            "cargo verificable test --pbt --function NAME FILE.rs",
+        )), "missing generalization, mutation, sampling or lost response guidance")
     verified, invariant, retry, registered = re.findall(
         r"^```rust\n(.*?)^```$", skill, flags=re.S | re.M)
     check(verified == sample and invariant in bank, "Agent Skill example drifted from tested source")

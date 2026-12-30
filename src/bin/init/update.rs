@@ -1,7 +1,7 @@
 //! Preview or explicitly replace a registration made by this generator.
 use super::{
-    MANIFEST, MARKER, PROOF, Pin, Registration, TEST, cargo, checkout_text, manifest, package_file,
-    test_source, unchanged,
+    MANIFEST, MARKER, Pin, ProofTemplate, REREGISTER, Registration, TEST, cargo, checkout_text,
+    manifest, package_file, test_source, unchanged,
 };
 use std::{
     collections::HashMap,
@@ -134,7 +134,15 @@ fn decode(text: &str) -> Option<(Registration, bool)> {
             excluded.push((string(kind)?, string(name)?));
         }
     }
+    // Select a candidate without invoking Cargo. The exact regeneration
+    // below checks the edition lookup and verifier call as well as the pins.
+    let template = if fields.0.contains_key("edition") {
+        ProofTemplate::PackageEdition
+    } else {
+        ProofTemplate::Rust2024
+    };
     let saved = Registration {
+        template,
         file,
         function,
         targets,
@@ -308,7 +316,7 @@ fn replace(
             "cannot replace {TEST}: {e}. Backup at {path:?}"
         )));
     }
-    let confirm = cargo::confirm(&PROOF)
+    let confirm = cargo::confirm(&registration.template.slot())
         .map_err(io::Error::other)
         .and_then(|_| check_inputs(updated));
     if let Err(error) = confirm {
@@ -337,7 +345,7 @@ pub(super) fn run(apply: bool) -> Result<(), String> {
     let source = fs::read_to_string(path).map_err(|e| format!("cannot read {file:?}: {e}"))?;
     let function = old.function.as_deref();
     let scan = verificable::scan(&source, function).map_err(|e| e.to_string())?;
-    let new = Registration::from_scan(&file, function, &source, &scan)?;
+    let new = Registration::from_scan(old.template, &file, function, &source, &scan)?;
     let updated = test_source(&new, own_library);
     let updated = checkout_text(&updated, original.as_bytes());
     println!("Registration comparison only. No proof was run.");
@@ -353,14 +361,19 @@ pub(super) fn run(apply: bool) -> Result<(), String> {
     }
     check_source_limits(&updated).map_err(|e| e.to_string())?;
     let manifest = manifest()?;
-    let plan = cargo::manifest_plan(&manifest, &PROOF)?;
+    let current = ProofTemplate::for_package(&manifest)?;
+    if old.template == ProofTemplate::Rust2024 && current == ProofTemplate::PackageEdition {
+        return Err(REREGISTER.into());
+    }
+    let slot = old.template.slot();
+    let plan = cargo::manifest_plan(&manifest, &slot)?;
     if plan.own_library != own_library {
         return Err(REFUSE.into());
     }
     if plan.update.is_some() {
         return Err("missing registered Cargo test target".into());
     }
-    cargo::confirm(&PROOF)?;
+    cargo::confirm(&slot)?;
     let backup = replace(&original, &updated, &new, &source, &manifest)
         .map_err(|e| format!("cannot update {TEST}: {e}"))?;
     println!("Updated {TEST}. Backup: {backup:?}. Not verified yet. Run cargo test.");

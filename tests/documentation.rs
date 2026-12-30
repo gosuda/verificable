@@ -48,6 +48,126 @@ fn the_exported_skill_is_the_file_in_the_repository() {
 }
 
 #[test]
+fn both_guides_select_the_rust_edition_for_proofs_and_rechecks() {
+    for text in [README, SKILL] {
+        for example in [
+            "cargo verificable --edition 2021 packet.rs",
+            "cargo verificable test --edition 2021 --prove packet.rs",
+            "--recheck --edition 2021",
+            "recheck.edition",
+        ] {
+            assert!(text.contains(example), "missing {example}");
+        }
+    }
+}
+
+#[test]
+fn both_guides_offer_separate_preview_and_write_prompts() {
+    fn prompts(text: &str) -> Vec<&str> {
+        text.split("```text\n")
+            .filter(|block| block.starts_with("$verificable generalize "))
+            .map(|block| block.split_once("\n```").unwrap().0)
+            .collect()
+    }
+
+    let examples = prompts(README);
+    assert_eq!(examples, prompts(SKILL));
+    let [preview, write] = examples.as_slice() else {
+        panic!("expected a generalize preview and a separate request to add tests");
+    };
+    assert!(preview.contains("cargo verificable generalize --json"));
+    for guide in [README, SKILL] {
+        for field in [
+            "summary.actions.convert",
+            "summary.applied",
+            "summary.validated_tests",
+            "targets[].tests[].proposal_sha256",
+            "changed_files",
+            "rerun",
+        ] {
+            assert!(guide.contains(field), "missing generalize field {field}");
+        }
+    }
+    assert!(preview.contains("default members"));
+    assert!(preview.contains("proposal_sha256") && write.contains("proposal_sha256"));
+    assert!(preview.contains("suggest") && preview.contains("hold"));
+    assert!(!preview.contains("--write") && !preview.contains("--replace"));
+    assert!(write.contains("cargo verificable generalize --all-tests --write"));
+    assert!(!write.contains("--replace"));
+    assert!(write.contains("cargo test -- --show-output"));
+    assert!(write.contains("no property tests ran"));
+}
+
+#[test]
+fn both_guides_show_mutation_and_fault_experiments_with_their_limits() {
+    let intro = README
+        .split_once("Review the LLM's [Rust contract]")
+        .unwrap()
+        .1
+        .split_once("\n\n")
+        .unwrap()
+        .0;
+    let summary = README.split_once("## Why Verificable?").unwrap().0;
+    for title in ["Mutation testing", "Fault injection"] {
+        let anchor = title.to_ascii_lowercase().replace(' ', "-");
+        assert!(intro.contains(&format!("[{title}](#{anchor})")));
+        let bullet = summary.split_once(&format!("- **{title} ")).unwrap().1;
+        let bullet = bullet
+            .split_once("\n\n")
+            .unwrap()
+            .0
+            .split("\n- ")
+            .next()
+            .unwrap();
+        assert!(bullet.contains(&format!("](#{anchor})")));
+        for guide in [README, SKILL] {
+            let heading = format!("## {title}");
+            assert!(guide.lines().any(|line| line == heading));
+        }
+    }
+    for prefix in [
+        "$verificable Find gaps",
+        "$verificable Check refund retries",
+    ] {
+        let prompt = README
+            .split("```text\n")
+            .find(|block| block.starts_with(prefix))
+            .unwrap()
+            .split_once("\n```")
+            .unwrap()
+            .0;
+        assert!(SKILL.contains(prompt));
+    }
+    let help = printed("--help");
+    for guide in [README, SKILL] {
+        for part in [
+            "cargo install cargo-mutants --version '=27.1.0' --locked",
+            "cargo verificable mutate --list --file src/lib.rs",
+            "cargo verificable test --pbt --function NAME FILE.rs",
+            "comparison.newly_caught",
+            "unproven",
+            "cargo run --locked --features tokio --example fault_refund",
+            "Action::Fail",
+            "Action::PartialWrite(n)",
+            "Action::LoseResponse",
+            "plan.sim_injector()",
+            "finish()",
+            "--dst-replay",
+        ] {
+            assert!(guide.contains(part), "missing {part}");
+        }
+    }
+    for part in [
+        "cargo verificable mutate",
+        "--compare",
+        "--pbt",
+        "testing::fault",
+    ] {
+        assert!(help.contains(part), "missing {part}");
+    }
+}
+
+#[test]
 fn omitting_the_path_tests_the_project_as_both_documents_say() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(

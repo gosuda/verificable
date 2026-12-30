@@ -1,9 +1,13 @@
 //! Run conversions only in disposable packages, using Cargo and its test harness.
+mod analysis;
+mod bytes;
 mod discovery;
 mod failures;
 mod properties;
 mod registration;
+mod report;
 mod resolution;
+mod sharing;
 
 use std::{
     fs,

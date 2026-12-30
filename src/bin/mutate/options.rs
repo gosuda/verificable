@@ -1,0 +1,180 @@
+//! Select production code separately from the Cargo tests that exercise it.
+use serde::Serialize;
+use std::{ffi::OsString, path::PathBuf, process::Command, time::Duration};
+
+pub(super) const HELP: &str = "\
+cargo verificable mutate [--json] [--list] [--package NAME | --workspace]
+    [--file GLOB] [--in-diff FILE] [--lib | --test NAME] [--limit N]
+    [--timeout SECONDS] [--pbt] [--lean] [--compare BEFORE.json] [--id ID]
+
+Run from the root of a trusted Cargo project. Requires cargo-mutants 27.1.0.
+--list discovers mutations without running tests. Only implementations change.
+--file and --in-diff restrict the code to change. --lib and --test restrict tests.
+--id selects one reported mutation. --limit selects at most N mutations.
+--timeout bounds each command in seconds (default 120). Cargo runs offline.
+Tests and build scripts can run arbitrary code. Copies are not security sandboxes.
+
+The original and each runnable mutation must give repeatable Cargo outcomes.
+--pbt and --lean report separate evidence for supported standalone functions.
+Both use the package edition. Lean rechecks support Rust 2021 and 2024.
+--compare matches IDs from an earlier mutate --json run with the same test scope.
+When adding tests alone, select the original implementation with --file.
+Exit 0 means listed or all selected mutations caught, 7 missed, 8 incomplete,
+2 invalid request, 3 tool error, 124 timeout. A score is not a proof.";
+
+#[derive(Debug, Default, Serialize)]
+pub(super) struct Scope {
+    package: Option<String>,
+    workspace: bool,
+    lib: bool,
+    test: Option<String>,
+}
+
+#[derive(Debug)]
+pub(super) struct Options {
+    pub scope: Scope,
+    pub list: bool,
+    pub pbt: bool,
+    pub lean: bool,
+    pub compare: Option<PathBuf>,
+    pub limit: Option<usize>,
+    pub timeout: Duration,
+    pub id: Option<String>,
+    pub file: Option<String>,
+    pub diff: Option<PathBuf>,
+}
+
+impl Options {
+    pub fn parse(args: Vec<OsString>) -> Result<Self, String> {
+        let mut opts = Self {
+            scope: Scope::default(),
+            list: false,
+            pbt: false,
+            lean: false,
+            compare: None,
+            limit: None,
+            timeout: Duration::from_secs(120),
+            id: None,
+            file: None,
+            diff: None,
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        let mut args = args.into_iter();
+        while let Some(flag) = args.next() {
+            let flag = flag.to_str().ok_or("invalid option encoding")?;
+            if !seen.insert(flag.to_owned()) {
+                return Err(format!("duplicate option {flag}"));
+            }
+            let mut value = || {
+                args.next()
+                    .and_then(|s| s.into_string().ok())
+                    .filter(|s| !s.trim().is_empty() && !s.starts_with('-'))
+                    .ok_or_else(|| format!("missing value for {flag}"))
+            };
+            match flag {
+                "--json" => {}
+                "--list" => opts.list = true,
+                "--pbt" => opts.pbt = true,
+                "--lean" => opts.lean = true,
+                "--file" => opts.file = Some(value()?),
+                "--package" => opts.scope.package = Some(value()?),
+                "--workspace" => opts.scope.workspace = true,
+                "--lib" => opts.scope.lib = true,
+                "--test" => opts.scope.test = Some(value()?),
+                "--in-diff" => opts.diff = Some(value()?.into()),
+                "--compare" => opts.compare = Some(value()?.into()),
+                "--id" => opts.id = Some(value()?),
+                "--limit" => {
+                    opts.limit = Some(
+                        value()?
+                            .parse()
+                            .ok()
+                            .filter(|&n| n > 0)
+                            .ok_or("--limit requires a positive integer")?,
+                    )
+                }
+                "--timeout" => {
+                    opts.timeout = Duration::from_secs(
+                        value()?
+                            .parse()
+                            .ok()
+                            .filter(|n| (1..=86_400).contains(n))
+                            .ok_or("--timeout must be between 1 and 86400 seconds")?,
+                    )
+                }
+                _ => return Err(format!("unknown mutate option {flag}")),
+            }
+        }
+        if opts.scope.workspace && opts.scope.package.is_some() {
+            return Err("choose either --workspace or --package".into());
+        }
+        if opts.scope.lib && opts.scope.test.is_some() {
+            return Err("choose either --lib or --test".into());
+        }
+        if opts.list && (opts.pbt || opts.lean || opts.compare.is_some()) {
+            return Err("--list cannot run observers or compare results".into());
+        }
+        if let Some(path) = &mut opts.diff {
+            *path = path
+                .canonicalize()
+                .map_err(|e| format!("cannot open --in-diff file: {e}"))?;
+            if !path.is_file() {
+                return Err("--in-diff requires a diff file".into());
+            }
+        }
+        Ok(opts)
+    }
+
+    fn packages(&self, command: &mut Command) {
+        if self.scope.workspace {
+            command.arg("--workspace");
+        }
+        if let Some(p) = &self.scope.package {
+            command.args(["--package", p]);
+        }
+    }
+
+    pub fn discovery(&self) -> Command {
+        let mut cmd = Command::new("cargo-mutants");
+        cmd.args(["mutants", "--list", "--json", "--no-config"]);
+        self.packages(&mut cmd);
+        if let Some(file) = &self.file {
+            cmd.args(["--file", file]);
+        }
+        if let Some(diff) = &self.diff {
+            cmd.arg("--in-diff").arg(diff);
+        }
+        cmd
+    }
+
+    pub fn cargo_test(&self, locked: bool) -> Command {
+        let mut cmd = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+        cmd.args([
+            "test",
+            "--offline",
+            "--color",
+            "never",
+            "--message-format=json",
+            "--no-fail-fast",
+        ]);
+        self.packages(&mut cmd);
+        if locked {
+            cmd.arg("--locked");
+        }
+        if self.scope.lib {
+            cmd.arg("--lib");
+        }
+        if let Some(name) = &self.scope.test {
+            cmd.args(["--test", name]);
+        }
+        cmd.args([
+            "--",
+            "--test-threads=1",
+            "--color",
+            "never",
+            "--format",
+            "pretty",
+        ]);
+        cmd
+    }
+}

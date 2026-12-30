@@ -1,6 +1,8 @@
 //! Cargo decides which packages and targets exist. Follow their module
 //! declarations rather than treating every .rs file under tests/ as a test.
+mod modules;
 mod names;
+mod sharing;
 
 use serde_json::Value;
 use std::{
@@ -81,12 +83,16 @@ pub(super) struct Module {
 
 impl Module {
     pub fn qualify(&self, name: &str) -> String {
-        // libtest retains raw identifiers in both module and test names.
-        if self.name.is_empty() {
-            name.into()
-        } else {
-            format!("{}::{name}", self.name)
-        }
+        qualify(&self.name, name)
+    }
+}
+
+fn qualify(module: &str, name: &str) -> String {
+    // libtest retains raw identifiers in both module and test names.
+    if module.is_empty() {
+        name.into()
+    } else {
+        format!("{module}::{name}")
     }
 }
 
@@ -121,19 +127,18 @@ fn inactive(attrs: &[Attribute]) -> bool {
     })
 }
 
-fn module_guard(attrs: &[Attribute]) -> Option<String> {
+fn module_guard(attrs: &[Attribute], path: &Path) -> Option<String> {
     for a in attrs {
-        if cfg_test(a)
-            || ["doc", "path", "allow", "warn", "deny", "forbid", "rustfmt"]
-                .iter()
-                .any(|name| a.path().segments.first().is_some_and(|s| s.ident == name))
-        {
+        if cfg_test(a) || a.path().is_ident("path") || names::inert(a.path()) {
             continue;
         }
+        let attr = names::attribute(a).at(path);
         if a.path().is_ident("cfg") || a.path().is_ident("cfg_attr") {
-            return Some("conditional module. Review the active cfg and features".into());
+            return Some(format!(
+                "conditional module ({attr}). Review the active cfg and features"
+            ));
         }
-        return Some("unsupported module or crate attribute".into());
+        return Some(format!("unsupported module or crate {attr}"));
     }
     None
 }
@@ -242,7 +247,9 @@ fn is_include(item: &syn::ItemMacro) -> bool {
 fn literal_rule(expr: &Expr, prior: &[Item]) -> Option<String> {
     let Expr::Macro(call) = expr else { return None };
     let name = call.mac.path.get_ident()?;
-    if !call.attrs.is_empty() || !call.mac.tokens.is_empty() || names::opaque(prior).is_some() {
+    // A prefix cannot rule out imports later in the module. Keep derives opaque.
+    if !call.attrs.is_empty() || !call.mac.tokens.is_empty() || names::opaque(prior, None).is_some()
+    {
         return None;
     }
     let mut rules = prior.iter().filter_map(|item| match item {
@@ -332,6 +339,7 @@ struct Search<'a> {
     unresolved: &'a mut Vec<UnresolvedInclude>,
     files: &'a mut BTreeMap<PathBuf, Source>,
     active: BTreeSet<PathBuf>,
+    bindings: names::Bindings,
     target: &'a mut Target,
 }
 
@@ -402,10 +410,20 @@ impl Search<'_> {
             name,
             test_only: test_only || file.attrs.iter().any(cfg_test),
             items: file.items,
-            hold: hold.or_else(|| module_guard(&file.attrs)),
+            hold: hold.or_else(|| module_guard(&file.attrs, self.relative(&real))),
         };
         if !inactive(&file.attrs) {
+            let imports = sharing::imports(&module.items, &dir);
+            let deferred = if imports.is_empty() {
+                self.includes(&real, &module.items, &[]);
+                None
+            } else {
+                Some(module.items.clone())
+            };
             self.items(module, dir, visible && rejected.is_none());
+            if let Some(items) = deferred {
+                self.includes(&real, &items, &imports);
+            }
         }
         self.active.remove(&real);
         match rejected {
@@ -414,35 +432,19 @@ impl Search<'_> {
         }
     }
 
-    fn includes(&mut self, module: &Module) {
-        for (index, item) in module.items.iter().enumerate() {
-            let Item::Macro(item) = item else { continue };
-            if !is_include(item) || inactive(&item.attrs) {
-                continue;
-            }
-            let args = macro_args::<Expr>(&item.mac).filter(|args| args.len() == 1);
-            let arg = args.as_ref().and_then(|args| args.first());
-            let prior = &module.items[..index];
-            let mut path = arg
-                .and_then(|e| include_string(e, self.manifest_dir, prior))
-                .filter(|path| !path.is_empty());
-            if path.is_none() && item.attrs.is_empty() {
-                path = arg.and_then(|e| literal_rule(e, prior));
-            }
+    fn includes(&mut self, file: &Path, items: &[Item], imports: &[PathBuf]) {
+        for site in sharing::includes(self, file, items, imports) {
             // include! is relative to the containing source, even inside
             // inline modules whose ordinary mod declarations use a subdir.
-            if let Some(path) = path {
-                self.reference(module.path.with_file_name(path));
+            if let Some(path) = site.path {
+                self.reference(file.with_file_name(path));
                 continue;
             }
-            let path = module
-                .path
-                .strip_prefix(self.workspace)
-                .unwrap_or(&module.path);
-            let line = item.mac.bang_token.span.start().line;
+            let path = file.strip_prefix(self.workspace).unwrap_or(file);
+            let line = site.line;
             self.unresolved.push(UnresolvedInclude {
                 package: self.package.to_owned(),
-                file_name: arg.and_then(|e| fixed_file_name(e, prior)),
+                file_name: site.file_name,
                 reason: format!(
                     "unresolved include! at {}:{line} in another workspace member may load this file",
                     path.display()
@@ -451,14 +453,26 @@ impl Search<'_> {
         }
     }
 
+    fn relative<'a>(&self, path: &'a Path) -> &'a Path {
+        path.strip_prefix(self.workspace).unwrap_or(path)
+    }
+
     fn items(&mut self, mut module: Module, dir: Directory, visible: bool) {
-        if visible && let Some(reason) = names::opaque(&module.items) {
-            self.target
-                .exclusions
-                .push(format!("{}: {reason}", module.path.display()));
-            module.hold.get_or_insert(reason);
+        let parent = self.bindings.clone();
+        if visible {
+            self.bindings.extend(&module.items);
+            if let Some(site) = names::opaque(&module.items, Some(&self.bindings)) {
+                let at = site.at(self.relative(&module.path));
+                let reason = format!("{at} can introduce names. Review its expansion");
+                self.target.exclusions.push(if module.name.is_empty() {
+                    reason.clone()
+                } else {
+                    format!("{}: {reason}", module.name)
+                });
+                module.hold.get_or_insert(reason);
+            }
         }
-        self.includes(&module);
+        modules::fold_complements(&mut module.items);
         let mut children = Vec::new();
         for item in &mut module.items {
             let Item::Mod(child) = item else { continue };
@@ -476,12 +490,11 @@ impl Search<'_> {
             }
             let ident = child.ident.to_string();
             let plain = ident.trim_start_matches("r#");
-            let name = if module.name.is_empty() {
-                ident.clone()
-            } else {
-                format!("{}::{ident}", module.name)
-            };
-            let hold = module.hold.clone().or_else(|| module_guard(&child.attrs));
+            let name = qualify(&module.name, &ident);
+            let hold = module
+                .hold
+                .clone()
+                .or_else(|| module_guard(&child.attrs, self.relative(&module.path)));
             let test_only = module.test_only || child.attrs.iter().any(cfg_test);
             let result = explicit_path(&child.attrs).and_then(|path| {
                 let path = path.map(|p| dir.explicit.join(p));
@@ -505,9 +518,10 @@ impl Search<'_> {
             });
             if visible && let Err(reason) = result {
                 self.target.exclusions.push(format!(
-                    "{}:{} mod {ident}: {reason}",
-                    module.path.display(),
-                    child.ident.span().start().line
+                    "{}:{} mod {}: {reason}",
+                    self.relative(&module.path).display(),
+                    child.ident.span().start().line,
+                    qualify(&module.name, &ident)
                 ));
             }
         }
@@ -517,6 +531,7 @@ impl Search<'_> {
         for (child, dir) in children {
             self.items(child, dir, visible);
         }
+        self.bindings = parent;
     }
 }
 
@@ -653,6 +668,7 @@ pub(super) fn discover(filter: Option<&str>) -> Result<Project, String> {
                 unresolved: &mut project.unresolved,
                 files: &mut project.files,
                 active: BTreeSet::new(),
+                bindings: names::Bindings::default(),
                 target: &mut target,
             };
             if let Err(reason) = search.file(&path, String::new(), dir, None, false, visible) {
@@ -661,6 +677,7 @@ pub(super) fn discover(filter: Option<&str>) -> Result<Project, String> {
                     .push(format!("{}: {reason}", path.display()));
             }
             if visible {
+                modules::deduplicate(&mut target, &project.files);
                 found.targets.push(target);
             }
         }

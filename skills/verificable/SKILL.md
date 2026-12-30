@@ -3,7 +3,7 @@ name: verificable
 description: Turn requirements and Rust examples into tests and contracts. Check panic freedom and hax_lib contracts with Lean, generate property tests from preconditions, test concrete generics and Tokio code, and replay controlled async, thread and network simulations with Cargo.
 ---
 
-# Check Rust with Verificable 0.3.1
+# Check Rust with Verificable 0.4.0
 
 For a Rust project or file, scan individual source files and select supported
 functions and methods in place. Report exclusions and avoid claiming whole-project
@@ -148,7 +148,7 @@ and the rest of the verifier outside the proof.
 
 ## Start with a scan
 
-Check `cargo verificable --version`. Expect `verificable 0.3.1` for this guide.
+Check `cargo verificable --version`. Expect `verificable 0.4.0` for this guide.
 The 0.3.0 verifier audited and replayed extracted contracts without the
 [source equalities](#check-source-correspondence). Use the project's pinned
 tools when compatible. Install missing tools only within the user's authorization.
@@ -176,10 +176,14 @@ On Windows x86-64 MSVC, scan and init work natively. Use the same version
 in Linux under WSL for proofs. Rerun the command or Cargo tests inside WSL.
 Never silently install WSL or forward code elsewhere.
 
+If 0.4.0 is not yet on crates.io, run the Verificable install command
+from this version's checkout with `--path .` in place of
+`--version '=0.4.0' verificable`.
+
 ```sh
 rustup toolchain install 1.100.1 --profile minimal
 cli=$(mktemp -d)
-cargo +1.100.1 install --locked --root "$cli" --version '=0.3.1' verificable
+cargo +1.100.1 install --locked --root "$cli" --version '=0.4.0' verificable
 export PATH="$cli/bin:$PATH"
 rustup toolchain install nightly-2026-11-25 --profile minimal --component rustc-dev,rust-src,llvm-tools,miri
 elan toolchain install leanprover/lean4:v4.36.0
@@ -210,7 +214,7 @@ In Windows PowerShell, set `$env:DISABLE_TELEMETRY = '1'` and run
 `npx.cmd skills add gosuda/verificable --skill verificable --global`.
 Choose compatible agents. Alternatively, save [the skill from GitHub](https://raw.githubusercontent.com/gosuda/verificable/main/skills/verificable/SKILL.md)
 or the output of `cargo verificable --print-skill` as `verificable/SKILL.md`
-in a supported skills directory. The 0.3.1 CLI bundles this guidance.
+in a supported skills directory. The 0.4.0 CLI bundles this guidance.
 Older CLIs export their own snapshots. Use GitHub for the latest
 skill. Preserve existing files. Each Cargo package opts into tests separately.
 
@@ -220,7 +224,13 @@ Scan inputs up to 2 MiB and 262,144 tokens. Excessive nesting and reserved
 Lean names can also block verification, for example `ok` anywhere, a function
 called `spec` or a type called `Unit`. Report the declaration that the blocker
 names. Rename it only with the user's agreement.
-Use Rust 2024, lowercase ASCII function names and scalar `u8`, `u16`,
+Match the package edition, including `edition.workspace = true`. For a
+Rust 2021 file use `cargo verificable --edition 2021 packet.rs` or
+`cargo verificable test --edition 2021 --prove packet.rs`. Check
+`edition` in JSON. Standalone proofs default to Rust 2024. Rust 2018
+supports testing only.
+
+Use lowercase ASCII function names and scalar `u8`, `u16`,
 `u32`, `u64` or `bool` values. Free functions need at least one parameter
 and a scalar return. Parameters pass by value except for an optional first
 [`&T` or `&mut T`](https://github.com/gosuda/verificable/blob/main/cases/references.rs).
@@ -615,7 +625,7 @@ runtime with one thread, a switch between two `.await`s cannot happen there.
 ## Explore schedules with the Rust library
 
 Shuttle file tests sample overlapping async calls. They reject `std::thread` and
-sockets. To model concurrency, use the 0.3.1 library in a Rust test or
+sockets. To model concurrency, use the 0.4.0 library in a Rust test or
 register a scenario below. The CLI never intercepts arbitrary threads
 or network traffic. Define the expected result independently and check
 both the return values and state after each step.
@@ -648,7 +658,7 @@ both the return values and state after each step.
 
 ### Reproduce a failure in a consumer project
 
-In a new Rust package, run `cargo add --dev 'verificable@=0.3.1'`. Save
+In a new Rust package, run `cargo add --dev 'verificable@=0.4.0'`. Save
 this test as `tests/retry.rs` and run `cargo test --test retry`. The first
 debit has already happened. If the timeout wins the race with the reply,
 this deliberately broken model pays again. The test passes when it
@@ -736,7 +746,7 @@ and states yourself. A matching interruption remains incomplete.
 
 ### Register simulations with Cargo
 
-In a trusted package with a direct Verificable 0.3.1 dev-dependency, put
+In a trusted package with a direct Verificable 0.4.0 dev-dependency, put
 one unconditional, top-level `verificable::dst_test!` per scenario in
 `tests/verificable_dst.rs`. Give each a unique simple name. Keep the
 standard Cargo test harness. If automatic test discovery is off, declare
@@ -752,7 +762,7 @@ toolchain's official Cargo for this build only. The fork can ignore
 private target directory.
 
 For a standalone example, start with an empty `src/lib.rs`. Copy
-[`mutex.rs`](https://github.com/gosuda/verificable/blob/v0.3.1/examples/refund_schedule/mutex.rs)
+[`mutex.rs`](https://github.com/gosuda/verificable/blob/v0.4.0/examples/refund_schedule/mutex.rs)
 from the checkout or unpacked crate to `tests/fixtures/withdraw.rs`.
 Save the following as `tests/verificable_dst.rs`. The network may lose a
 request but cannot charge it twice. Both threads ask for the same amount.
@@ -876,11 +886,11 @@ original test, input and seed.
 
 ### Register Tokio scenarios
 
-Enable the `tokio` feature on the package's direct Verificable 0.3.1
+Enable the `tokio` feature on the package's direct Verificable 0.4.0
 dev-dependency for these additional `dst_test!` engines. Use the same
 `tests/verificable_dst.rs` registration rules. The property takes an
 owned input and returns `()` or `Result<(), String>`. See the
-[two replies example](https://github.com/gosuda/verificable/blob/v0.3.1/README.md#register-tokio-scenarios).
+[two replies example](https://github.com/gosuda/verificable/blob/v0.4.0/README.md#register-tokio-scenarios).
 
 - With `tokio`, use `verificable::testing::dst::tokio` or the project's
   compatible Tokio 1.x dependency. Tokio time starts paused. Call
@@ -912,7 +922,7 @@ Never infer a Tokio schedule from a seed or from the failure recurring.
 ### Run the packaged simulations
 
 `cargo install` provides the CLI. Run these examples from a Verificable
-0.3.1 Git checkout or an unpacked source crate. The network example needs
+0.4.0 Git checkout or an unpacked source crate. The network example needs
 Rust. The Lean and combined examples also need Lean 4.36.0 and Lake.
 Choose a new file for each recording. Only the Git checkout includes
 the double-refund GIF and asciicast.
@@ -951,14 +961,20 @@ If a normal build compiles `#[hax_lib::…]` attributes, add the regular
 dependency with `cargo add 'hax-lib@=0.5.1'`. Skip it for unannotated Rust
 or standalone files read only as text.
 
+Rust 2021 proofs require CLI and library version 0.4.0 or later.
+New Rust 2021 registrations read the package edition at runtime. Older
+proof tests use Rust 2024. For a 2021 package, compare a fresh registration
+with the previous one using the reviewed migration procedure below.
+Preserve pinned contracts, scope and any user edits.
+
 Existing proof tests from `init` require the 0.1.2 library or later.
 Existing property tests from `init --test` require 0.2.0 or later.
-Cargo runs the resolved library. Use 0.3.1 for source correspondence,
-concrete instances and Tokio properties. Confirm the CLI and
-resolved library with `cargo verificable --version` and
+Cargo runs the resolved library. Source correspondence, concrete
+instances and Tokio properties need version 0.3.1 or later. Confirm
+the CLI and resolved library with `cargo verificable --version` and
 `cargo tree --locked -i verificable`. When authorized, update an older
 pin in its existing dependency section and run
-`cargo update -p verificable --precise 0.3.1` if needed. Keep proof
+`cargo update -p verificable --precise 0.4.0` if needed. Keep proof
 registrations from 0.1.2 and property-based tests from 0.2.0. Both pin
 contract headers. Older generated tests still compile. Version 0.1.0
 checks the original file and 0.1.1 also pins
@@ -967,7 +983,7 @@ scope. Both need a one-time, reviewed re-registration to pin headers.
 Register one supported file once. Use bare `init` for `src/lib.rs`.
 
 ```sh
-cargo add --dev 'verificable@=0.3.1'
+cargo add --dev 'verificable@=0.4.0'
 cargo verificable init packet.rs
 cargo test --test verificable -- --list
 cargo test
@@ -1016,15 +1032,44 @@ named `refund`. Review each proposed relation, suggestion and exclusion.
 A scalar example needs an explicit relation or an independent
 `hax_lib` postcondition. `assert_eq!(refund(7, 9), 7)` alone yields a
 suggestion. It cannot tell you what other inputs should return.
+Look for explicit bounds joined by `&&`, a comparison after swapping
+same-type inputs, or a scalar round trip. A synchronous `Result<(), E>`
+test needs a final unambiguous `Ok(())` and no early return or `?`.
+For mixed `Ok` and `Err` examples, get an independent rule for success
+and the expected error.
 
-`hold` and `suggest` leave the example unverified. If `include!`, an
-item macro, a derive such as `Debug` or a `cfg_attr` can introduce names,
-nearby tests in that module and its children can be held for review.
+For a large project, use `cargo verificable generalize --json`. Read
+`targets[].tests` for locations, proposals and reasons. Keep module
+`exclusions` separate. A `summary.actions.convert` count describes the
+plan. Check `summary.applied`, `summary.validated_tests`, `changed_files`
+and `rerun` on the edit command with `--json` before reporting additions.
+Report failures with the exit code and diagnostics from stderr. The
+same source location is counted once per target, even when opposite
+feature gates both name that module.
+
+For each `convert` or `merge` row, compare the source and
+`targets[].tests[].proposal_sha256` before applying a reviewed plan.
+The digest covers the proposed test body after the marker with CRLF
+normalized to LF. A preview describes the sibling added by `--write`.
+The `--replace` report covers the combined body instead. Review changes
+even when the abbreviated proposal stayed the same.
+
+A literal byte table can supply a round trip such as
+`assert_eq!(decode(&encode(input)), Ok(input.to_vec()))`. For supported
+local codecs the generated test varies one byte at a time over 0 through
+255, keeping the other bytes and length fixed. Count attempts separately
+from distinct inputs. Tables need 1 through 256 byte positions in total.
+Do not infer a rule from a list of fixed successful and failing cases.
+
+`hold` and `suggest` leave the example unverified. Item macros, custom
+derives and `cfg_attr` can introduce names. A built-in derive such as
+`Debug` can also require review if its name might be shadowed.
 Check for files shared with other workspace targets, even outside the
 selection. An unresolved item-level `include!` path can hold tests in
 other packages. A known filename narrows the hold to matching files.
-Inspect macros that generate the `include!` item itself. Before running
-either edit mode, isolate any shared test in a file used by one target.
+The scan follows visible `macro_rules!` calls that emit `include!` and
+simple forwarded arguments. Check procedural macros, external re-exports
+and computed names yourself. Isolate shared tests before either edit.
 Edits that would change production exclusions recorded by `init` are
 also held. Review `--write` and `--replace` separately.
 Check which function each import or alias selects. Exit 0 with
@@ -1046,12 +1091,122 @@ Cargo and can change multiple files.
 
 After `--write`, `--replace` can report `action=merge`. Confirm that the
 original test now runs the fixed assertions and the generated cases.
+New tests avoid integer `as` casts. An exact 0.3.1 sibling stays as-is
+on `--write`. Review `--replace` to migrate it. When a new combined
+test's body changes, the saved digest flags a conflict. Preserve the
+edit and review both parts. Older combined tests have no digest.
 Both modes check the changed tests offline in a temporary copy before
 installing edits. Inspect the diff and run the full suite. An implementation
 that always returns zero satisfies the cap but fails the fixed assertion.
 Returning one when `paid == 0` fails on `seed=0 input=(0, 0)`. This example
 checks small input pairs, boundary values and cases generated with seed 0.
 Report the tested inputs separately from proofs.
+
+### Example prompts
+
+```text
+$verificable generalize my Rust tests. From the workspace root, run
+cargo verificable generalize --json to preview unit and integration tests
+in Cargo's default members. Do not edit files or run tests. Show each
+candidate's location, proposed rule and proposal_sha256. For suggest or hold,
+group the reasons and explain how to address each one without weakening
+any assertions. List excluded modules separately.
+```
+
+Send this follow-up only after reviewing **all** the proposed additions.
+
+```text
+$verificable generalize the tests in this trusted workspace. I approve
+all the candidates we reviewed. Repeat the JSON preview and compare the
+source, candidates and proposal_sha256 values with what we reviewed.
+Stop if anything changed. Run cargo verificable generalize --all-tests --write
+to add property tests only for those candidates. Check the diff to confirm
+every original test is intact. Run cargo test -- --show-output and report
+the names and results of the original and generated tests that ran.
+If no property tests ran, say so even on exit 0. Repeat the write command
+and confirm it makes no further changes.
+```
+
+## Mutation testing
+
+Use `cargo verificable mutate` from a trusted Cargo root. Only this command
+requires `cargo install cargo-mutants --version '=27.1.0' --locked`.
+Preview with `cargo verificable mutate --list --file src/lib.rs --json`.
+Check excluded candidates before running. Copies protect the working
+files, but Cargo, build scripts and tests execute with local permissions.
+Detached processes can outlive a timeout. On Windows this can include
+a descendant whose parent already exited.
+Cache dependencies first. Runs are offline and use the lockfile if present.
+
+1. Select implementations with `--file`, `--package` or `--workspace`.
+   Use `--in-diff FILE` for changed implementation lines. A test-only diff
+   needs an explicit implementation selection. Limit work with `--limit N`
+   and `--timeout SECONDS` per command. Rerun one ID with `--id ID`.
+2. Save `cargo verificable mutate --json` outside the project. Include
+   registered PBT and DST through Cargo. `--lib` omits integration tests.
+   `--test NAME` runs one integration target. Check that the same original
+   tests pass twice. Only repeatable failures count as caught.
+3. Keep contracts and implementation fixed. Review survivors against the
+   requirements. After adding approved tests, repeat with the same Cargo
+   scope and `--compare BEFORE.json`. Report `comparison.newly_caught`,
+   `no_longer_caught` and unmatched counts. Added or moved tests need
+   not change the edit ID. Do not compare scores from different selections.
+4. Report `caught` and `missed` separately from `unviable`, `unstable`,
+   `timeout`, `error`, `not_run` and skipped sites. Only caught and missed
+   enter the score. Check the exit code. A listing or completed detection
+   gives 0, a survivor 7, an empty or incomplete run 8, invalid input 2,
+   a tool error 3 and a timeout 124. A PR sample of up to five changed
+   library mutations is advisory. A score cannot establish a proof.
+
+With `mutate --pbt --lean`, read each observer's baseline and changed
+result separately. Check that both use the package edition. A library
+or binary with a conflicting edition leaves these checks unsupported.
+A reproduced PBT counterexample does not change the
+Cargo score. A Lean failure with open goals is `unproven`. To test one
+function independently even if Lean supports it, use
+`cargo verificable test --pbt --function NAME FILE.rs`. This opt-in
+experiment cannot satisfy a proof. It excludes `--prove` and project mode.
+
+## Fault injection
+
+Use a local test double. Carry `verificable::testing::fault::Plan` in
+`Cases` and start a new injector on every path. A point counts attempts
+from one. `Action::Fail` fails before a call. `Action::PartialWrite(n)`
+writes a nonempty strict prefix through `write`. For a lost reply use
+`Plan::new().on("refund.save", 1, Action::LoseResponse)`. Wrap the actual
+save in `call` or `call_async`. Check `Error::ResponseLost` separately from
+`Error::Operation`. Retry the same ID and assert the stored state and the
+total paid. Inspect `trace()` and require `finish()` to catch unused rules
+and unfinished attempts.
+
+Run `cargo run --locked --features tokio --example fault_refund` from a
+checkout. Verify 100 cents once per ID and 200 for the broken store.
+Use `plan.injector()` with real Tokio. Only the input and plan repeat.
+Use `plan.sim_injector()` in a controlled task to record fault events
+and `sim::observe` for application state. For registered cases use the
+printed `--dst-replay` command. Claim exact replay only for controlled
+decisions and observations.
+
+### Example prompts
+
+```text
+$verificable Find gaps in the tests for src/lib.rs in this trusted project.
+Run cargo verificable mutate --list --file src/lib.rs --json first. If the
+pinned tool is missing, tell me how to install it. Run up to five mutations
+with --limit 5 --json. Save the report outside the project. For each
+survivor, propose an input and an expected result from the requirements.
+Keep source and contracts intact. After I add tests, rerun with --compare
+and report only the matching IDs that changed outcome.
+```
+
+```text
+$verificable Check refund retries in a local test store. Use a fault Plan
+with Action::LoseResponse on the first refund.save call. Retry the same
+request ID, check the receipt and total paid, and require finish() to
+succeed. Compare the correct implementation with a test double that pays
+twice. Use the same cases in Tokio and sim. Report the Tokio input retry
+separately from exact sim replay with --dst-replay.
+```
 
 ## Compare a proposed change
 
@@ -1063,7 +1218,9 @@ no proof tools. Exit 0 can still miss a bug in the function body.
 
 Report changes to signatures, caller obligations, results, preserved or
 updated state, targets and scope. Treat unknown implications as unresolved.
-Use `--recheck` to try the earlier contracts on the new bodies. Add
+Use `--recheck` to try the earlier contracts on the new bodies. For Rust
+2021, use `--recheck --edition 2021` and check `recheck.edition` in JSON.
+The default is 2024. Add
 `--function NAME` for one target and report that limit. Check
 `recheck.status`, `recheck.theorems[].correspondence` and
 `recheck.replayed` for the baseline declarations with current bodies. Treat

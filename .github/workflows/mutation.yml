@@ -1,0 +1,65 @@
+name: Mutation report
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mutation-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  sample:
+    name: Sample changed library lines
+    runs-on: depot-ubuntu-24.04-4
+    continue-on-error: true
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the report and its scope
+        run: python3 -I ci/test_mutation.py
+      - name: Sample up to five mutants with Cargo library tests
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RUSTUP_HOME: ${{ runner.temp }}/rustup
+          # Cargo looks for installed subcommands here before searching PATH.
+          CARGO_HOME: ${{ runner.temp }}/cargo
+        run: |
+          patch="$RUNNER_TEMP/library.diff"
+          python3 -I ci/mutation.py diff "$BASE_SHA" "$HEAD_SHA" "$patch" >> "$GITHUB_STEP_SUMMARY"
+          if [[ ! -s $patch ]]; then exit 0; fi
+
+          rustup toolchain install 1.100.1 --no-self-update --profile minimal
+          sysroot=$(rustup run 1.100.1 rustc --print sysroot)
+          mkdir "$RUNNER_TEMP/home"
+          # Keep runner commands, credentials and shared caches out of Cargo's environment.
+          clean=(env -i HOME="$RUNNER_TEMP/home" GIT_TERMINAL_PROMPT=0
+            PATH="$sysroot/bin:/usr/bin:/bin:$CARGO_HOME/bin:$RUNNER_TEMP/build/debug"
+            CARGO_HOME="$CARGO_HOME" RUSTUP_HOME="$RUSTUP_HOME" RUSTUP_TOOLCHAIN=1.100.1
+            CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=3)
+          (cd "$RUNNER_TEMP" && "${clean[@]}" cargo install --locked --debug --version '=27.1.0' cargo-mutants)
+          # Fetch dev dependencies too. The isolated test copies run offline.
+          "${clean[@]}" cargo fetch --locked >/dev/null 2>&1
+          "${clean[@]}" cargo build --locked --offline --bin cargo-verificable \
+            --target-dir "$RUNNER_TEMP/build" >/dev/null 2>&1
+
+          result="$RUNNER_TEMP/mutation.json"
+          code=0
+          # The CLI bounds individual commands. Leave time for both baseline
+          # runs and two independent runs of each runnable mutant.
+          "${clean[@]}" CARGO_NET_OFFLINE=true timeout -k 10s 900s cargo verificable mutate \
+            --in-diff "$patch" --limit 5 --lib --timeout 180 --json >"$result" 2>/dev/null || code=$?
+          python3 -I ci/mutation.py report "$code" "$result" >> "$GITHUB_STEP_SUMMARY"
+      - name: Mark unavailable results
+        if: failure()
+        run: echo 'Mutation sample unavailable. No conclusion about the tests.' >> "$GITHUB_STEP_SUMMARY"

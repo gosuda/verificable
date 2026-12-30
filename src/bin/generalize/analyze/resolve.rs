@@ -1,6 +1,6 @@
 //! Never borrow the contract of a function that merely shares a name.
 //! Resolve ordinary declarations and imports, refusing ambiguous paths.
-use super::Context;
+use super::{Context, scalar};
 use crate::generalize::project::{Module, Target};
 use syn::{Ident, Item, ItemFn, Path, UseTree};
 
@@ -66,7 +66,14 @@ impl<'a> Scope<'a> {
         (module.hold.is_none() && modules.next().is_none()).then_some(Self { target, module })
     }
 
-    fn declarations(self, first: &str, leaf: bool) -> Option<(Option<&'a Item>, Vec<Import>)> {
+    fn renamed_extern(self, id: &str) -> bool {
+        self.module.items.iter().any(|item| {
+            matches!(item, Item::ExternCrate(e)
+                if e.rename.as_ref().is_some_and(|(_, alias)| name(alias) == id))
+        })
+    }
+
+    fn declarations(self, first: &str, value: bool) -> Option<(Option<&'a Item>, Vec<Import>)> {
         let mut declaration = None;
         let mut matches = Vec::new();
         for item in &self.module.items {
@@ -80,7 +87,7 @@ impl<'a> Scope<'a> {
                     }
                     continue;
                 }
-                Item::ExternCrate(e) if !leaf => {
+                Item::ExternCrate(e) if !value => {
                     let alias = e.rename.as_ref().map_or(&e.ident, |(_, id)| id);
                     if name(alias) == first {
                         matches.push(Import {
@@ -92,15 +99,15 @@ impl<'a> Scope<'a> {
                     }
                     continue;
                 }
-                Item::Fn(f) if leaf => &f.sig.ident,
-                Item::Const(c) if leaf => &c.ident,
-                Item::Static(s) if leaf => &s.ident,
-                Item::Mod(m) if !leaf => &m.ident,
-                Item::Type(t) if !leaf => &t.ident,
-                Item::Enum(e) if !leaf => &e.ident,
-                Item::Union(u) if !leaf => &u.ident,
-                Item::Trait(t) if !leaf => &t.ident,
-                Item::TraitAlias(t) if !leaf => &t.ident,
+                Item::Fn(f) if value => &f.sig.ident,
+                Item::Const(c) if value => &c.ident,
+                Item::Static(s) if value => &s.ident,
+                Item::Mod(m) if !value => &m.ident,
+                Item::Type(t) if !value => &t.ident,
+                Item::Enum(e) if !value => &e.ident,
+                Item::Union(u) if !value => &u.ident,
+                Item::Trait(t) if !value => &t.ident,
+                Item::TraitAlias(t) if !value => &t.ident,
                 Item::Struct(s) => &s.ident,
                 _ => continue,
             };
@@ -124,7 +131,46 @@ enum Base {
     External,
 }
 
+#[derive(Clone, Copy)]
+enum Query {
+    Function,
+    Unshadowed,
+}
+
+enum Found<'a> {
+    Function(&'a ItemFn, Scope<'a>),
+    Unshadowed,
+}
+
 impl<'a> Context<'a> {
+    fn scope(&self) -> Scope<'a> {
+        Scope {
+            target: self.target,
+            module: self.module,
+        }
+    }
+
+    // Follow known globs by the same rules as calls. An unresolved import
+    // might replace a standard type or one of its constructors.
+    pub(super) fn unshadowed(&self, id: &str) -> bool {
+        self.clear_in(self.scope(), id)
+    }
+
+    fn clear_in(&self, scope: Scope<'a>, id: &str) -> bool {
+        matches!(
+            self.lookup(scope, &[id.to_owned()], Base::Lexical, Query::Unshadowed, 0),
+            Some(Found::Unshadowed)
+        )
+    }
+
+    pub(super) fn standard_crate(&self, id: &str, absolute: bool) -> bool {
+        (if absolute {
+            self.target.extern_prelude
+        } else {
+            self.unshadowed(id)
+        }) && Scope::find(self.target, "").is_some_and(|root| !root.renamed_extern(id))
+    }
+
     pub(super) fn shadowed_macro(&self, id: &Ident) -> bool {
         let first = name(id);
         self.target.modules.iter().any(|module| {
@@ -147,20 +193,42 @@ impl<'a> Context<'a> {
     }
 
     pub(super) fn resolve(&self, path: &Path) -> Option<(&'a ItemFn, &'a str)> {
+        self.definition(path).map(|(f, owner)| (f, owner.code()))
+    }
+
+    // Name lookup inside a callee must use its defining module and Cargo target.
+    pub(super) fn definition(&self, path: &Path) -> Option<(&'a ItemFn, Self)> {
         if path.segments.iter().any(|s| !s.arguments.is_empty()) {
             return None;
         }
         let parts: Vec<_> = path.segments.iter().map(|s| name(&s.ident)).collect();
-        let scope = Scope {
-            target: self.target,
-            module: self.module,
-        };
         let base = if path.leading_colon.is_some() {
             Base::External
         } else {
             Base::Lexical
         };
-        self.lookup(scope, &parts, base, 0)
+        let Found::Function(f, scope) =
+            self.lookup(self.scope(), &parts, base, Query::Function, 0)?
+        else {
+            return None;
+        };
+        // A type alias can change the domain even when its spelling is
+        // an integer primitive such as u8. Check the defining module too.
+        if !std::ptr::eq(self.module, scope.module)
+            && scalar::PRIMITIVES
+                .iter()
+                .any(|ty| !self.clear_in(scope, ty))
+        {
+            return None;
+        }
+        Some((
+            f,
+            Self {
+                target: scope.target,
+                module: scope.module,
+                ..*self
+            },
+        ))
     }
 
     fn lookup(
@@ -168,8 +236,9 @@ impl<'a> Context<'a> {
         scope: Scope<'a>,
         parts: &[String],
         base: Base,
+        query: Query,
         depth: usize,
-    ) -> Option<(&'a ItemFn, &'a str)> {
+    ) -> Option<Found<'a>> {
         // Bound even cyclic aliases. Only a fresh, unqualified path can
         // fall back to the extern prelude (Rust 2018 and later).
         if depth > 32 || parts.len() > 64 {
@@ -182,17 +251,20 @@ impl<'a> Context<'a> {
         }
         let (first, rest) = parts.split_first()?;
         let descend = |target, path: &str| {
-            self.lookup(Scope::find(target, path)?, rest, Base::Qualified, depth + 1)
+            self.lookup(
+                Scope::find(target, path)?,
+                rest,
+                Base::Qualified,
+                query,
+                depth + 1,
+            )
         };
         let external = || {
             if !scope.target.extern_prelude || scope.target.kind == "lib" {
                 return None;
             }
             let root = Scope::find(scope.target, "")?;
-            if root.module.items.iter().any(|item| {
-                matches!(item, Item::ExternCrate(e)
-                if e.rename.as_ref().is_some_and(|(_, alias)| name(alias) == *first))
-            }) {
+            if root.renamed_extern(first) {
                 return None;
             }
             let library = self
@@ -214,9 +286,20 @@ impl<'a> Context<'a> {
             }
             _ => {}
         }
-        let (declared, imports) = scope.declarations(first, rest.is_empty())?;
+        let checking = rest.is_empty() && matches!(query, Query::Unshadowed);
+        let value = rest.is_empty()
+            && (!checking || matches!(first.as_str(), "Ok" | "Err" | "Some" | "None"));
+        let (declared, imports) = scope.declarations(first, value)?;
+        if checking {
+            if declared.is_some() || imports.iter().any(|i| !i.glob) {
+                return None;
+            }
+            if imports.is_empty() {
+                return Some(Found::Unshadowed);
+            }
+        }
         match (declared, imports.as_slice()) {
-            (Some(Item::Fn(f)), []) => Some((f, self.project.files[&scope.module.path].code())),
+            (Some(Item::Fn(f)), []) => Some(Found::Function(f, scope)),
             (Some(Item::Mod(m)), []) => {
                 descend(scope.target, &scope.module.qualify(&m.ident.to_string()))
             }
@@ -236,7 +319,7 @@ impl<'a> Context<'a> {
                 } else {
                     Base::Lexical
                 };
-                self.lookup(scope, &expanded, base, depth + 1)
+                self.lookup(scope, &expanded, base, query, depth + 1)
             }
             (None, []) if matches!(base, Base::Lexical) => external(),
             // Never use the external contract if a local declaration,

@@ -1,9 +1,9 @@
 [package]
 name = "verificable"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.89"
-description = "Lean 4 + property-based testing + deterministic simulation testing for Rust. Replay failures with the exact inputs, thread schedules, and network faults. Start with zero configuration."
+description = "Verify Rust contracts with Lean 4. Find bugs with property-based testing, deterministic simulation, mutation testing, and fault injection. Replay failing cases."
 license = "Apache-2.0"
 repository = "https://github.com/gosuda/verificable"
 readme = "README.md"
@@ -12,7 +12,8 @@ categories = ["development-tools", "command-line-utilities"]
 include = [
     "/src/**/*.rs", "/src/testing/harness/shuttle.lock", "/src/testing/harness/tokio.lock",
     "/tests/**/*.rs", "/cases/*.rs",
-    "/examples/network.rs", "/examples/tokio_refund.rs", "/examples/refund_schedule/*.rs",
+    "/examples/network.rs", "/examples/tokio_refund.rs", "/examples/fault_refund.rs",
+    "/examples/refund_schedule/*.rs",
     "/examples/lean_schedule/*.rs", "/examples/lean_schedule/*.lean",
     "/examples/lean_schedule/lakefile.toml", "/examples/lean_schedule/lake-manifest.json",
     "/examples/lean_schedule/lean-toolchain", "/examples/lean_schedule/check.sh",
@@ -36,6 +37,11 @@ name = "tokio_refund"
 path = "examples/tokio_refund.rs"
 required-features = ["tokio"]
 
+[[example]]
+name = "fault_refund"
+path = "examples/fault_refund.rs"
+required-features = ["tokio"]
+
 [dependencies]
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 hax-lib = "=0.5.1"
@@ -50,6 +56,7 @@ tempfile = "3.27"
 thiserror = "2"
 tokio = { version = "1.26", optional = true, features = ["rt", "sync", "time", "macros", "test-util", "fs"] }
 toml = { version = "1", default-features = false, features = ["parse", "serde"] }
+unicode-normalization = "0.1"
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1", features = ["process"] }
