@@ -55,11 +55,11 @@ names! {
 }
 
 names! {
-    /// The Rust edition that a test program uses for your code. Proofs always
-    /// use 2024.
+    /// The Rust edition used for the source in tests and proof extraction.
+    /// Lean proofs support Rust 2021 and 2024.
     #[derive(Default)]
     Edition {
-        /// Has `async`, but not the prelude and the captures of 2021.
+        /// Tests only. Has `async`, but not the prelude and the captures of 2021.
         Rust2018 = "2018",
         /// A temporary value in a condition lives through the `else` branch.
         Rust2021 = "2021",
@@ -504,7 +504,7 @@ pub struct TestReport {
     /// The seed for inputs. Files with mixed DST seeds retain the project
     /// default. Each scenario reports its actual seed in `dst`.
     pub seed: u64,
-    /// The edition that the test programs used for the source.
+    /// The source edition selected for tests and proof extraction.
     pub edition: Edition,
     /// In source order.
     pub targets: Vec<TestTarget>,

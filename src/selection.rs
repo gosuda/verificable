@@ -8,6 +8,7 @@ mod semantics;
 use crate::{
     Error, Mode, Report, Verifier,
     input::{self, Input},
+    testing::Edition,
 };
 use context::{Context, closed};
 use serde_json::{Value, json};
@@ -649,7 +650,17 @@ impl Verifier {
         source: &str,
         function: Option<&str>,
     ) -> Result<SelectionReport, Error> {
-        self.verify_projection(source, source, function)
+        self.verify_selected_in_edition(source, function, Edition::default())
+    }
+
+    /// Like [`Self::verify_selected`], using Rust 2021 or 2024 for extraction.
+    pub fn verify_selected_in_edition(
+        &self,
+        source: &str,
+        function: Option<&str>,
+        edition: Edition,
+    ) -> Result<SelectionReport, Error> {
+        self.verify_projection(source, source, function, edition)
     }
 
     /// Mixed test files can omit test-only functions from the selection.
@@ -660,8 +671,9 @@ impl Verifier {
         original: &str,
         projection: &str,
         function: Option<&str>,
+        edition: Edition,
     ) -> Result<SelectionReport, Error> {
-        self.selection(original, projection, function, Scan::validate)
+        self.selection(original, projection, function, edition, Scan::validate)
     }
 
     /// Verify a registered plan with these run controls.
@@ -671,7 +683,7 @@ impl Verifier {
         function: Option<&str>,
         expected: &[(&str, Mode)],
     ) -> Result<SelectionReport, Error> {
-        self.selection(source, source, function, |scan| {
+        self.selection(source, source, function, Edition::default(), |scan| {
             scan.validate_pins(expected)
         })
     }
@@ -685,7 +697,27 @@ impl Verifier {
         scope: Scope,
         conditional: &[&str],
     ) -> Result<SelectionReport, Error> {
-        self.selection(source, source, function, |scan| {
+        self.verify_pinned_scope_in_edition(
+            source,
+            function,
+            expected,
+            scope,
+            conditional,
+            Edition::default(),
+        )
+    }
+
+    /// Like [`Self::verify_pinned_scope`], using Rust 2021 or 2024 for extraction.
+    pub fn verify_pinned_scope_in_edition(
+        &self,
+        source: &str,
+        function: Option<&str>,
+        expected: &[(&str, Mode)],
+        scope: Scope,
+        conditional: &[&str],
+        edition: Edition,
+    ) -> Result<SelectionReport, Error> {
+        self.selection(source, source, function, edition, |scan| {
             scan.validate_pinned_scope(expected, scope, conditional)
         })
     }
@@ -695,12 +727,13 @@ impl Verifier {
         original: &str,
         projection: &str,
         function: Option<&str>,
+        edition: Edition,
         validate: impl FnOnce(&Scan) -> Result<(), Error>,
     ) -> Result<SelectionReport, Error> {
         let start = Instant::now();
         let Selection { scan, input } = select(projection, function)?;
         validate(&scan)?;
-        let report = self.run(start, original, &input, Some(&scan))?;
+        let report = self.run(start, original, &input, Some(&scan), edition)?;
         Ok(SelectionReport { report, scan })
     }
 }
