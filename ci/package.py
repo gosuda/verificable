@@ -112,7 +112,13 @@ with tarfile.open(archive, "r:gz") as package:
     intro, _, rest = readme.partition("## Why Verificable?")
     formula = ("Lean + Property Based Testing + Deterministic Simulation Testing "
                "+ Mutation Testing + Fault Injection == Verificable")
-    title, _, badges = intro.partition('<p align="center">')
+    header, _, badges = intro.partition('<p align="center">')
+    title, _, contents = header.partition("<details>\n<summary><strong>Table of contents</strong></summary>\n")
+    sections = re.findall(r"^## (.+)$", readme, re.M)
+    links = [f"- [{section}](#{section.lower().replace(' ', '-').rstrip('?')})"
+             for section in sections]
+    check(sections and contents.strip() == "\n".join(links) + "\n\n</details>",
+          "expected a collapsed link to each README section in order above the badges")
     badge_block, _, after_badges = badges.partition("</p>")
     rows = badge_block.split("<br>")
     check(title.strip() == f"# Verificable\n\n**{formula}**"
