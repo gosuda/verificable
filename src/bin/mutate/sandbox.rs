@@ -1,0 +1,131 @@
+//! Disposable copies for trusted local projects. Build scripts, tools and
+//! tests still run with the user's permissions.
+mod copy;
+mod process;
+#[cfg(test)]
+mod tests;
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant, SystemTime},
+};
+use tempfile::TempDir;
+
+pub(super) struct Sandbox {
+    pristine: PathBuf,
+    storage: Arc<Storage>,
+}
+
+struct Storage {
+    dir: TempDir,
+    last_run: Mutex<Option<SystemTime>>,
+}
+
+pub(super) struct Work {
+    dir: TempDir,
+    root: PathBuf,
+    inputs: Vec<PathBuf>,
+    storage: Arc<Storage>,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct Run {
+    pub code: Option<i32>,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub timed_out: bool,
+    pub truncated: bool,
+}
+
+impl Sandbox {
+    pub fn new(root: &Path) -> Result<Self, String> {
+        let (dir, pristine) = copy::snapshot(root, &std::env::temp_dir())
+            .map_err(|e| format!("cannot snapshot Cargo project {}: {e}", root.display()))?;
+        Ok(Self {
+            pristine,
+            storage: Arc::new(Storage {
+                dir,
+                last_run: Mutex::new(None),
+            }),
+        })
+    }
+
+    /// Read source bytes here. Never run a tool or install a mutation here.
+    pub fn pristine(&self) -> &Path {
+        &self.pristine
+    }
+
+    pub fn fresh(&self) -> Result<Work, String> {
+        let dir = tempfile::Builder::new()
+            .prefix("work-")
+            .tempdir_in(self.storage.dir.path())
+            .map_err(|e| format!("cannot create a test workspace: {e}"))?;
+        let root = dir.path().join("project");
+        let inputs = copy::tree(self.pristine(), &root)
+            .map_err(|e| format!("cannot copy the project for testing: {e}"))?;
+        Ok(Work {
+            dir,
+            root,
+            inputs,
+            storage: Arc::clone(&self.storage),
+        })
+    }
+}
+
+impl Work {
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn run(&self, mut command: Command, timeout: Duration) -> Result<Run, String> {
+        let start = Instant::now();
+        // Cargo can reuse a workspace binary even across different source
+        // directories. Only share a cache when every copied input is newer
+        // than the previous build. Equal mtimes are ambiguous on coarse clocks.
+        let shared = self.storage.last_run.try_lock().ok().filter(|last| {
+            last.is_none_or(|end| {
+                self.inputs.iter().all(|file| {
+                    fs::symlink_metadata(file)
+                        .is_ok_and(|m| m.is_file() && m.modified().is_ok_and(|t| t > end))
+                })
+            })
+        });
+        let private;
+        let target = if shared.is_some() {
+            self.storage.dir.path().join("target")
+        } else {
+            private = tempfile::tempdir_in(self.dir.path())
+                .map_err(|e| format!("cannot create a fresh Cargo target directory: {e}"))?;
+            private.path().to_owned()
+        };
+        command
+            .current_dir(self.root())
+            .env("PWD", self.root())
+            .env("CARGO_TARGET_DIR", &target)
+            .env("CARGO_BUILD_TARGET_DIR", &target)
+            .env("CARGO_BUILD_BUILD_DIR", &target)
+            .env("CARGO_NET_OFFLINE", "true")
+            .env("CARGO_INCREMENTAL", "0")
+            .env("CARGO_TERM_COLOR", "never")
+            .env("CARGO_FORK_AUTO_UPDATE", "0")
+            .env("CARGO_SHARED_DEPS", "0")
+            .env("CARGO_SHARE_WORKSPACE_UNITS", "0")
+            .env("RUSTUP_AUTO_INSTALL", "0")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE");
+        for key in ["TMPDIR", "TMP", "TEMP"] {
+            command.env(key, self.dir.path());
+        }
+        let program = command.get_program().to_owned();
+        let result = process::run(command, timeout.saturating_sub(start.elapsed()))
+            .map_err(|e| format!("cannot run {} in the test copy: {e}", program.display()));
+        if let Some(mut end) = shared {
+            *end = Some(SystemTime::now());
+        }
+        result
+    }
+}
