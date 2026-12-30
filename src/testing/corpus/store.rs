@@ -239,7 +239,14 @@ pub(super) fn save(directory: &Path, case: Case) -> Result<Saved, Error> {
     {
         return Err(invalid("use one corpus directory per test and edition"));
     }
-    if existing.iter().any(|(key, _)| key == &id) {
+    if let Some((_, saved)) = existing.iter().find(|(key, _)| key == &id) {
+        // Format 1 identifies model choices by rank. The same ranks can
+        // select different runnable IDs or lead to different observations.
+        if saved.test.controlled() && saved.observations != entry.case.observations {
+            return Err(invalid(
+                "regression conflict: same input and choices but different decisions or observations",
+            ));
+        }
         return Ok(Saved { id, created: false });
     }
     if existing.len() == MAX_CASES {
