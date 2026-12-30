@@ -62,7 +62,7 @@ pub(super) fn run(args: Vec<OsString>) -> Result<(), Failure> {
     }
 }
 
-fn backend(work: &Work, cmd: Command, timeout: Duration) -> Result<Vec<u8>, Failure> {
+fn backend(work: &Work, cmd: Command, timeout: Duration) -> Result<sandbox::Run, Failure> {
     let run = work.run(cmd, timeout).map_err(|e| tool(format!(
         "cannot run cargo-mutants. Install with cargo install cargo-mutants --version '=27.1.0' --locked. {e}"
     )))?;
@@ -82,7 +82,24 @@ fn backend(work: &Work, cmd: Command, timeout: Duration) -> Result<Vec<u8>, Fail
             .unwrap_or("check the package and diff");
         return Err(tool(format!("cargo-mutants discovery failed. {hint}")));
     }
-    Ok(run.stdout)
+    Ok(run)
+}
+
+fn listing(run: sandbox::Run, in_diff: bool) -> Vec<u8> {
+    // cargo-mutants 27.1.0 exits before its JSON writer on these three
+    // successful diff outcomes. Other missing or broken output is an error.
+    if in_diff
+        && run.stdout.is_empty()
+        && matches!(
+            String::from_utf8_lossy(&run.stderr).trim(),
+            "INFO No mutants to filter"
+                | "INFO Diff file is empty"
+                | "INFO Diff changes no Rust source files"
+        )
+    {
+        return b"[]".to_vec();
+    }
+    run.stdout
 }
 
 fn execute(opts: &Options, report: &mut Report) -> Result<(&'static str, u8), Failure> {
@@ -96,17 +113,18 @@ fn execute(opts: &Options, report: &mut Report) -> Result<(&'static str, u8), Fa
     let mut version = Command::new("cargo-mutants");
     version.args(["mutants", "--version"]);
     let output = backend(&sandbox.fresh().map_err(tool)?, version, opts.timeout)?;
-    if String::from_utf8_lossy(&output).trim() != BACKEND {
+    if String::from_utf8_lossy(&output.stdout).trim() != BACKEND {
         return Err(tool(format!(
             "mutate requires {BACKEND} to interpret source spans"
         )));
     }
     report.backend = Some(BACKEND.to_owned());
-    let raw = backend(
+    let run = backend(
         &sandbox.fresh().map_err(tool)?,
         opts.discovery(),
         opts.timeout,
     )?;
+    let raw = listing(run, opts.diff.is_some());
     let found = discover::discover(sandbox.pristine(), &raw).map_err(tool)?;
     drop(raw);
     let mut mutations = found.mutants;

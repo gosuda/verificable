@@ -264,3 +264,47 @@ fn generalize_catches_a_survivor_without_changing_the_implementation() {
     assert_eq!(failed["summary"]["attempted"], 0);
     assert!(failed["summary"]["score"].is_null());
 }
+
+#[cfg(unix)]
+#[test]
+fn an_empty_diff_selection_requires_a_known_successful_backend_diagnostic() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("project");
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname='empty'\nversion='0.1.0'\nedition='2021'\n[workspace]\n",
+    )
+    .unwrap();
+    fs::write(root.join("src/lib.rs"), "pub const VALUE: u8 = 1;").unwrap();
+    fs::write(dir.path().join("input.diff"), "").unwrap();
+    let script = dir.path().join("cargo-mutants");
+    let args = ["mutate", "--in-diff", "../input.diff"];
+    for (diagnostic, stdout, exit, expected) in [
+        (" INFO No mutants to filter", "", 0, 8),
+        (" INFO Diff file is empty", "", 0, 8),
+        (" INFO Diff changes no Rust source files", "", 0, 8),
+        ("", "", 0, 3),
+        (" INFO Unexpected message", "", 0, 3),
+        (" INFO No mutants to filter", "[", 0, 3),
+        (" INFO No mutants to filter", "", 5, 3),
+    ] {
+        fs::write(&script, format!(
+            "#!/bin/sh\nif [ \"$2\" = --version ]; then echo 'cargo-mutants 27.1.0'; exit; fi\necho '{diagnostic}' >&2\nprintf %s '{stdout}'\nexit {exit}\n"
+        )).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+        let result = invoke(&root, &args, expected);
+        assert_eq!(
+            result["status"],
+            if expected == 8 { "empty" } else { "tool_error" }
+        );
+        assert!(result["baseline"].is_null());
+        assert!(result["summary"]["score"].is_null());
+        assert_eq!(result["summary"]["attempted"], 0);
+        if expected == 8 {
+            assert_eq!(invoke(&root, &["mutate"], 3)["status"], "tool_error");
+        }
+    }
+}
