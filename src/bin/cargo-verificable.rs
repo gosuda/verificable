@@ -15,7 +15,7 @@ use std::{
     process::ExitCode,
     time::Duration,
 };
-use verificable::{Error, Scan, Scope, SelectionReport, Verifier, testing::Edition};
+use verificable::{CallGraph, Error, Scan, Scope, SelectionReport, Verifier, testing::Edition};
 
 const HELP: &str = concat!(
     "\
@@ -67,7 +67,11 @@ compare checks contracts and scope against a reviewed file without running proof
 Exit 5 means the comparison needs independent review, even after a successful recheck.
 doctor checks local prerequisites offline. It does not install tools or run proofs.
 Use native Linux GNU x86-64/arm64 or macOS arm64 for proofs. On Windows use WSL.
---function selects exactly one source name. --strict requires a standalone file.
+Proofs with --function select one root and all its same-file scalar dependencies.
+Calls in scalar expressions take and return bool, u8, u16, u32 or u64 by value.
+Each helper needs its own proof. Calls in contracts, recursion and imports are unsupported.
+For a same-file caller, --replay checks one recorded test. Run --prove separately.
+--strict requires a standalone file without helper calls.
 Automatic partial verification reports its exclusions and exits 4.
 Use - for stdin. Mixed and incomplete contracts are rejected.
 Proofs require cargo-hax 0.5.1, rustup, elan/Lake, Git, curl and a C toolchain.
@@ -288,7 +292,7 @@ fn verify_source(
 ) -> Result<(), (u8, String)> {
     // Preserve the inventory even when a later stage fails. On success use
     // the exact selection that was sent to the verifier.
-    let inventory = verificable::scan(source, function).ok();
+    let inventory = verificable::scan_with_calls(source, function).ok();
     if !json
         && let Some(scan) = &inventory
         && scan.blockers.is_empty()
@@ -313,7 +317,7 @@ fn verify_source(
                     })
                     .ok_or_else(|| Error::Evidence("verification inventory mismatch".into()))?;
                 Ok(SelectionReport {
-                    scan: scan.clone(),
+                    scan: scan.scan.clone(),
                     report,
                 })
             })
@@ -332,13 +336,25 @@ fn verify_source(
             failure(error)
         }
     })?;
+    let Some(graph) = inventory.filter(|graph| graph.scan == selected.scan) else {
+        let error = Error::Evidence("proof selection differs from the call inventory".into());
+        return Err(if json {
+            output::reject(strict, None, Failure::Verify(&error), Some(edition))
+        } else {
+            failure(error)
+        });
+    };
     if json {
-        return output::verified(strict, &selected, edition);
+        return output::verified(strict, &selected, &graph, edition);
     }
     let SelectionReport { scan, report } = selected;
     let scope = scan.scope;
-    if !strict && (scope != Scope::File || scan.targets.iter().any(|t| t.name != t.extracted)) {
-        describe(&scan);
+    if !strict
+        && (scope != Scope::File
+            || !graph.calls.is_empty()
+            || scan.targets.iter().any(|t| t.name != t.extracted))
+    {
+        describe_graph(&graph);
     }
     for (theorem, target) in report.theorems.iter().zip(&scan.targets) {
         println!(
@@ -413,6 +429,34 @@ fn diagnostics(scan: &Scan) {
     }
 }
 
+fn describe_graph(scan: &CallGraph) {
+    describe(scan);
+    for t in &scan.targets {
+        if let Some(contract) = scan.contracts.get(&t.name) {
+            let pre = contract
+                .requires
+                .as_ref()
+                .map_or_else(|| "-".to_owned(), |r| format!("{r:?}"));
+            println!(
+                "contract {} requires={pre} ensures={:?}",
+                t.name, contract.ensures
+            );
+        }
+        for site in scan.calls.get(&t.name).into_iter().flatten() {
+            let args = site
+                .arguments
+                .iter()
+                .map(|r| format!("{}..{}", r.start, r.end))
+                .collect::<Vec<_>>()
+                .join(",");
+            println!(
+                "call {} -> {} bytes={}..{} arguments={args}",
+                t.name, site.callee, site.range.start, site.range.end
+            );
+        }
+    }
+}
+
 fn describe(scan: &Scan) {
     println!(
         "scope={} targets={} excluded={} (standalone source semantics)",
@@ -449,7 +493,7 @@ fn describe(scan: &Scan) {
 }
 
 fn inspect_source(source: &str, function: Option<&str>, json: bool) -> Result<(), (u8, String)> {
-    let scan = verificable::scan(source, function).map_err(|error| {
+    let scan = verificable::scan_with_calls(source, function).map_err(|error| {
         if json {
             println!(
                 "{}",
@@ -463,7 +507,7 @@ fn inspect_source(source: &str, function: Option<&str>, json: bool) -> Result<()
         println!("{}", scan.json());
     } else {
         println!("scan only, no proofs run");
-        describe(&scan);
+        describe_graph(&scan);
         diagnostics(&scan);
     }
     if !scan.blockers.is_empty() {

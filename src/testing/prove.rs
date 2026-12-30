@@ -117,6 +117,10 @@ impl Tester {
             }
             Err(error) => {
                 let (status, reason) = match &error {
+                    Error::OpenGoals { .. } if provable.len() > 1 && function.is_some() => (
+                        Status::OpenGoals,
+                        "Lean left a goal open for the selected function or one of its dependencies",
+                    ),
                     Error::OpenGoals { .. } if provable.len() > 1 => (
                         Status::OpenGoals,
                         "Lean left a goal open in this proof run. Select one function to see which one",

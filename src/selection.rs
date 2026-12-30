@@ -10,6 +10,7 @@ use crate::{
     input::{self, Input},
     testing::Edition,
 };
+pub use calls::{CallContract, CallGraph, CallSite, scan_with_calls};
 use context::{Context, closed};
 use serde_json::{Value, json};
 use std::{borrow::Cow, collections::HashSet, ops::Deref, time::Instant};
@@ -22,7 +23,7 @@ pub enum Scope {
     File,
     /// Automatic selection in a file containing other production items.
     Partial,
-    /// Exactly one explicitly requested function or method.
+    /// One explicitly requested root and all its required helpers.
     Function,
 }
 
@@ -37,7 +38,7 @@ impl std::fmt::Display for Scope {
 }
 
 /// A target identified in the original UTF-8 file. The byte range includes attributes.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Selected {
     /// Rust function name, qualified by the owner for an inherent method.
     pub name: String,
@@ -65,7 +66,7 @@ pub struct Selected {
 }
 
 /// An item outside the selected proof scope.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Excluded {
     /// Syntactic kind of item.
     pub kind: &'static str,
@@ -80,7 +81,7 @@ pub struct Excluded {
 }
 
 /// Static inventory. A scan never runs proof tools or establishes a theorem.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Scan {
     /// Coverage relative to the original file.
     pub scope: Scope,
@@ -95,7 +96,7 @@ pub struct Scan {
 }
 
 impl Scan {
-    /// Machine-readable inventory equivalent to `cargo verificable scan --json`.
+    /// Machine-readable target inventory. Use [CallGraph::json] for call sites too.
     pub fn json(&self) -> Value {
         let targets: Vec<_> = self
             .targets
@@ -214,7 +215,7 @@ fn free<'a>(
     source: &'a str,
     f: &ItemFn,
     ctx: &Context,
-    call: Option<(String, Vec<usize>)>,
+    call: Option<Vec<input::calls::CallSite>>,
 ) -> Result<Input<'a>, String> {
     let calls = call
         .map(|edge| (f.sig.ident.to_string(), edge))
@@ -236,11 +237,7 @@ fn free<'a>(
         return Err("visibility depends on parent modules".into());
     }
     ctx.check_patterns(&f.sig, &f.attrs, &f.block)?;
-    let callee = input
-        .direct_calls
-        .get(&target.name)
-        .map(|(id, _)| id.as_str());
-    closed(f, callee)?;
+    closed(f, !input.direct_calls.is_empty())?;
     Ok(input)
 }
 
@@ -264,7 +261,7 @@ fn identity(item: &Item) -> (&'static str, String) {
 }
 
 struct Selection<'a> {
-    scan: Scan,
+    graph: CallGraph,
     input: Input<'a>,
 }
 
@@ -360,8 +357,15 @@ fn select<'a>(source: &'a str, function: Option<&str>) -> Result<Selection<'a>, 
         return Err(Error::Input("unexpected method inventory".into()));
     }
     let edges = calls::resolve(source, &file, &ctx, &mut items);
-    let original = input::parse_with_calls(source, edges).ok();
-    assemble(original, items, ctx.blockers, function)
+    let (scan, input) = if let Some(root) = function {
+        let requested = input::calls::reachable(root, &edges);
+        assemble(None, items, ctx.blockers, function, Some(requested))
+    } else {
+        let original = input::parse_with_calls(source, edges).ok();
+        assemble(original, items, ctx.blockers, None, None)
+    }?;
+    let graph = CallGraph::new(scan, function, input.direct_calls.clone(), &file, offset)?;
+    Ok(Selection { graph, input })
 }
 
 fn method_item<'a>(
@@ -443,7 +447,8 @@ fn assemble<'a>(
     items: Vec<Candidate<'a>>,
     blockers: Vec<String>,
     function: Option<&str>,
-) -> Result<Selection<'a>, Error> {
+    requested: Option<HashSet<&str>>,
+) -> Result<(Scan, Input<'a>), Error> {
     // A blocked enclosing context can shadow primitive types or contract
     // attributes. Do not issue scalar witnesses or bounds claims in that case.
     let resolved_context = blockers.is_empty();
@@ -497,7 +502,10 @@ fn assemble<'a>(
                     scan.blockers
                         .push(format!("ambiguous extraction name {}", target.name));
                 }
-                if function.is_none_or(|requested| requested == name) {
+                if requested
+                    .as_ref()
+                    .is_none_or(|set| set.contains(name.as_str()))
+                {
                     scan.blockers.extend(crate::guard::name(&name));
                     direct_calls.extend(input.direct_calls);
                     let types = deps.iter().map(|(id, _)| id.clone()).collect();
@@ -560,7 +568,7 @@ fn assemble<'a>(
     scan.excluded
         .retain(|e| !matches!(e.kind, "struct" | "enum") || !definitions.contains_key(&e.name));
     scan.scope = if let Some(requested) = function {
-        if targets.len() != 1 {
+        if !scan.targets.iter().any(|t| t.name == requested) {
             scan.blockers
                 .push(format!("no supported target named {requested}"));
         }
@@ -573,12 +581,11 @@ fn assemble<'a>(
     if function.is_none() && targets.is_empty() {
         scan.blockers.push("no supported production targets".into());
     }
-    for (caller, (helper, _)) in &direct_calls {
-        if !targets.iter().any(|t| t.name == *helper) {
-            scan.blockers.push(format!(
-                "{caller} calls {helper}: select the file without --function to prove both"
-            ));
-        }
+    if input::calls::order(targets.iter().map(|t| t.name.as_str()), &direct_calls).len()
+        != targets.len()
+    {
+        scan.blockers
+            .push("incomplete or recursive call graph".into());
     }
     let input = match original {
         Some(full)
@@ -596,13 +603,13 @@ fn assemble<'a>(
             direct_calls,
         },
     };
-    Ok(Selection { scan, input })
+    Ok((scan, input))
 }
 
 /// Inventory the file without running Cargo, hax or Lean. Inspect `blockers`
 /// before treating a target as eligible.
 pub fn scan(source: &str, function: Option<&str>) -> Result<Scan, Error> {
-    Ok(select(source, function)?.scan)
+    Ok(scan_with_calls(source, function)?.scan)
 }
 
 /// Return the exact nonempty name/mode plan to pin in a generated Cargo test.
@@ -731,9 +738,12 @@ impl Verifier {
         validate: impl FnOnce(&Scan) -> Result<(), Error>,
     ) -> Result<SelectionReport, Error> {
         let start = Instant::now();
-        let Selection { scan, input } = select(projection, function)?;
-        validate(&scan)?;
-        let report = self.run(start, original, &input, Some(&scan), edition)?;
-        Ok(SelectionReport { report, scan })
+        let Selection { graph, input } = select(projection, function)?;
+        validate(&graph)?;
+        let report = self.run(start, original, &input, Some(&graph), edition)?;
+        Ok(SelectionReport {
+            report,
+            scan: graph.scan,
+        })
     }
 }

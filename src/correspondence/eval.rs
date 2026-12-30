@@ -3,7 +3,7 @@
 //! environment maps source places to immutable Lean values, never textual
 //! Rust substitutions or identifiers from Funs.lean.
 use super::{
-    Model, state,
+    Model, Signatures, state,
     types::{Ty, Types},
 };
 use syn::{BinOp, Block, Expr, Lit, Pat, Stmt, UnOp};
@@ -88,6 +88,7 @@ impl Frame {
 pub(super) struct Eval<'a> {
     types: Types,
     writes: &'a [String],
+    signatures: Option<&'a Signatures>,
     next: usize,
 }
 
@@ -96,12 +97,18 @@ impl<'a> Eval<'a> {
         Self {
             types: Types::default(),
             writes,
+            signatures: None,
             next: 0,
         }
     }
 
-    pub(super) fn body(model: &Model<'_>, is_loop: bool) -> Result<String> {
+    pub(super) fn body(
+        model: &Model<'_>,
+        is_loop: bool,
+        signatures: Option<&Signatures>,
+    ) -> Result<String> {
         let mut eval = Eval::new(&model.writes);
+        eval.signatures = signatures;
         let mut frame = Frame::default();
         frame.bind_inputs(&model.bindings)?;
         let out = if is_loop {
@@ -181,6 +188,7 @@ impl<'a> Eval<'a> {
 
     fn expr(&mut self, frame: &mut Frame, e: &Expr) -> Result<Value> {
         match e {
+            Expr::Call(c) => self.call(frame, c),
             Expr::Path(p) => frame.get(
                 &p.path
                     .get_ident()
@@ -253,6 +261,32 @@ impl<'a> Eval<'a> {
             }
             _ => Err("unsupported source expression".into()),
         }
+    }
+
+    // Use the original scalar signature and the current lexical bindings.
+    // Earlier operands, checked argument expressions and the selected arm
+    // of a branch stay in RustM, including failure before or during a call.
+    fn call(&mut self, frame: &mut Frame, call: &syn::ExprCall) -> Result<Value> {
+        let id = crate::input::simple_name(&call.func).ok_or("indirect source call")?;
+        let name = id.to_string();
+        if !call.attrs.is_empty() || frame.get(&name).is_ok() {
+            return Err(format!("ambiguous source call to {name}"));
+        }
+        let (params, result) = self
+            .signatures
+            .and_then(|s| s.0.get(&name))
+            .ok_or_else(|| format!("cannot resolve {name} to a same-file scalar function"))?;
+        if params.is_empty() || call.args.len() != params.len() {
+            return Err(format!("wrong argument count for {name}"));
+        }
+        let mut args = Vec::new();
+        for (arg, ty) in call.args.iter().zip(params) {
+            let value = self.expr(frame, arg)?;
+            self.types.unify(value.ty, Ty::lean(ty)?)?;
+            args.push(value.term);
+        }
+        let rhs = format!("_root_.Verificable.Source.«{name}».body {}", args.join(" "));
+        Ok(Value::new(Ty::lean(result)?, self.effect(frame, rhs)))
     }
 
     fn assign(

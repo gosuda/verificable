@@ -1,3 +1,4 @@
+mod calls;
 mod evidence;
 
 // Only count tactics available in the exact Lean code bundled with the CLI.
@@ -36,6 +37,7 @@ const PRELUDE: &str = r#"import Subject.Extraction
 import Hax
 import Vermilion.Obligations
 import Audit
+import SpecAudit
 open CoreModels Aeneas
 open Aeneas.Std hiding namespace core alloc
 open RustM ControlFlow Error
@@ -53,41 +55,7 @@ pub(crate) fn scripts_for(
     selected: &[Selected],
     direct_calls: &DirectCalls,
 ) -> Result<(String, String), Error> {
-    if !selected.is_empty()
-        && !selected
-            .iter()
-            .map(|s| &s.extracted)
-            .eq(targets.iter().map(|t| &t.name))
-    {
-        return Err(Error::Evidence(
-            "selection does not match the extracted targets".into(),
-        ));
-    }
-    // Both caller and helper must have proof obligations in this selection.
-    for (caller, (helper, positions)) in direct_calls {
-        let Some(target) = targets.iter().find(|t| &t.name == caller) else {
-            return Err(Error::Evidence(format!("unexpected caller {caller}")));
-        };
-        if caller == helper
-            || !helper.starts_with(|c: char| c.is_ascii_lowercase())
-            || !helper
-                .bytes()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
-            || positions.is_empty()
-            || positions.iter().any(|i| *i >= target.arity)
-            || !targets
-                .iter()
-                .any(|t| &t.name == helper && t.arity == positions.len() && t.scalar_loop.is_none())
-            || selected.iter().any(|s| {
-                (&s.extracted == caller || &s.extracted == helper)
-                    && (s.method.is_some() || s.extracted != s.name)
-            })
-        {
-            return Err(Error::Evidence(format!(
-                "invalid direct call from {caller} to {helper}"
-            )));
-        }
-    }
+    let graph = calls::Graph::new(targets, selected, direct_calls)?;
     let mut lines = template
         .lines()
         .map(str::trim)
@@ -137,8 +105,10 @@ pub(crate) fn scripts_for(
         let name = &target.name;
         let method = selected.get(index).and_then(|s| s.method.as_deref());
         let direct = direct_calls.get(name);
-        let callee = method.or_else(|| direct.map(|(helper, _)| helper.as_str()));
-        let call = callee.map_or(String::new(), |path| format!(" _root_.subject.{path}"));
+        let call = method.map_or_else(
+            || graph.unfold(name),
+            |path| format!(" _root_.subject.{path}"),
+        );
         let prefix = format!("theorem {name}.spec.proof ");
         let escaped = format!("theorem «{name}».spec.proof ");
         let statement = statements
@@ -152,7 +122,7 @@ pub(crate) fn scripts_for(
         };
         let loop_proof = if let Some(plan) = &target.scalar_loop {
             let extracted_loop = format!("{name}_loop");
-            if callee.is_some() || targets.iter().any(|t| t.name == extracted_loop) {
+            if !call.is_empty() || targets.iter().any(|t| t.name == extracted_loop) {
                 return Err(Error::Evidence(format!(
                     "ambiguous loop extraction for {name}"
                 )));
@@ -190,14 +160,8 @@ run_cmd do
                 "run_cmd Verificable.auditCall `subject.{name} `subject.{path}"
             )
             .unwrap();
-        } else if let Some((helper, positions)) = direct {
-            writeln!(
-                audit,
-                "run_cmd Verificable.auditDirect `subject.{name} `subject.{helper} {} #[{}]",
-                target.arity,
-                indices(positions)
-            )
-            .unwrap();
+        } else if direct.is_some() {
+            graph.obligations(target, &call, &mut script, &mut audit);
         } else if let Some(plan) = &target.scalar_loop {
             writeln!(audit, "{}", plan.audit(name)).unwrap();
         } else {
@@ -213,14 +177,18 @@ fn scripts(targets: &[Target], template: &str) -> Result<(String, String), Error
     scripts_for(targets, template, &[], &DirectCalls::new())
 }
 
-pub(crate) fn check_calls(
+fn check_calls(
     selected: &[Selected],
     audit: &str,
     direct_calls: &DirectCalls,
 ) -> Result<(), Error> {
     let mut calls: Vec<_> = audit
         .lines()
-        .filter(|l| l.starts_with("VERIFICABLE METHOD ") || l.starts_with("VERIFICABLE CALL "))
+        .filter(|l| {
+            l.starts_with("VERIFICABLE METHOD ")
+                || l.starts_with("VERIFICABLE CALL ")
+                || l.starts_with("VERIFICABLE SITE ")
+        })
         .collect();
     let mut expected = Vec::new();
     for item in selected {
@@ -231,11 +199,20 @@ pub(crate) fn check_calls(
             ));
         }
     }
-    for (caller, (helper, positions)) in direct_calls {
-        expected.push(format!(
-            "VERIFICABLE CALL subject.{caller} subject.{helper} {}",
-            indices(positions)
-        ));
+    for (caller, sites) in direct_calls {
+        if let Some((helper, positions)) = calls::forwarding(sites) {
+            expected.push(format!(
+                "VERIFICABLE CALL subject.{caller} subject.{helper} {}",
+                indices(positions)
+            ));
+        } else {
+            for (i, site) in sites.iter().enumerate() {
+                expected.push(format!(
+                    "VERIFICABLE SITE subject.{caller} {i} subject.{}",
+                    site.callee
+                ));
+            }
+        }
     }
     calls.sort_unstable();
     expected.sort_unstable();
@@ -280,13 +257,31 @@ impl Related {
     }
 }
 
-/// Require positive, per-declaration evidence in addition to the exit code.
+#[cfg(test)]
 pub(crate) fn checked(
     mode: Mode,
     targets: &[Target],
     log: &str,
     audit: &str,
 ) -> Result<Audited, Error> {
+    checked_with_calls(mode, targets, &[], &DirectCalls::new(), log, audit)
+}
+
+/// Require positive, per-declaration evidence in addition to the exit code.
+pub(crate) fn checked_with_calls(
+    mode: Mode,
+    targets: &[Target],
+    selected: &[Selected],
+    direct_calls: &DirectCalls,
+    log: &str,
+    audit: &str,
+) -> Result<Audited, Error> {
+    let graph = calls::Graph::new(targets, selected, direct_calls)?;
+    check_calls(selected, audit, direct_calls)?;
+    let extra = targets
+        .iter()
+        .filter(|t| graph.needs_domain(&t.name))
+        .count();
     let goals: Vec<_> = log
         .lines()
         .filter_map(|l| l.strip_prefix("VERIFICABLE GOALS "))
@@ -299,6 +294,10 @@ pub(crate) fn checked(
         .lines()
         .filter_map(|l| l.strip_prefix("VERIFICABLE CHECKED "))
         .collect();
+    let domains: Vec<_> = audit
+        .lines()
+        .filter_map(|l| l.strip_prefix("VERIFICABLE DOMAIN "))
+        .collect();
     let loops = targets
         .iter()
         .filter(|t| t.scalar_loop.is_some())
@@ -310,12 +309,14 @@ pub(crate) fn checked(
     {
         return Err(Error::Evidence("missing or unexpected loop records".into()));
     }
-    if !evidence::complete_records(
-        targets.len() as u64,
-        goals.len() as u64,
-        closed.len() as u64,
-        checks.len() as u64,
-    ) {
+    if domains.len() != extra
+        || !evidence::complete_records(
+            (targets.len() + extra) as u64,
+            goals.len() as u64,
+            closed.len() as u64,
+            (checks.len() + domains.len()) as u64,
+        )
+    {
         return Err(Error::Evidence(
             "missing or unexpected Lean audit records".into(),
         ));
@@ -323,8 +324,7 @@ pub(crate) fn checked(
     crate::correspondence::audited(targets, audit)?;
     let mut proofs = Vec::new();
     let mut discharged = 0u64;
-    for target in targets {
-        let name = &target.name;
+    let mut read = |name: &str, theorem: String, records: &[&str]| -> Result<Theorem, Error> {
         let marker = format!("{name} ");
         let conditions = goals
             .iter()
@@ -346,9 +346,8 @@ pub(crate) fn checked(
             return Err(Error::Evidence("invalid goal count".into()));
         }
         discharged = evidence::accumulate_goals(discharged, additional);
-        let theorem = format!("subject.{name}.spec.proof");
         let marker = format!("{theorem} ");
-        let axioms = checks
+        let axioms = records
             .iter()
             .find_map(|line| line.strip_prefix(&marker))
             .ok_or_else(|| Error::Evidence(format!("missing axiom audit for {theorem}")))?;
@@ -361,11 +360,29 @@ pub(crate) fn checked(
             }
             allowed.push(ax.to_owned());
         }
-        proofs.push(Theorem {
+        Ok(Theorem {
             name: theorem,
             conditions,
             axioms: allowed,
-        });
+        })
+    };
+    for target in targets {
+        let name = &target.name;
+        let mut proof = read(name, format!("subject.{name}.spec.proof"), &checks)?;
+        if graph.needs_domain(name) {
+            let domain = read(
+                &format!("{name}.calls"),
+                format!("subject.{name}.calls.proof"),
+                &domains,
+            )?;
+            proof.conditions += domain.conditions;
+            for ax in domain.axioms {
+                if !proof.axioms.contains(&ax) {
+                    proof.axioms.push(ax);
+                }
+            }
+        }
+        proofs.push(proof);
     }
     let rungs: Vec<_> = log
         .lines()
@@ -560,7 +577,15 @@ mod tests {
         };
         let obligations = template("pick") + &template("forward");
         let edge = |from: &str, to: &str, order: &[usize]| {
-            DirectCalls::from([(from.to_owned(), (to.to_owned(), order.to_vec()))])
+            DirectCalls::from([(
+                from.to_owned(),
+                vec![crate::CallSite {
+                    callee: to.to_owned(),
+                    range: 0..1,
+                    arguments: vec![0..1; order.len()],
+                    forwarding: Some(order.to_vec()),
+                }],
+            )])
         };
         let plan = edge("forward", "pick", &[1, 0]);
         let (proof, audit) = scripts_for(&targets, &obligations, &[], &plan).unwrap();
