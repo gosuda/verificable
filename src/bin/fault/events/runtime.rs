@@ -11,7 +11,7 @@ pub struct Attempt {
 }
 
 struct Recording {
-    starts: File,
+    starts: JournalLock,
     finishes: File,
     prefix: String,
     len: Option<usize>,
@@ -75,18 +75,17 @@ fn reserve(
 
     // Keep the nonblocking process lock until finish, including while the
     // operation runs. Overlap has no reproducible serial call number.
-    let mut starts = open(&dir.join("starts")).ok()?;
-    match starts.try_lock() {
-        Ok(()) => {}
+    let starts = match JournalLock::acquire(open(&dir.join("starts")).ok()?) {
+        Ok(lock) => lock,
         Err(fs::TryLockError::WouldBlock) => return reject(policy, BUSY),
         Err(fs::TryLockError::Error(_)) => return None,
-    }
+    };
     if count == MAX_CALLS {
         return reject(policy, LIMIT);
     }
     let mut finishes = open(&dir.join("finishes")).ok()?;
     let bytes = (count * SLOT) as u64;
-    if starts.seek(SeekFrom::End(0)).ok()? != bytes
+    if starts.file().seek(SeekFrom::End(0)).ok()? != bytes
         || finishes.seek(SeekFrom::End(0)).ok()? != bytes
     {
         return None;
@@ -113,7 +112,7 @@ fn reserve(
     // record. The bounded read left this handle at the end of the policy.
     policy.write_all(b".").ok()?;
     let prefix = prefix(nth, len);
-    starts.write_all(prefix.as_bytes()).ok()?;
+    starts.file().write_all(prefix.as_bytes()).ok()?;
     Some(Attempt {
         action,
         recording: Some(Recording {
@@ -156,7 +155,7 @@ impl Attempt {
         let bytes = padded.as_bytes();
         // Never repair a partial write. A missing suffix or a different
         // second copy makes the host reject the entire run.
-        if active.starts.write_all(&bytes[start..]).is_ok() {
+        if active.starts.file().write_all(&bytes[start..]).is_ok() {
             let _ = active.finishes.write_all(bytes);
         }
     }
