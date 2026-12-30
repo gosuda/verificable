@@ -58,12 +58,14 @@ fn round_trip_varies_each_position_and_keeps_the_regression() {
     );
     let written = read(root, "src/lib.rs");
     assert!(written.contains("u8::MIN..=u8::MAX"));
+    assert!(!written.contains("//") && !written.contains("#[doc"));
     assert!(cargo(root, &["--lib"], 0).contains("2 passed"));
     generalize(root, &["--all-tests", "--write"], 0);
     assert_eq!(read(root, "src/lib.rs"), written);
     let folded = generalize(root, &["--all-tests", "--replace"], 0);
     assert!(folded.contains("action=merge"));
     let merged = read(root, "src/lib.rs");
+    assert!(!merged.contains("//") && !merged.contains("#[doc"));
     assert!(merged.contains(r#"&b"x"[..], b"yz", &[1_u8, 200, 3][..]"#));
     assert!(cargo(root, &["--lib"], 0).contains("1 passed"));
     generalize(root, &["--all-tests", "--replace"], 0);

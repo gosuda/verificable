@@ -52,7 +52,7 @@ fn partial_registration_holds_a_new_exclusion_and_allows_in_place_replacement() 
     let out = generalize(root, &["--all-tests", "--replace"], 0);
     assert!(out.contains("Updated 1 file"), "{out}");
     let replaced = read(root, "src/lib.rs");
-    assert!(replaced.contains("Original fixed regression"));
+    assert!(replaced.contains("for __verificable_input in"));
     assert!(replaced.contains("assert_eq!(count(n), n)"));
     unchanged(root, &registration);
     for mode in ["--replace", "--write"] {
