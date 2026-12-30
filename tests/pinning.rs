@@ -46,18 +46,25 @@ fn cargo_test(root: &Path) -> Command {
 // Compile the actual generated files together, once. Each executable reads
 // a separate standalone source so cargo need not compile the hax attributes.
 fn compile(root: &Path, registrations: &[(&str, &str, Option<&str>)]) -> HashMap<String, PathBuf> {
-    fs::create_dir(root.join("src")).unwrap();
-    fs::write(root.join("src/lib.rs"), "").unwrap();
-    fs::write(
-        root.join("Cargo.toml"),
-        format!(
-            "[package]\nname='consumer'\nversion='0.1.0'\nedition='2024'\n\
-             [workspace]\n[dev-dependencies]\nverificable={{path={:?}}}\n",
-            env!("CARGO_MANIFEST_DIR")
-        ),
-    )
-    .unwrap();
+    let member = root.join("rust2021");
+    for (package, edition, workspace) in [
+        (root, "2024", "[workspace]\nmembers=['rust2021']\n"),
+        (member.as_path(), "2021", ""),
+    ] {
+        fs::create_dir_all(package.join("src")).unwrap();
+        fs::write(package.join("src/lib.rs"), "").unwrap();
+        fs::write(
+            package.join("Cargo.toml"),
+            format!(
+                "[package]\nname='consumer{edition}'\nversion='0.1.0'\nedition='{edition}'\n\
+                 {workspace}[dev-dependencies]\nverificable={{path={:?}}}\n",
+                env!("CARGO_MANIFEST_DIR")
+            ),
+        )
+        .unwrap();
+    }
     for &(name, source, function) in registrations {
+        let root = if name == "rust2021" { &member } else { root };
         let file = format!("{name}.rs");
         fs::write(root.join(&file), source).unwrap();
         let out = init(root, &file, function);
@@ -71,6 +78,7 @@ fn compile(root: &Path, registrations: &[(&str, &str, Option<&str>)]) -> HashMap
     }
     let build = cargo_test(root)
         .args([
+            "--workspace",
             "--tests",
             "--no-run",
             "--message-format=json-render-diagnostics",
@@ -109,14 +117,18 @@ fn registered_contracts_signatures_and_exclusions_are_checked_before_proving() {
         ("account", ACCOUNT, Some("Account::set")),
         ("partial", &partial, None),
         ("braces", braces, None),
+        ("rust2021", SINGLE, None),
         ("verificable", PLAIN, None),
     ];
     let tests = compile(root, &registrations);
+    let member = root.join("rust2021");
     let check = |name: &str, source: &str, reason: &str| {
+        let root = if name == "rust2021" { &member } else { root };
         fs::write(root.join(format!("{name}.rs")), source).unwrap();
         let out = Command::new(&tests[name])
             .current_dir(root)
             .env("PATH", "")
+            .env("CARGO", env!("CARGO"))
             .env("CARGO_HOME", root)
             .output()
             .unwrap();
@@ -140,6 +152,21 @@ fn registered_contracts_signatures_and_exclusions_are_checked_before_proving() {
     for (name, source, _) in registrations {
         check(name, source, PROOF);
     }
+    // The compiled 2021 registration must pass Cargo's edition to the
+    // verifier on every run, even after a manifest-only edit.
+    let manifest = member.join("Cargo.toml");
+    let original = fs::read_to_string(&manifest).unwrap();
+    fs::write(
+        &manifest,
+        original.replace("edition='2021'", "edition='2018'"),
+    )
+    .unwrap();
+    check("rust2021", SINGLE, "Rust 2018 supports tests only");
+    check("rust2021", &SINGLE.replace("r > x", "true"), HEADER);
+    fs::write(&manifest, format!("{original}\n[lib]\nedition='2024'")).unwrap();
+    check("rust2021", SINGLE, "its targets use 2021 and 2024");
+    fs::write(&manifest, &original).unwrap();
+    check("rust2021", &SINGLE.replace("x + 1", "x"), PROOF);
     // Exercise Cargo's default capture. Deleting ensures alone excludes the
     // item, while deleting both clauses leaves a valid unannotated function.
     for (source, clause, reason) in [
