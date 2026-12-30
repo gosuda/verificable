@@ -23,8 +23,10 @@ impl Project {
 
     fn run(&self, args: &[&str], code: i32) -> Value {
         let root = self.0.path();
-        let snapshot =
-            || ["Cargo.toml", "Cargo.lock", "src/lib.rs"].map(|p| fs::read(root.join(p)).ok());
+        let snapshot = || {
+            ["Cargo.toml", "Cargo.lock", "src/lib.rs", "build.rs"]
+                .map(|p| fs::read(root.join(p)).ok())
+        };
         let before = snapshot();
         let result = Command::new(env!("CARGO_BIN_EXE_cargo-verificable"))
             .args(["verificable", "fault", "--json"])
@@ -44,6 +46,142 @@ impl Project {
         let report: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(report["exit_code"], code);
         report
+    }
+}
+
+const LOAD: &str = "pub fn load() -> Result<u8, &'static str> { Ok(1) }";
+const FAIL: &[&str] = &["--run", "--lib", "--action", "fail"];
+
+#[test]
+fn a_build_script_alone_never_reaches_a_site_even_in_a_patch() {
+    let project = Project::new(&format!("{LOAD}\n#[test] fn unrelated() {{}}\n"));
+    let root = project.0.path();
+    fs::write(
+        root.join("build.rs"),
+        r#"#[path = "src/lib.rs"] mod shared;
+fn main() { let _ = shared::load(); }
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("change.patch"),
+        format!("--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-previous\n+{LOAD}\n"),
+    )
+    .unwrap();
+    for report in [
+        project.run(FAIL, 8),
+        project.run(&[FAIL, &["--in-diff", "change.patch"]].concat(), 8),
+    ] {
+        assert_eq!(report["original_tests"], 1);
+        assert_eq!(report["summary"]["not_reached"], 1);
+        assert_eq!(report["summary"]["injected"], 0);
+        assert_eq!(report["observations"][0]["status"], "not_reached");
+        assert_eq!(report["observations"][0]["calls"], 0);
+        assert_eq!(report["attempts"], serde_json::json!([]));
+    }
+}
+
+#[test]
+fn the_test_child_gets_the_first_fault_and_the_build_script_gets_none() {
+    let project = Project::new(LOAD);
+    let root = project.0.path();
+    fs::write(
+        root.join("build.rs"),
+        r#"#[path = "src/lib.rs"] mod shared;
+fn main() { assert_eq!(shared::load(), Ok(1)); }
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/main.rs"),
+        "fn main() { example_store::load().unwrap(); }",
+    )
+    .unwrap();
+    fs::create_dir(root.join("tests")).unwrap();
+    fs::write(
+        root.join("tests/client.rs"),
+        r#"#[test]
+fn client() {
+    let child = std::process::Command::new(env!("CARGO_BIN_EXE_example_store")).status().unwrap();
+    assert!(child.success());
+}
+"#,
+    )
+    .unwrap();
+    let report = project.run(&["--run", "--test", "client", "--action", "fail"], 7);
+    assert_eq!(report["original_tests"], 1);
+    assert_eq!(report["observations"][0]["calls"], 1);
+    assert_eq!(report["summary"]["injected"], 1);
+    assert_eq!(report["attempts"][0]["nth"], 1);
+    assert_eq!(report["attempts"][0]["failed_tests"][0], "suite 1: client");
+}
+
+fn switching_callers(selector: &str) -> (Value, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("rotate.log");
+    fs::write(&log, "").unwrap();
+    let project = Project::new(&format!(
+        r#"{LOAD}
+fn call(n: usize) {{
+    use std::{{fs, io::Write, sync::OnceLock, thread}};
+    static TURN: OnceLock<usize> = OnceLock::new();
+    let log = {log:?};
+    let turn = *TURN.get_or_init(|| fs::read_to_string(log).unwrap().lines().count());
+    if {selector} == n {{
+        let result = load();
+        let mut file = fs::OpenOptions::new().append(true).open(log).unwrap();
+        writeln!(file, "{{}} {{result:?}}", thread::current().name().unwrap()).unwrap();
+    }}
+}}
+#[test] fn alpha() {{ call(0); }}
+#[test] fn beta() {{ call(1); }}
+"#
+    ));
+    (project.run(FAIL, 8), fs::read_to_string(log).unwrap())
+}
+
+#[test]
+fn alternating_top_level_tests_are_unstable_before_injection() {
+    let (report, log) = switching_callers("turn % 2");
+    assert_eq!(report["original_tests"], 2);
+    assert_eq!(report["observations"][0]["status"], "unstable");
+    assert_eq!(report["summary"]["attempted"], 0);
+    assert_eq!(report["summary"]["injected"], 0);
+    assert_eq!(log, "alpha Ok(1)\nbeta Ok(1)\nalpha Ok(1)\nbeta Ok(1)\n");
+}
+
+#[test]
+fn a_different_top_level_test_cannot_confirm_the_fault() {
+    let (report, log) = switching_callers("usize::from(turn >= 4)");
+    assert_eq!(report["observations"][0]["status"], "observed");
+    assert_eq!(report["attempts"][0]["status"], "unconfirmed");
+    assert_eq!(report["summary"]["injected"], 0);
+    assert_eq!(log.matches("alpha Ok(1)\n").count(), 4);
+    assert_eq!(log.matches("beta Err(").count(), 2);
+}
+
+#[test]
+fn only_a_consistent_caller_earns_credit_with_multiple_tests() {
+    let project = Project::new(&format!(
+        "{LOAD}\n#[test] fn worker() {{ let _ = load(); }}\n#[test] fn beta() {{}}\n"
+    ));
+    let report = project.run(FAIL, 6);
+    assert_eq!(report["summary"]["passed"], 1);
+    for spawn in [
+        "std::thread::spawn(load)",
+        r#"std::thread::Builder::new().name("worker".into()).spawn(load).unwrap()"#,
+    ] {
+        let ambiguous = Project::new(&format!(
+            r#"{LOAD}
+#[test] fn alpha() {{ let _ = {spawn}.join().unwrap(); }}
+#[test] fn beta() {{}}
+#[test] #[ignore] fn worker() {{}}
+"#
+        ));
+        let report = ambiguous.run(FAIL, 8);
+        assert_eq!(report["original_tests"], 2);
+        assert_eq!(report["observations"][0]["status"], "unstable");
+        assert_eq!(report["summary"]["attempted"], 0);
     }
 }
 

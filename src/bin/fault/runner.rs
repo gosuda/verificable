@@ -9,7 +9,7 @@ use crate::mutate::{
     cargo::{self, Suite, Trial},
     sandbox::Sandbox,
 };
-use std::{fs, time::Instant};
+use std::{collections::BTreeMap, fs, time::Instant};
 use verificable::testing::fault::Action;
 
 struct Session<'a> {
@@ -30,6 +30,34 @@ struct Run {
 }
 
 impl Run {
+    fn unambiguous_callers(&self) -> bool {
+        // A test may call the operation on an unnamed thread or in a child
+        // process. Only a single runnable test can account for such calls.
+        if self.calls.is_empty() || self.suites.iter().map(Suite::ran).sum::<usize>() == 1 {
+            return true;
+        }
+        // Keep the map bounded by the capture limit. The same test name
+        // can occur in several binaries, but the label has no suite number.
+        let mut counts = BTreeMap::new();
+        for call in &self.calls {
+            let Some(name) = call.test.as_deref() else {
+                return false;
+            };
+            counts.insert(name, 0);
+        }
+        for (names, ignored) in self.suites.iter().map(Suite::inventory) {
+            for name in names {
+                let label = name.strip_suffix(" - should panic").unwrap_or(name);
+                if let Some(count) = counts.get_mut(label)
+                    && ignored.binary_search(name).is_err()
+                {
+                    *count += 1;
+                }
+            }
+        }
+        counts.values().all(|&count| count == 1)
+    }
+
     fn succeeded(&self) -> bool {
         self.suites.iter().all(|s| s.failures().is_empty())
     }
@@ -106,7 +134,7 @@ impl Session<'_> {
         let Some(second) = self.once(probe, plan)? else {
             return Ok(Err("unstable"));
         };
-        Ok(if first == second {
+        Ok(if first == second && first.unambiguous_callers() {
             Ok(first)
         } else {
             Err("unstable")

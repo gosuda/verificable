@@ -274,6 +274,26 @@ fn filters_ambiguous_thread_names_and_limits_the_label_to_128_bytes() {
 }
 
 #[test]
+fn top_level_candidates_follow_the_same_identifier_and_record_limits() {
+    for name in ["alpha", "_beta2", &"a".repeat(128), "nested::name"] {
+        assert!(wire::test_label(name));
+    }
+    for name in [
+        "",
+        "_",
+        "2alpha",
+        "a b",
+        "a\nb",
+        "a::",
+        "한글",
+        "tokio-runtime-worker",
+        &"a".repeat(129),
+    ] {
+        assert!(!wire::test_label(name));
+    }
+}
+
+#[test]
 fn enforces_a_hard_limit_instead_of_returning_a_successful_prefix() {
     let capture = Capture::new(ID, Some((MAX_CALLS, Action::Fail))).unwrap();
     run(&capture, "limit");
