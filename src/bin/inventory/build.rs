@@ -1,0 +1,412 @@
+//! Ask Cargo twice with the same target options. rustc --print=cfg ends
+//! before compilation, so only the second invocation can supply dep-info.
+use super::{Failure, cfg::Cfg, input, options::Options, snapshot::Snapshot, tool};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    collections::BTreeSet,
+    env, fs,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+use verificable::Workspace;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Identity {
+    pub member: String,
+    pub package: String,
+    pub kind: String,
+    pub target: String,
+    pub edition: String,
+}
+
+#[derive(Serialize)]
+pub(super) struct Context {
+    #[serde(flatten)]
+    pub identity: Identity,
+    version: String,
+    pub root: String,
+    crate_types: Vec<String>,
+    pub target_triple: String,
+    host: String,
+    pub profile: &'static str,
+    cargo_profile: Value,
+    pub features: Vec<String>,
+    requested_features: Vec<String>,
+    all_features: bool,
+    no_default_features: bool,
+    build_script_cfg: Vec<String>,
+    pub cfg: Vec<String>,
+    rustc_inputs: Vec<String>,
+    other_inputs: usize,
+}
+
+pub(super) struct Build {
+    _workspace: Workspace,
+    pub snapshot: Snapshot,
+    pub context: Context,
+    pub cfg: Cfg,
+    pub files: BTreeSet<PathBuf>,
+}
+
+#[derive(Deserialize)]
+struct Metadata {
+    workspace_root: PathBuf,
+    workspace_members: Vec<String>,
+    packages: Vec<Package>,
+}
+
+#[derive(Deserialize)]
+struct Package {
+    id: String,
+    name: String,
+    version: String,
+    manifest_path: PathBuf,
+    targets: Vec<Target>,
+    dependencies: Vec<Dependency>,
+}
+
+#[derive(Deserialize)]
+struct Dependency {
+    path: Option<PathBuf>,
+}
+
+#[derive(Deserialize, PartialEq)]
+struct Target {
+    name: String,
+    kind: Vec<String>,
+    crate_types: Vec<String>,
+    edition: String,
+    src_path: PathBuf,
+}
+
+impl Target {
+    fn kind(&self) -> Option<&'static str> {
+        match self.kind.first()?.as_str() {
+            "bin" => Some("bin"),
+            "lib" | "rlib" | "cdylib" | "dylib" | "staticlib" => Some("lib"),
+            _ => None,
+        }
+    }
+}
+
+fn path_in(root: &Path, path: &Path) -> Result<String, Failure> {
+    path.strip_prefix(root)
+        .ok()
+        .and_then(Path::to_str)
+        .map(|p| p.replace(std::path::MAIN_SEPARATOR, "/"))
+        .ok_or_else(|| input("A selected path is outside the workspace."))
+}
+
+fn cargo(dir: &Path, out: &Path, subcommand: &str) -> Command {
+    let mut cmd = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    cmd.current_dir(dir)
+        .stdin(Stdio::null())
+        .arg(subcommand)
+        .args(["--locked", "--offline"])
+        .env("PWD", dir)
+        .env("CARGO_TARGET_DIR", out)
+        .env("CARGO_BUILD_TARGET_DIR", out)
+        .env("CARGO_BUILD_BUILD_DIR", out)
+        .env("CARGO_NET_OFFLINE", "true")
+        .env("CARGO_FORK_AUTO_UPDATE", "0")
+        .env("CARGO_SHARED_DEPS", "0")
+        .env("CARGO_SHARE_WORKSPACE_UNITS", "0")
+        .env("RUSTUP_AUTO_INSTALL", "0")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE");
+    cmd
+}
+
+fn output(cmd: &mut Command, stage: &'static str) -> Result<Vec<u8>, Failure> {
+    let output = cmd.output().map_err(|_| tool("Cannot launch Cargo."))?;
+    if !output.status.success() {
+        // Cargo can quote source, build script output and environment values.
+        return Err(tool(stage));
+    }
+    Ok(output.stdout)
+}
+
+fn metadata(dir: &Path, out: &Path) -> Result<Metadata, Failure> {
+    let bytes = output(
+        cargo(dir, out, "metadata").args(["--no-deps", "--format-version", "1"]),
+        "Cargo metadata failed. Check the manifest and offline dependencies.",
+    )?;
+    let meta: Metadata =
+        serde_json::from_slice(&bytes).map_err(|_| tool("Invalid Cargo metadata."))?;
+    for package in &meta.packages {
+        if package
+            .dependencies
+            .iter()
+            .filter_map(|d| d.path.as_ref())
+            .any(|path| !path.starts_with(&meta.workspace_root))
+        {
+            return Err(input(
+                "Path dependencies must be inside the copied workspace.",
+            ));
+        }
+    }
+    Ok(meta)
+}
+
+impl Metadata {
+    fn select(&self, dir: &Path, opts: &Options) -> Result<(&Package, &Target), Failure> {
+        let here = dir.join("Cargo.toml");
+        let mut members = self
+            .packages
+            .iter()
+            .filter(|p| self.workspace_members.contains(&p.id))
+            .filter(|p| match &opts.package {
+                Some(name) => name == &p.name,
+                None => p.manifest_path == here || self.workspace_members.len() == 1,
+            });
+        let (Some(package), None) = (members.next(), members.next()) else {
+            return Err(input("Select one workspace member with --package NAME."));
+        };
+        let mut targets = package.targets.iter().filter(|t| match t.kind() {
+            Some("lib") => opts.bin.is_none(),
+            Some("bin") => !opts.lib && opts.bin.as_ref().is_none_or(|b| b == &t.name),
+            _ => false,
+        });
+        let (Some(target), None) = (targets.next(), targets.next()) else {
+            return Err(input(
+                "Select one production target with --lib or --bin NAME.",
+            ));
+        };
+        Ok((package, target))
+    }
+}
+
+#[derive(PartialEq)]
+struct Artifact {
+    features: Vec<String>,
+    profile: Value,
+    build_cfg: Vec<String>,
+}
+
+fn invalid() -> Failure {
+    tool("Missing, conflicting or invalid Cargo and rustc build evidence.")
+}
+
+fn strings(value: &Value) -> Result<Vec<String>, Failure> {
+    serde_json::from_value(value.clone()).map_err(|_| invalid())
+}
+
+fn artifact(
+    bytes: &[u8],
+    package: &Package,
+    target: &Target,
+    compiling: bool,
+) -> Result<Artifact, Failure> {
+    let mut found = None;
+    let mut build_cfg = None;
+    let mut finished = false;
+    for line in bytes.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
+        let json: Value = serde_json::from_slice(line).map_err(|_| invalid())?;
+        if finished {
+            return Err(invalid());
+        }
+        if json["reason"] == "build-finished" {
+            if json["success"] != true {
+                return Err(invalid());
+            }
+            finished = true;
+            continue;
+        }
+        if json["package_id"] != package.id {
+            continue;
+        }
+        if json["reason"] == "build-script-executed" {
+            if build_cfg.replace(strings(&json["cfgs"])?).is_some() {
+                return Err(invalid());
+            }
+        } else if json["reason"] == "compiler-artifact" {
+            let actual: Target =
+                serde_json::from_value(json["target"].clone()).map_err(|_| invalid())?;
+            if &actual != target {
+                continue;
+            }
+            if found.is_some()
+                || json["fresh"] != false
+                || json["profile"]["test"] != false
+                || !json["profile"]["debug_assertions"].is_boolean()
+                || !json["profile"]["overflow_checks"].is_boolean()
+                || !json["profile"]["opt_level"].is_string()
+                || json["manifest_path"].as_str().map(Path::new) != Some(&package.manifest_path)
+                || compiling
+                    && !strings(&json["filenames"])?
+                        .iter()
+                        .any(|p| Path::new(p).is_file())
+            {
+                return Err(invalid());
+            }
+            found = Some((strings(&json["features"])?, json["profile"].clone()));
+        }
+    }
+    let (features, profile) = found.filter(|_| finished).ok_or_else(invalid)?;
+    Ok(Artifact {
+        features,
+        profile,
+        build_cfg: build_cfg.unwrap_or_default(),
+    })
+}
+
+// Rustc writes one empty rule per input. Reconcile these with the actual
+// dependency rule, including paths containing escaped spaces. Never consume
+// the optional environment records as file names.
+fn dependencies(path: &Path, root: &Path) -> Result<BTreeSet<PathBuf>, Failure> {
+    let data = fs::read_to_string(path).map_err(|_| invalid())?;
+    let mut lines = data.lines();
+    let rule = lines
+        .next()
+        .and_then(|s| s.split_once(": "))
+        .ok_or_else(invalid)?
+        .1;
+    let inputs: Vec<_> = lines
+        .take_while(|s| !s.starts_with('#'))
+        .filter_map(|s| s.strip_suffix(':'))
+        .collect();
+    if inputs.is_empty() || inputs.join(" ") != rule {
+        return Err(invalid());
+    }
+    inputs
+        .into_iter()
+        .map(|p| {
+            root.join(p.replace("\\ ", " "))
+                .canonicalize()
+                .map_err(|_| invalid())
+        })
+        .collect()
+}
+
+impl Build {
+    pub fn run(opts: &Options, required: Option<&Identity>) -> Result<Self, Failure> {
+        let dir = env::current_dir().map_err(|_| input("Cannot open the current directory."))?;
+        if !dir.join("Cargo.toml").is_file() {
+            return Err(input("Run inventory in a directory with Cargo.toml."));
+        }
+        let workspace = Workspace::create(None)
+            .map_err(|_| tool("Cannot create a private build directory."))?;
+        let scratch = workspace.dir();
+        let out = scratch.join("target");
+        let original = metadata(&dir, &out)?;
+        let relative = dir
+            .strip_prefix(&original.workspace_root)
+            .map_err(|_| input("Run inventory inside the workspace."))?;
+        let snapshot = Snapshot::copy(original.workspace_root.clone(), scratch.join("project"))?;
+        let cwd = snapshot.root.join(relative);
+        let meta = metadata(&cwd, &out)?;
+        if meta.workspace_root != snapshot.root {
+            return Err(invalid());
+        }
+        let (package, target) = meta.select(&cwd, opts)?;
+        let identity = Identity {
+            member: path_in(&snapshot.root, &package.manifest_path)?,
+            package: package.name.clone(),
+            kind: target.kind().ok_or_else(invalid)?.to_owned(),
+            target: target.name.clone(),
+            edition: target.edition.clone(),
+        };
+        if required.is_some_and(|review| review != &identity) {
+            return Err(input(
+                "The reviewed member, target or edition differs from this build.",
+            ));
+        }
+        let root = path_in(&snapshot.root, &target.src_path)?;
+        let run = |flags: &[String], compiling| {
+            let mut cmd = cargo(&cwd, &out, "rustc");
+            cmd.args([
+                "--message-format=json",
+                "--package",
+                &package.name,
+                "--target",
+                opts.triple.as_deref().unwrap_or("host-tuple"),
+            ]);
+            if identity.kind == "lib" {
+                cmd.arg("--lib");
+            } else {
+                cmd.args(["--bin", &target.name]);
+            }
+            if !opts.features.is_empty() {
+                cmd.arg("--features").arg(opts.features.join(","));
+            }
+            if opts.no_default_features {
+                cmd.arg("--no-default-features");
+            }
+            if opts.all_features {
+                cmd.arg("--all-features");
+            }
+            if opts.release {
+                cmd.arg("--release");
+            }
+            let bytes = output(
+                cmd.arg("--").args(flags),
+                "cargo rustc failed. Check --locked --offline, features, target and build configuration.",
+            )?;
+            artifact(&bytes, package, target, compiling)
+        };
+        let cfg_path = scratch.join("cfg");
+        let host_path = scratch.join("host");
+        let probe = run(
+            &[
+                format!("--print=cfg={}", cfg_path.display()),
+                format!("--print=host-tuple={}", host_path.display()),
+            ],
+            false,
+        )?;
+        let host = fs::read_to_string(host_path)
+            .map_err(|_| invalid())?
+            .trim()
+            .to_owned();
+        let lines: Vec<_> = fs::read_to_string(cfg_path)
+            .map_err(|_| invalid())?
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        let cfg = Cfg::new(&lines, &probe.features).ok_or_else(invalid)?;
+        if host.is_empty() || host.contains(char::is_whitespace) {
+            return Err(invalid());
+        }
+        let deps = scratch.join("inputs.d");
+        let compiled = run(&[format!("--emit=dep-info={}", deps.display())], true)?;
+        if compiled != probe {
+            return Err(invalid());
+        }
+        let files = dependencies(&deps, &snapshot.root)?;
+        let crate_root = target.src_path.canonicalize().map_err(|_| invalid())?;
+        if !files.contains(&crate_root) || snapshot.relative(&crate_root).is_none() {
+            return Err(invalid());
+        }
+        snapshot.confirm()?;
+        let rustc_inputs: Vec<_> = files
+            .iter()
+            .filter_map(|path| snapshot.relative(path))
+            .collect();
+        let context = Context {
+            identity,
+            version: package.version.clone(),
+            root,
+            crate_types: target.crate_types.clone(),
+            target_triple: opts.triple.clone().unwrap_or_else(|| host.clone()),
+            host,
+            profile: if opts.release { "release" } else { "dev" },
+            cargo_profile: compiled.profile,
+            features: compiled.features,
+            requested_features: opts.features.clone(),
+            all_features: opts.all_features,
+            no_default_features: opts.no_default_features,
+            build_script_cfg: compiled.build_cfg,
+            cfg: lines,
+            other_inputs: files.len() - rustc_inputs.len(),
+            rustc_inputs,
+        };
+        Ok(Self {
+            _workspace: workspace,
+            snapshot,
+            context,
+            cfg,
+            files,
+        })
+    }
+}
