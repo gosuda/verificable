@@ -3,6 +3,7 @@
 pub(super) mod cargo;
 mod discover;
 mod evidence;
+mod incremental;
 mod options;
 mod report;
 pub(super) mod sandbox;
@@ -153,32 +154,36 @@ fn execute(opts: &Options, report: &mut Report) -> Result<(&'static str, u8), Fa
         return Ok(("empty", 8));
     }
 
-    let original = trial(&sandbox, opts, None);
-    let repeat = original.conclusive().then(|| trial(&sandbox, opts, None));
-    let baseline = original.classify(repeat.as_ref(), None);
-    let status = baseline.status;
-    report.baseline = Some(baseline);
-    match status {
-        "passed" => {}
-        "timeout" => return Ok(("timeout", 124)),
-        "error" => return Ok(("tool_error", 3)),
-        "unstable" => return Ok(("unstable_baseline", 8)),
-        _ => return Ok(("baseline_failed", 8)),
-    }
-    let mut cache = OriginalEvidence::default();
-    if opts.pbt || opts.lean {
-        cache.editions = editions(&sandbox.fresh().map_err(tool)?, opts.timeout)?;
-    }
-    for (m, row) in mutations.iter().zip(&mut report.mutants) {
-        row.cargo = test_mutant(&sandbox, opts, m, &original);
-        if !matches!(row.cargo.status, "caught" | "missed") {
-            continue;
+    let mut campaign = incremental::Campaign::lookup(&sandbox, opts, &mutations);
+    if !campaign.restore(report) {
+        let original = trial(&sandbox, opts, None);
+        let repeat = original.conclusive().then(|| trial(&sandbox, opts, None));
+        let mut baseline = original.classify(repeat.as_ref(), None);
+        campaign.check_baseline(&original, &mut baseline);
+        let status = baseline.status;
+        report.baseline = Some(baseline);
+        match status {
+            "passed" => {}
+            "timeout" => return Ok(("timeout", 124)),
+            "error" => return Ok(("tool_error", 3)),
+            "unstable" => return Ok(("unstable_baseline", 8)),
+            _ => return Ok(("baseline_failed", 8)),
         }
-        if opts.pbt {
-            row.pbt = Some(cache.observe(Observer::Pbt, &sandbox, m, opts.timeout));
+        let mut cache = OriginalEvidence::default();
+        if opts.pbt || opts.lean {
+            cache.editions = editions(&sandbox.fresh().map_err(tool)?, opts.timeout)?;
         }
-        if opts.lean {
-            row.lean = Some(cache.observe(Observer::Lean, &sandbox, m, opts.timeout));
+        for (i, (m, row)) in mutations.iter().zip(&mut report.mutants).enumerate() {
+            row.cargo = campaign.run(i, || test_mutant(&sandbox, opts, m, &original));
+            if !matches!(row.cargo.status, "caught" | "missed") {
+                continue;
+            }
+            if opts.pbt {
+                row.pbt = Some(cache.observe(Observer::Pbt, &sandbox, m, opts.timeout));
+            }
+            if opts.lean {
+                row.lean = Some(cache.observe(Observer::Lean, &sandbox, m, opts.timeout));
+            }
         }
     }
     if opts.suggest {

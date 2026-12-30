@@ -6,6 +6,7 @@ pub(super) const HELP: &str = "\
 cargo verificable mutate [--json] [--list | --suggest] [--package NAME | --workspace]
     [--file GLOB] [--in-diff FILE] [--lib | --test NAME] [--limit N]
     [--timeout SECONDS] [--pbt] [--lean] [--compare BEFORE.json] [--id ID]
+    [--incremental | --fresh]
 
 Run from the root of a trusted Cargo project. Requires cargo-mutants 27.1.0.
 --list discovers mutations without running tests. Only implementations change.
@@ -15,6 +16,9 @@ Run from the root of a trusted Cargo project. Requires cargo-mutants 27.1.0.
 Tests and build scripts can run arbitrary code. Copies are not security sandboxes.
 
 The original and each runnable mutation must give repeatable Cargo outcomes.
+--incremental reuses repeatable catches for unchanged locked projects.
+--fresh reruns and refreshes them. Discovery always runs. Reused results omit
+test names. --compare, --pbt and --lean always run their checks again.
 --pbt and --lean report separate evidence for supported standalone functions.
 Both use the package edition. Lean rechecks support Rust 2021 and 2024.
 --suggest looks for one regression per missed edit. It never writes the project.
@@ -41,7 +45,7 @@ pub(super) struct Scope {
     pub test: Option<String>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize)]
 pub(super) struct Options {
     pub scope: Scope,
     pub list: bool,
