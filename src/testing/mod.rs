@@ -38,6 +38,7 @@ pub mod fault;
 mod generation;
 mod generic;
 pub mod history;
+mod incremental;
 mod listing;
 mod mentions;
 mod names;
@@ -267,16 +268,33 @@ impl Tester {
                 .collect()
         };
         let runnable = with(&report, Status::Incomplete);
-        if !runnable.is_empty() {
-            let result = self.verifier.workspace(start, |runner| {
-                self.execute(source, file, runner, &selected, &runnable, &mut report)
-            });
-            report.error = result.err();
+        let tested = !runnable.is_empty();
+        if tested {
+            let work = incremental::Work::new(
+                self,
+                source,
+                file,
+                &selected,
+                runnable,
+                &mut report,
+                sample,
+            );
+            for pending in &work.batches {
+                let result = self.verifier.workspace(start, |runner| {
+                    self.execute(source, file, runner, &selected, pending, &mut report)
+                });
+                if let Err(error) = result {
+                    report.error = Some(error);
+                    break;
+                }
+            }
             generic::finish(&mut report);
+            if report.error.is_none() {
+                work.store(&report);
+            }
         }
         let provable = with(&report, Status::ProofRequired);
         if !provable.is_empty() {
-            let tested = !runnable.is_empty();
             self.prove(
                 source,
                 file,
