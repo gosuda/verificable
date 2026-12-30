@@ -325,11 +325,11 @@ axioms and replay status.
 
 ```text
 $verificable generalize my Rust tests. From the workspace root, run
-cargo verificable generalize to preview unit and integration tests in
-Cargo's default members. Do not edit files or run tests. Show each
-candidate's location and proposed rule. For each test marked suggest
-or hold, explain why it was skipped and how to address the issue
-without weakening any assertions.
+cargo verificable generalize --json to preview unit and integration tests
+in Cargo's default members. Do not edit files or run tests. Show each
+candidate's location and proposed rule. For tests marked suggest or hold,
+group the reasons and explain how to address each one without weakening
+any assertions. List excluded modules separately.
 ```
 
 Send this follow-up only after reviewing **all** the proposed additions.
@@ -1630,13 +1630,41 @@ cargo verificable generalize --all-tests
 cargo verificable generalize --test refund
 ```
 
-- `convert` needs a supported scalar example with an explicit relation
-  or an independent `hax_lib::ensures` clause.
+- `convert` proposes a property from an explicit input/output relation,
+  an independent `hax_lib::ensures` clause or a supported byte round trip.
 - `suggest` asks for a rule. A fixed answer such as
   `assert_eq!(refund(7, 9), 7)` alone supplies none.
 - `hold` calls for review. When `include!`, an item macro,
   `#[derive(Debug)]` or `cfg_attr` could introduce names, Verificable may
   also hold nearby tests in that module and its children.
+
+For a large project, run `cargo verificable generalize --json`. Each entry
+in `targets` lists the package, Cargo target, test locations, actions,
+proposals and reasons. Its `exclusions` list covers modules that need
+review. The report includes targets with no discovered tests.
+
+| JSON field | What it counts |
+| --- | --- |
+| `summary.discovered` | Test rows across selected targets, including tests left alone. |
+| `summary.actions.convert` | Proposed conversions, including any that could not be installed. |
+| `summary.module_holds` | Module diagnostics, separate from individual test decisions. |
+| `summary.applied` | Conversions installed after successful validation. |
+| `summary.validated_tests` | Original and generated tests confirmed for those changes. |
+
+Add `--json` to either edit command to see `changed_files` and the exact
+`rerun` commands. A preview has zero applied conversions. If validation
+fails, inspect `error` and the Cargo output on stderr. No mode proves a
+property.
+
+An existing byte round trip can also supply a rule. For example, a test
+might iterate over a literal table of byte slices and check
+`assert_eq!(decode(&encode(input)), Ok(input.to_vec()))`. For supported
+local codecs, Verificable keeps the length and all but one byte fixed.
+It tries every value from 0 through 255 at each position. Samples of
+lengths 1 and 2 give 768 attempts, including repeats. The original test
+still checks any empty sample. A table with no byte positions or more
+than 256 positions stays for review. The sweep cannot rule out errors
+that require several bytes to change together.
 
 Verificable checks for shared files across all workspace targets. It
 follows item-level `include!` paths built from string literals, `concat!`

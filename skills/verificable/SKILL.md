@@ -1021,6 +1021,20 @@ A scalar example needs an explicit relation or an independent
 `hax_lib` postcondition. `assert_eq!(refund(7, 9), 7)` alone yields a
 suggestion. It cannot tell you what other inputs should return.
 
+For a large project, use `cargo verificable generalize --json`. Read
+`targets[].tests` for locations, proposals and reasons. Keep module
+`exclusions` separate. A `summary.actions.convert` count describes the
+plan. Check `summary.applied`, `summary.validated_tests`, `changed_files`
+and `rerun` on the edit command with `--json` before reporting additions.
+Report failures with the exit code and diagnostics from stderr.
+
+A literal byte table can supply a round trip such as
+`assert_eq!(decode(&encode(input)), Ok(input.to_vec()))`. For supported
+local codecs the generated test varies one byte at a time over 0 through
+255, keeping the other bytes and length fixed. Count attempts separately
+from distinct inputs. Tables need 1 through 256 byte positions in total.
+Do not infer a rule from a list of fixed successful and failing cases.
+
 `hold` and `suggest` leave the example unverified. If `include!`, an
 item macro, a derive such as `Debug` or a `cfg_attr` can introduce names,
 nearby tests in that module and its children can be held for review.
@@ -1061,11 +1075,11 @@ Report the tested inputs separately from proofs.
 
 ```text
 $verificable generalize my Rust tests. From the workspace root, run
-cargo verificable generalize to preview unit and integration tests in
-Cargo's default members. Do not edit files or run tests. Show each
-candidate's location and proposed rule. For each test marked suggest
-or hold, explain why it was skipped and how to address the issue
-without weakening any assertions.
+cargo verificable generalize --json to preview unit and integration tests
+in Cargo's default members. Do not edit files or run tests. Show each
+candidate's location and proposed rule. For tests marked suggest or hold,
+group the reasons and explain how to address each one without weakening
+any assertions. List excluded modules separately.
 ```
 
 Send this follow-up only after reviewing **all** the proposed additions.

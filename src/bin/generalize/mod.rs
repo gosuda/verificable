@@ -28,8 +28,9 @@ An unresolved include! holds edits in other members. A final literal such
 as \"/cases.rs\" in concat! limits that hold to matching file names.
 Check macro-generated include! calls by hand.
 Edits that change production exclusions pinned by init are held for review.
-Only scalar examples with an explicit relation or an independent hax_lib
-postcondition can become property tests. A fixed answer alone supplies no rule.
+A scalar example needs an explicit relation or an independent hax_lib
+postcondition. A fixed answer alone supplies no rule. Supported byte round
+trips vary one position at a time in a literal table of 1 to 256 bytes.
 Unresolved names and item macros may need manual review. Threads or network
 effects need a model for verificable::dst_test! in tests/verificable_dst.rs.
 Review suggestions and exclusions. No mode proves a property.

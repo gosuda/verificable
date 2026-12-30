@@ -61,7 +61,18 @@ fn both_guides_offer_separate_preview_and_write_prompts() {
     let [preview, write] = examples.as_slice() else {
         panic!("expected a generalize preview and a separate request to add tests");
     };
-    assert!(preview.contains("cargo verificable generalize"));
+    assert!(preview.contains("cargo verificable generalize --json"));
+    for guide in [README, SKILL] {
+        for field in [
+            "summary.actions.convert",
+            "summary.applied",
+            "summary.validated_tests",
+            "changed_files",
+            "rerun",
+        ] {
+            assert!(guide.contains(field), "missing generalize field {field}");
+        }
+    }
     assert!(preview.contains("default members"));
     assert!(preview.contains("suggest") && preview.contains("hold"));
     assert!(!preview.contains("--write") && !preview.contains("--replace"));
