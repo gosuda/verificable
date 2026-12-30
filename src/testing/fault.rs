@@ -64,8 +64,9 @@ impl Plan {
         Self::default()
     }
 
-    /// Schedule one action. Calls are counted from one at each point,
-    /// including attempts that fail. [`Self::injector`] validates the rules.
+    /// Schedule one action. All operations at the same point share a
+    /// one-based counter, including failed attempts. [`Self::injector`]
+    /// validates the rules.
     #[must_use]
     pub fn on(mut self, point: impl Into<String>, nth: usize, action: Action) -> Self {
         self.rules.push(Rule {
@@ -99,17 +100,23 @@ impl Plan {
         Ok(Injector {
             points,
             trace: Vec::new(),
-            observe: None,
+            #[cfg(feature = "tokio")]
+            simulated: false,
         })
     }
 
-    /// Like [`Self::injector`], recording the plan and operations with
-    /// [`super::sim::observe`]. Create and use it inside a simulated task.
+    /// Like [`Self::injector`], recording the plan, each attempt and its
+    /// outcome with [`super::sim::observe`]. A cancelled call still records
+    /// its start. Create and use this injector inside a simulated task.
+    ///
+    /// # Panics
+    ///
+    /// Recording outside a [`super::sim::Runtime`] panics.
     #[cfg(feature = "tokio")]
     pub fn sim_injector(&self) -> Result<Injector, PlanError> {
         super::sim::observe(format!("fault plan {self:?}"));
         let mut injector = self.injector()?;
-        injector.observe = Some(super::sim::observe);
+        injector.simulated = true;
         Ok(injector)
     }
 }
@@ -197,7 +204,8 @@ struct Point {
 pub struct Injector {
     points: BTreeMap<String, Point>,
     trace: Vec<Event>,
-    observe: Option<fn(String)>,
+    #[cfg(feature = "tokio")]
+    simulated: bool,
 }
 
 impl Injector {
@@ -281,14 +289,13 @@ impl Injector {
         Ok(())
     }
 
-    fn begin<E>(&mut self, name: &str, operation: Operation) -> Result<Attempt<'_>, Error<E>> {
-        let point = name.to_owned();
-        let state = self.points.entry(point.clone()).or_default();
+    fn begin<E>(&mut self, point: &str, operation: Operation) -> Result<Attempt<'_>, Error<E>> {
+        let state = self.points.entry(point.to_owned()).or_default();
         state.calls += 1;
         let nth = state.calls;
         let action = state.pending.remove(&nth);
         self.trace.push(Event {
-            point: point.clone(),
+            point: point.to_owned(),
             nth,
             operation,
             action,
@@ -296,8 +303,13 @@ impl Injector {
         });
         let attempt = Attempt {
             event: self.trace.last_mut().unwrap(),
-            observe: self.observe,
+            #[cfg(feature = "tokio")]
+            simulated: self.simulated,
         };
+        #[cfg(feature = "tokio")]
+        if self.simulated {
+            super::sim::observe(format!("fault start {:?}", attempt.event));
+        }
         let error = match (operation, action) {
             _ if point.trim().is_empty() => PlanError::EmptyPoint,
             (_, Some(Action::Fail)) => {
@@ -309,7 +321,7 @@ impl Injector {
                 return Ok(attempt);
             }
             (_, Some(action)) => PlanError::Incompatible {
-                point,
+                point: point.to_owned(),
                 nth,
                 action,
                 operation,
@@ -322,14 +334,16 @@ impl Injector {
 
 struct Attempt<'a> {
     event: &'a mut Event,
-    observe: Option<fn(String)>,
+    #[cfg(feature = "tokio")]
+    simulated: bool,
 }
 
 impl Attempt<'_> {
     fn record(self, outcome: Outcome) {
         self.event.outcome = outcome;
-        if let Some(observe) = self.observe {
-            observe(format!("fault event {:?}", self.event));
+        #[cfg(feature = "tokio")]
+        if self.simulated {
+            super::sim::observe(format!("fault event {:?}", self.event));
         }
     }
 

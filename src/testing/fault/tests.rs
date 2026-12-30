@@ -1,6 +1,9 @@
 use super::*;
 use crate::testing::cases::Cases;
 
+#[cfg(feature = "tokio")]
+mod runtime;
+
 const SAVE: &str = "refund.save";
 
 #[test]
@@ -34,16 +37,17 @@ fn a_lost_reply_commits_once_and_retrying_the_same_id_can_pay_twice() {
 fn points_count_independently_and_a_failure_skips_the_operation() {
     let mut faults = Plan::new().on(SAVE, 2, Action::Fail).injector().unwrap();
     let mut count = 0;
-    for name in [SAVE, "read", SAVE, SAVE] {
+    for (name, expected) in [
+        (SAVE, Ok(1)),
+        ("read", Ok(2)),
+        (SAVE, Err(Error::Injected)),
+        (SAVE, Ok(3)),
+    ] {
         let result = faults.call(name, || {
             count += 1;
             Ok::<_, &str>(count)
         });
-        if faults.trace().len() == 3 {
-            assert_eq!(result, Err(Error::Injected));
-        } else {
-            assert_eq!(result, Ok(count));
-        }
+        assert_eq!(result, expected);
     }
     assert_eq!(count, 3);
     let calls: Vec<_> = faults
@@ -64,6 +68,42 @@ fn points_count_independently_and_a_failure_skips_the_operation() {
 }
 
 #[test]
+fn generated_plans_round_trip_and_distinguish_ordinary_short_writes() {
+    let batch = Cases::generate(|g| {
+        let n = g.number(2) as usize + 1;
+        (n, Plan::new().on("log", 2, Action::PartialWrite(n)))
+    })
+    .with(crate::testing::cases::Config {
+        cases: 3,
+        ..Default::default()
+    })
+    .prepare();
+    assert!(!batch.exhausted && batch.error.is_none());
+    assert_eq!(batch.inputs().len(), 3);
+    for (n, plan) in batch.inputs() {
+        let encoded = serde_json::to_string(plan).unwrap();
+        let decoded: Plan = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(&decoded, plan);
+        let mut faults = decoded.injector().unwrap();
+        let mut short = [0u8; 1];
+        let bytes = b"data";
+        assert_eq!(
+            faults
+                .write("log", &mut short.as_mut_slice(), bytes)
+                .unwrap(),
+            1
+        );
+        assert_eq!(short, [b'd']);
+        assert_eq!(faults.trace()[0].action, None);
+        let mut log = Vec::new();
+        assert_eq!(faults.write("log", &mut log, bytes).unwrap(), *n);
+        assert_eq!(log, &bytes[..*n]);
+        assert_eq!(faults.trace()[1].action, Some(Action::PartialWrite(*n)));
+        faults.finish().unwrap();
+    }
+}
+
+#[test]
 fn a_partial_write_leaves_only_the_prefix_and_allows_a_suffix_retry() {
     let plan = Plan::new().on("log", 1, Action::PartialWrite(2));
     let mut faults = plan.injector().unwrap();
@@ -77,6 +117,31 @@ fn a_partial_write_leaves_only_the_prefix_and_allows_a_suffix_retry() {
     assert_eq!(faults.write("log", &mut log, &bytes[n..]).unwrap(), 2);
     assert_eq!(log, b"oldabcd");
     faults.finish().unwrap();
+}
+
+#[test]
+fn a_rejected_write_and_a_failing_writer_are_distinct() {
+    let mut faults = Plan::new()
+        .on("log", 1, Action::Fail)
+        .on("log", 2, Action::PartialWrite(2))
+        .injector()
+        .unwrap();
+    let mut log = [0u8; 1];
+    assert!(matches!(
+        faults.write("log", &mut log.as_mut_slice(), b"abc"),
+        Err(Error::Injected)
+    ));
+    assert_eq!(log, [0]);
+    let error = faults
+        .write("log", &mut log.as_mut_slice(), b"abc")
+        .unwrap_err();
+    assert!(matches!(error, Error::Operation(e) if e.kind() == io::ErrorKind::WriteZero));
+    assert_eq!(faults.trace()[0].outcome, Outcome::Injected);
+    assert_eq!(faults.trace()[1].outcome, Outcome::OperationError);
+    assert!(matches!(
+        faults.finish(),
+        Err(PlanError::NotApplied { nth: 2, .. })
+    ));
 }
 
 #[test]
@@ -124,6 +189,12 @@ fn plans_reject_invalid_rules_and_missed_faults() {
             action: Action::Fail,
         })
     );
+    let mut baseline = Plan::new().injector().unwrap();
+    assert_eq!(
+        baseline.call("", || Ok::<_, &str>(())),
+        Err(Error::Invalid(PlanError::EmptyPoint))
+    );
+    assert_eq!(baseline.finish(), Err(PlanError::EmptyPoint));
 }
 
 #[test]
@@ -158,4 +229,43 @@ fn incompatible_actions_leave_storage_untouched_and_prevent_success() {
         faults.finish(),
         Err(PlanError::Incompatible { .. })
     ));
+}
+
+#[test]
+fn async_faults_skip_future_construction_and_detect_interrupted_calls() {
+    use std::{
+        future::pending,
+        pin::pin,
+        task::{Context, Poll, Waker},
+    };
+
+    let mut faults = Plan::new()
+        .on(SAVE, 1, Action::Fail)
+        .on(SAVE, 2, Action::LoseResponse)
+        .injector()
+        .unwrap();
+    let mut cx = Context::from_waker(Waker::noop());
+    {
+        let mut first = pin!(
+            faults.call_async(SAVE, || -> std::future::Ready<Result<(), ()>> {
+                panic!("constructing the future would run user code")
+            })
+        );
+        assert_eq!(
+            first.as_mut().poll(&mut cx),
+            Poll::Ready(Err(Error::Injected))
+        );
+    }
+    {
+        let mut second = pin!(faults.call_async(SAVE, pending::<Result<(), ()>>));
+        assert!(second.as_mut().poll(&mut cx).is_pending());
+    }
+    assert_eq!(faults.trace()[1].outcome, Outcome::Pending);
+    assert_eq!(
+        faults.finish(),
+        Err(PlanError::Unfinished {
+            point: SAVE.into(),
+            nth: 2
+        })
+    );
 }
