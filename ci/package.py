@@ -19,7 +19,7 @@ def check(condition, reason):
 
 
 archive = Path(sys.argv[1])
-release = "0.3.1"
+release = "0.4.0"
 prefix = f"verificable-{release}/"
 tracked = git("ls-tree", "-r", "--name-only", "HEAD", "--", "src", "tests", "lean",
               "cases", "examples/network.rs", "examples/lean_schedule",
@@ -173,8 +173,9 @@ with tarfile.open(archive, "r:gz") as package:
                  "verificable-on.cast", "verificable-off.cast"]:
         check(readme.count(f"]({viewer}{file})") == 1 and readme.count(file) == 1,
               f"expected one pinned GitHub file link for {file}")
+    prompts = ("A shopper", "Check packet.rs", "Set up Verificable", "Review the entire repository")
     check("## Agent Skill" in readme and "## Why Verificable?" in readme
-          and readme.count("```text\n$verificable ") == 4,
+          and all(f"```text\n$verificable {start}" in readme for start in prompts),
           "missing skill prompts or README anchors")
     # tests/documentation.rs runs the examples for loops and async functions.
     plain, reading, sample, insert, bank, consumer = re.findall(
@@ -204,6 +205,8 @@ with tarfile.open(archive, "r:gz") as package:
           and b"## Benchmark" in read(seller), "missing seller demo or benchmark link")
     skill = read("skills/verificable/SKILL.md").decode()
     for name, doc in (("README", readme), ("skill", skill)):
+        check(doc.count("```text\n$verificable generalize ") == 2,
+              f"{name} must include both generalize prompts")
         for pattern in (r"--version '=([^']+)' verificable\b", r"verificable@=([\w.+-]+)",
                         r"cargo update -p verificable --precise ([\w.+-]+)"):
             check(set(re.findall(pattern, doc)) == {release},
