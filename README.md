@@ -321,6 +321,30 @@ uncertainties separately from test results and each theorem's goals,
 axioms and replay status.
 ```
 
+### Generalize [existing Rust tests](#generalize-an-existing-rust-test)
+
+```text
+$verificable generalize my Rust tests. From the workspace root, run
+cargo verificable generalize to preview unit and integration tests in
+Cargo's default members. Do not edit files or run tests. Show each
+candidate's location and proposed rule. For each test marked suggest
+or hold, explain why it was skipped and how to address the issue
+without weakening any assertions.
+```
+
+Send this follow-up only after reviewing **all** the proposed additions.
+
+```text
+$verificable generalize the tests in this trusted workspace. I approve
+all the candidates we reviewed. Repeat the preview at the workspace root
+and stop if it changed. Run cargo verificable generalize --all-tests --write
+to add property tests only for those candidates. Check the diff to confirm
+every original test is intact. Run cargo test -- --show-output and report
+the names and results of the original and generated tests that ran.
+If no property tests ran, say so even on exit 0. Repeat the write command
+and confirm it makes no further changes.
+```
+
 ### Set up verification and fix failing tests
 
 ```text

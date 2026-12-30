@@ -48,6 +48,30 @@ fn the_exported_skill_is_the_file_in_the_repository() {
 }
 
 #[test]
+fn both_guides_offer_separate_preview_and_write_prompts() {
+    fn prompts(text: &str) -> Vec<&str> {
+        text.split("```text\n")
+            .filter(|block| block.starts_with("$verificable generalize "))
+            .map(|block| block.split_once("\n```").unwrap().0)
+            .collect()
+    }
+
+    let examples = prompts(README);
+    assert_eq!(examples, prompts(SKILL));
+    let [preview, write] = examples.as_slice() else {
+        panic!("expected a generalize preview and a separate request to add tests");
+    };
+    assert!(preview.contains("cargo verificable generalize"));
+    assert!(preview.contains("default members"));
+    assert!(preview.contains("suggest") && preview.contains("hold"));
+    assert!(!preview.contains("--write") && !preview.contains("--replace"));
+    assert!(write.contains("cargo verificable generalize --all-tests --write"));
+    assert!(!write.contains("--replace"));
+    assert!(write.contains("cargo test -- --show-output"));
+    assert!(write.contains("no property tests ran"));
+}
+
+#[test]
 fn omitting_the_path_tests_the_project_as_both_documents_say() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(
