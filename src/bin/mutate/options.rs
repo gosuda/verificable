@@ -16,6 +16,7 @@ Tests and build scripts can run arbitrary code. Copies are not security sandboxe
 
 The original and each runnable mutation must give repeatable Cargo outcomes.
 --pbt and --lean report separate evidence for supported standalone functions.
+Both use the package edition. Lean rechecks support Rust 2021 and 2024.
 --compare matches IDs from an earlier mutate --json run with the same test scope.
 When adding tests alone, select the original implementation with --file.
 Exit 0 means listed or all selected mutations caught, 7 missed, 8 incomplete,

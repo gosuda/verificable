@@ -51,6 +51,8 @@ fn commands_select_one_function_and_treat_paths_as_literals() {
         "--baseline",
         old.to_str().unwrap(),
         "--recheck",
+        "--edition",
+        "2024",
         "--function",
         "OrderLine::refund",
         "--",
@@ -119,11 +121,42 @@ fn pbt_uses_the_requested_edition_and_rejects_results_from_another() {
 }
 
 #[test]
+fn lean_rechecks_only_accept_the_requested_edition() {
+    let path = Path::new("source.rs");
+    let function = Some("value");
+    for (edition, other) in [("2021", "2024"), ("2024", "2021")] {
+        let cmd = Observer::Lean
+            .command(path, path, path, function, Duration::from_secs(1), edition)
+            .unwrap();
+        let mut args = cmd.get_args();
+        assert!(args.any(|arg| arg == "--edition"));
+        assert_eq!(args.next(), Some(edition.as_ref()));
+        let mut report = comparison(0, "unchanged", "verified");
+        report["recheck"]["edition"] = json!(edition);
+        let stdout = serde_json::to_vec(&report).unwrap();
+        let proof = Observer::Lean.evaluate(Some(0), &stdout, function, edition);
+        assert_eq!(proof.status, "passed");
+        assert_eq!(proof.edition, Some(edition));
+        let wrong = Observer::Lean.evaluate(Some(0), &stdout, function, other);
+        assert_eq!(wrong.status, "error");
+        assert!(wrong.edition.is_none() && wrong.replayed.is_none());
+        report["recheck"].as_object_mut().unwrap().remove("edition");
+        let missing = Observer::Lean.evaluate(
+            Some(0),
+            &serde_json::to_vec(&report).unwrap(),
+            function,
+            edition,
+        );
+        assert_eq!(missing.status, "error");
+        assert!(missing.edition.is_none() && missing.replayed.is_none());
+    }
+}
+
+#[test]
 fn unsupported_editions_cannot_start_an_observer_or_reuse_a_proof() {
     let path = Path::new("source.rs");
     let proof = serde_json::to_vec(&comparison(0, "unchanged", "verified")).unwrap();
     for (observer, edition) in [
-        (Observer::Lean, "2021"),
         (Observer::Lean, "2018"),
         (Observer::Pbt, "2015"),
         (Observer::Pbt, "--prove"),
@@ -317,7 +350,7 @@ fn comparison(code: i32, status: &str, recheck: &str) -> Value {
         "baseline_scope":"function", "current_scope":"function",
         "exit_code":code, "status":status, "review_required":matches!(code, 2 | 5),
         "message":(code != 0).then_some("PRIVATE"), "changes":[],
-        "recheck":{"status":recheck,"replayed":theorems.len(),"theorems":theorems},
+        "recheck":{"edition":"2024","status":recheck,"replayed":theorems.len(),"theorems":theorems},
     })
 }
 

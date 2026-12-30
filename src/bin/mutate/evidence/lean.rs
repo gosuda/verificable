@@ -1,6 +1,7 @@
 use super::Evidence;
 use serde::{Deserialize, de::IgnoredAny};
 use std::fmt::Write;
+use verificable::testing::Edition;
 
 #[derive(Deserialize)]
 struct Comparison {
@@ -21,6 +22,7 @@ struct Comparison {
 
 #[derive(Deserialize)]
 struct Recheck {
+    edition: String,
     status: String,
     replayed: usize,
     theorems: Vec<Theorem>,
@@ -48,7 +50,7 @@ struct Correspondence {
     layout: Option<String>,
 }
 
-pub(super) fn evaluate(code: u8, stdout: &[u8], name: &str) -> Option<Evidence> {
+pub(super) fn evaluate(code: u8, stdout: &[u8], name: &str, edition: Edition) -> Option<Evidence> {
     let report: Comparison = super::parse(stdout)?;
     let check = report.recheck;
     if report.version != env!("CARGO_PKG_VERSION")
@@ -56,6 +58,7 @@ pub(super) fn evaluate(code: u8, stdout: &[u8], name: &str) -> Option<Evidence> 
         || report.function != name
         || report.review_required != (!report.changes.is_empty() || matches!(code, 2 | 5))
         || report.message.is_some() != (code != 0)
+        || check.edition != edition.as_str()
         || check.replayed != check.theorems.len()
     {
         return None;
@@ -113,6 +116,7 @@ pub(super) fn evaluate(code: u8, stdout: &[u8], name: &str) -> Option<Evidence> 
         _ => return None,
     };
     result.property = property;
+    result.edition = Some(edition.as_str());
     result.replayed = Some(check.replayed);
     result.review_required = Some(report.review_required);
     Some(result)

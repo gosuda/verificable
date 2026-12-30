@@ -202,6 +202,12 @@ fn editions(work: &Work, timeout: Duration) -> Result<BTreeMap<String, String>, 
     struct Package {
         name: String,
         edition: String,
+        targets: Vec<Target>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Target {
+        kind: Vec<String>,
+        edition: String,
     }
     let mut cmd = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
     cmd.args([
@@ -227,6 +233,16 @@ fn editions(work: &Work, timeout: Duration) -> Result<BTreeMap<String, String>, 
         .map_err(|_| tool("invalid cargo metadata for mutation observers".into()))?;
     let mut editions = BTreeMap::new();
     for package in meta.packages {
+        // A module can be shared by two targets. Do not interpret it in
+        // the package edition when a library or binary overrides that choice.
+        if package.targets.iter().any(|t| {
+            !matches!(
+                t.kind.first().map(String::as_str),
+                Some("test" | "bench" | "example" | "custom-build")
+            ) && t.edition != package.edition
+        }) {
+            continue;
+        }
         if editions.insert(package.name, package.edition).is_some() {
             return Err(tool("ambiguous package in cargo metadata".into()));
         }
@@ -237,8 +253,8 @@ fn editions(work: &Work, timeout: Duration) -> Result<BTreeMap<String, String>, 
 #[derive(Default)]
 struct OriginalEvidence {
     editions: BTreeMap<String, String>,
-    pbt: BTreeMap<(String, Option<String>), Evidence>,
-    lean: BTreeMap<(String, Option<String>), Evidence>,
+    pbt: BTreeMap<(String, String, Option<String>), Evidence>,
+    lean: BTreeMap<(String, String, Option<String>), Evidence>,
 }
 
 impl OriginalEvidence {
@@ -251,7 +267,10 @@ impl OriginalEvidence {
     ) -> Observation {
         let Some(edition) = self.editions.get(&m.package) else {
             return Observation {
-                baseline: Evidence::new("unsupported", "No matching package in cargo metadata."),
+                baseline: Evidence::new(
+                    "unsupported",
+                    "Cargo did not identify one edition for this package and its library and binary targets.",
+                ),
                 changed: None,
             };
         };
@@ -260,7 +279,7 @@ impl OriginalEvidence {
             Observer::Lean => &mut self.lean,
         };
         let baseline = cache
-            .entry((m.file.clone(), m.function.clone()))
+            .entry((m.package.clone(), m.file.clone(), m.function.clone()))
             .or_insert_with(|| {
                 let mut original = observe(observer, sandbox, m, false, timeout, edition);
                 if original.status == "caught" {

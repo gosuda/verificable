@@ -71,11 +71,11 @@ fn selection<'a>(
     if !name.split("::").all(valid) || name.matches("::").count() > 1 {
         return Err("The observer needs a Rust function name or Type::method.");
     }
-    // The proof workspace uses the fixed edition in lean/input.toml.
-    // Rechecking the same text under a different edition can change its meaning.
     let edition = Edition::named(edition).ok_or("Unsupported Rust edition for this observer.")?;
-    if matches!(observer, Observer::Lean) && edition != Edition::Rust2024 {
-        return Err("Lean rechecks only support Rust edition 2024.");
+    if matches!(observer, Observer::Lean)
+        && !matches!(edition, Edition::Rust2021 | Edition::Rust2024)
+    {
+        return Err("Lean rechecks support Rust editions 2021 and 2024.");
     }
     Ok((name, edition))
 }
@@ -129,7 +129,7 @@ impl Observer {
                 } else {
                     command.arg(original);
                 }
-                command.arg("--recheck");
+                command.args(["--recheck", "--edition", edition.as_str()]);
             }
         }
         command.args(["--function", name, "--"]);
@@ -158,7 +158,7 @@ impl Observer {
         };
         let result = match self {
             Self::Pbt => pbt::evaluate(code, stdout, name, edition),
-            Self::Lean => lean::evaluate(code, stdout, name),
+            Self::Lean => lean::evaluate(code, stdout, name, edition),
         };
         result.unwrap_or_else(|| {
             Evidence::new(

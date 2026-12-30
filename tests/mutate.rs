@@ -150,7 +150,7 @@ fn generalize_catches_a_survivor_without_changing_the_implementation() {
     fs::create_dir_all(root.join("src")).unwrap();
     fs::write(
         root.join("Cargo.toml"),
-        "[package]\nname='cap-example'\nversion='0.1.0'\nedition='2021'\n",
+        "[package]\nname='cap-example'\nversion='0.1.0'\nedition.workspace=true\n[workspace.package]\nedition='2021'\n",
     )
     .unwrap();
     let lib = root.join("src/lib.rs");
@@ -186,6 +186,28 @@ fn generalize_catches_a_survivor_without_changing_the_implementation() {
     assert_eq!(fs::read_to_string(&lib).unwrap(), original);
     assert!(!root.join("Cargo.lock").exists());
     assert!(!root.join("target").exists());
+
+    let observed = invoke(&root, &["mutate", "--lib", "--id", id, "--pbt"], 7);
+    let pbt = &observed["mutants"][0]["pbt"];
+    assert_eq!(pbt["baseline"]["edition"], "2021");
+    assert_eq!(pbt["baseline"]["status"], "passed");
+    assert_eq!(pbt["changed"]["edition"], "2021");
+    assert_eq!(pbt["changed"]["status"], "passed");
+
+    let manifest = root.join("Cargo.toml");
+    let package = fs::read_to_string(&manifest).unwrap();
+    fs::write(&manifest, format!("{package}[lib]\nedition='2024'\n")).unwrap();
+    let mixed = invoke(
+        &root,
+        &["mutate", "--lib", "--id", id, "--pbt", "--lean"],
+        7,
+    );
+    for observer in ["pbt", "lean"] {
+        let evidence = &mixed["mutants"][0][observer];
+        assert_eq!(evidence["baseline"]["status"], "unsupported");
+        assert!(evidence["changed"].is_null());
+    }
+    fs::write(manifest, package).unwrap();
 
     let write = invoke(&root, &["generalize", "--all-tests", "--write"], 0);
     assert_eq!(write["summary"]["applied"], 1);
