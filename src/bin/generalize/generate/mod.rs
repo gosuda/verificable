@@ -8,6 +8,7 @@ use super::{
     analyze::{Context, Decision, Property},
     project::{Project, Source, Target, is_test},
 };
+use inputs::Format;
 use std::{
     collections::BTreeMap,
     ops::Range,
@@ -62,7 +63,7 @@ fn indent(text: &str, prefix: &str) -> String {
     text.replace('\n', &format!("\n{prefix}"))
 }
 
-fn property_code(properties: &[Property], name: &str) -> String {
+fn property_code(properties: &[Property], name: &str, format: Format) -> String {
     let mut code = String::from("// Deterministic property cases (seed 0).\n");
     // Group assertions with the same domain. A precondition must never
     // filter the generated cases of a property on a different domain.
@@ -79,7 +80,7 @@ fn property_code(properties: &[Property], name: &str) -> String {
         }
     }
     for (property, body) in groups {
-        code.push_str(&property_loop(property, name, body));
+        code.push_str(&property_loop(property, name, body, format));
     }
     code.push_str(&format!(
         "::std::println!(\"verificable generalize passed: {name}\");"
@@ -87,8 +88,8 @@ fn property_code(properties: &[Property], name: &str) -> String {
     code
 }
 
-fn property_loop(property: &Property, name: &str, mut body: String) -> String {
-    let inputs = inputs::inputs(&property.types);
+fn property_loop(property: &Property, name: &str, mut body: String, format: Format) -> String {
+    let inputs = inputs::inputs(&property.types, format);
     let mut code = String::new();
     let mut outcome = "";
     if let Some(requires) = &property.requires {
@@ -151,7 +152,7 @@ impl<'a> Template<'a> {
         }
     }
 
-    fn render(&self, replace: bool) -> String {
+    fn render(&self, replace: bool, format: Format) -> String {
         let name = if replace { &self.name } else { &self.added };
         let action = if replace { "replace" } else { "write" };
         let marker = format!(
@@ -161,12 +162,18 @@ impl<'a> Template<'a> {
         let generated =
             |s: &str| indent(&s.replace("\r\n", "\n"), self.indent).replace('\n', self.eol);
         let mut text = generated(&marker);
+        let returns_result = replace
+            && matches!(&self.test.sig.output, syn::ReturnType::Type(_, ty)
+                if matches!(ty.as_ref(), syn::Type::Path(_)));
         if replace {
             let start = self.test.span().byte_range().start;
             let body = self.test.block.span().byte_range();
             let code = self.source.code();
             text.push_str(&code[start..body.start]);
             text.push_str(&generated("{\n    // Original fixed regression.\n    "));
+            if returns_result {
+                text.push_str("let __verificable_fixed = ");
+            }
             // Preserve literal bytes, including indentation in multiline
             // messages. Ordinary scalar examples can be indented as a block.
             if code[body.clone()].contains('"') {
@@ -174,10 +181,17 @@ impl<'a> Template<'a> {
             } else {
                 text.push_str(&indent(&code[body], "    "));
             }
+            if returns_result {
+                text.push(';');
+            }
         } else {
             text.push_str(&generated(&format!("#[test]\nfn {name}() {{")));
         }
-        let property = indent(&property_code(self.properties, name), "    ");
+        let mut property = property_code(self.properties, name, format);
+        if returns_result {
+            property.push_str("\n__verificable_fixed");
+        }
+        let property = indent(&property, "    ");
         text.push_str(&generated(&format!("\n    {property}\n}}")));
         text
     }
@@ -193,7 +207,10 @@ impl<'a> Template<'a> {
         let separator = format!("{}{}{}", self.eol, self.eol, self.indent);
         if let Some(f) = sibling {
             let mut range = self.range(f);
-            if self.source.text[range.clone()] != self.render(false) {
+            let existing = &self.source.text[range.clone()];
+            if existing != self.render(false, Format::Current)
+                && existing != self.render(false, Format::Legacy)
+            {
                 return Err(format!(
                     "{} already exists or the generated test was edited",
                     self.added
@@ -220,13 +237,13 @@ impl<'a> Template<'a> {
             }
             edits.push(Edit {
                 range: at..at,
-                text: format!("{separator}{}", self.render(false)),
+                text: format!("{separator}{}", self.render(false, Format::Current)),
             });
         }
         if mode == Mode::Replace {
             edits.push(Edit {
                 range: original,
-                text: self.render(true),
+                text: self.render(true, Format::Current),
             });
         }
         Ok(edits)
