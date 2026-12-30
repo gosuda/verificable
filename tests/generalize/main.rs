@@ -3,6 +3,7 @@ mod discovery;
 mod failures;
 mod properties;
 mod registration;
+mod report;
 mod resolution;
 
 use std::{

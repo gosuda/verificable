@@ -20,7 +20,7 @@ const HELP: &str = concat!(
     "\
 cargo verificable [--json] [--strict|--function NAME] [--keep NEW_DIR] [--timeout SECONDS] [--no-cache] [--verbose] [--] FILE.rs
 cargo verificable doctor
-cargo verificable generalize [--test NAME | --all-tests [--write | --replace]]
+cargo verificable generalize [--json] [--test NAME | --all-tests [--write | --replace]]
 cargo verificable test [--json] [--prove] [--function NAME] [--cases N] [--miri-cases N] [--seed N] [--edition YEAR] [--replay TOKEN] [--dst-replay TOKEN] [--timeout SECONDS] [--keep NEW_DIR] [--no-cache] [--verbose] [--] [FILE.rs]
 cargo verificable scan [--json] [--function NAME] [--] FILE.rs
 cargo verificable compare --baseline OLD.rs [--json] [--recheck] [--function NAME] NEW.rs
@@ -33,6 +33,7 @@ Verify explicit hax_lib contracts or panic freedom for closed scalar targets.
 scan inventories targets and exclusions without proof tools or verification.
 generalize and generalize --all-tests preview ordinary Rust tests without writing.
 --test NAME previews one Cargo integration target. Changes require --all-tests.
+generalize --json lists each decision and counts confirmed changes separately.
 generalize --all-tests --write adds property tests beside the originals.
 generalize --all-tests --replace keeps each example as a regression in place.
 Both changes run Cargo tests first. Only use them on trusted projects.

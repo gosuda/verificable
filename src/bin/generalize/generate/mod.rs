@@ -7,6 +7,7 @@ use super::{
     Mode,
     analyze::{Context, Decision, Property},
     project::{Project, Source, Target, is_test},
+    report::{Location, Report},
 };
 use std::{
     collections::BTreeMap,
@@ -233,10 +234,6 @@ impl<'a> Template<'a> {
     }
 }
 
-fn report(location: &str, action: &str, proposal: &str, reason: &str) {
-    println!("  {location} action={action} proposal={proposal} reason={reason}");
-}
-
 fn edited(path: &Path, original: &str, pending: &mut [Edit]) -> Result<String, String> {
     let mut text = original.to_owned();
     pending.sort_by_key(|edit| edit.range.start);
@@ -251,28 +248,18 @@ fn edited(path: &Path, original: &str, pending: &mut [Edit]) -> Result<String, S
     Ok(text)
 }
 
-pub(super) fn plan(project: &Project, mode: Mode) -> Result<Plan<'_>, String> {
+pub(super) fn plan<'a>(
+    project: &'a Project,
+    mode: Mode,
+    report: &mut Report,
+) -> Result<Plan<'a>, String> {
     let registrations = registration::collect(project)?;
     let mut edits: BTreeMap<PathBuf, Vec<Edit>> = BTreeMap::new();
     let mut checks = Vec::new();
     let mut conflict = false;
-    let mut count = 0;
     for package in &project.packages {
         for target in package.targets.iter().filter(|t| t.selected) {
-            let path = target
-                .path
-                .strip_prefix(&project.root)
-                .unwrap_or(&target.path);
-            println!(
-                "package={} target={} kind={} path={}",
-                package.name,
-                target.name,
-                target.kind,
-                path.display()
-            );
-            for reason in &target.exclusions {
-                report("module", "hold", "review source", reason);
-            }
+            let rows = report.target(&project.root, &package.name, target);
             let mut check = Check {
                 package: &package.name,
                 target,
@@ -301,31 +288,34 @@ pub(super) fn plan(project: &Project, mode: Mode) -> Result<Plan<'_>, String> {
                     if !is_test(&test.attrs) {
                         continue;
                     }
-                    count += 1;
                     let name = module.qualify(&test.sig.ident.to_string());
                     let line = test.sig.ident.span().start().line;
-                    let location = format!("function={name} location={}:{line}", display.display());
+                    let location = Location {
+                        function: &name,
+                        path: display,
+                        line,
+                    };
                     if let Some(mark) = marker(test) {
                         // A matching sibling can precede its original. Wait
                         // until its exact bytes and any pins have been checked.
                         if mode == Mode::Replace && mark.starts_with(" write ") {
-                            prior_additions.push((name, location));
+                            prior_additions.push((name, line));
                         } else {
-                            report(&location, "unchanged", "keep", "already generalized");
+                            rows.test(&location, "unchanged", "keep", "already generalized");
                         }
                         continue;
                     }
                     if is_registration {
-                        report(&location, "hold", "keep", "generated init registration");
+                        rows.test(&location, "hold", "keep", "generated init registration");
                         continue;
                     }
                     let decision = if let Some(effects) = context.effects(test) {
                         effects
                     } else if let Some(reason) = target.hold.as_deref().or(module.hold.as_deref()) {
-                        report(&location, "hold", "review the target", reason);
+                        rows.test(&location, "hold", "review the target", reason);
                         continue;
                     } else if source.shared {
-                        report(
+                        rows.test(
                             &location,
                             "hold",
                             "review shared source",
@@ -337,17 +327,17 @@ pub(super) fn plan(project: &Project, mode: Mode) -> Result<Plan<'_>, String> {
                     };
                     let properties = match decision {
                         Decision::Hold(reason) => {
-                            report(&location, "hold", "keep", reason);
+                            rows.test(&location, "hold", "keep", reason);
                             continue;
                         }
                         Decision::Suggest(proposal, reason) => {
-                            report(&location, "suggest", proposal, reason);
+                            rows.test(&location, "suggest", proposal, reason);
                             continue;
                         }
                         Decision::Convert(rules) => rules,
                     };
                     if let Some(reason) = possible_include {
-                        report(&location, "hold", "review possible sharing", reason);
+                        rows.test(&location, "hold", "review possible sharing", reason);
                         continue;
                     }
                     let template = Template::new(source, test, &properties);
@@ -370,7 +360,7 @@ pub(super) fn plan(project: &Project, mode: Mode) -> Result<Plan<'_>, String> {
                     let mut changes = match template.edits(proposal_mode, sibling) {
                         Ok(changes) => changes,
                         Err(reason) => {
-                            report(&location, "conflict", "review by hand", &reason);
+                            rows.test(&location, "conflict", "review by hand", &reason);
                             conflict = true;
                             continue;
                         }
@@ -393,7 +383,7 @@ pub(super) fn plan(project: &Project, mode: Mode) -> Result<Plan<'_>, String> {
                                 "--replace would change registered production exclusions in tests/verificable.rs",
                             )
                         };
-                        report(&location, "hold", proposal, reason);
+                        rows.test(&location, "hold", proposal, reason);
                         continue;
                     }
                     if sibling.is_some() && mode != Mode::Replace {
@@ -402,7 +392,7 @@ pub(super) fn plan(project: &Project, mode: Mode) -> Result<Plan<'_>, String> {
                         } else {
                             "keep or use --all-tests --replace"
                         };
-                        report(
+                        rows.test(
                             &location,
                             "unchanged",
                             proposal,
@@ -421,7 +411,7 @@ pub(super) fn plan(project: &Project, mode: Mode) -> Result<Plan<'_>, String> {
                         .map(|p| p.reason.as_str())
                         .collect::<Vec<_>>()
                         .join(", ");
-                    report(&location, "convert", &proposal, &reason);
+                    rows.test(&location, "convert", &proposal, &reason);
                     if mode != Mode::Preview && !changes.is_empty() {
                         edits
                             .entry(module.path.clone())
@@ -439,16 +429,21 @@ pub(super) fn plan(project: &Project, mode: Mode) -> Result<Plan<'_>, String> {
                         }
                     }
                 }
-                for (name, location) in prior_additions {
+                for (name, line) in prior_additions {
+                    let location = Location {
+                        function: &name,
+                        path: display,
+                        line,
+                    };
                     if let Some(original) = merged.get(&name) {
-                        report(
+                        rows.test(
                             &location,
                             "merge",
                             &format!("merge into {original}"),
                             "--replace combines the property and the fixed regression",
                         );
                     } else {
-                        report(&location, "unchanged", "keep", "already generalized");
+                        rows.test(&location, "unchanged", "keep", "already generalized");
                     }
                 }
             }
@@ -457,7 +452,6 @@ pub(super) fn plan(project: &Project, mode: Mode) -> Result<Plan<'_>, String> {
             }
         }
     }
-    println!("Discovered {count} test(s).");
     if conflict && mode != Mode::Preview {
         return Err("generated test conflict. No files changed".into());
     }
