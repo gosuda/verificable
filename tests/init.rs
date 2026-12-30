@@ -25,6 +25,18 @@ fn init(root: &Path, args: &[&str]) -> Output {
         .unwrap()
 }
 
+fn update(root: &Path, apply: bool) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_cargo-verificable"));
+    command.current_dir(root).arg("update-reduced");
+    if apply {
+        command.arg("--apply");
+    } else {
+        // The saved test alone determines the template in a preview.
+        command.env("CARGO", root.join("no-cargo"));
+    }
+    command.output().unwrap()
+}
+
 const HOST: &str = "[package]\nname='verificable'\nversion='0.1.2'\nedition='2024'\n\
                     repository='https://github.com/gosuda/verificable'\n";
 
@@ -188,6 +200,28 @@ fn init_requires_an_unambiguous_file() {
 }
 
 #[test]
+fn edition_lookup_preserves_manifest_and_cargo_diagnostics() {
+    for (dependency, reason) in [
+        ("", "expected a direct, non-optional dependency"),
+        (DEV, "cannot run cargo metadata"),
+    ] {
+        let dir = package(dependency);
+        let out = Command::new(env!("CARGO_BIN_EXE_cargo-verificable"))
+            .arg("init")
+            .env("CARGO", dir.path().join("no-cargo"))
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(reason),
+            "{out:?}"
+        );
+        assert!(!dir.path().join("tests").exists());
+    }
+}
+
+#[test]
 fn registers_once_without_replacing_user_edits() {
     for dep in [DEV, "[dependencies.verificable]\nversion='0.1.2'"] {
         let dir = package(dep);
@@ -195,6 +229,11 @@ fn registers_once_without_replacing_user_edits() {
         let path = root.join(TEST);
         assert!(init(root, &[]).status.success());
         let text = fs::read_to_string(&path).unwrap();
+        // The 0.2 and 0.3 registration body, including whitespace.
+        assert_eq!(
+            text.lines().nth(1),
+            Some("// Content checksum: 890cf7026e753c5c")
+        );
         assert!(text.contains("#[rustfmt::skip]\n#[test]\nfn verify_source()"));
         assert!(text.contains("\"src/lib.rs\""));
         assert!(text.contains("verificable::verify_pinned_scope("));
@@ -210,6 +249,152 @@ fn registers_once_without_replacing_user_edits() {
         assert!(!init(root, &[]).status.success());
         assert_eq!(fs::read_to_string(path).unwrap(), "user test");
     }
+}
+
+#[test]
+fn proof_registration_uses_the_inherited_member_edition_and_keeps_it_on_update() {
+    let dir = package("");
+    let root = dir.path();
+    let workspace = root.join("Cargo.toml");
+    let manifest = format!(
+        "{PACKAGE}[workspace]\nmembers=['member']\n[workspace.package]\nedition='2021'\n\
+         [workspace.dependencies]\nverificable='=0.4.0'\n"
+    );
+    fs::write(&workspace, &manifest).unwrap();
+    let member = root.join("member");
+    fs::create_dir_all(member.join("src")).unwrap();
+    fs::write(
+        member.join("Cargo.toml"),
+        "[package]\nname='member'\nversion='0.1.0'\nedition.workspace=true\nautotests=false\n\
+         [dev-dependencies]\nverificable.workspace=true\n",
+    )
+    .unwrap();
+    let src = member.join("src/lib.rs");
+    let packet = include_str!("../cases/packet.rs");
+    fs::write(&src, packet).unwrap();
+    let args = ["--function", "increment"];
+    let out = init(&member, &args);
+    assert!(out.status.success(), "{out:?}");
+    let path = member.join(TEST);
+    let original = fs::read_to_string(&path).unwrap();
+    assert!(original.contains("Edition::of_package("));
+    assert!(original.contains("Verifier::default().verify_pinned_scope_in_edition("));
+    assert!(original.contains(
+        r#"&source, Some("increment"), expected, Scope::Function, conditional, edition,"#
+    ));
+    assert!(!original.contains("valid_length"));
+    let original = original.replace('\n', "\r\n");
+    fs::write(&path, &original).unwrap();
+    assert!(init(&member, &args).status.success());
+    fs::write(&src, packet.replace("x < 255", "x <= 254")).unwrap();
+    let out = update(&member, false);
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("increment requires:"));
+    fs::write(&workspace, manifest.replace("0.4.0", "0.3.1")).unwrap();
+    let out = update(&member, true);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("0.4.0 or newer"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    fs::write(&workspace, &manifest).unwrap();
+    let out = update(&member, true);
+    assert!(out.status.success(), "{out:?}");
+    let updated = fs::read_to_string(&path).unwrap();
+    assert!(updated.contains("x <= 254"));
+    assert!(updated.contains("verify_pinned_scope_in_edition("));
+    assert!(!updated.replace("\r\n", "").contains('\n'));
+    assert!(init(&member, &args).status.success());
+    assert!(
+        String::from_utf8_lossy(&update(&member, true).stdout).contains("No registration changes")
+    );
+    let backups: Vec<_> = fs::read_dir(member.join("tests"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|ext| ext == "bak"))
+        .collect();
+    assert_eq!(backups.len(), 1);
+    assert_eq!(fs::read_to_string(&backups[0]).unwrap(), original);
+    assert!(!root.join("tests").exists());
+    assert!(!root.join("Cargo.lock").exists());
+
+    let edited = updated.replace(
+        "conditional, edition,",
+        "conditional, verificable::testing::Edition::Rust2024,",
+    );
+    fs::write(&path, &edited).unwrap();
+    assert_eq!(update(&member, true).status.code(), Some(2));
+    assert_eq!(fs::read_to_string(path).unwrap(), edited);
+}
+
+#[test]
+fn proof_registration_requires_one_supported_edition_and_the_api_it_calls() {
+    for (settings, version, reason) in [
+        ("edition='2018'", "0.4.0", "Rust 2018 supports tests only"),
+        (
+            "edition='2021'\n[lib]\nedition='2024'",
+            "0.4.0",
+            "its targets use 2021 and 2024",
+        ),
+        (
+            "edition='2024'\n[lib]\nedition='2021'",
+            "0.4.0",
+            "its targets use 2021 and 2024",
+        ),
+        ("edition='2021'", "0.3.1", "0.4.0 or newer"),
+        ("edition='2021'", "0.4.0-rc.1", "0.4.0 or newer"),
+    ] {
+        let dir = package("");
+        let root = dir.path();
+        let manifest = format!(
+            "{}[dev-dependencies]\nverificable='={version}'\n",
+            PACKAGE.replace("edition='2024'", settings)
+        );
+        fs::write(root.join("Cargo.toml"), &manifest).unwrap();
+        let out = init(root, &[]);
+        assert_eq!(out.status.code(), Some(2), "{settings}: {out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(reason),
+            "{out:?}"
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("Cargo.toml")).unwrap(),
+            manifest
+        );
+        assert!(!root.join("tests").exists());
+        assert!(!root.join("Cargo.lock").exists());
+    }
+}
+
+#[test]
+fn an_older_registration_in_a_rust_2021_package_needs_reviewed_reregistration() {
+    // Before 0.4 the same template was emitted for both editions.
+    let dir = package("[dev-dependencies]\nverificable='=0.3.1'");
+    let root = dir.path();
+    assert!(init(root, &[]).status.success());
+    let saved = fs::read(root.join(TEST)).unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        format!(
+            "{}[dev-dependencies]\nverificable='=0.4.0'",
+            PACKAGE.replace("2024", "2021")
+        ),
+    )
+    .unwrap();
+    let out = init(root, &[]);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let diagnostic = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        diagnostic.contains("2021") && diagnostic.contains("cargo verificable init"),
+        "{diagnostic}"
+    );
+    assert!(update(root, false).status.success());
+    assert!(update(root, true).status.success());
+    assert_eq!(fs::read(root.join(TEST)).unwrap(), saved);
+    fs::write(root.join("src/lib.rs"), "pub fn f(x: u8) -> u8  { x }").unwrap();
+    let out = update(root, true);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("cargo verificable init"));
+    assert_eq!(fs::read(root.join(TEST)).unwrap(), saved);
+    assert_eq!(fs::read_dir(root.join("tests")).unwrap().count(), 1);
 }
 
 #[test]
