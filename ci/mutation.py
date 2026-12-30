@@ -95,12 +95,13 @@ def counts(data, code):
             isinstance(row, dict) and isinstance(row.get("status"), str) for row in rows):
         raise ValueError
     statuses = Counter(row["status"] for row in rows)
-    if (not values["attempted"] <= values["selected"] <= values["discovered"]
-            or values["attempted"] > 5
-            or values["caught"] + values["missed"] > values["attempted"]
-            or any(statuses[key] != values[key] for key in ("caught", "missed"))
+    if (values["selected"] + values["skipped"] > values["discovered"]
+            or not values["selected"] == len(rows) <= 5
+            or values["attempted"] != len(rows) - values["not_run"]
+            or set(statuses).difference(OUTCOMES)
+            or any(statuses[key] != values[key] for key in OUTCOMES)
             or (code == 7 and not values["missed"])
-            or (code == 0 and values["caught"] != values["attempted"])):
+            or (code == 0 and values["attempted"] and values["caught"] != len(rows))):
         raise ValueError
     return values
 

@@ -79,7 +79,8 @@ jobs:
         run: |
           cargo +1.100.1 fmt --all --check
           cargo +1.100.1 clippy --locked --all-targets -- -D warnings
-          cargo +1.100.1 clippy --locked --features tokio --lib --test testing --example tokio_refund -- -D warnings
+          cargo +1.100.1 clippy --locked --features tokio --lib --test testing --test fault_refund \
+            --example tokio_refund --example fault_refund -- -D warnings
           cargo +1.100.1 package --locked --list
       - name: Inspect the Cargo archive and install the candidate
         run: |
@@ -129,8 +130,9 @@ jobs:
           cargo +1.89.0 --version | grep -Fx 'cargo 1.89.0 (c24e10642 2025-06-23)'
           cargo +1.89.0 test --locked --target-dir "$RUNNER_TEMP/msrv" -- --show-output | tee "$RUNNER_TEMP/msrv.log"
           python3 ci/repository.py "$RUNNER_TEMP/msrv.log"
-          cargo +1.89.0 test --locked --features tokio --lib --target-dir "$RUNNER_TEMP/msrv" -- testing::sim:: testing::dst::
+          cargo +1.89.0 test --locked --features tokio --lib --target-dir "$RUNNER_TEMP/msrv" -- testing::sim:: testing::dst:: testing::fault::
           cargo +1.89.0 run --locked --features tokio --example tokio_refund --target-dir "$RUNNER_TEMP/msrv"
+          cargo +1.89.0 run --locked --features tokio --example fault_refund --target-dir "$RUNNER_TEMP/msrv"
       - name: Build and test from source before adding the installed CLI to PATH
         if: *rust
         id: bootstrap
@@ -142,11 +144,12 @@ jobs:
         id: tokio
         run: |
           cargo +1.100.1 test --locked --features tokio --lib --test testing -- \
-            testing::sim:: testing::dst:: dst::async_scenarios:: --test-threads=1 | tee "$RUNNER_TEMP/tokio.log"
+            testing::sim:: testing::dst:: testing::fault:: dst::async_scenarios:: --test-threads=1 | tee "$RUNNER_TEMP/tokio.log"
           grep -Eq '^test testing::sim::.* \.\.\. ok$' "$RUNNER_TEMP/tokio.log"
           grep -Eq '^test testing::dst::tests_runtime::.* \.\.\. ok$' "$RUNNER_TEMP/tokio.log"
           test "$(grep -Ec '^test dst::async_scenarios::.* \.\.\. ok$' "$RUNNER_TEMP/tokio.log")" -ge 2
-          cargo +1.100.1 test --locked --features tokio --doc -- testing::sim testing::dst
+          cargo +1.100.1 test --locked --features tokio --doc -- testing::sim testing::dst testing::fault
+          cargo +1.100.1 test --locked --features tokio --test fault_refund
       - name: Use the installed candidate for the remaining checks
         run: echo "$RUNNER_TEMP/install/bin" >> "$GITHUB_PATH"
       - name: Replay the packaged schedules and reject mismatched refund records
@@ -160,6 +163,7 @@ jobs:
           grep -Fq 'sim every attempt: Timeout id=1 expected=100 paid=200' "$RUNNER_TEMP/refund.log"
           grep -Eq '^sim exact replay: input=\(1, 100\) decisions=\[[^]]' "$RUNNER_TEMP/refund.log"
           grep -Fq 'Tokio input only: (1, 100) passed with deduplication' "$RUNNER_TEMP/refund.log"
+          cargo run --locked --features tokio --example fault_refund
           bash examples/lean_schedule/check.sh
           cargo test --locked --example refund_schedule -- --include-ignored --test-threads=1
       - name: Check local proof prerequisites with the installed CLI

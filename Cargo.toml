@@ -12,7 +12,8 @@ categories = ["development-tools", "command-line-utilities"]
 include = [
     "/src/**/*.rs", "/src/testing/harness/shuttle.lock", "/src/testing/harness/tokio.lock",
     "/tests/**/*.rs", "/cases/*.rs",
-    "/examples/network.rs", "/examples/tokio_refund.rs", "/examples/refund_schedule/*.rs",
+    "/examples/network.rs", "/examples/tokio_refund.rs", "/examples/fault_refund.rs",
+    "/examples/refund_schedule/*.rs",
     "/examples/lean_schedule/*.rs", "/examples/lean_schedule/*.lean",
     "/examples/lean_schedule/lakefile.toml", "/examples/lean_schedule/lake-manifest.json",
     "/examples/lean_schedule/lean-toolchain", "/examples/lean_schedule/check.sh",
@@ -34,6 +35,11 @@ tokio = ["dep:tokio"]
 [[example]]
 name = "tokio_refund"
 path = "examples/tokio_refund.rs"
+required-features = ["tokio"]
+
+[[example]]
+name = "fault_refund"
+path = "examples/fault_refund.rs"
 required-features = ["tokio"]
 
 [dependencies]

@@ -23,7 +23,8 @@ release = "0.4.0"
 prefix = f"verificable-{release}/"
 tracked = git("ls-tree", "-r", "--name-only", "HEAD", "--", "src", "tests", "lean",
               "cases", "examples/network.rs", "examples/lean_schedule",
-              "examples/refund_schedule", "examples/tokio_refund.rs", "skills/verificable",
+              "examples/refund_schedule", "examples/tokio_refund.rs", "examples/fault_refund.rs",
+              "skills/verificable",
               "demo/quota/quota.rs", "demo/quota/reproduce.sh",
               "demo/check.sh", "demo/grid", "demo/packet", "demo/refund", "demo/seller-balance",
               "README.md", "Cargo.lock", "LICENSE", "NOTICE").decode().splitlines()
@@ -51,7 +52,9 @@ with tarfile.open(archive, "r:gz") as package:
         "src/testing/harness/shuttle.lock", "src/testing/harness/tokio.rs",
         "src/testing/harness/tokio.lock", "src/testing/harness/tokio_pbt.rs",
         "src/testing/dst/runtime.rs", "src/testing/sim/mod.rs", "src/testing/sim/select.rs",
-        "examples/tokio_refund.rs",
+        "examples/tokio_refund.rs", "examples/fault_refund.rs", "src/testing/fault.rs",
+        "src/bin/mutate/mod.rs", "src/bin/mutate/evidence.rs", "src/bin/mutate/discover.rs",
+        "src/bin/mutate/sandbox.rs", "tests/mutate.rs", "tests/fault_refund.rs",
     }
     check(testing <= nonempty, f"missing or empty testing files: {sorted(testing - nonempty)}")
     expected = tracked + [".cargo_vcs_info.json", "Cargo.toml.orig", "Cargo.toml"]
@@ -90,9 +93,10 @@ with tarfile.open(archive, "r:gz") as package:
           and examples.get("refund_schedule") == "examples/refund_schedule/main.rs"
           and all(path in names for path in examples.values()),
           "missing network, Lean or refund example or packaged example source")
-    check(any(e["name"] == "tokio_refund" and e["path"] == "examples/tokio_refund.rs"
-              and e.get("required-features") == ["tokio"] for e in manifest["example"]),
-          "expected the Tokio refund example behind the tokio feature")
+    for name in ("tokio_refund", "fault_refund"):
+        check(any(e["name"] == name and e["path"] == f"examples/{name}.rs"
+                  and e.get("required-features") == ["tokio"] for e in manifest["example"]),
+              f"expected {name} behind the tokio feature")
     check(manifest["dependencies"]["hax-lib"]["version"] == "=0.5.1",
           "the evidence contracts require the pinned hax-lib dependency")
     features = manifest.get("features", {})
@@ -221,6 +225,13 @@ with tarfile.open(archive, "r:gz") as package:
           and all(f"{command} -- {op} refunds.json" in skill for op in ("record", "replay"))
           and "testing::threads::compile" in skill and "schedule::replay" in skill,
           "missing library simulation or replay guidance in the skill")
+    for guide in (readme, skill):
+        check(all(command in guide for command in (
+            "cargo verificable generalize --all-tests --write",
+            "cargo verificable mutate --list --file src/lib.rs",
+            "cargo run --locked --features tokio --example fault_refund",
+            "cargo verificable test --pbt --function NAME FILE.rs",
+        )), "missing generalization, mutation, sampling or lost response guidance")
     verified, invariant, retry, registered = re.findall(
         r"^```rust\n(.*?)^```$", skill, flags=re.S | re.M)
     check(verified == sample and invariant in bank, "Agent Skill example drifted from tested source")

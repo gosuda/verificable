@@ -22,7 +22,7 @@ def result(*outcomes):
                    attempted=selected - summary["not_run"])
     return dict(status="private", summary=summary, mutants=[
         dict(status=kind, file="private.rs", line=1, reason="private", replay="private")
-        for kind in outcomes])
+        for kind in outcomes if kind != "skipped"])
 
 
 class Report(unittest.TestCase):
@@ -66,6 +66,16 @@ class Report(unittest.TestCase):
             with self.subTest(data=data):
                 self.assertIn("No reliable", self.render(0, data))
         self.assertIn("No reliable", self.render(7, result("caught")))
+
+    def test_all_outcomes_must_agree_with_the_selected_rows(self):
+        for key, value in (("attempted", 1), ("not_run", 1), ("unviable", 1),
+                           ("skipped", 1), ("selected", 3)):
+            data = result("missed", "timeout")
+            data["summary"][key] = value
+            with self.subTest(key=key):
+                self.assertIn("No reliable", self.render(7, data))
+        for extra in ("unknown", "not_run", "unviable"):
+            self.assertIn("No reliable", self.render(0, result("caught", extra)))
 
 
 class PullRequest(unittest.TestCase):
