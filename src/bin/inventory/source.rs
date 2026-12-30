@@ -1,5 +1,7 @@
 //! Walk declarations from exactly one Cargo root. File membership alone
 //! is insufficient: the same file can be mounted at several module paths.
+mod macros;
+mod nested;
 mod projection;
 use super::{build::Build, cfg::Gate, fingerprint::hex, proof::Plan};
 use projection::Projection;
@@ -80,12 +82,14 @@ struct Walk<'a> {
     inventory: Inventory,
     visiting: BTreeSet<PathBuf>,
     used: BTreeSet<PathBuf>,
+    macros: macros::Macros,
     budget: usize,
 }
 
 pub(super) fn discover(build: &mut Build) -> Inventory {
     let root = build.snapshot.root.join(&build.context.settings.root);
     let mut walk = Walk {
+        macros: macros::Macros::new(&build.shadowed_crates),
         build,
         inventory: Inventory::default(),
         visiting: BTreeSet::new(),
@@ -106,6 +110,7 @@ pub(super) fn discover(build: &mut Build) -> Inventory {
             });
         }
     }
+    walk.macros.finish(&mut walk.inventory.unresolved);
     walk.inventory
 }
 
@@ -292,6 +297,9 @@ impl Walk<'_> {
         self.visiting.insert(path.clone());
         self.items(&file, &scope, &parsed.items);
         self.visiting.remove(path);
+        if state == State::Compiled {
+            self.macros.macro_use(&parsed.attrs);
+        }
     }
 
     fn child(
@@ -327,6 +335,7 @@ impl Walk<'_> {
 
     fn items(&mut self, file: &File<'_>, scope: &Scope, items: &[Item]) {
         let mut projection = Projection::new(file, items);
+        let outer = self.macros.enter(&mut self.build.cfg, items);
         if !matches!(
             self.build.context.settings.identity.edition.as_str(),
             "2021" | "2024"
@@ -359,6 +368,9 @@ impl Walk<'_> {
                     &format!("{}:{}", file.name, span.start().line),
                     "derive-generated implementations are not inventoried",
                 );
+            }
+            if state == State::Compiled && !matches!(item, Item::Mod(_) | Item::Macro(_)) {
+                self.nested(&file.name, &scope.name, item);
             }
             match item {
                 Item::Mod(module) => {
@@ -456,9 +468,10 @@ impl Walk<'_> {
                         }
                     }
                 }
-                Item::Macro(m)
-                    if !m.mac.path.is_ident("macro_rules") && state == State::Compiled =>
-                {
+                Item::Macro(m) if state == State::Compiled => {
+                    if self.macros.record_definition(m) {
+                        continue;
+                    }
                     let name = format!(
                         "{}! at {}:{}",
                         path_name(&m.mac.path),
@@ -474,6 +487,7 @@ impl Walk<'_> {
                 _ => {}
             }
         }
+        self.macros.scope = outer;
         projection.select(&mut self.inventory, file.offset);
     }
 
