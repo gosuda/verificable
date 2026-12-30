@@ -55,12 +55,15 @@ impl Tester {
         }
         let dir = canonical(directory)?;
         let replay = options.replay.as_deref().map(Replay::decode).transpose()?;
+        let (project, snapshot) = self.verifier.workspace(start, |runner| {
+            let project = cargo::roots(&dir, runner)?;
+            let snapshot = dst::snapshot(runner, &project.suites, self, &options);
+            Ok((project, snapshot))
+        })?;
         let cargo::Project {
             mut roots,
             mut suites,
-        } = self
-            .verifier
-            .workspace(start, |runner| cargo::roots(&dir, runner))?;
+        } = project;
         if let Some(replay) = &replay {
             roots.clear();
             suites.retain(|suite| suite.package == replay.package);
@@ -78,7 +81,7 @@ impl Tester {
                 .strip_prefix(&here)
                 .unwrap_or(&suite.path)
                 .to_owned();
-            let report = suite.run(self, start, &options, replay.as_ref());
+            let report = suite.run(self, start, &options, replay.as_ref(), snapshot.as_ref());
             (path, report)
         });
         let sources = files.into_iter().map(move |source| {

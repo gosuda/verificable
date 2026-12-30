@@ -1,6 +1,7 @@
 //! The convention is an opt-in by path AND declaration. Never invoke a whole
 //! Cargo test suite. Match source, Cargo target, libtest list and each result.
 mod build;
+mod cache;
 mod receipt;
 
 use super::modules;
@@ -12,6 +13,7 @@ use crate::{
         dst::{Options, Replay},
     },
 };
+pub(super) use cache::snapshot;
 use proc_macro2::TokenTree;
 use serde_json::Value;
 use std::{
@@ -33,6 +35,7 @@ pub(super) struct Suite {
     id: String,
     edition: Edition,
     declared: Result<Vec<TestTarget>, Error>,
+    inputs: Option<cache::Inputs>,
 }
 
 fn input(reason: &str) -> Error {
@@ -43,7 +46,12 @@ fn missing() -> Error {
     Error::Evidence("could not confirm the DST test target or its results".into())
 }
 
-fn declarations(package: &Value, manifest: &Path, path: &Path) -> Result<Vec<TestTarget>, Error> {
+fn declarations(
+    package: &Value,
+    manifest: &Path,
+    path: &Path,
+    inputs: &mut Option<cache::Inputs>,
+) -> Result<Vec<TestTarget>, Error> {
     let targets = package["targets"].as_array().ok_or_else(missing)?;
     let mut tests = targets.iter().filter(|t| {
         t["src_path"]
@@ -88,6 +96,7 @@ fn declarations(package: &Value, manifest: &Path, path: &Path) -> Result<Vec<Tes
     }
     let source = modules::read(path)?;
     let file = syn::parse_file(&source)?;
+    *inputs = cache::Inputs::new(package, &source);
     let conditional = |attr: &syn::Attribute| {
         ["cfg", "cfg_attr", "ignore", "should_panic"]
             .iter()
@@ -141,6 +150,11 @@ fn declarations(package: &Value, manifest: &Path, path: &Path) -> Result<Vec<Tes
         }
         let offset = source.len() - source.trim_start_matches('\u{feff}').len();
         let span = item.span();
+        if property != "tokio"
+            && let Some(inputs) = inputs
+        {
+            inputs.register(&name, tokens.collect());
+        }
         scenarios.push(TestTarget {
             name,
             line: span.start().line,
@@ -205,8 +219,9 @@ impl Suite {
         let field = |key: &str| package[key].as_str().ok_or_else(missing);
         let manifest = PathBuf::from(field("manifest_path")?);
         let path = manifest.parent().ok_or_else(missing)?.join(SOURCE);
+        let mut inputs = None;
         let declared = match fs::symlink_metadata(&path) {
-            Ok(_) => declarations(package, &manifest, &path),
+            Ok(_) => declarations(package, &manifest, &path, &mut inputs),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 // Cargo can describe a missing file in an explicit [[test]].
                 let targets = package["targets"].as_array().ok_or_else(missing)?;
@@ -225,6 +240,7 @@ impl Suite {
             id: field("id")?.into(),
             edition,
             declared,
+            inputs,
             manifest,
             path,
         }))
@@ -236,6 +252,7 @@ impl Suite {
         start: Instant,
         options: &Options,
         replay: Option<&Replay>,
+        snapshot: Option<&cache::Snapshot>,
     ) -> TestReport {
         let mut report = TestReport {
             scope: Scope::File,
@@ -257,26 +274,33 @@ impl Suite {
                     return Err(input("the recorded scenario is missing or has changed"));
                 }
             }
-            tester.verifier.workspace(start, |runner| {
-                let executable = self.build(runner)?;
-                self.confirm(runner, &executable, &all)?;
-                for (i, target) in report.targets.iter_mut().enumerate() {
-                    if let Err(error) = self.execute(runner, &executable, i, target, options) {
-                        if matches!(error, Error::Timeout(_)) {
-                            return Err(error);
+            let cache = self.lookup(snapshot, tester, options, &report.targets);
+            if !cache.complete() {
+                tester.verifier.workspace(start, |runner| {
+                    let executable = self.build(runner)?;
+                    self.confirm(runner, &executable, &all)?;
+                    for (i, target) in report.targets.iter_mut().enumerate() {
+                        if cache.reused(i) {
+                            continue;
                         }
-                        target.reason = Some(error.to_string());
-                        if report
-                            .error
-                            .as_ref()
-                            .is_none_or(|e| matches!(e, Error::Input(_)))
-                        {
-                            report.error = Some(error);
+                        if let Err(error) = self.execute(runner, &executable, i, target, options) {
+                            if matches!(error, Error::Timeout(_)) {
+                                return Err(error);
+                            }
+                            target.reason = Some(error.to_string());
+                            if report
+                                .error
+                                .as_ref()
+                                .is_none_or(|e| matches!(e, Error::Input(_)))
+                            {
+                                report.error = Some(error);
+                            }
                         }
                     }
-                }
-                Ok(())
-            })
+                    Ok(())
+                })?;
+            }
+            cache.finish(&mut report.targets, start, tester)
         };
         if let Err(error) = run() {
             report.error = Some(error);
