@@ -780,3 +780,35 @@ mod r#type {
     assert!(replaced.contains("fn r#match()"));
     assert!(!replaced.contains("fn verificable_generalized_match"));
 }
+
+#[test]
+fn cargo_filters_use_rusts_normalized_module_and_test_names() {
+    let dir = package();
+    let root = dir.path();
+    let decomp = "\u{1100}\u{1161}";
+    let source = format!(
+        "pub fn identity(n: u8) -> u8 {{ n }}\n\
+         #[cfg(test)] mod {decomp} {{\n\
+             #[test] fn cafe\u{301}_{decomp}() {{\n\
+                 let value = 3;\n\
+                 assert_eq!(super::identity(value), value);\n\
+             }}\n\
+         }}\n"
+    );
+    put(root, "src/lib.rs", &source);
+    let original = "가::café_가";
+    let generated = "가::verificable_generalized_café_가";
+    assert!(cargo(root, &["--lib", "--", "--exact", original], 0).contains("1 passed"));
+    for mode in ["--write", "--replace"] {
+        let output = generalize(root, &["--all-tests", mode], 0);
+        assert!(output.contains(&format!("--exact {original}")), "{output}");
+        if mode == "--write" {
+            assert!(output.contains(generated), "{output}");
+            assert!(cargo(root, &["--lib", "--", "--exact", generated], 0).contains("1 passed"));
+        }
+        let contents = read(root, "src/lib.rs");
+        assert!(contents.contains(&format!("fn cafe\u{301}_{decomp}()")));
+        assert!(generalize(root, &["--all-tests", mode], 0).contains("No changes needed"));
+        assert_eq!(read(root, "src/lib.rs"), contents);
+    }
+}

@@ -50,6 +50,7 @@ tempfile = "3.27"
 thiserror = "2"
 tokio = { version = "1.26", optional = true, features = ["rt", "sync", "time", "macros", "test-util", "fs"] }
 toml = { version = "1", default-features = false, features = ["parse", "serde"] }
+unicode-normalization = "0.1"
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1", features = ["process"] }
