@@ -1,0 +1,74 @@
+//! Guard direct source references. Tokenize only candidate files, so comments
+//! and strings containing Rust snippets don't become dependencies themselves.
+use super::Snapshot;
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
+use std::path::Path;
+use syn::ext::IdentExt;
+
+// Keep ordinary uses of std::path and local variables named path cheap.
+// Whitespace or a comment can separate the identifier and punctuation.
+fn candidate(text: &str) -> bool {
+    text.match_indices("include").any(|(i, word)| {
+        let tail = &text[i + word.len()..];
+        ["", "_str", "_bytes"].iter().any(|suffix| {
+            tail.strip_prefix(suffix)
+                .is_some_and(|s| s.trim_start().starts_with(['!', '/']))
+        })
+    }) || text.match_indices("path").any(|(i, word)| {
+        let before = text[..i].trim_end_matches(|c: char| c.is_whitespace() && c != '\n');
+        before.ends_with(['[', ',', '/', '#', '\n'])
+            && text[i + word.len()..].trim_start().starts_with(['=', '/'])
+    })
+}
+
+impl Snapshot {
+    pub(super) fn rust(&mut self, root: &Path, dir: &Path, bytes: &[u8]) -> Option<()> {
+        let text = std::str::from_utf8(bytes).ok()?;
+        if !candidate(text) {
+            return Some(());
+        }
+        self.rust_bytes = self.rust_bytes.checked_sub(text.len())?;
+        (text.len() <= 1024 * 1024).then_some(())?;
+        let mut pending = vec![(text.parse::<TokenStream>().ok()?, false, false)];
+        while let Some((stream, attribute, template)) = pending.pop() {
+            let mut tokens = stream.into_iter().peekable();
+            while let Some(token) = tokens.next() {
+                if let TokenTree::Group(group) = token {
+                    let attr = attribute || group.delimiter() == Delimiter::Bracket;
+                    pending.push((group.stream(), attr, template));
+                    continue;
+                }
+                let (TokenTree::Ident(id), Some(TokenTree::Punct(op))) = (token, tokens.peek())
+                else {
+                    continue;
+                };
+                let id = id.unraw();
+                let input = match op.as_char() {
+                    '=' if attribute && id == "path" => tokens.nth(1)?,
+                    '!' if id == "macro_rules" => {
+                        let TokenTree::Group(body) = tokens.nth(2)? else {
+                            return None;
+                        };
+                        pending.push((body.stream(), false, true));
+                        continue;
+                    }
+                    '!' if id == "include" || id == "include_str" || id == "include_bytes" => {
+                        let TokenTree::Group(args) = tokens.nth(1)? else {
+                            return None;
+                        };
+                        let arg = args.stream().into_iter().next()?;
+                        // A macro definition can refer to its parameters.
+                        if template && !matches!(arg, TokenTree::Literal(_)) {
+                            continue;
+                        }
+                        arg
+                    }
+                    _ => continue,
+                };
+                let path = syn::parse2::<syn::LitStr>(input.into()).ok()?;
+                self.local(root, dir, &path.value())?;
+            }
+        }
+        Some(())
+    }
+}
