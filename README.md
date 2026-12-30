@@ -139,6 +139,7 @@ different schedules, and drop a reply to exercise retries. Then change one
 operation with mutation testing to see whether your tests catch it.
 Verificable reports which contracts it proved, which cases it tested
 and which checks remain incomplete.
+[See the results in bitcoin-rs and Crabinary](#what-did-the-new-tests-catch).
 [Compare Verificable with other testing libraries](#references-and-comparisons-with-other-testing-libraries).
 
 **Start with an existing `#[test]`.** The [CLI](#install-the-cli) alone gives
@@ -256,9 +257,39 @@ Use [fault injection](#fault-injection) to exercise the retry, then
 [mutation testing](#mutation-testing) to check that the test catches
 a broken payment rule.
 
+### What did the new tests catch?
+
+We used Verificable 0.4.0 and an AI agent to add **19 tests** across two
+Rust projects. We tested 39 deliberately faulty variants of the code.
+**25 passed the original tests and failed the new ones.**
+
+| Project and PR | Generated tests | AI-assisted tests | Rust models checked in Lean | Variants tested | New counterexamples |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [bitcoin-rs](https://github.com/gosuda/bitcoin-rs/pull/2272) | 1 | 11 | 3 | 25 | 12 |
+| [Crabinary](https://github.com/gosuda/Crabinary/pull/298) | 0 | 7 | 2 | 14 | 13 |
+
+In bitcoin-rs, `generalize --write` added a [Base64 round-trip test](https://github.com/gosuda/bitcoin-rs/blob/02c55acd9fcaa2eb3bfc999caf0c88c97255cc1f/crates/wire/src/base64.rs#L119).
+It caught an encoder that dropped the trailing zero in `[102, 0]`.
+Existing tests elsewhere in the package also caught that change, so
+we excluded it from the count. A [separate test](https://github.com/gosuda/bitcoin-rs/blob/02c55acd9fcaa2eb3bfc999caf0c88c97255cc1f/crates/wire/src/base64.rs#L204)
+caught a decoder that accepted `A` as an empty byte sequence.
+
+In Crabinary, [a new test](https://github.com/gosuda/Crabinary/blob/3e3845eb3b247dae4e1c60dba499bb36a457a119/crates/store/src/tests/restart_lookup.rs#L58)
+caught a cache check that accepted a missing third source file.
+
+We changed one rule at a time in separate copies of the projects. We ran
+the affected packages twice with their default features. We counted a
+variant once if only the new tests caught it on both runs. These checks
+found **no new bugs in the unmodified code**.
+
+Lean proved the contracts of five Rust models. We compared the models
+with the implementations on 4,800 transaction cases in bitcoin-rs and
+140 instance records in Crabinary. Seven more Crabinary cases checked
+error reporting and empty tables.
+
 ### How far could an AI agent take an existing test suite?
 
-In [bitcoin-rs at `dd053c9b`](https://github.com/gosuda/bitcoin-rs/tree/dd053c9b4a8520538af4bc6f1191084571202aa2),
+In a separate estimate for [bitcoin-rs at `dd053c9b`](https://github.com/gosuda/bitcoin-rs/tree/dd053c9b4a8520538af4bc6f1191084571202aa2),
 **150 of 300 sampled tests** looked suitable for both a Lean model and
 property-based testing in a deterministic simulation (PBT in DST).
 At that rate, an AI agent could help extend **about 770 existing tests**
