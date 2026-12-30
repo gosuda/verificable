@@ -5,6 +5,7 @@ mod init;
 mod mutate;
 mod output;
 mod testing;
+mod timeline;
 
 use output::Failure;
 use std::{
@@ -21,6 +22,7 @@ const HELP: &str = concat!(
     "\
 cargo verificable [--json] [--strict|--function NAME] [--edition 2021|2024] [--keep NEW_DIR] [--timeout SECONDS] [--no-cache] [--verbose] [--] FILE.rs
 cargo verificable doctor
+cargo verificable timeline [--scenario [PACKAGE::]NAME] [--format text|html] [--] FILE
 cargo verificable generalize [--json] [--test NAME | --all-tests [--write | --replace]]
 cargo verificable mutate [--json] [--list] [--package NAME | --workspace] [--file GLOB] [--in-diff FILE] [--lib | --test NAME] [--limit N] [--timeout SECONDS] [--pbt] [--lean] [--compare BEFORE.json] [--id ID]
 cargo verificable test [--json] [--prove | --pbt] [--function NAME] [--cases N] [--miri-cases N] [--seed N] [--edition YEAR] [--replay TOKEN] [--dst-replay TOKEN] [--timeout SECONDS] [--keep NEW_DIR] [--no-cache] [--verbose] [--] [FILE.rs]
@@ -44,6 +46,7 @@ Both changes run Cargo tests first. Only use them on trusted projects.
 Shared files and edits that change init's production exclusions need review.
 mutate uses cargo-mutants 27.1.0 to check which implementation changes tests catch.
 Use mutate --list to preview and mutate --help for test scope and exit codes.
+timeline renders a saved project report or fault trace locally. It runs no tests.
 Register named I/O failures, short writes and lost responses with testing::fault.
 test runs contracts as property-based tests on functions that cannot be proved.
 test --pbt --function NAME FILE.rs also samples a proof candidate. It never verifies it.
@@ -105,21 +108,18 @@ fn run() -> Result<(), (u8, String)> {
         args.next();
     }
     let usage = || (2, HELP.to_owned());
-    if args.peek().is_some_and(|a| a == "mutate") {
+    type Command = fn(Vec<OsString>) -> Result<(), (u8, String)>;
+    let command: Option<Command> = match args.peek().and_then(|arg| arg.to_str()) {
+        Some("compare") => Some(compare::run),
+        Some("generalize") => Some(generalize::run),
+        Some("mutate") => Some(mutate::run),
+        Some("test") => Some(testing::run),
+        Some("timeline") => Some(timeline::run),
+        _ => None,
+    };
+    if let Some(run_command) = command {
         args.next();
-        return mutate::run(args.collect());
-    }
-    if args.peek().is_some_and(|a| a == "generalize") {
-        args.next();
-        return generalize::run(args.collect());
-    }
-    if args.peek().is_some_and(|a| a == "compare") {
-        args.next();
-        return compare::run(args.collect());
-    }
-    if args.peek().is_some_and(|a| a == "test") {
-        args.next();
-        return testing::run(args.collect());
+        return run_command(args.collect());
     }
     if args.peek().is_some_and(|a| a == "update-reduced") {
         args.next();
