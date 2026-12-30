@@ -216,6 +216,136 @@ mod custom_derive {
 }
 
 #[test]
+fn plain_builtin_derives_and_lint_attributes_leave_ordinary_tests_visible() {
+    let dir = package();
+    let root = dir.path();
+    let library = format!(
+        r#"#![expect(dead_code)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord,)]
+struct Entry(u8);
+{}
+"#,
+        read(root, "src/lib.rs")
+    );
+    put(root, "src/lib.rs", &library);
+    let source = r#"mod sibling { #[allow(unused_imports)] use std::clone::Clone; }
+#[derive(Debug)]
+pub enum State { Open }
+#[expect(dead_code)]
+mod checks {
+    #[derive(Copy, Clone)]
+    union Value { count: u8 }
+    #[test] fn bound() { let n = 1; assert!(shop::refund(n, 9) <= n); }
+}
+"#;
+    put(root, "tests/ordinary.rs", source);
+    for args in [&[][..], &["--all-tests", "--write"]] {
+        let report = generalize(root, args, 0);
+        assert_eq!(report.matches("action=convert").count(), 1, "{report}");
+        assert!(!report.contains("action=hold"), "{report}");
+    }
+    assert_eq!(read(root, "src/lib.rs"), library);
+    assert!(read(root, "tests/ordinary.rs").contains("fn verificable_generalized_bound("));
+    assert!(cargo(root, &["--test", "ordinary"], 0).contains("2 passed"));
+}
+
+#[test]
+fn a_later_import_can_replace_the_derive_or_the_attribute_itself() {
+    let dir = package();
+    let root = dir.path();
+    let manifest = read(root, "Cargo.toml");
+    put(
+        root,
+        "Cargo.toml",
+        &format!("{manifest}\n[lib]\nproc-macro=true\n"),
+    );
+    put(
+        root,
+        "src/lib.rs",
+        r#"extern crate proc_macro;
+use proc_macro::TokenStream;
+#[proc_macro_derive(Make)]
+pub fn make(_: TokenStream) -> TokenStream {
+    "const FROM_EXPANSION: () = ();".parse().unwrap()
+}
+#[proc_macro_attribute]
+pub fn attribute(_: TokenStream, item: TokenStream) -> TokenStream {
+    let mut tokens = make(TokenStream::new());
+    tokens.extend(item);
+    tokens
+}
+"#,
+    );
+    let cases = "fn id(x: u8) -> u8 { x }\n#[test] fn bound() { let n = 1; assert_eq!(id(n), n); }";
+    put(root, "tests/cases/mod.rs", cases);
+    for import in [
+        "use shop::{Make as Debug};",
+        "use shop::attribute as derive;",
+    ] {
+        let source = format!(
+            "#[derive(Debug)] pub struct Entry;\n{import}\nconst _: () = FROM_EXPANSION;\nmod cases;"
+        );
+        put(root, "tests/names.rs", &source);
+        assert!(cargo(root, &["--test", "names"], 0).contains("1 passed"));
+        let report = generalize(root, &["--all-tests", "--replace"], 0).replace('\\', "/");
+        let line = report
+            .lines()
+            .find(|line| line.contains("function=cases::bound "))
+            .unwrap();
+        assert!(
+            line.contains("action=hold")
+                && line.contains("attribute derive")
+                && line.contains("tests/names.rs:1"),
+            "{report}"
+        );
+        assert_eq!(read(root, "tests/cases/mod.rs"), cases);
+    }
+}
+
+#[test]
+fn uncertain_derive_bindings_and_other_expansions_stay_opaque() {
+    let dir = package();
+    let root = dir.path();
+    for setup in [
+        "use other::Debug; #[derive(Debug)]",
+        "use other::{nested::{Make as r#Debug}}; #[derive(Debug)]",
+        "use other::*; #[derive(Clone)]",
+        "macro_rules! Debug { () => {} } #[derive(Debug)]",
+        "#[macro_use] extern crate other; #[derive(Debug)]",
+        "#[cfg_attr(test, macro_use)] extern crate other; #[derive(Debug)]",
+        "#[cfg_attr(test, derive(Debug))]",
+        "#[derive(other::Debug)]",
+        "#[derive(Debug, Custom)]",
+        "bindings!(); #[derive(Debug)]",
+    ] {
+        let source = format!("{setup} struct Model;\n{REFUND}");
+        put(root, "tests/scopes.rs", &source);
+        let out = generalize(root, &["--test", "scopes"], 0);
+        assert!(
+            out.lines()
+                .any(|line| line.contains("function=capped ") && line.contains("action=hold")),
+            "{setup}: {out}"
+        );
+        assert!(!out.contains("action=convert"), "{setup}: {out}");
+    }
+    put(
+        root,
+        "tests/scopes.rs",
+        r#"use other::Make as Debug; #[path="cases/mod.rs"] mod cases;"#,
+    );
+    put(
+        root,
+        "tests/cases/mod.rs",
+        &format!("#[derive(Debug)] struct Model;\n{REFUND}"),
+    );
+    let out = generalize(root, &["--all-tests", "--write"], 0);
+    assert!(
+        out.contains("attribute derive") && !out.contains("action=convert"),
+        "{out}"
+    );
+}
+
+#[test]
 fn explicit_globs_and_test_only_modules_do_not_lend_the_wrong_contract() {
     let dir = shop_with_contract(
         "#[hax_lib::requires(paid > 0)]\n#[hax_lib::ensures(|amount| amount <= paid)]",
