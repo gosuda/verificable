@@ -59,6 +59,20 @@ class Report(unittest.TestCase):
             self.assertIn(reason, report)
             self.assertIn("unavailable", report)
 
+    def test_only_confirmed_rows_with_the_same_id_can_be_reused(self):
+        data = result("caught", "missed")
+        units = []
+        for row, activity in zip(data["mutants"], ("reused", "executed")):
+            row["id"] = f"{len(units):064x}"
+            units.append(dict(name=row["id"], status=activity, method="mutate"))
+        data["incremental"] = dict(schema=1, mode="reuse", truncated=False, units=units,
+                                   executed=1, reused=1, bypassed=0, stored=0)
+        self.assertIn("Reused catches: 1. Fresh attempts: 1.", self.render(7, data))
+        units[0]["status"], units[1]["status"] = "executed", "reused"
+        self.assertIn("unavailable", self.render(7, data))
+        units.reverse()
+        self.assertIn("unavailable", self.render(7, data))
+
     def test_missing_inconsistent_and_unsafe_counts_cannot_report_detection(self):
         bad = [None, b"", b"\xff", {}, result("missed"), result(*(["caught"] * 6)),
                dict(result("caught"), exit_code=7), dict(result("caught"), mutants=[]),
@@ -184,7 +198,10 @@ class PullRequest(unittest.TestCase):
         self.assertIn("persist-credentials: false", workflow)
         self.assertIn("fetch-depth: 0", workflow)
         self.assertNotRegex(workflow, r"pull_request_target|secrets\.|github\.token|: write")
-        checkout, = re.findall(r"uses: (\S+)", workflow)
+        checkout, restore, save = re.findall(r"uses: (\S+)", workflow)
+        self.assertEqual(restore, "./.github/actions/incremental")
+        self.assertEqual(save, restore)
+        self.assertEqual(workflow.count("advisory-pr: 'true'"), 2)
         self.assertRegex(checkout, r"^actions/checkout@[0-9a-f]{40}$")
         self.assertIn(checkout, WORKFLOW.with_name("verify.yml").read_text())
 
@@ -204,6 +221,7 @@ class PullRequest(unittest.TestCase):
                 echo "$*" >> "$HOME/commands"
                 if [ "$1" = verificable ]; then
                     test "$CARGO_NET_OFFLINE" = true
+                    test "$VERIFICABLE_INCREMENTAL_DIR" = "$(dirname "$HOME")/receipts"
                     echo private >&2
                     cat "$HOME/../response"
                     exit 7
@@ -219,7 +237,8 @@ class PullRequest(unittest.TestCase):
         env = dict(self.env, BASE_SHA=self.base, HEAD_SHA=head, RUNNER_TEMP=str(self.runner),
                    CARGO_HOME=str(self.runner / "cargo"), RUSTUP_HOME=str(self.runner / "rustup"),
                    PATH=f"{tools}/bin:{self.env['PATH']}", GITHUB_STEP_SUMMARY=str(summary),
-                   GITHUB_TOKEN="private", GITHUB_ENV="private")
+                   GITHUB_TOKEN="private", GITHUB_ENV="private",
+                   VERIFICABLE_INCREMENTAL_DIR=str(self.runner / "receipts"))
         run, = re.findall(r"^        run: \|\n((?:          .*\n|\n)+)", WORKFLOW.read_text(), re.M)
 
         def sample():
@@ -234,7 +253,7 @@ class PullRequest(unittest.TestCase):
         self.assertEqual((self.runner / "home/commands").read_text().splitlines(), [
             "install --locked --debug --version =27.1.0 cargo-mutants", "fetch --locked",
             f"build --locked --offline --bin cargo-verificable --target-dir {self.runner}/build",
-            f"verificable mutate --in-diff {self.runner}/library.diff "
+            f"verificable mutate --incremental --in-diff {self.runner}/library.diff "
             "--limit 5 --lib --timeout 180 --json",
         ])
         # An integration test change never installs Rust or starts Cargo.

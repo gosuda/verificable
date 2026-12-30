@@ -1,0 +1,64 @@
+name: Reuse completed Verificable checks
+description: Transfer validated result records between runs in one trusted scope
+inputs:
+  phase:
+    description: Use restore before running checks and save after success
+    required: true
+  scope:
+    description: Stable identifier within a job. Choose a different name per matrix configuration
+    default: checks
+    required: false
+  advisory-pr:
+    description: Allow advisory checks on the same repository and pull request to share results
+    default: 'false'
+    required: false
+outputs:
+  imported:
+    description: Count of usable records restored, independent of actual result hits
+    value: ${{ steps.import.outputs.records || '0' }}
+runs:
+  using: composite
+  steps:
+    - name: Isolate the repository, job, platform and trust level
+      id: scope
+      shell: bash
+      env:
+        PHASE: ${{ inputs.phase }}
+        SCOPE: ${{ inputs.scope }}
+        ADVISORY: ${{ inputs.advisory-pr }}
+        REPO: ${{ github.repository_id }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        PR_REPO: ${{ github.event.pull_request.head.repo.id }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        PR_BASE: ${{ github.event.pull_request.base.sha }}
+      run: python3 -I "$GITHUB_ACTION_PATH/records.py" scope
+    - name: Look up the latest matching record bundle
+      id: restore
+      if: inputs.phase == 'restore' && steps.scope.outputs.key != ''
+      continue-on-error: true
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: ${{ steps.scope.outputs.bundle }}
+        key: ${{ steps.scope.outputs.key }}
+        restore-keys: ${{ steps.scope.outputs.prefix }}
+    - name: Import bounded data into the private job directory
+      id: import
+      if: steps.restore.outcome == 'success' && startsWith(steps.restore.outputs.cache-matched-key, steps.scope.outputs.prefix)
+      shell: bash
+      env:
+        BUNDLE: ${{ steps.scope.outputs.bundle }}
+      run: python3 -I "$GITHUB_ACTION_PATH/records.py" import
+    - name: Collect completed checks after a successful run
+      id: stage
+      if: success() && inputs.phase == 'save' && steps.scope.outputs.key != ''
+      shell: bash
+      env:
+        BUNDLE: ${{ steps.scope.outputs.bundle }}
+      run: python3 -I "$GITHUB_ACTION_PATH/records.py" save
+    - name: Publish a changed bundle
+      if: success() && steps.stage.outputs.changed == 'true'
+      continue-on-error: true
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: ${{ steps.scope.outputs.bundle }}
+        key: ${{ steps.scope.outputs.key }}

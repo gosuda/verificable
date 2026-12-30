@@ -119,6 +119,38 @@ def counts(data, code):
     return values
 
 
+def activity(data, values):
+    if "incremental" not in data:
+        return None
+    meta = data["incremental"]
+    if (not isinstance(meta, dict) or type(meta.get("schema")) is not int
+            or meta["schema"] != 1 or meta.get("mode") != "reuse"
+            or meta.get("truncated") is not False or not isinstance(meta.get("units"), list)):
+        raise ValueError
+    units, rows = meta["units"], data["mutants"]
+    if len(units) != len(rows):
+        raise ValueError
+    counts = Counter()
+    seen = set()
+    for unit, row in zip(units, rows):
+        name = row.get("id")
+        if (not isinstance(unit, dict) or unit.get("method") != "mutate"
+                or not isinstance(name, str) or not re.fullmatch("[0-9a-f]{64}", name)
+                or unit.get("name") != name or name in seen
+                or unit.get("status") not in ("reused", "executed", "bypassed")
+                or (unit["status"] == "reused" and row["status"] != "caught")):
+            raise ValueError
+        counts[unit["status"]] += 1
+        seen.add(name)
+    for key in ("reused", "executed", "bypassed"):
+        if type(meta.get(key)) is not int or meta[key] != counts[key]:
+            raise ValueError
+    if (type(meta.get("stored")) is not int
+            or not 0 <= meta["stored"] <= values["caught"] - counts["reused"]):
+        raise ValueError
+    return counts["reused"]
+
+
 def report(code, result):
     message = MESSAGES.get(code, "Unexpected CLI exit.")
     try:
@@ -126,7 +158,9 @@ def report(code, result):
             raw = stream.read(MAX_REPORT + 1)
             if len(raw) > MAX_REPORT:
                 raise ValueError
-        values = counts(json.loads(raw), code)
+        data = json.loads(raw)
+        values = counts(data, code)
+        reused = activity(data, values)
     except (OSError, ValueError, RecursionError):
         if code in (0, 7):
             message = "No reliable mutation result."
@@ -138,6 +172,8 @@ def report(code, result):
     elif code == 0:
         message = "The library tests caught the attempted mutants in this sample."
     print(f"**{message}**\n")
+    if reused is not None:
+        print(f"Reused catches: {reused}. Fresh attempts: {values['attempted'] - reused}.\n")
     for keys in (SCOPE, OUTCOMES):
         print("| " + " | ".join(key.replace("_", " ").capitalize() for key in keys) + " |")
         print("|" + " ---: |" * len(keys))
