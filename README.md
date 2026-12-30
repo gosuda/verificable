@@ -1648,6 +1648,40 @@ default to seed 0. Try a new seed in CI, such as `--seed "$GITHUB_RUN_ID"`.
 For registered scenarios, `--seed` overrides each seed and `--cases`
 overrides the generated count. Fixed lists stay intact.
 
+### Shrink a failing sequence
+
+A store accepts a write, deletes the key, then silently ignores the next
+write to that key. Which operations do you need to reproduce the bad
+read? Run the [store example](https://github.com/gosuda/verificable/blob/v0.5.0/examples/minimal_scenario.rs)
+from the checkout or unpacked crate.
+
+```sh
+cargo run --locked --example minimal_scenario
+```
+
+The example starts with ten operations. After 26 attempts it replays
+four decisions. The numbers on the left are the original operation IDs.
+
+```text
+2 Put(7, 100)
+4 Delete(7)
+7 Put(7, 101)
+9 Get(7)
+```
+
+Use `verificable::testing::scenario::minimize` with an expected failure
+kind, an attempt limit, a fresh state constructor, an evaluator and a
+strict replay check. For a retry, give each attempt its own `Step` ID,
+keep the request ID in the payload and use `Step::requires` to name the
+earlier attempt. Removing a prerequisite also removes its dependents.
+
+Keep the original recording. Each accepted reduction must reproduce the
+same failure on fresh state and pass replay. Check `report.stop`.
+`LocalMinimum` means no single remaining step and its dependents could
+be removed. A different deletion order might produce a shorter case.
+If the budget runs out, evaluation is incomplete or replay fails, the
+report retains the last confirmed recording.
+
 ### Combine tests and proofs
 
 By default a function that Lean can check is listed as `proof_required`

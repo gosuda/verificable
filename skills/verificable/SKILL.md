@@ -919,6 +919,26 @@ and message. Non-text panics share a single marker.
 `passed` means `not_reproduced` and leaves the check incomplete (8).
 Never infer a Tokio schedule from a seed or from the failure recurring.
 
+### Shrink a failing sequence
+
+Keep the original failure and its recording. For deterministic stateful
+tests, give each operation a stable `Step` ID. Use `Step::requires` for
+dependencies such as retrying a previously issued refund. Keep the
+business request ID separate from the step ID.
+
+Call `verificable::testing::scenario::minimize` with the steps, expected
+failure kind, attempt budget, fresh state constructor, evaluator and
+strict replay callback. Build fresh state on every run and check the
+full recorded observations. Bound the callbacks themselves. Report
+`original_len`, `reduced_len()`, `attempts`, `replays` and `stop`.
+Keep the last replayed failure on incomplete work or replay drift.
+`LocalMinimum` only rules out another single deletion with dependents.
+
+From the source checkout or unpacked crate, run
+`cargo run --locked --example minimal_scenario`. The store example
+reduces ten operations to four and replays the wrong read after
+a delete and a second write.
+
 ### Run the packaged simulations
 
 `cargo install` provides the CLI. Run these examples from a Verificable
