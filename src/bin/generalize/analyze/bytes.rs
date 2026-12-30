@@ -2,7 +2,7 @@
 //! Keep every example length and change just one position at a time.
 mod codec;
 
-use super::{Context, Property, scalar};
+use super::{Context, Decision, Property, scalar};
 use syn::{Expr, Lit, Path, Stmt, Token, punctuated::Punctuated};
 
 fn sample(expr: &Expr) -> Option<Vec<u8>> {
@@ -21,7 +21,17 @@ fn sample(expr: &Expr) -> Option<Vec<u8>> {
     }
     match literal {
         Expr::Lit(lit) if lit.attrs.is_empty() => match &lit.lit {
-            Lit::ByteStr(s) => Some(s.value()),
+            Lit::ByteStr(s) => {
+                // rustc normalizes CRLF in the source before tokenization.
+                // Do not strip a carriage return written as an escape.
+                let token = s.token().to_string();
+                if token.contains("\r\n") {
+                    let normalized = token.replace("\r\n", "\n");
+                    Some(syn::parse_str::<syn::LitByteStr>(&normalized).ok()?.value())
+                } else {
+                    Some(s.value())
+                }
+            }
             _ => None,
         },
         Expr::Array(a) if a.attrs.is_empty() => a
@@ -88,7 +98,7 @@ fn relation<'a>(
     .then_some((encoder, decoder, wrapper))
 }
 
-pub(super) fn round_trip(cx: &Context<'_>, stmts: &[Stmt]) -> Option<Property> {
+pub(super) fn round_trip(cx: &Context<'_>, stmts: &[Stmt]) -> Option<Decision> {
     let [Stmt::Expr(Expr::ForLoop(table), _)] = stmts else {
         return None;
     };
@@ -118,16 +128,27 @@ pub(super) fn round_trip(cx: &Context<'_>, stmts: &[Stmt]) -> Option<Property> {
     let (encoder, decoder, wrapper) =
         relation(left, right, &name).or_else(|| relation(right, left, &name))?;
     if !codec::supported(cx, encoder, decoder, wrapper) {
-        return None;
+        return Some(Decision::Suggest(
+            "check the codec signatures, helper calls and imports or write an explicit byte property",
+            "the byte round trip needs local buffer operations and an unambiguous slice to_vec",
+        ));
     }
     // The outer sweep supplies all 256 byte values. Bound the inner work
     // to at most 65,536 evaluations and never silently truncate a table.
     let mut positions = 0;
     let mut seeds = Vec::new();
     for expr in &samples.elems {
-        let bytes = sample(expr)?;
+        let Some(bytes) = sample(expr) else {
+            return Some(Decision::Suggest(
+                "keep computed examples and put literal byte slices in a separate table",
+                "the byte round trip needs literal samples",
+            ));
+        };
         if bytes.len() > 256 - positions {
-            return None;
+            return Some(Decision::Suggest(
+                "split the examples into smaller tables or choose an explicit sampling strategy",
+                "the byte table exceeds the limit of 256 positions",
+            ));
         }
         if !bytes.is_empty() {
             positions += bytes.len();
@@ -135,7 +156,10 @@ pub(super) fn round_trip(cx: &Context<'_>, stmts: &[Stmt]) -> Option<Property> {
         }
     }
     if positions == 0 {
-        return None;
+        return Some(Decision::Suggest(
+            "keep the empty example and add a nonempty sample if the codec accepts one",
+            "the byte table has no positions to vary",
+        ));
     }
     let seeds = seeds.join(",\n    ");
     let encode = super::text(cx.code(), encoder);
@@ -145,7 +169,7 @@ pub(super) fn round_trip(cx: &Context<'_>, stmts: &[Stmt]) -> Option<Property> {
         "Some" => "::std::option::Option::Some(__verificable_slice.to_vec())",
         _ => "__verificable_slice.to_vec()",
     };
-    Some(Property {
+    Some(Decision::Convert(vec![Property {
         types: vec!["u8".into()],
         requires: None,
         check: format!(
@@ -168,5 +192,5 @@ for &__verificable_seed in __verificable_seeds {{
         reason: format!(
             "explicit byte round trip through {encode} and {decode}. Vary {positions} byte positions one at a time over 0..=255"
         ),
-    })
+    }]))
 }

@@ -185,3 +185,80 @@ fn an_integration_test_can_use_a_codec_from_its_own_library() {
         assert!(!output.contains("action=convert"), "{output}");
     }
 }
+
+#[test]
+fn raw_crlf_and_explicit_carriage_returns_match_the_compilers_bytes() {
+    let dir = package();
+    let root = dir.path();
+    let samples = r#"&b"x"[..], b"yz", &[1_u8, 200, 3][..]"#;
+    let raw = CODEC
+        .replace(samples, "&br\"X\nY\"[..]")
+        .replace('\n', "\r\n");
+    let bad = raw.replace(
+        "Ok(bytes)",
+        "if bytes.len() == 3 && bytes[0] == 0 { return Err(()); } Ok(bytes)",
+    );
+    for mode in ["--write", "--replace"] {
+        put(root, "src/lib.rs", &bad);
+        assert!(cargo(root, &["--lib"], 0).contains("1 passed"));
+        let result = generalize(root, &["--all-tests", mode], 3);
+        assert!(result.contains("[0, 10, 89]"), "{result}");
+        assert_eq!(read(root, "src/lib.rs"), bad);
+        let escaped = CODEC
+            .replace(samples, r#"&b"X\r\nY"[..]"#)
+            .replace('\n', "\r\n");
+        put(root, "src/lib.rs", &escaped);
+        let result = generalize(root, &["--all-tests", mode], 0);
+        assert!(result.contains("4 byte positions"), "{result}");
+        assert!(read(root, "src/lib.rs").contains("&[88, 13, 10, 89]"));
+    }
+}
+
+#[test]
+fn a_trait_must_not_change_the_meaning_of_copying_an_array() {
+    let dir = package();
+    let root = dir.path();
+    let trait_def = r#"trait CopyBytes {
+        fn to_vec(&self) -> Vec<u8>;
+    }
+    impl CopyBytes for [u8; 1] {
+        fn to_vec(&self) -> Vec<u8> {
+            if self[0] == 0 { Vec::new() } else { self[..].to_vec() }
+        }
+    }"#;
+    let source = CODEC.replace(r#"&b"x"[..], b"yz", &[1_u8, 200, 3][..]"#, r#"b"x""#);
+    for imports in [
+        trait_def.to_owned(),
+        format!("mod custom {{ pub {trait_def} }} use custom::CopyBytes as _;"),
+        format!("mod custom {{ pub {trait_def} }} use custom::*;"),
+    ] {
+        let example = source.replace("use super::", &format!("{imports}\n    use super::"));
+        put(root, "src/lib.rs", &example);
+        assert!(cargo(root, &["--lib"], 0).contains("1 passed"));
+        assert!(generalize(root, &[], 0).contains("unambiguous slice to_vec"));
+        for mode in ["--write", "--replace"] {
+            generalize(root, &["--all-tests", mode], 0);
+            assert_eq!(read(root, "src/lib.rs"), example);
+        }
+        put(root, "src/lib.rs", &example.replace(r#"b"x""#, r#"b"\0""#));
+        assert!(cargo(root, &["--lib"], 101).contains("1 failed"));
+    }
+}
+
+#[test]
+fn a_plain_super_glob_must_resolve_to_an_unambiguous_codec() {
+    let dir = package();
+    let root = dir.path();
+    let source = CODEC
+        .replace(
+            "use super::{pack as write, unpack as read};",
+            "use super::*;",
+        )
+        .replace("read(&write(value))", "unpack(&pack(value))");
+    put(root, "src/lib.rs", &source);
+    assert!(generalize(root, &["--all-tests", "--write"], 0).contains("action=convert"));
+    for prefix in ["trait Other {}", "use custom::Methods as _;"] {
+        put(root, "src/lib.rs", &format!("{prefix}\n{source}"));
+        assert!(!generalize(root, &[], 0).contains("action=convert"));
+    }
+}

@@ -2,7 +2,7 @@
 //! assertion alone cannot justify running arbitrary helpers on more inputs.
 use super::super::{Context, plain, scalar, text};
 use syn::{
-    Expr, FnArg, Item, ItemFn, Lit, Pat, Path, ReturnType, Type,
+    Expr, FnArg, Item, ItemFn, Lit, Pat, Path, ReturnType, Type, UseTree,
     visit::{self, Visit},
 };
 
@@ -32,8 +32,54 @@ fn signature(f: &ItemFn, code: &str, input: &str, output: &str) -> Option<String
     scalar::binding(&arg.pat)
 }
 
+// The example may call to_vec on an array reference before it coerces
+// to a slice. A trait method on the array can take precedence. Accept
+// imports of known functions, but never assume an unknown trait is inert.
+fn function_imports(cx: &Context<'_>, tree: &UseTree) -> bool {
+    match tree {
+        UseTree::Path(p) => function_imports(cx, &p.tree),
+        UseTree::Group(g) => g.items.iter().all(|t| function_imports(cx, t)),
+        UseTree::Name(n) => cx.resolve(&Path::from(n.ident.clone())).is_some(),
+        UseTree::Rename(r) => {
+            r.rename != "_" && cx.resolve(&Path::from(r.rename.clone())).is_some()
+        }
+        UseTree::Glob(_) => false,
+    }
+}
+
+fn self_contained(items: &[Item]) -> bool {
+    !items
+        .iter()
+        .any(|i| matches!(i, Item::Use(_) | Item::Trait(_) | Item::TraitAlias(_)))
+}
+
+fn standard_copy(cx: &Context<'_>) -> bool {
+    cx.module.items.iter().all(|item| match item {
+        Item::Trait(_) | Item::TraitAlias(_) => false,
+        Item::Use(u)
+            if matches!(&u.tree, UseTree::Path(p) if p.ident == "super"
+                && matches!(*p.tree, UseTree::Glob(_)))
+                && !cx.module.name.is_empty() =>
+        {
+            let name = cx
+                .module
+                .name
+                .rsplit_once("::")
+                .map_or("", |(parent, _)| parent);
+            let mut parents = cx.target.modules.iter().filter(|m| m.name == name);
+            parents
+                .next()
+                .is_some_and(|m| m.hold.is_none() && self_contained(&m.items))
+                && parents.next().is_none()
+        }
+        Item::Use(u) => function_imports(cx, &u.tree),
+        _ => true,
+    })
+}
+
 pub(super) fn supported(cx: &Context<'_>, encoder: &Path, decoder: &Path, wrapper: &str) -> bool {
-    if !cx.unshadowed("u8") || !wrapper.is_empty() && !cx.unshadowed(wrapper) {
+    if !cx.unshadowed("u8") || !wrapper.is_empty() && !cx.unshadowed(wrapper) || !standard_copy(cx)
+    {
         return false;
     }
     let output = match wrapper {
@@ -48,11 +94,7 @@ pub(super) fn supported(cx: &Context<'_>, encoder: &Path, decoder: &Path, wrappe
         let Some(arg) = signature(f, owner.code(), input, output) else {
             return false;
         };
-        if owner
-            .module
-            .items
-            .iter()
-            .any(|i| matches!(i, Item::Use(_) | Item::Trait(_) | Item::TraitAlias(_)))
+        if !self_contained(&owner.module.items)
             || ![
                 "u8", "str", "char", "usize", "String", "Vec", "Result", "Option", "Ok", "Err",
                 "Some", "None",

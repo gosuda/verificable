@@ -488,8 +488,8 @@ impl<'a> Context<'a> {
             Ok(statements) => statements,
             Err(decision) => return decision,
         };
-        if let Some(rule) = bytes::round_trip(self, statements) {
-            return Decision::Convert(vec![rule]);
+        if let Some(decision) = bytes::round_trip(self, statements) {
+            return decision;
         }
         match self.example(statements) {
             Ok(rules) => Decision::Convert(rules),
