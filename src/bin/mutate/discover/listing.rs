@@ -115,8 +115,42 @@ impl Listed {
         Ok(())
     }
 
-    // Check the deleted and inserted lines as evidence for the exact edit.
-    // cargo-mutants normalizes CRLF and appends a marker to its diff only.
+    fn label_matches(&self, label: &str, original: &str) -> bool {
+        let Some(function) = &self.function else {
+            return false;
+        };
+        let name = &function.function_name;
+        let replacement = &self.replacement;
+        let expected = match self.genre.as_str() {
+            "FnValue" => format!("replace {name} {} with {replacement}", function.return_type),
+            "BinaryOperator" => format!("replace {original} with {replacement} in {name}"),
+            "UnaryOperator" => format!("delete {original} in {name}"),
+            "MatchArmGuard" => {
+                format!("replace match guard {original} with {replacement} in {name}")
+            }
+            "MatchArm" => {
+                let Some((pattern, _)) = original.split_once("=>") else {
+                    return false;
+                };
+                return label.split_whitespace().collect::<String>()
+                    == format!("delete match arm {pattern} in {name}")
+                        .split_whitespace()
+                        .collect::<String>();
+            }
+            "StructField" => {
+                let Some((field, _)) = original.split_once([':', ',']) else {
+                    return false;
+                };
+                return label.starts_with(&format!("delete field {} from struct ", field.trim()))
+                    && label.ends_with(&format!(" expression in {name}"));
+            }
+            _ => return false,
+        };
+        label.split_whitespace().eq(expected.split_whitespace())
+    }
+
+    // The hunk location, context, removed lines and single insertion must
+    // agree. cargo-mutants normalizes CRLF and appends a marker in the diff.
     fn diff_matches(&self, left: &str, original: &str, right: &str) -> bool {
         let start = self.span.start;
         let prefix = format!("{}:{}:{}: ", self.file, start.line, start.column);
@@ -126,20 +160,48 @@ impl Listed {
         let mut lines = self.diff.lines();
         if lines.next().and_then(|s| s.strip_prefix("--- ")) != Some(&self.file)
             || lines.next().and_then(|s| s.strip_prefix("+++ ")) != Some(label)
-            || !lines
-                .next()
-                .is_some_and(|s| s.starts_with("@@ -") && s.ends_with(" @@"))
+            || !self.label_matches(label, original)
         {
             return false;
         }
-        let mut changes =
-            lines.filter(|s| !s.starts_with(' ') && *s != "\\ No newline at end of file");
-        let prefix = left.rsplit('\n').next().unwrap_or_default();
-        let suffix = right
-            .split('\n')
-            .next()
-            .unwrap_or_default()
-            .trim_end_matches('\r');
+        let Some(header) = lines.next() else {
+            return false;
+        };
+        let mut changes = lines.filter(|s| *s != "\\ No newline at end of file");
+        let before = changes.clone().take_while(|s| s.starts_with(' ')).count();
+        let after = changes
+            .clone()
+            .rev()
+            .take_while(|s| s.starts_with(' '))
+            .count();
+        if before >= start.line || before > 8 || after > 8 {
+            return false;
+        }
+        let location = |count| {
+            let first = start.line - before;
+            if count == 1 {
+                first.to_string()
+            } else {
+                format!("{first},{count}")
+            }
+        };
+        let count = before + 1 + after;
+        let old_location = location(count + self.span.end.line - start.line);
+        if header != format!("@@ -{old_location} +{} @@", location(count)) {
+            return false;
+        }
+        let mut previous = left.rsplit('\n');
+        let mut following = right.split('\n');
+        let prefix = previous.next().unwrap_or_default();
+        let suffix = following.next().unwrap_or_default().trim_end_matches('\r');
+        let context = previous.take(before).collect::<Vec<_>>();
+        for prior in context.into_iter().rev() {
+            if changes.next().and_then(|s| s.strip_prefix(' '))
+                != Some(prior.trim_end_matches('\r'))
+            {
+                return false;
+            }
+        }
         if prefix.len() + original.len() + suffix.len() > self.diff.len() {
             return false;
         }
@@ -151,7 +213,13 @@ impl Listed {
         old.lines()
             .all(|line| changes.next().and_then(|s| s.strip_prefix('-')) == Some(line))
             && changes.next() == Some(new.as_str())
-            && changes.next().is_none()
+            && changes.all(|line| {
+                line.strip_prefix(' ').is_some_and(|s| {
+                    following
+                        .next()
+                        .is_some_and(|next| next.trim_end_matches('\r') == s)
+                })
+            })
     }
 }
 

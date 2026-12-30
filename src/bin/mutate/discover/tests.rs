@@ -95,10 +95,12 @@ fn proposal(marked: &str, genre: &str, replacement: &str) -> (String, Value) {
     let finish = at(end).0;
     let before = text[..start].rsplit('\n').next().unwrap();
     let after = text[end..].lines().next().unwrap();
-    let mut diff = format!(
-        "--- src/lib.rs\n+++ {label}\n@@ -{line},{} +{line} @@\n",
-        finish - line + 1
-    );
+    let count = if finish == line {
+        String::new()
+    } else {
+        format!(",{}", finish - line + 1)
+    };
+    let mut diff = format!("--- src/lib.rs\n+++ {label}\n@@ -{line}{count} +{line} @@\n");
     for removed in text.lines().take(finish).skip(line - 1) {
         diff.push_str(&format!("-{removed}\n"));
     }
@@ -369,5 +371,25 @@ fn excludes_file_links_and_directory_links() {
     fs::hard_link(file, src.join("hard.rs")).unwrap();
     for path in ["src/linked.rs", "src/linked_dir/lib.rs", "src/hard.rs"] {
         assert!(excluded(&dir, record(path)).contains("link"));
+    }
+}
+
+#[test]
+fn rejects_a_diff_or_label_for_another_site() {
+    let dir = project(DOUBLE);
+    for (old, new) in [
+        ("@@ -1 +1 @@", "@@ -2 +2 @@"),
+        ("replace + with - in double", "replace + with * in double"),
+        ("double", "dou ble"),
+    ] {
+        let mut row = record("src/lib.rs");
+        for field in ["name", "diff"] {
+            let s = row[field].as_str().unwrap();
+            row[field] = json!(s.replacen(old, new, 1));
+        }
+        if old == "double" {
+            row["function"]["function_name"] = json!(new);
+        }
+        excluded(&dir, row);
     }
 }

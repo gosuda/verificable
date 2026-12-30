@@ -76,7 +76,15 @@ fn ordinary(attrs: &[Attribute]) -> bool {
 }
 
 fn compact(s: &str) -> String {
-    s.split_whitespace().collect()
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut result = String::new();
+    for part in s.split_whitespace() {
+        if result.ends_with(word) && part.starts_with(word) {
+            result.push(' ');
+        }
+        result.push_str(part);
+    }
+    result
 }
 
 impl Index {
