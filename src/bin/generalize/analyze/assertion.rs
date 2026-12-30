@@ -1,7 +1,7 @@
 //! Read only comparisons the example actually asserts. In particular, an
 //! alternative or a guard is not a license to test just one branch.
 use super::Decision;
-use syn::{BinOp, Expr, Lit, Macro, Token, punctuated::Punctuated};
+use syn::{BinOp, Expr, Lit, Macro, Stmt, Token, punctuated::Punctuated};
 
 const ASSERTION: Decision = Decision::Suggest(
     "use assert!, assert_eq! or assert_ne! with an optional literal message",
@@ -14,6 +14,48 @@ pub(super) const COMPARISON: Decision = Decision::Suggest(
 );
 
 type Comparison = (Expr, &'static str, Option<Expr>);
+
+// Diagnostic only. A few passing and failing examples cannot tell us
+// whether an untested input should succeed or what error it should return.
+pub(super) fn mixed_outcomes(statements: &[Stmt]) -> bool {
+    fn call(expr: &Expr) -> Option<String> {
+        let Expr::Call(c) = expr else { return None };
+        super::ident(&c.func)
+    }
+
+    let mut outcomes = std::collections::BTreeMap::new();
+    for stmt in statements {
+        let mac = match stmt {
+            Stmt::Macro(m) => &m.mac,
+            Stmt::Expr(Expr::Macro(m), _) => &m.mac,
+            _ => continue,
+        };
+        if !mac.path.is_ident("assert_eq") {
+            continue;
+        }
+        let Ok(args) = parse(mac) else { continue };
+        let [(left, _, Some(right))] = args.as_slice() else {
+            continue;
+        };
+        let (Some(a), Some(b)) = (call(left), call(right)) else {
+            continue;
+        };
+        let outcome = |s: &str| match s {
+            "Ok" => Some(true),
+            "Err" => Some(false),
+            _ => None,
+        };
+        let (name, ok) = match (outcome(&a), outcome(&b)) {
+            (None, Some(ok)) => (a, ok),
+            (Some(ok), None) => (b, ok),
+            _ => continue,
+        };
+        if outcomes.insert(name, ok).is_some_and(|prev| prev != ok) {
+            return true;
+        }
+    }
+    false
+}
 
 fn comparisons(expr: Expr, out: &mut Vec<Comparison>) -> Result<(), Decision> {
     match expr {

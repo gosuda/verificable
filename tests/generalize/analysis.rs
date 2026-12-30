@@ -313,3 +313,49 @@ mod nested {
     }
     assert_eq!(read(root, "tests/primitive.rs"), source);
 }
+
+#[test]
+fn mixed_outcomes_need_a_rule_for_the_same_call_before_they_can_be_extended() {
+    let dir = package();
+    let root = dir.path();
+    let source = r#"
+fn accepts(x: &u8) -> Result<(), u8> {
+    if *x < 10 { Ok(()) } else { Err(*x) }
+}
+fn other(x: &u8) -> Result<(), u8> { accepts(x) }
+
+#[test] fn ranges() {
+    let first = 9;
+    assert_eq!(accepts(&first), Ok(()));
+    let second = 10;
+    assert_eq!(Err(10), accepts(&second));
+}
+#[test] fn different_calls() {
+    assert_eq!(accepts(&9), Ok(()));
+    assert_eq!(other(&10), Err(10));
+}
+#[test] fn only_one_outcome() {
+    assert_eq!(Err(10), accepts(&10));
+    assert_eq!(Err(11), accepts(&11));
+}
+"#;
+    put(root, "src/lib.rs", source);
+    assert!(cargo(root, &["--lib"], 0).contains("3 passed"));
+    for mode in ["--write", "--replace"] {
+        let output = generalize(root, &["--all-tests", mode], 0);
+        assert_eq!(
+            output.matches("examples of both Ok and Err").count(),
+            1,
+            "{output}"
+        );
+        let row = output
+            .lines()
+            .find(|s| s.contains("function=ranges "))
+            .unwrap();
+        assert!(
+            row.contains("action=suggest") && row.contains("independent predicate"),
+            "{row}"
+        );
+        assert_eq!(read(root, "src/lib.rs"), source);
+    }
+}

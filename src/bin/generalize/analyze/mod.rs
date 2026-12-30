@@ -493,6 +493,12 @@ impl<'a> Context<'a> {
         }
         match self.example(statements) {
             Ok(rules) => Decision::Convert(rules),
+            Err(Decision::Suggest(..)) if assertion::mixed_outcomes(statements) => {
+                Decision::Suggest(
+                    "keep the examples and supply an independent predicate for success and the expected error",
+                    "examples of both Ok and Err do not specify which other inputs should succeed",
+                )
+            }
             Err(decision) => decision,
         }
     }
