@@ -1,6 +1,8 @@
 //! Cargo outcomes determine the mutation score. Standalone evidence stays
 //! separate, including any proof that could not be completed.
-use super::{cargo::Outcome, discover::Mutation, evidence::Evidence, options::Options};
+use super::{
+    cargo::Outcome, discover::Mutation, evidence::Evidence, options::Options, suggest::Suggestion,
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
@@ -31,11 +33,13 @@ pub(super) struct Row {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lean: Option<Observation>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub suggestion: Option<Suggestion>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     before: Option<String>,
 }
 
 impl Row {
-    fn new(m: &Mutation) -> Self {
+    fn new(m: &Mutation, suggest: bool) -> Self {
         Self {
             id: m.id.clone(),
             package: m.package.clone(),
@@ -48,6 +52,7 @@ impl Row {
             cargo: Outcome::new("not_run", "no test run"),
             pbt: None,
             lean: None,
+            suggestion: suggest.then(Suggestion::not_run),
             before: None,
         }
     }
@@ -125,7 +130,10 @@ pub(super) struct Report {
 
 impl Report {
     pub fn select(&mut self, options: &Options, mutants: &[Mutation]) -> Result<(), String> {
-        self.mutants = mutants.iter().map(Row::new).collect();
+        self.mutants = mutants
+            .iter()
+            .map(|m| Row::new(m, options.suggest))
+            .collect();
         if let Some(path) = &options.compare {
             let mut previous = read_previous(path, options)?;
             let mut diff = Comparison::default();
@@ -251,6 +259,9 @@ impl Report {
                         e.reason
                     );
                 }
+            }
+            if let Some(suggestion) = &row.suggestion {
+                suggestion.print();
             }
         }
         if !self.skipped.is_empty() {
@@ -386,6 +397,7 @@ mod tests {
             cargo: Outcome::new(status, ""),
             pbt: None,
             lean: None,
+            suggestion: None,
             before: None,
         }
     }
