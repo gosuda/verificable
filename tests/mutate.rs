@@ -211,6 +211,22 @@ fn generalize_catches_a_survivor_without_changing_the_implementation() {
     assert_eq!(fs::read_to_string(&lib).unwrap(), source);
     let mismatch = invoke(&root, &["mutate", "--compare", "../before.json"], 2);
     assert!(mismatch["error"].as_str().unwrap().contains("scope"));
+    for field in ["/mutants/0/status", "/summary/caught", "/exit_code"] {
+        let mut invalid = after.clone();
+        *invalid.pointer_mut(field).unwrap() = if field.ends_with("status") {
+            serde_json::json!("missed")
+        } else {
+            serde_json::json!(7)
+        };
+        fs::write(dir.path().join("invalid.json"), invalid.to_string()).unwrap();
+        let result = invoke(
+            &root,
+            &["mutate", "--lib", "--compare", "../invalid.json"],
+            2,
+        );
+        assert!(result["error"].as_str().unwrap().contains("inconsistent"));
+        assert!(result["comparison"].is_null());
+    }
     let rerun = invoke(&root, &["mutate", "--lib", "--id", id], 0);
     assert_eq!(rerun["summary"]["caught"], 1);
     assert_eq!(rerun["summary"]["selected"], 1);

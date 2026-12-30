@@ -70,6 +70,39 @@ struct Counts {
     score: Option<f64>,
 }
 
+impl Counts {
+    fn from_statuses<'a>(
+        discovered: usize,
+        skipped: usize,
+        statuses: impl ExactSizeIterator<Item = &'a str>,
+    ) -> Self {
+        let mut c = Self {
+            discovered,
+            selected: statuses.len(),
+            skipped,
+            outside_selection: discovered.saturating_sub(skipped + statuses.len()),
+            ..Self::default()
+        };
+        for status in statuses {
+            match status {
+                "caught" => c.caught += 1,
+                "missed" => c.missed += 1,
+                "timeout" => c.timeout += 1,
+                "unstable" => c.unstable += 1,
+                "unviable" => c.unviable += 1,
+                "not_run" => c.not_run += 1,
+                _ => c.error += 1,
+            }
+        }
+        c.attempted = c.selected - c.not_run;
+        let viable = c.caught + c.missed;
+        if viable > 0 {
+            c.score = Some(c.caught as f64 / viable as f64);
+        }
+        c
+    }
+}
+
 #[derive(Default, Serialize)]
 struct Comparison {
     matched: usize,
@@ -111,32 +144,11 @@ impl Report {
     }
 
     fn counts(&self) -> Counts {
-        let mut c = Counts {
-            discovered: self.discovered,
-            selected: self.mutants.len(),
-            skipped: self.skipped.len(),
-            outside_selection: self
-                .discovered
-                .saturating_sub(self.skipped.len() + self.mutants.len()),
-            ..Counts::default()
-        };
-        for row in &self.mutants {
-            match row.cargo.status {
-                "caught" => c.caught += 1,
-                "missed" => c.missed += 1,
-                "timeout" => c.timeout += 1,
-                "unstable" => c.unstable += 1,
-                "unviable" => c.unviable += 1,
-                "not_run" => c.not_run += 1,
-                _ => c.error += 1,
-            }
-        }
-        c.attempted = c.selected - c.not_run;
-        let viable = c.caught + c.missed;
-        if viable > 0 {
-            c.score = Some(c.caught as f64 / viable as f64);
-        }
-        c
+        Counts::from_statuses(
+            self.discovered,
+            self.skipped.len(),
+            self.mutants.iter().map(|row| row.cargo.status),
+        )
     }
 
     pub fn finish(&mut self) -> (&'static str, u8) {
@@ -298,6 +310,8 @@ fn read_previous(path: &Path, opts: &Options) -> Result<BTreeMap<String, String>
         || data["backend"] != BACKEND
         || data["scope"] != json!(opts.scope)
         || data["baseline"]["status"] != "passed"
+        || data["baseline"]["tests"].as_u64().is_none_or(|n| n == 0)
+        || data["baseline"]["failed_tests"] != json!([])
     {
         return Err("--compare needs a prior mutate --json run with the same backend and Cargo scope and a passing original".into());
     }
@@ -308,9 +322,23 @@ fn read_previous(path: &Path, opts: &Options) -> Result<BTreeMap<String, String>
     {
         let id = row["id"]
             .as_str()
-            .filter(|s| !s.is_empty())
+            .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
             .ok_or("missing mutation ID")?;
         let status = row["status"].as_str().ok_or("missing mutation outcome")?;
+        if matches!(status, "caught" | "missed") {
+            let failures = row["failed_tests"]
+                .as_array()
+                .ok_or("missing failed_tests in --compare")?;
+            if (status == "caught") == failures.is_empty()
+                || failures
+                    .iter()
+                    .any(|f| f.as_str().is_none_or(str::is_empty))
+                || row["tests"] != data["baseline"]["tests"]
+                || failures.len() as u64 > row["tests"].as_u64().unwrap_or_default()
+            {
+                return Err("inconsistent mutation outcome in --compare report".into());
+            }
+        }
         if !matches!(
             status,
             "caught" | "missed" | "timeout" | "unstable" | "error" | "unviable" | "not_run"
@@ -318,6 +346,25 @@ fn read_previous(path: &Path, opts: &Options) -> Result<BTreeMap<String, String>
         {
             return Err("invalid outcome or duplicate ID in --compare report".into());
         }
+    }
+    let discovered = data["summary"]["discovered"]
+        .as_u64()
+        .and_then(|n| usize::try_from(n).ok())
+        .ok_or("missing --compare discovery count")?;
+    let skipped = data["skipped"]
+        .as_array()
+        .ok_or("missing --compare exclusions")?
+        .len();
+    let counts = Counts::from_statuses(discovered, skipped, old.values().map(String::as_str));
+    let consistent = match (data["status"].as_str(), data["exit_code"].as_u64()) {
+        (Some("caught"), Some(0)) => counts.selected > 0 && counts.caught == counts.selected,
+        (Some("missed"), Some(7)) => counts.missed > 0 && counts.error + counts.timeout == 0,
+        (Some("incomplete"), Some(8)) => counts.missed + counts.timeout + counts.error == 0,
+        (Some("timeout"), Some(124)) | (Some("tool_error"), Some(3)) => true,
+        _ => false,
+    };
+    if !consistent || counts.selected + skipped > discovered || data["summary"] != json!(counts) {
+        return Err("inconsistent --compare summary or exit code".into());
     }
     Ok(old)
 }
@@ -340,6 +387,23 @@ mod tests {
             pbt: None,
             lean: None,
             before: None,
+        }
+    }
+
+    #[test]
+    fn an_observer_must_pass_on_the_original_before_it_can_catch_a_change() {
+        for baseline in ["caught", "failed", "passed", "unsupported"] {
+            let mut original = row("a", "caught");
+            original.pbt = Some(Observation {
+                baseline: Evidence::new(baseline, ""),
+                changed: None,
+            });
+            let mut report = Report {
+                discovered: 1,
+                mutants: vec![original],
+                ..Report::default()
+            };
+            assert_eq!(report.finish(), ("incomplete", 8), "{baseline}");
         }
     }
 
