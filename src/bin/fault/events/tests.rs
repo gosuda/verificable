@@ -38,6 +38,11 @@ fn exercise() {
     mod rt {
         include!("wire.rs");
         include!("runtime.rs");
+
+        pub(super) fn duplicate_starts(attempt: &Attempt) -> File {
+            let recording = attempt.recording.as_ref().unwrap();
+            recording.starts.file().try_clone().unwrap()
+        }
     }
     use rt::{Action::*, begin};
     let case = env::var("VERIFICABLE_EVENT_CASE").unwrap();
@@ -83,6 +88,15 @@ fn exercise() {
         "unnamed" => std::thread::spawn(|| begin(ID, None).finish("returned"))
             .join()
             .unwrap(),
+        "sequential" => {
+            let first = begin(ID, None);
+            let retained = rt::duplicate_starts(&first);
+            first.finish("returned");
+            let second = begin(ID, None);
+            assert!(matches!(second.action, Fail));
+            second.finish("injected");
+            drop(retained);
+        }
         "overlap" => {
             let first = begin(ID, None);
             std::thread::spawn(|| begin(ID, None).finish("returned"))
@@ -174,6 +188,16 @@ fn rejects_invalid_rules_and_never_injects_an_invalid_prefix() {
 }
 
 #[test]
+fn a_duplicate_descriptor_does_not_extend_an_attempt_past_finish() {
+    let capture = Capture::new(ID, Some((2, Action::Fail))).unwrap();
+    run(&capture, "sequential");
+    let calls = capture.read().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].outcome, "returned");
+    assert_eq!(calls[1].outcome, "injected");
+}
+
+#[test]
 fn interrupted_overlapping_and_unexpected_events_invalidate_the_run() {
     for case in ["unfinished", "overlap", "unknown"] {
         let capture = Capture::new(ID, None).unwrap();
@@ -187,12 +211,14 @@ fn interrupted_overlapping_and_unexpected_events_invalidate_the_run() {
         }
     }
     let capture = Capture::new(ID, None).unwrap();
-    let held = open(&capture.dir.path().join("starts")).unwrap();
-    held.try_lock().unwrap();
+    let held =
+        wire::JournalLock::acquire(open(&capture.dir.path().join("starts")).unwrap()).unwrap();
+    let retained = held.file().try_clone().unwrap();
     assert!(capture.read().is_err());
     run(&capture, "pass");
     drop(held);
     assert!(capture.read().unwrap_err().contains(wire::BUSY));
+    drop(retained);
 }
 
 #[test]

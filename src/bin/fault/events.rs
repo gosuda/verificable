@@ -99,8 +99,8 @@ impl Capture {
     fn journal(&self) -> io::Result<String> {
         let path = self.dir.path();
         wire::capture_name(path).ok_or(io::ErrorKind::InvalidData)?;
-        let starts = open(&path.join("starts"))?;
-        starts.try_lock().map_err(io::Error::from)?;
+        let starts =
+            wire::JournalLock::acquire(open(&path.join("starts"))?).map_err(io::Error::from)?;
         let state = bounded(&open(&path.join("policy"))?, SLOT + MAX_CALLS)?;
         let count = reservations(&state, &self.policy).ok_or_else(|| {
             let reason = match state.as_str() {
@@ -111,7 +111,7 @@ impl Capture {
             };
             io::Error::new(io::ErrorKind::InvalidData, reason)
         })?;
-        let text = bounded(&starts, count * SLOT)?;
+        let text = bounded(starts.file(), count * SLOT)?;
         if text.len() != count * SLOT
             || text != bounded(&open(&path.join("finishes"))?, count * SLOT)?
         {

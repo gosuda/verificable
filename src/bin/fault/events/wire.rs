@@ -30,6 +30,26 @@ pub(super) fn open(path: &Path) -> io::Result<File> {
     File::options().read(true).write(true).open(path)
 }
 
+pub(super) struct JournalLock(File);
+
+impl JournalLock {
+    pub(super) fn acquire(file: File) -> Result<Self, fs::TryLockError> {
+        file.try_lock()?;
+        Ok(Self(file))
+    }
+
+    pub(super) fn file(&self) -> &File {
+        &self.0
+    }
+}
+
+impl Drop for JournalLock {
+    fn drop(&mut self) {
+        // A concurrent spawn can keep a duplicate descriptor alive past close.
+        let _ = self.0.unlock();
+    }
+}
+
 pub(super) fn bounded(file: &File, limit: usize) -> io::Result<String> {
     let mut text = String::new();
     file.take(limit as u64 + 1).read_to_string(&mut text)?;
