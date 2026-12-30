@@ -1,7 +1,7 @@
 //! Verification output is separate from the scan protocol. Only a Report,
 //! which the library returns after audit and replay, can supply theorems.
 use serde_json::{Value, json};
-use verificable::{Error, Scan, Scope, SelectionReport, Theorem};
+use verificable::{Error, Scan, Scope, SelectionReport, Theorem, testing::Edition};
 
 pub(super) fn closer(theorem: &Theorem) -> &'static str {
     if theorem.used_vrml() {
@@ -13,7 +13,7 @@ pub(super) fn closer(theorem: &Theorem) -> &'static str {
 
 #[derive(Clone, Copy)]
 pub(super) enum Failure<'a> {
-    Usage,
+    Usage(&'static str),
     Read,
     Verify(&'a Error),
     Partial,
@@ -23,7 +23,7 @@ impl Failure<'_> {
     pub(super) fn code(self) -> u8 {
         match self {
             Self::Verify(Error::OpenGoals { .. }) => 1,
-            Self::Usage | Self::Read | Self::Verify(Error::Input(_) | Error::Syntax(_)) => 2,
+            Self::Usage(_) | Self::Read | Self::Verify(Error::Input(_) | Error::Syntax(_)) => 2,
             Self::Partial => 4,
             Self::Verify(Error::Timeout(_)) => 124,
             Self::Verify(_) => 3,
@@ -34,11 +34,7 @@ impl Failure<'_> {
     // arbitrary child output. Keep machine diagnostics independent of them.
     fn details(self) -> (&'static str, Option<&'static str>, &'static str) {
         match self {
-            Self::Usage => (
-                "usage",
-                None,
-                "Invalid arguments. See cargo verificable --help.",
-            ),
+            Self::Usage(message) => ("usage", None, message),
             Self::Read => ("read", None, "Could not read the Rust input as UTF-8."),
             Self::Partial => ("partial", None, "Only the selected targets were verified."),
             Self::Verify(error) => match error {
@@ -73,13 +69,14 @@ pub(super) fn diagnostic(error: &Error) -> Value {
 }
 
 // Use the scalar inventory from the library, but never the scan's status.
-fn base(strict: bool, scan: Option<&Scan>) -> Value {
+fn base(strict: bool, scan: Option<&Scan>, edition: Option<Edition>) -> Value {
     let mut value = scan.map(Scan::json).unwrap_or_else(|| {
         json!({
             "scope": null, "targets": [], "excluded": [], "blockers": [], "excludes_debug": false,
         })
     });
     value["version"] = json!(env!("CARGO_PKG_VERSION"));
+    value["edition"] = json!(edition.map(Edition::as_str));
     value["strict"] = json!(strict);
     value["verified"] = json!(false);
     value["file_verified"] = json!(false);
@@ -89,8 +86,13 @@ fn base(strict: bool, scan: Option<&Scan>) -> Value {
     value
 }
 
-pub(super) fn reject(strict: bool, scan: Option<&Scan>, failure: Failure<'_>) -> (u8, String) {
-    write_error(base(strict, scan), failure)
+pub(super) fn reject(
+    strict: bool,
+    scan: Option<&Scan>,
+    failure: Failure<'_>,
+    edition: Option<Edition>,
+) -> (u8, String) {
+    write_error(base(strict, scan, edition), failure)
 }
 
 fn write_error(mut value: Value, failure: Failure<'_>) -> (u8, String) {
@@ -123,9 +125,13 @@ pub(super) fn correspondence(target: &verificable::Selected) -> Value {
     })
 }
 
-pub(super) fn verified(strict: bool, selection: &SelectionReport) -> Result<(), (u8, String)> {
+pub(super) fn verified(
+    strict: bool,
+    selection: &SelectionReport,
+    edition: Edition,
+) -> Result<(), (u8, String)> {
     let SelectionReport { report, scan } = selection;
-    let mut value = base(strict, Some(scan));
+    let mut value = base(strict, Some(scan), Some(edition));
     let mut theorems = Vec::new();
     let assumed = value["targets"].as_array().into_iter().flatten();
     for ((target, theorem), assumed) in scan.targets.iter().zip(&report.theorems).zip(assumed) {

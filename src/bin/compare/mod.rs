@@ -2,38 +2,41 @@
 //! contracts against the current bodies. Neither operation approves a change.
 mod source;
 
-use super::{function_name, output};
+use super::{function_name, output, set_proof_edition};
 use serde_json::{Value, json};
 use source::Source;
 use std::{ffi::OsString, fs};
-use verificable::{Error, Scan, Scope};
+use verificable::{Error, Scan, Scope, Verifier, testing::Edition};
 
-const USAGE: &str = "usage: cargo verificable compare --baseline BASE.rs [--json] [--recheck] [--function NAME] [--] CURRENT.rs";
+const USAGE: &str = "usage: cargo verificable compare --baseline BASE.rs [--json] [--recheck [--edition 2021|2024]] [--function NAME] [--] CURRENT.rs";
 
 struct Args {
     baseline: OsString,
     current: OsString,
     function: Option<String>,
+    recheck: Option<Edition>,
 }
 
-fn parse(args: Vec<OsString>) -> Option<Args> {
+fn parse(args: Vec<OsString>) -> Result<Args, &'static str> {
     let mut args = args.into_iter();
     let (mut baseline, mut current, mut function) = (None, None, None);
     let (mut json, mut recheck) = (false, false);
+    let mut edition = None;
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--baseline") if baseline.is_none() => {
-                let path = args.next()?;
+                let path = args.next().ok_or(USAGE)?;
                 if path.as_encoded_bytes().starts_with(b"-") {
-                    return None;
+                    return Err(USAGE);
                 }
                 baseline = Some(path);
             }
             Some("--function") if function.is_none() => {
-                function = Some(function_name(args.next())?)
+                function = Some(function_name(args.next()).ok_or(USAGE)?)
             }
             Some("--json") if !json => json = true,
             Some("--recheck") if !recheck => recheck = true,
+            Some("--edition") => set_proof_edition(&mut edition, args.next())?,
             Some("--") if current.is_none() && args.len() == 1 => {
                 current = args.next();
                 break;
@@ -41,13 +44,17 @@ fn parse(args: Vec<OsString>) -> Option<Args> {
             _ if current.is_none() && !arg.as_encoded_bytes().starts_with(b"-") => {
                 current = Some(arg)
             }
-            _ => return None,
+            _ => return Err(USAGE),
         }
     }
-    Some(Args {
-        baseline: baseline?,
-        current: current?,
+    if edition.is_some() && !recheck {
+        return Err("compare --edition requires --recheck.");
+    }
+    Ok(Args {
+        baseline: baseline.ok_or(USAGE)?,
+        current: current.ok_or(USAGE)?,
         function,
+        recheck: recheck.then(|| edition.unwrap_or_default()),
     })
 }
 
@@ -68,6 +75,7 @@ struct Comparison {
     current_scope: Option<Scope>,
     changes: Vec<Value>,
     recheck: &'static str,
+    edition: Option<Edition>,
     theorems: Vec<Value>,
 }
 
@@ -82,8 +90,9 @@ fn validate(side: &str, scan: &Scan) -> Result<(), (u8, String)> {
 }
 
 impl Comparison {
-    fn evaluate(&mut self, args: Args, recheck: bool) -> Result<(), (u8, String)> {
+    fn evaluate(&mut self, args: Args) -> Result<(), (u8, String)> {
         self.function = args.function;
+        self.edition = args.recheck;
         let selector = self.function.as_deref();
         let baseline = fs::read_to_string(args.baseline)
             .map_err(|_| (2, "cannot read baseline as UTF-8".into()))?;
@@ -101,26 +110,28 @@ impl Comparison {
         // Preserve evidence of removed targets even if selection is now empty.
         self.changes = old.changes(&new);
         validate("current", &next)?;
-        if recheck {
+        if let Some(edition) = self.edition {
             let Some(source) = old.with_bodies(&new, selector).map_err(|e| (2, e))? else {
                 return Err((
                     5,
                     "recheck unavailable: targets, signatures, types or coverage differ".into(),
                 ));
             };
-            let checked = verificable::verify_selected(&source, selector).map_err(|e| {
-                let code = output::Failure::Verify(&e).code();
-                self.recheck = status(code);
-                // A child's output may contain private paths or arbitrary text.
-                let detail = match e {
-                    Error::Launch { stage, .. } => format!("cannot launch {stage}"),
-                    Error::Tool { stage, .. } => format!("{stage} failed"),
-                    Error::Timeout(stage) => format!("timed out during {stage}"),
-                    Error::Evidence(_) => "proof evidence unavailable".into(),
-                    _ => self.recheck.into(),
-                };
-                (code, format!("baseline contract recheck: {detail}"))
-            })?;
+            let checked = Verifier::default()
+                .verify_selected_in_edition(&source, selector, edition)
+                .map_err(|e| {
+                    let code = output::Failure::Verify(&e).code();
+                    self.recheck = status(code);
+                    // A child's output may contain private paths or arbitrary text.
+                    let detail = match e {
+                        Error::Launch { stage, .. } => format!("cannot launch {stage}"),
+                        Error::Tool { stage, .. } => format!("{stage} failed"),
+                        Error::Timeout(stage) => format!("timed out during {stage}"),
+                        Error::Evidence(_) => "proof evidence unavailable".into(),
+                        _ => self.recheck.into(),
+                    };
+                    (code, format!("baseline contract recheck: {detail}"))
+                })?;
             self.recheck = "verified";
             for (t, theorem) in checked.scan.targets.iter().zip(&checked.theorems) {
                 self.theorems.push(json!({
@@ -152,7 +163,10 @@ impl Comparison {
                     "status": status(code), "exit_code": code, "review_required": review,
                     "baseline_scope": baseline, "current_scope": current,
                     "changes": self.changes, "implication": "unknown", "message": message,
-                    "recheck": {"status": self.recheck, "replayed": self.theorems.len(), "theorems": self.theorems},
+                    "recheck": {
+                        "status": self.recheck, "edition": self.edition.map(Edition::as_str),
+                        "replayed": self.theorems.len(), "theorems": self.theorems,
+                    },
                 })
             );
             return;
@@ -204,11 +218,12 @@ pub(super) fn run(args: Vec<OsString>) -> Result<(), (u8, String)> {
         } else {
             "not_requested"
         },
+        edition: None,
         theorems: Vec::new(),
     };
     let result = parse(args)
-        .ok_or_else(|| (2, USAGE.to_owned()))
-        .and_then(|args| comparison.evaluate(args, recheck));
+        .map_err(|message| (2, message.to_owned()))
+        .and_then(|args| comparison.evaluate(args));
     match &result {
         Ok(()) => comparison.print(json, 0, None),
         Err((code, message)) => comparison.print(json, *code, Some(message)),
