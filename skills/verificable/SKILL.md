@@ -3,7 +3,7 @@ name: verificable
 description: Turn requirements and Rust examples into tests and contracts. Check panic freedom and hax_lib contracts with Lean, generate property tests from preconditions, test concrete generics and Tokio code, and replay controlled async, thread and network simulations with Cargo.
 ---
 
-# Check Rust with Verificable 0.4.0
+# Check Rust with Verificable 0.5.0
 
 For a Rust project or file, scan individual source files and select supported
 functions and methods in place. Report exclusions and avoid claiming whole-project
@@ -148,7 +148,7 @@ and the rest of the verifier outside the proof.
 
 ## Start with a scan
 
-Check `cargo verificable --version`. Expect `verificable 0.4.0` for this guide.
+Check `cargo verificable --version`. Expect `verificable 0.5.0` for this guide.
 The 0.3.0 verifier audited and replayed extracted contracts without the
 [source equalities](#check-source-correspondence). Use the project's pinned
 tools when compatible. Install missing tools only within the user's authorization.
@@ -176,14 +176,14 @@ On Windows x86-64 MSVC, scan and init work natively. Use the same version
 in Linux under WSL for proofs. Rerun the command or Cargo tests inside WSL.
 Never silently install WSL or forward code elsewhere.
 
-If 0.4.0 is not yet on crates.io, run the Verificable install command
+If 0.5.0 is not yet on crates.io, run the Verificable install command
 from this version's checkout with `--path .` in place of
-`--version '=0.4.0' verificable`.
+`--version '=0.5.0' verificable`.
 
 ```sh
 rustup toolchain install 1.100.1 --profile minimal
 cli=$(mktemp -d)
-cargo +1.100.1 install --locked --root "$cli" --version '=0.4.0' verificable
+cargo +1.100.1 install --locked --root "$cli" --version '=0.5.0' verificable
 export PATH="$cli/bin:$PATH"
 rustup toolchain install nightly-2026-11-25 --profile minimal --component rustc-dev,rust-src,llvm-tools,miri
 elan toolchain install leanprover/lean4:v4.36.0
@@ -214,7 +214,7 @@ In Windows PowerShell, set `$env:DISABLE_TELEMETRY = '1'` and run
 `npx.cmd skills add gosuda/verificable --skill verificable --global`.
 Choose compatible agents. Alternatively, save [the skill from GitHub](https://raw.githubusercontent.com/gosuda/verificable/main/skills/verificable/SKILL.md)
 or the output of `cargo verificable --print-skill` as `verificable/SKILL.md`
-in a supported skills directory. The 0.4.0 CLI bundles this guidance.
+in a supported skills directory. The 0.5.0 CLI bundles this guidance.
 Older CLIs export their own snapshots. Use GitHub for the latest
 skill. Preserve existing files. Each Cargo package opts into tests separately.
 
@@ -625,7 +625,7 @@ runtime with one thread, a switch between two `.await`s cannot happen there.
 ## Explore schedules with the Rust library
 
 Shuttle file tests sample overlapping async calls. They reject `std::thread` and
-sockets. To model concurrency, use the 0.4.0 library in a Rust test or
+sockets. To model concurrency, use the 0.5.0 library in a Rust test or
 register a scenario below. The CLI never intercepts arbitrary threads
 or network traffic. Define the expected result independently and check
 both the return values and state after each step.
@@ -658,7 +658,7 @@ both the return values and state after each step.
 
 ### Reproduce a failure in a consumer project
 
-In a new Rust package, run `cargo add --dev 'verificable@=0.4.0'`. Save
+In a new Rust package, run `cargo add --dev 'verificable@=0.5.0'`. Save
 this test as `tests/retry.rs` and run `cargo test --test retry`. The first
 debit has already happened. If the timeout wins the race with the reply,
 this deliberately broken model pays again. The test passes when it
@@ -746,7 +746,7 @@ and states yourself. A matching interruption remains incomplete.
 
 ### Register simulations with Cargo
 
-In a trusted package with a direct Verificable 0.4.0 dev-dependency, put
+In a trusted package with a direct Verificable 0.5.0 dev-dependency, put
 one unconditional, top-level `verificable::dst_test!` per scenario in
 `tests/verificable_dst.rs`. Give each a unique simple name. Keep the
 standard Cargo test harness. If automatic test discovery is off, declare
@@ -762,7 +762,7 @@ toolchain's official Cargo for this build only. The fork can ignore
 private target directory.
 
 For a standalone example, start with an empty `src/lib.rs`. Copy
-[`mutex.rs`](https://github.com/gosuda/verificable/blob/v0.4.0/examples/refund_schedule/mutex.rs)
+[`mutex.rs`](https://github.com/gosuda/verificable/blob/v0.5.0/examples/refund_schedule/mutex.rs)
 from the checkout or unpacked crate to `tests/fixtures/withdraw.rs`.
 Save the following as `tests/verificable_dst.rs`. The network may lose a
 request but cannot charge it twice. Both threads ask for the same amount.
@@ -886,11 +886,11 @@ original test, input and seed.
 
 ### Register Tokio scenarios
 
-Enable the `tokio` feature on the package's direct Verificable 0.4.0
+Enable the `tokio` feature on the package's direct Verificable 0.5.0
 dev-dependency for these additional `dst_test!` engines. Use the same
 `tests/verificable_dst.rs` registration rules. The property takes an
 owned input and returns `()` or `Result<(), String>`. See the
-[two replies example](https://github.com/gosuda/verificable/blob/v0.4.0/README.md#register-tokio-scenarios).
+[two replies example](https://github.com/gosuda/verificable/blob/v0.5.0/README.md#register-tokio-scenarios).
 
 - With `tokio`, use `verificable::testing::dst::tokio` or the project's
   compatible Tokio 1.x dependency. Tokio time starts paused. Call
@@ -922,7 +922,7 @@ Never infer a Tokio schedule from a seed or from the failure recurring.
 ### Run the packaged simulations
 
 `cargo install` provides the CLI. Run these examples from a Verificable
-0.4.0 Git checkout or an unpacked source crate. The network example needs
+0.5.0 Git checkout or an unpacked source crate. The network example needs
 Rust. The Lean and combined examples also need Lean 4.36.0 and Lake.
 Choose a new file for each recording. Only the Git checkout includes
 the double-refund GIF and asciicast.
@@ -974,7 +974,7 @@ instances and Tokio properties need version 0.3.1 or later. Confirm
 the CLI and resolved library with `cargo verificable --version` and
 `cargo tree --locked -i verificable`. When authorized, update an older
 pin in its existing dependency section and run
-`cargo update -p verificable --precise 0.4.0` if needed. Keep proof
+`cargo update -p verificable --precise 0.5.0` if needed. Keep proof
 registrations from 0.1.2 and property-based tests from 0.2.0. Both pin
 contract headers. Older generated tests still compile. Version 0.1.0
 checks the original file and 0.1.1 also pins
@@ -983,7 +983,7 @@ scope. Both need a one-time, reviewed re-registration to pin headers.
 Register one supported file once. Use bare `init` for `src/lib.rs`.
 
 ```sh
-cargo add --dev 'verificable@=0.4.0'
+cargo add --dev 'verificable@=0.5.0'
 cargo verificable init packet.rs
 cargo test --test verificable -- --list
 cargo test
