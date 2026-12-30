@@ -864,6 +864,16 @@ distance to the bound, arithmetic safety and the exit condition. It keeps
 the original loop and any precondition. A recognized loop can still have
 open goals, for example when the step is zero.
 
+### Prove a Rust 2021 file
+
+Match the edition of the package that owns the source. Standalone proofs
+default to Rust 2024. For Rust 2021, run
+`cargo verificable --edition 2021 packet.rs`. For a file that also needs
+property tests, use `cargo verificable test --edition 2021 --prove packet.rs`.
+Both commands pass that edition to the Rust crate that hax translates to
+Lean. With `--json`, check `edition` alongside the result and scope.
+Rust 2018 supports testing only.
+
 ## Try it in an empty directory
 
 Save this as `plain.rs` and run `cargo verificable plain.rs`.
@@ -1018,7 +1028,7 @@ For a single file, use `--edition 2018`, `2021` or `2024` to match your
 `Cargo.toml`. The default is 2024. The last line of the file result names the
 edition that ran. The same code can behave differently across editions. For
 example, before 2024 a lock guard in the condition of an `if let` lives through
-the `else` branch. Proofs always read the file in the edition 2024.
+the `else` branch. Use the same [edition for proofs](#prove-a-rust-2021-file).
 
 Two arguments of the same type can be the same object if the function can change
 them through a shared reference, as in `swap(&a, &a)` for two `&Cell<u32>`. The caller
@@ -1894,7 +1904,10 @@ without changing the ID. Use the same Cargo scope for both runs. Check
   (did not compile), `unstable`, `timeout`, `error` and `not_run` separately.
   A survivor may be equivalent to the original for all allowed inputs.
 - Add `--pbt` or `--lean` for separate checks on supported standalone
-  functions. Each requires its own passing baseline. PBT looks for a
+  functions. Both use the package edition from Cargo, including an inherited
+  workspace edition. If a library or binary overrides it with another
+  edition, these checks report `unsupported`. Each requires its own passing
+  baseline. PBT looks for a
   reproduced counterexample. Lean rechecks the original contract against
   the edited body. Open goals are `unproven`. Neither changes the Cargo
   score. No mutation report verifies a function.
@@ -1970,6 +1983,13 @@ with 0.2.0 or later. Cargo runs the resolved library. Source correspondence,
 concrete generics and Tokio properties need library version 0.3.1 or
 later, even with a newer CLI.
 Installing the CLI or adding the dependency alone leaves your tests unchanged.
+
+For Rust 2021 proofs, use version 0.4.0 or later of both the CLI and the
+library. A new Rust 2021 registration reads the package edition on every
+run. Older proof registrations use Rust 2024. To migrate one, review the
+generated test, save an unmodified copy outside the package and move the
+generated file aside. Run `init` again with the original arguments. Compare
+the pinned contracts and scope before accepting the new registration.
 
 If your package compiles `#[hax_lib::…]` attributes in a normal build, run
 `cargo add 'hax-lib@=0.5.1'` to add a regular dependency. Unannotated Rust
@@ -2099,7 +2119,7 @@ Take `OLD.rs` from a protected, independently reviewed revision and record
 its commit SHA. Keep that file and your independent examples outside the
 proposed change. Use `NEW.rs` for the proposed source.
 
-`cargo verificable compare --baseline OLD.rs [--json] [--recheck] [--function NAME] NEW.rs`
+`cargo verificable compare --baseline OLD.rs [--json] [--recheck [--edition 2021|2024]] [--function NAME] NEW.rs`
 checks the two files. For the reservation example, compare all targets first,
 then check whether the new implementation still honors the old rule for one method.
 
@@ -2116,6 +2136,8 @@ review (5). Inspect `changes`, `baseline_scope` and `current_scope`.
 contract implies the other.
 
 `--recheck` asks Lean to prove the earlier contracts on the current bodies.
+For Rust 2021, use `--recheck --edition 2021` and check `recheck.edition`
+in the JSON. The default is 2024. One edition applies to the combined source.
 The source for this check combines the baseline declarations with the
 selected new bodies. Its JSON lists `recheck.theorems[].correspondence`.
 Changes to targets, signatures, types or coverage can prevent a recheck.
@@ -2140,6 +2162,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 ```
+
+For a Rust 2021 source, pass `verificable::testing::Edition::Rust2021`
+as the last argument to `Verifier::verify_in_edition`,
+`verify_contracts_in_edition`, `verify_selected_in_edition` or
+`verify_pinned_scope_in_edition`. Existing methods default to Rust 2024.
 
 `verify_contracts` requires a postcondition on every function. `verify`
 accepts a wholly unannotated file too. Both retain the strict whole-file
@@ -2445,7 +2472,7 @@ results across runs.
 
 ## Scope and trust
 
-- Use Rust 2024 and scalar `u8`, `u16`, `u32`, `u64` or `bool` values.
+- Use Rust 2021 or 2024 and scalar `u8`, `u16`, `u32`, `u64` or `bool` values.
   Free functions take at least one argument and return a scalar.
   Use lowercase ASCII names starting with a letter, simple arithmetic,
   comparisons, Boolean operators, immutable lets and `if/else` expressions.

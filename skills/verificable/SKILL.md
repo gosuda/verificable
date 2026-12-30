@@ -224,7 +224,13 @@ Scan inputs up to 2 MiB and 262,144 tokens. Excessive nesting and reserved
 Lean names can also block verification, for example `ok` anywhere, a function
 called `spec` or a type called `Unit`. Report the declaration that the blocker
 names. Rename it only with the user's agreement.
-Use Rust 2024, lowercase ASCII function names and scalar `u8`, `u16`,
+Match the package edition, including `edition.workspace = true`. For a
+Rust 2021 file use `cargo verificable --edition 2021 packet.rs` or
+`cargo verificable test --edition 2021 --prove packet.rs`. Check
+`edition` in JSON. Standalone proofs default to Rust 2024. Rust 2018
+supports testing only.
+
+Use lowercase ASCII function names and scalar `u8`, `u16`,
 `u32`, `u64` or `bool` values. Free functions need at least one parameter
 and a scalar return. Parameters pass by value except for an optional first
 [`&T` or `&mut T`](https://github.com/gosuda/verificable/blob/main/cases/references.rs).
@@ -955,6 +961,12 @@ If a normal build compiles `#[hax_lib::…]` attributes, add the regular
 dependency with `cargo add 'hax-lib@=0.5.1'`. Skip it for unannotated Rust
 or standalone files read only as text.
 
+Rust 2021 proofs require CLI and library version 0.4.0 or later.
+New Rust 2021 registrations read the package edition at runtime. Older
+proof tests use Rust 2024. For a 2021 package, compare a fresh registration
+with the previous one using the reviewed migration procedure below.
+Preserve pinned contracts, scope and any user edits.
+
 Existing proof tests from `init` require the 0.1.2 library or later.
 Existing property tests from `init --test` require 0.2.0 or later.
 Cargo runs the resolved library. Source correspondence, concrete
@@ -1147,7 +1159,9 @@ Cache dependencies first. Runs are offline and use the lockfile if present.
    library mutations is advisory. A score cannot establish a proof.
 
 With `mutate --pbt --lean`, read each observer's baseline and changed
-result separately. A reproduced PBT counterexample does not change the
+result separately. Check that both use the package edition. A library
+or binary with a conflicting edition leaves these checks unsupported.
+A reproduced PBT counterexample does not change the
 Cargo score. A Lean failure with open goals is `unproven`. To test one
 function independently even if Lean supports it, use
 `cargo verificable test --pbt --function NAME FILE.rs`. This opt-in
@@ -1204,7 +1218,9 @@ no proof tools. Exit 0 can still miss a bug in the function body.
 
 Report changes to signatures, caller obligations, results, preserved or
 updated state, targets and scope. Treat unknown implications as unresolved.
-Use `--recheck` to try the earlier contracts on the new bodies. Add
+Use `--recheck` to try the earlier contracts on the new bodies. For Rust
+2021, use `--recheck --edition 2021` and check `recheck.edition` in JSON.
+The default is 2024. Add
 `--function NAME` for one target and report that limit. Check
 `recheck.status`, `recheck.theorems[].correspondence` and
 `recheck.replayed` for the baseline declarations with current bodies. Treat

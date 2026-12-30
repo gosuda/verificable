@@ -48,6 +48,20 @@ fn the_exported_skill_is_the_file_in_the_repository() {
 }
 
 #[test]
+fn both_guides_select_the_rust_edition_for_proofs_and_rechecks() {
+    for text in [README, SKILL] {
+        for example in [
+            "cargo verificable --edition 2021 packet.rs",
+            "cargo verificable test --edition 2021 --prove packet.rs",
+            "--recheck --edition 2021",
+            "recheck.edition",
+        ] {
+            assert!(text.contains(example), "missing {example}");
+        }
+    }
+}
+
+#[test]
 fn both_guides_offer_separate_preview_and_write_prompts() {
     fn prompts(text: &str) -> Vec<&str> {
         text.split("```text\n")

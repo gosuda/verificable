@@ -117,6 +117,20 @@ jobs:
           grep -q '^VERIFICABLE GOALS increment 4$' prove.log
           grep -q '^VERIFICABLE GOALS valid_length 3$' prove.log
           test "$(grep -c '^\[vrml.ladder\] discharged by grind' prove.log)" -eq 7
+      - name: Extract and replay both packet contracts with Rust 2021
+        if: *proof
+        run: |
+          export PATH="$RUNNER_TEMP/install/bin:$PATH"
+          cargo verificable --edition 2021 --json --keep "$RUNNER_TEMP/edition2021" cases/packet.rs | tee "$RUNNER_TEMP/edition2021.json"
+          grep -Fx 'edition = "2021"' "$RUNNER_TEMP/edition2021/Cargo.toml"
+          python3 - "$RUNNER_TEMP/edition2021.json" <<'PY'
+          import json, sys
+          with open(sys.argv[1]) as output:
+              result = json.load(output)
+          assert result["edition"] == "2021" and result["file_verified"] is True
+          assert result["replayed"] == 2
+          assert {t["target"] for t in result["theorems"]} == {"increment", "valid_length"}
+          PY
       # On a PR the Rust suites have their own empty cache. They never warm
       # the proof runner or see the installed CLI during bootstrap.
       - name: Run the full suite and replay the repository contract on Rust 1.89
