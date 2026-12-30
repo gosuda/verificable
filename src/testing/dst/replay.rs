@@ -22,6 +22,8 @@ pub(in crate::testing) struct Replay {
     pub path_seed: Option<u64>,
     input: String,
     pub choices: String,
+    // Supplied only by the separate regression runner, never by a token.
+    pub corpus: Option<crate::testing::corpus::Expectation>,
     digest: String,
     // A valid compressed stream may differ between encoders. On replay,
     // compare the complete decoded body and return the original command.
@@ -30,6 +32,11 @@ pub(in crate::testing) struct Replay {
 
 pub(super) fn changed() -> Error {
     Error::Input("DST replay changed input, choices, observations or failure".into())
+}
+
+// Stream observations, including changed states too large for a receipt.
+pub(in crate::testing) fn digest(value: &impl Serialize) -> String {
+    bounded::Hash::json(value)
 }
 
 pub(super) fn serialize<C: Serialize>(input: &C) -> Result<String, Error> {
@@ -50,6 +57,10 @@ fn needs_text(value: &Value) -> bool {
 }
 
 impl Replay {
+    pub(in crate::testing) fn corpus_input(&self) -> Result<String, Error> {
+        input::ordered(&self.input)
+    }
+
     fn displayed_input(&self) -> Result<(Value, Option<Value>), Error> {
         let input = serde_json::from_str(&self.input).map_err(|_| changed())?;
         if needs_text(&input) {
@@ -141,6 +152,7 @@ impl Replay {
             path_seed,
             input,
             choices,
+            corpus: None,
             digest,
             original: Some(token.to_owned()),
         };
@@ -285,6 +297,7 @@ impl Failure {
             path_seed: self.path_seed,
             input: text,
             choices: self.choices,
+            corpus: None,
             digest: self.details.digest,
             original: None,
         };

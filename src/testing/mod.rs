@@ -30,6 +30,7 @@ mod analyze;
 mod asynchronous;
 pub mod cases;
 mod contract;
+pub mod corpus;
 pub mod dst;
 mod edition;
 mod execute;

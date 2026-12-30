@@ -60,6 +60,20 @@ pub fn threads<C: Eq + Serialize + DeserializeOwned>(
         }
         let mut path = program.replay_input(&input, &trace)?;
         path.run.seed = record.path_seed;
+        if let Some(expected) = &record.corpus {
+            if path.run.trace != trace
+                || trace.is_empty()
+                || !matches!(path.run.outcome, Outcome::Complete | Outcome::Failed(()))
+            {
+                return Err(replay::changed());
+            }
+            let reason = violation(&input, &path, &check);
+            return expected.controlled(
+                format_args!("{:?}", path.run.trace),
+                format_args!("{input:?} {:?} {:?}", path.states, path.run.outcome),
+                reason.as_deref(),
+            );
+        }
         let reason = violation(&input, &path, &check).ok_or_else(replay::changed)?;
         let bad = failure(&input, &path, record.schedule_seed, reason)
             .record(ctx, plan.input, batch.seed)?;
