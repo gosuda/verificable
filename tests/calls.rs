@@ -511,6 +511,27 @@ fn named_test_registrations_also_require_headers_for_unannotated_dependencies() 
 }
 
 #[test]
+fn a_method_with_the_same_result_as_a_supported_branch_stays_out_of_the_call_graph() {
+    let source = include_str!("../cases/chain.rs");
+    let methods = source.replace("if n > 10 { 10 } else { n }", "n.min(10)");
+    assert_ne!(methods, source);
+    for input in [
+        methods.clone(),
+        methods
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    ] {
+        let graph = scan_with_calls(&input, Some("quote")).unwrap();
+        assert!(!graph.blockers.is_empty(), "{graph:?}");
+        assert!(graph.calls.is_empty());
+        assert!(graph.targets.is_empty());
+        assert!(graph.excluded.iter().any(|t| t.name == "cap"));
+    }
+}
+
+#[test]
 fn exclusions_explain_unresolved_calls_and_cycles() {
     for (source, why) in [
         (

@@ -880,13 +880,23 @@ selected proofs. Review the exclusions before choosing a narrower scope.
 `--strict` requires a complete standalone file of free functions. Missing
 targets, unsupported explicit contracts and mixed contract modes block a run.
 
-For a [same-file call](https://github.com/gosuda/verificable/blob/main/cases/calls.rs)
-such as `choose(y, x)`, run `cargo verificable cases/calls.rs`
-from the repository root. The caller's entire body must be one direct call
-using scalar parameters. The helper must have no calls, loops or `requires`. Keep
-the file to free functions and an optional test module. The default command
-and `verify_selected(source, None)` check both contracts and the argument
-order. Selecting only the caller fails. The strict APIs still exclude calls.
+To check a chain of scalar free functions in one file, start with
+[the price example](https://github.com/gosuda/verificable/blob/main/cases/chain.rs).
+
+```sh
+cargo verificable scan --json --function quote cases/chain.rs
+cargo verificable --function quote cases/chain.rs
+```
+
+Selecting `quote` brings in `price` and `cap`. Each function has its own
+proof. The checks also cover how arguments and results flow at each call
+and whether each reached call satisfies the helper's `requires`. For
+[nested and repeated calls](https://github.com/gosuda/verificable/blob/main/cases/call_expressions.rs),
+inspect each call site. The scan lists dependencies before any proof runs.
+Keep calls direct and unqualified. An explicit `if` in `cap` works here.
+Replacing it with `n.min(10)` requires method resolution and blocks this proof.
+Recursive calls, imports, calls in contracts and the strict APIs remain
+outside this form of verification.
 
 To check a [borrowed scalar](https://github.com/gosuda/verificable/blob/main/cases/references.rs),
 run `cargo verificable cases/references.rs`. In the contract for
@@ -2808,9 +2818,8 @@ results across runs.
 - Omit contracts entirely or give each eligible target one `#[hax_lib::ensures]`
   and at most one `#[hax_lib::requires]`. Unsupported explicit contracts
   block selection. A private inline `#[cfg(test)] mod tests` may remain.
-- Apart from the [one-step calls](#check-a-function-in-place) described above,
-  targets must be self-contained. Use integration tests for
-  [call chains and helper preconditions](https://github.com/gosuda/verificable/issues/4).
+- Apart from the [same-file calls](#check-a-function-in-place) described above,
+  targets must be self-contained. Test cross-module interactions with Cargo.
   Cover [nested fields and multiple borrows](https://github.com/gosuda/verificable/issues/5)
   with state assertions and [loops with multiple changing values](https://github.com/gosuda/verificable/issues/6)
   with property tests. External constants, macro expansion, conditional

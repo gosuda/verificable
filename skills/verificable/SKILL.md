@@ -250,11 +250,14 @@ target in place. Report its source name, extracted wrapper and exclusions.
 Bare `cargo verificable FILE.rs` attempts all eligible targets.
 Use `--strict` for standalone files of free functions without calls.
 
-For a [same-file helper](https://github.com/gosuda/verificable/blob/main/cases/calls.rs),
-run the default check on the file to prove both functions. The caller's
-entire body must be one direct call using scalar parameters. The helper
-must have no calls, loops or `requires`. Keep this input to free functions and
-an optional test module. Check both theorem names and the argument order.
+For [same-file calls](https://github.com/gosuda/verificable/blob/main/cases/chain.rs),
+run `cargo verificable scan --json --function quote cases/chain.rs`, then
+`cargo verificable --function quote cases/chain.rs`. Include every reachable
+helper in the review. Check the separate proofs for `quote`, `price` and
+`cap`, the argument and result mapping, and the precondition at each reached
+call. Keep direct calls to scalar free functions by value. Imports, qualified
+paths, method calls like `n.min(10)`, recursion and calls inside contracts
+can block verification. Preserve the original and report the exclusion.
 
 For a [counter loop](https://github.com/gosuda/verificable/blob/main/ci/loops.sh),
 keep the original body and preconditions. One unsigned argument supplies
