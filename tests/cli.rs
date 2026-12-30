@@ -1,4 +1,5 @@
-use std::{fs, process::Command};
+use serde_json::Value;
+use std::{fs, path::Path, process::Command};
 
 fn cli() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_cargo-verificable"));
@@ -27,7 +28,8 @@ fn information_flags_only_succeed_alone() {
         } else if matches!(flag, "-h" | "--help") {
             assert!(stdout.contains(concat!("verificable@=", env!("CARGO_PKG_VERSION"))));
             assert!(stdout.contains("compare --baseline OLD.rs"));
-            assert!(stdout.contains("[--recheck] [--function NAME] NEW.rs"));
+            assert!(stdout.contains("[--strict|--function NAME] [--edition 2021|2024]"));
+            assert!(stdout.contains("[--recheck [--edition 2021|2024]] [--function NAME]"));
             assert!(stdout.contains("5 review required"));
         } else {
             assert_eq!(
@@ -51,6 +53,7 @@ fn separator_treats_options_and_subcommands_as_literal_paths() {
         "--help",
         "--version",
         "--print-skill",
+        "--edition",
         "compare",
     ] {
         fs::write(
@@ -67,6 +70,138 @@ fn separator_treats_options_and_subcommands_as_literal_paths() {
         assert!(String::from_utf8_lossy(&output.stderr).contains("no_contract needs"));
         assert!(output.stdout.is_empty());
     }
+}
+
+// Keep the subject manifest for inspection but never use installed proof tools.
+fn proof_error(dir: &Path, args: &[&str], code: i32) -> Value {
+    let out = cli()
+        .current_dir(dir)
+        .env("PATH", dir)
+        .env("CARGO_HOME", dir)
+        .args(args)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(code), "{args:?} {out:?}");
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["exit_code"], code);
+    assert_eq!(v["verified"], false);
+    assert_eq!(v["file_verified"], false);
+    assert_eq!(v["replayed"], 0);
+    assert!(!v.to_string().contains("PRIVATE"));
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("PRIVATE"));
+    if code == 2 {
+        assert_eq!(v["status"], "input_error");
+        assert!(!dir.join("proof").exists());
+    }
+    v
+}
+
+#[test]
+fn each_proof_mode_prepares_the_requested_edition_for_extraction() {
+    for (flags, scope, strict) in [
+        (&[][..], "file", false),
+        (&["--strict"], "file", true),
+        (&["--function", "increment"], "function", false),
+    ] {
+        for (edition, year) in [
+            (&[][..], "2024"),
+            (&["--edition", "2021"], "2021"),
+            (&["--edition", "2024"], "2024"),
+        ] {
+            let workspace = verificable::Workspace::create(None).unwrap();
+            let dir = workspace.dir();
+            fs::write(dir.join("file.rs"), include_str!("../cases/packet.rs")).unwrap();
+            let args = [flags, edition, &["file.rs", "--keep", "proof"]].concat();
+            let report = proof_error(dir, &args, 3);
+            assert_eq!(report["edition"], year);
+            assert_eq!(report["scope"], scope);
+            assert_eq!(report["strict"], strict);
+            assert_eq!(report["status"], "tool_error");
+            let manifest = fs::read_to_string(dir.join("proof/Cargo.toml")).unwrap();
+            let manifest: toml::Table = toml::from_str(&manifest).unwrap();
+            assert_eq!(manifest["package"]["edition"].as_str(), Some(year));
+        }
+    }
+}
+
+#[test]
+fn invalid_proof_editions_are_usage_errors_before_reading_or_creating_a_workspace() {
+    let dir = tempfile::tempdir().unwrap();
+    for flags in [
+        &["--edition", "2018"][..],
+        &["--edition", "2015"],
+        &["--edition", "PRIVATE"],
+        &["--edition", "2021", "--edition", "2024"],
+        &["--edition", "2024", "--edition", "2024"],
+        &["--edition"],
+    ] {
+        let args = [&["--keep", "proof", "PRIVATE.rs"][..], flags].concat();
+        let v = proof_error(dir.path(), &args, 2);
+        assert_eq!(v["error"]["kind"], "usage");
+        assert_eq!(v.get("edition"), Some(&Value::Null));
+        let message = v["error"]["message"].as_str().unwrap();
+        assert!(message.contains("--edition"), "{message}");
+        if flags.contains(&"2018") {
+            assert!(message.contains("2021 or 2024") && message.contains("testing only"));
+        }
+    }
+}
+
+#[test]
+fn a_missing_keep_directory_cannot_turn_an_edition_into_a_filename() {
+    let workspace = verificable::Workspace::create(None).unwrap();
+    let dir = workspace.dir();
+    fs::write(dir.join("2018"), "fn ident(x: u8) -> u8 { x }").unwrap();
+    let v = proof_error(dir, &["--keep", "--edition", "2018"], 2);
+    assert_eq!(v["error"]["kind"], "usage");
+    assert!(v["edition"].is_null());
+    assert!(!dir.join("--edition").exists());
+    let args = ["--keep", "./--edition", "--edition", "2021", "2018"];
+    let v = proof_error(dir, &args, 3);
+    assert_eq!(v["edition"], "2021");
+    assert!(dir.join("--edition/Cargo.toml").is_file());
+}
+
+#[test]
+fn valid_edition_survives_read_and_input_errors_without_a_proof() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("invalid.rs"), "fn /* PRIVATE */").unwrap();
+    fs::write(
+        dir.path().join("blocked.rs"),
+        "mod hidden; fn ident(x: u8) -> u8 { x }",
+    )
+    .unwrap();
+    for (file, kind) in [
+        ("PRIVATE.rs", "read"),
+        ("invalid.rs", "syntax"),
+        ("blocked.rs", "input"),
+    ] {
+        let args = [file, "--edition", "2021", "--strict", "--keep", "proof"];
+        let v = proof_error(dir.path(), &args, 2);
+        assert_eq!(v["edition"], "2021");
+        assert_eq!(v["strict"], true);
+        assert_eq!(v["error"]["kind"], kind);
+    }
+}
+
+#[test]
+fn scan_is_still_edition_independent() {
+    let out = cli()
+        .args(["scan", "--json", "cases/packet.rs"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let scan: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(scan["status"], "scan");
+    assert_eq!(scan["verified"], false);
+    assert!(scan.get("edition").is_none());
+    let out = cli()
+        .args(["scan", "--edition", "2021", "--json", "cases/packet.rs"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
 }
 
 #[test]
