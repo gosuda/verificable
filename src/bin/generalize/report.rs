@@ -26,13 +26,15 @@ pub(super) struct TargetReport {
 }
 
 #[derive(Serialize)]
-struct Test {
+pub(super) struct Test {
     function: String,
     path: String,
     line: usize,
     column: usize,
     action: &'static str,
     proposal: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proposal_sha256: Option<String>,
     reason: String,
 }
 
@@ -52,7 +54,13 @@ fn display(path: &Path) -> String {
 }
 
 impl TargetReport {
-    pub fn test(&mut self, at: &Location<'_>, action: &'static str, proposal: &str, reason: &str) {
+    pub fn test(
+        &mut self,
+        at: &Location<'_>,
+        action: &'static str,
+        proposal: &str,
+        reason: &str,
+    ) -> &mut Test {
         self.tests.push(Test {
             function: at.function.into(),
             path: display(at.path),
@@ -60,8 +68,10 @@ impl TargetReport {
             column: at.start.column + 1,
             action,
             proposal: proposal.into(),
+            proposal_sha256: None,
             reason: reason.into(),
         });
+        self.tests.last_mut().unwrap()
     }
 }
 
