@@ -26,7 +26,12 @@ Review before committing. These advisory GitHub pull request jobs run PR
 build scripts and tests, including from forks, on GitHub-hosted Ubuntu.
 They need a committed Cargo.lock and public dependencies. They sample added
 or edited Rust lines under src/ using the default Cargo scope. A sample
-is not a proof. Do not give these jobs secrets or shared writable caches.";
+is not a proof. Do not give these jobs secrets.
+
+Both jobs use --incremental and report how many checks were reused. Only
+same-repository PRs can restore and save successful results for the same
+PR, base commit, platform, tool version and check. Forks run the full
+sample without a shared cache. Each run validates its own report.";
 
 type Failure = (u8, String);
 
