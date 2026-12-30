@@ -24,7 +24,8 @@ prefix = f"verificable-{release}/"
 tracked = git("ls-tree", "-r", "--name-only", "HEAD", "--", "src", "tests", "lean",
               "cases", "examples/network.rs", "examples/lean_schedule",
               "examples/refund_schedule", "examples/tokio_refund.rs", "examples/fault_refund.rs",
-              "examples/minimal_scenario.rs", "skills/verificable",
+              "examples/minimal_scenario.rs", "examples/refund_history.rs",
+              "examples/refund_recovery.rs", "skills/verificable",
               "demo/quota/quota.rs", "demo/quota/reproduce.sh",
               "demo/check.sh", "demo/grid", "demo/packet", "demo/refund", "demo/seller-balance",
               "README.md", "Cargo.lock", "LICENSE", "NOTICE").decode().splitlines()
@@ -94,7 +95,8 @@ with tarfile.open(archive, "r:gz") as package:
           and examples.get("refund_schedule") == "examples/refund_schedule/main.rs"
           and all(path in names for path in examples.values()),
           "missing network, Lean or refund example or packaged example source")
-    for name in ("tokio_refund", "fault_refund"):
+    check("cases/refund_history.rs" in names, "missing sequential refund contract")
+    for name in ("tokio_refund", "fault_refund", "refund_history", "refund_recovery"):
         check(any(e["name"] == name and e["path"] == f"examples/{name}.rs"
                   and e.get("required-features") == ["tokio"] for e in manifest["example"]),
               f"expected {name} behind the tokio feature")

@@ -131,6 +131,18 @@ jobs:
           assert result["replayed"] == 2
           assert {t["target"] for t in result["theorems"]} == {"increment", "valid_length"}
           PY
+      - name: Prove the sequential rule used by the refund history checker
+        if: *proof
+        run: |
+          export PATH="$RUNNER_TEMP/install/bin:$PATH"
+          cargo verificable --strict --json cases/refund_history.rs | tee "$RUNNER_TEMP/refund-rule.json"
+          python3 - "$RUNNER_TEMP/refund-rule.json" <<'PY'
+          import json, sys
+          with open(sys.argv[1]) as output:
+              result = json.load(output)
+          assert result["file_verified"] is True and result["replayed"] == 1
+          assert [item["target"] for item in result["theorems"]] == ["refund"]
+          PY
       # On a PR the Rust suites have their own empty cache. They never warm
       # the proof runner or see the installed CLI during bootstrap.
       - name: Run the full suite and replay the repository contract on Rust 1.89
@@ -147,6 +159,7 @@ jobs:
           cargo +1.89.0 test --locked --features tokio --lib --target-dir "$RUNNER_TEMP/msrv" -- testing::sim:: testing::dst:: testing::fault::
           cargo +1.89.0 run --locked --features tokio --example tokio_refund --target-dir "$RUNNER_TEMP/msrv"
           cargo +1.89.0 run --locked --features tokio --example fault_refund --target-dir "$RUNNER_TEMP/msrv"
+          cargo +1.89.0 test --locked --features tokio --test history --test recovery --target-dir "$RUNNER_TEMP/msrv"
       - name: Build and test from source before adding the installed CLI to PATH
         if: *rust
         id: bootstrap
@@ -163,7 +176,7 @@ jobs:
           grep -Eq '^test testing::dst::tests_runtime::.* \.\.\. ok$' "$RUNNER_TEMP/tokio.log"
           test "$(grep -Ec '^test dst::async_scenarios::.* \.\.\. ok$' "$RUNNER_TEMP/tokio.log")" -ge 2
           cargo +1.100.1 test --locked --features tokio --doc -- testing::sim testing::dst testing::fault
-          cargo +1.100.1 test --locked --features tokio --test fault_refund
+          cargo +1.100.1 test --locked --features tokio --test fault_refund --test history --test recovery
       - name: Use the installed candidate for the remaining checks
         run: echo "$RUNNER_TEMP/install/bin" >> "$GITHUB_PATH"
       - name: Replay the packaged schedules and reject mismatched refund records
@@ -179,6 +192,8 @@ jobs:
           grep -Eq '^sim exact replay: input=\(1, 100\) decisions=\[[^]]' "$RUNNER_TEMP/refund.log"
           grep -Fq 'Tokio input only: (1, 100) passed with deduplication' "$RUNNER_TEMP/refund.log"
           cargo run --locked --features tokio --example fault_refund
+          cargo run --locked --features tokio --example refund_history
+          cargo run --locked --features tokio --example refund_recovery
           bash examples/lean_schedule/check.sh
           cargo test --locked --example refund_schedule -- --include-ignored --test-threads=1
       - name: Check local proof prerequisites with the installed CLI
