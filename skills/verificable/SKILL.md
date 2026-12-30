@@ -1072,6 +1072,8 @@ Have the owner review the `review` object. Keep the approved nonempty set
 of targets and their header hashes outside the proposed changes. Repeat
 the command with `--prove --required ../required.json`. Preserve failures
 for removed or altered declarations. An inventory alone establishes no proof.
+If a batch leaves open goals, inspect the per-function retries. Each caller
+needs its full set of helper proofs. Count each proved inventory row once.
 The proof rechecks the standalone source. List its assumptions separately
 from what Cargo built. Never upgrade partial or missing evidence to success.
 

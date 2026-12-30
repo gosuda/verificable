@@ -1347,7 +1347,10 @@ required declaration cannot borrow evidence from the earlier report.
 Incomplete discovery, including unresolved generated items, can exit 8.
 Exit 0 from a plain inventory means discovery completed. With `--prove`,
 each proof covers the selected standalone source under its reported
-assumptions. The linked executable remains outside that claim.
+assumptions. If a batch leaves a goal open, Verificable retries each
+function with its required helpers. A caller needs replayed proofs for
+its whole call chain. The report counts each proved function once.
+The linked executable remains outside that claim.
 
 ### Register deterministic simulations
 

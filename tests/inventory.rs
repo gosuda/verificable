@@ -1,5 +1,5 @@
 //! Use actual Cargo and rustc evidence from small, locked, dependency-free
-//! workspaces. No proof tools are needed unless the ignored test is requested.
+//! workspaces. No proof tools are needed unless the ignored tests are requested.
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{fmt::Write, fs, path::Path, process::Command};
@@ -949,4 +949,33 @@ fn unsupported_editions_are_inventoried_without_attempting_proofs() {
             .unwrap()
             .contains("2021 or 2024")
     );
+}
+
+#[test]
+#[ignore = "runs the installed hax, Lean, audit and kernel replay tools"]
+fn retry_replays_callers_without_hiding_an_unrelated_open_goal() {
+    let tmp = project(
+        "pub fn cap(n:u8)->u8 { if n>10 {10} else {n} }
+         pub fn price(n:u8)->u8 { cap(n) }
+         pub fn quote(n:u8)->u8 { price(n) }
+         pub fn overflow(n:u8)->u8 { n+1 }",
+    );
+    let root = tmp.path();
+    let original = run(root, &[], 0);
+    put(root, "required.json", &original["review"].to_string());
+    let report = run(root, &["--prove", "--required", "required.json"], 1);
+    assert_eq!(report["summary"]["selected"], 4);
+    assert_eq!(report["summary"]["proved"], 3);
+    assert_eq!(report["replayed"], 3);
+    assert_eq!(report["required_met"], false);
+    for name in ["cap", "price", "quote"] {
+        let row = item(&report, name);
+        assert_eq!(row["status"], "proved");
+        assert_eq!(row["proof"]["name"], format!("subject.{name}.spec.proof"));
+        assert_eq!(row["proof"]["replayed"], true);
+    }
+    let overflow = item(&report, "overflow");
+    assert_eq!(overflow["status"], "open_goals");
+    assert!(!overflow["proved"].as_bool().unwrap());
+    assert!(overflow["proof"].is_null());
 }
