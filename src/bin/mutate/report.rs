@@ -220,7 +220,7 @@ impl Report {
     ) {
         let counts = self.counts();
         if json {
-            let result = json!({
+            let mut result = json!({
                 "schema": SCHEMA, "command":"mutate", "version":env!("CARGO_PKG_VERSION"),
                 "backend":self.backend,"status":status,"exit_code":code,"error":error,
                 "file_verified":false,"verified":false,
@@ -229,6 +229,7 @@ impl Report {
                 "baseline":self.baseline, "summary":counts, "mutants":self.mutants,
                 "skipped":self.skipped, "comparison":self.comparison,
             });
+            verificable::incremental::annotate(&mut result);
             println!("{result}");
             return;
         }
