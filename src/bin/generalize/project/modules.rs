@@ -97,17 +97,19 @@ pub(super) fn deduplicate(target: &mut Target, files: &BTreeMap<PathBuf, Source>
                 return true;
             }
             let id = &test.sig.ident;
+            let start = id.span().start();
             let key = (
                 module.path.clone(),
                 qualify(&module.name, &id.to_string()),
-                id.span().start().line,
+                start.line,
             );
             match seen.entry(key) {
                 Entry::Vacant(entry) => {
-                    entry.insert(index);
+                    entry.insert((index, BTreeSet::from([start.column])));
                     true
                 }
-                Entry::Occupied(entry) => {
+                Entry::Occupied(mut entry) => {
+                    let (first, columns) = entry.get_mut();
                     // Separate inline declarations can share a line without
                     // loading a file twice. No edit is safe in that case.
                     if !shared {
@@ -115,13 +117,14 @@ pub(super) fn deduplicate(target: &mut Target, files: &BTreeMap<PathBuf, Source>
                             "ambiguous test declarations on the same line".into()
                         });
                     }
-                    if let Some(kept) = previous.get_mut(*entry.get()) {
+                    if let Some(kept) = previous.get_mut(*first) {
                         kept.test_only |= module.test_only;
                         if kept.hold.is_none() {
                             kept.hold = module.hold.clone();
                         }
                     }
-                    false
+                    // Only a second load of the same token is redundant.
+                    columns.insert(start.column)
                 }
             }
         });

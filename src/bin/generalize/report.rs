@@ -30,6 +30,7 @@ struct Test {
     function: String,
     path: String,
     line: usize,
+    column: usize,
     action: &'static str,
     proposal: String,
     reason: String,
@@ -38,7 +39,7 @@ struct Test {
 pub(super) struct Location<'a> {
     pub function: &'a str,
     pub path: &'a Path,
-    pub line: usize,
+    pub start: proc_macro2::LineColumn,
 }
 
 fn display(path: &Path) -> String {
@@ -55,7 +56,8 @@ impl TargetReport {
         self.tests.push(Test {
             function: at.function.into(),
             path: display(at.path),
-            line: at.line,
+            line: at.start.line,
+            column: at.start.column + 1,
             action,
             proposal: proposal.into(),
             reason: reason.into(),

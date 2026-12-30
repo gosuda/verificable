@@ -357,6 +357,7 @@ mod repeated {{ {test} }} #[cfg(test)] mod repeated {{ {test} }}
         ("checks::inner", 2),
         ("other", 1),
         ("local", 2),
+        ("repeated", 2),
     ] {
         assert_eq!(
             out.matches(&format!("function=common::{name}::bound "))
@@ -370,7 +371,7 @@ mod repeated {{ {test} }} #[cfg(test)] mod repeated {{ {test} }}
         "{out}"
     );
     assert!(
-        out.contains("Discovered 7 test")
+        out.contains("Discovered 8 test")
             && !out.contains("action=convert")
             && out.contains("ambiguous test declarations")
             && out.contains("multiple Cargo targets"),

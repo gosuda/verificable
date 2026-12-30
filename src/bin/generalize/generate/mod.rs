@@ -306,17 +306,17 @@ pub(super) fn plan<'a>(
                         continue;
                     }
                     let name = module.qualify(&test.sig.ident.to_string());
-                    let line = test.sig.ident.span().start().line;
+                    let start = test.sig.ident.span().start();
                     let location = Location {
                         function: &name,
                         path: display,
-                        line,
+                        start,
                     };
                     if let Some(mark) = marker(test) {
                         // A matching sibling can precede its original. Wait
                         // until its exact bytes and any pins have been checked.
                         if mode == Mode::Replace && mark.starts_with(" write ") {
-                            prior_additions.push((name, line));
+                            prior_additions.push((name, start));
                         } else {
                             rows.test(&location, "unchanged", "keep", "already generalized");
                         }
@@ -446,11 +446,11 @@ pub(super) fn plan<'a>(
                         }
                     }
                 }
-                for (name, line) in prior_additions {
+                for (name, start) in prior_additions {
                     let location = Location {
                         function: &name,
                         path: display,
-                        line,
+                        start,
                     };
                     if let Some(original) = merged.get(&name) {
                         rows.test(

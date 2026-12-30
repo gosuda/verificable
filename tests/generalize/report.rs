@@ -139,3 +139,21 @@ fn usage_conflict_and_validation_errors_keep_one_report_without_success_counts()
     assert_eq!(failed["summary"]["validated_tests"], 0);
     assert_eq!(read(root, file), bad);
 }
+
+#[test]
+fn same_line_branches_with_different_source_columns_are_not_one_test() {
+    let dir = package();
+    let root = dir.path();
+    let source = "#[cfg(unix)] mod os { #[test] fn run() {} } #[cfg(not(unix))] mod os { #[test] fn run() {} }";
+    put(root, "tests/platform.rs", source);
+    let output = report(root, &["--test", "platform"], 0);
+    let tests = output["targets"][0]["tests"].as_array().unwrap();
+    assert_eq!(tests.len(), 2);
+    let columns = source.match_indices("run()").map(|(i, _)| i + 1);
+    for (test, column) in tests.iter().zip(columns) {
+        assert_eq!(test["function"], "os::run");
+        assert_eq!(test["line"], 1);
+        assert_eq!(test["column"], column);
+        assert_eq!(test["action"], "hold");
+    }
+}
