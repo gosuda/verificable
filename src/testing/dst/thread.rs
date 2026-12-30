@@ -61,10 +61,14 @@ pub fn threads<C: Eq + Serialize + DeserializeOwned>(
         let mut path = program.replay_input(&input, &trace)?;
         path.run.seed = record.path_seed;
         if let Some(expected) = &record.corpus {
-            if path.run.trace != trace
-                || trace.is_empty()
-                || !matches!(path.run.outcome, Outcome::Complete | Outcome::Failed(()))
-            {
+            // A worker can panic during setup, before its first shared
+            // operation. Completing without a decision cannot establish a pass.
+            let finished = match path.run.outcome {
+                Outcome::Failed(()) => true,
+                Outcome::Complete => !trace.is_empty(),
+                _ => false,
+            };
+            if !finished || path.run.trace != trace {
                 return Err(replay::changed());
             }
             let reason = violation(&input, &path, &check);
