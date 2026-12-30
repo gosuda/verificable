@@ -14,6 +14,11 @@
 //! requested generated count. It leaves fixed input lists intact.
 //! With [`crate::requires!`], `dst.probes` counts independent precondition
 //! checks separately from `dst.attempts`. Probes never count as model paths.
+//! For controlled schedules, `dst.samples` counts finished samples, including
+//! failures and the first two round robins on each input. `dst.seeded_samples`
+//! counts only those drawn from the seed. `dst.seeded_starts` also includes
+//! a seeded path interrupted before finishing. Exact replay draws no samples.
+//! Real Tokio properties have no controlled sampling counts.
 //! JSON summaries with `seed_scope` set to `default` retain the project seed.
 //! Read `targets[].dst.seed` for each scenario. A single replay reports its
 //! original seed at every level.
@@ -63,7 +68,7 @@ pub use thread::threads;
 
 use super::{
     Edition,
-    cases::{Batch, Cases, Report, Status},
+    cases::{Batch, Cases, Report, Sampling, Status},
 };
 use crate::Error;
 use serde::{Serialize, de::DeserializeOwned};
@@ -226,7 +231,7 @@ impl Context<'_> {
     }
 }
 
-fn result<F>(report: &Report<F>, failure: Option<Value>) -> Value {
+fn result<F>(report: &Report<F>, failure: Option<Value>, sampling: Option<Sampling>) -> Value {
     let status = match report.status {
         Status::Passed | Status::Sampled if report.steps == 0 => "empty",
         Status::Passed => "passed",
@@ -237,7 +242,7 @@ fn result<F>(report: &Report<F>, failure: Option<Value>) -> Value {
         Status::Error => "error",
         Status::Failed => "failed",
     };
-    json!({
+    let mut event = json!({
         "status": status, "seed": report.seed, "inputs": report.inputs,
         "generation": report.generation.map(|mode| mode.as_str()), "probes": report.probes,
         "attempts": report.attempts, "rejected": report.rejected, "duplicates": report.duplicates,
@@ -245,7 +250,12 @@ fn result<F>(report: &Report<F>, failure: Option<Value>) -> Value {
         "steps": report.steps, "interrupted": report.interrupted, "failures": report.failures,
         "failure": failure, "error": report.error,
         "interruption": report.interruption.as_ref().map(|why| format!("{why:?}")),
-    })
+    });
+    if let Some(sampling) = sampling {
+        event["seeded_samples"] = json!(sampling.seeded_samples);
+        event["seeded_starts"] = json!(sampling.seeded_starts);
+    }
+    event
 }
 
 fn reproduced<C>(batch: &Batch<'_, C>, steps: usize, failure: Value) -> Value {
@@ -253,6 +263,7 @@ fn reproduced<C>(batch: &Batch<'_, C>, steps: usize, failure: Value) -> Value {
         "status":"failed", "seed":batch.seed, "inputs":1, "attempts":1,
         "generation":batch.generation.map(|mode| mode.as_str()), "probes":0,
         "rejected":0, "duplicates":0, "exhausted":false, "paths":1, "samples":0,
+        "seeded_samples":0, "seeded_starts":0,
         "steps":steps, "interruption":null, "interrupted":false, "failures":1, "failure":failure, "error":null,
     })
 }

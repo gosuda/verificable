@@ -1,4 +1,6 @@
-use super::{Batch, Cases, Execution, Failure, Generator, Report, Status, recording::Observed};
+use super::{
+    Batch, Cases, Execution, Failure, Generator, Report, Sampling, Status, recording::Observed,
+};
 use crate::testing::{
     harness::choices,
     schedule::{self, Decision, Model, Outcome},
@@ -20,6 +22,19 @@ impl<C: Clone + Eq> Cases<'_, C> {
     {
         self.prepare().check(model, start, observe)
     }
+
+    /// As [`Self::check`], also counting actual seeded paths across inputs.
+    pub fn check_with_sampling<M: Model, S: Clone + Eq>(
+        self,
+        model: &str,
+        start: impl Fn(&C) -> M,
+        observe: impl Fn(&M) -> S,
+    ) -> (Report<ModelFailure<C, M, S>>, Sampling)
+    where
+        M::Failure: Eq,
+    {
+        self.prepare().check_with_sampling(model, start, observe)
+    }
 }
 
 impl<C: Clone + Eq> Batch<'_, C> {
@@ -36,6 +51,21 @@ impl<C: Clone + Eq> Batch<'_, C> {
     where
         M::Failure: Eq,
     {
+        self.check_with_sampling(model, start, observe).0
+    }
+
+    /// As [`Self::check`], with the actual seeded starts and finished samples
+    /// in the search. Unused plans and simplification attempts add nothing.
+    pub fn check_with_sampling<M: Model, S: Clone + Eq>(
+        &self,
+        model: &str,
+        start: impl Fn(&C) -> M,
+        observe: impl Fn(&M) -> S,
+    ) -> (Report<ModelFailure<C, M, S>>, Sampling)
+    where
+        M::Failure: Eq,
+    {
+        let mut sampling = Sampling::default();
         let mut report = self.run(|plan| {
             if model.is_empty() {
                 return Err("missing model identity".into());
@@ -47,6 +77,7 @@ impl<C: Clone + Eq> Batch<'_, C> {
                 plan.limits,
                 || Observed::new(start(plan.input), &observe),
                 |m, path| {
+                    sampling.observe(path);
                     steps += path.trace.len();
                     if states.is_none() && matches!(path.outcome, Outcome::Failed(_)) {
                         states = Some(m.states.clone());
@@ -73,7 +104,7 @@ impl<C: Clone + Eq> Batch<'_, C> {
         if self.config.shrink > 0 && report.first_failure.is_some() {
             self.shrink(&mut report, start, observe);
         }
-        report
+        (report, sampling)
     }
 
     fn shrink<M: Model, S>(

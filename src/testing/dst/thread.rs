@@ -4,7 +4,7 @@ use super::{
     reproduced, result,
 };
 use crate::testing::{
-    cases::{Execution, Interruption},
+    cases::{Execution, Interruption, Sampling},
     schedule::Outcome,
     threads::{self, Input, Plan},
 };
@@ -89,6 +89,7 @@ pub fn threads<C: Eq + Serialize + DeserializeOwned>(
         .collect();
     let searches = program.explore_batch(&plans)?;
     let mut searches = searches.iter();
+    let mut sampling = Sampling::default();
     let mut report = batch.run(|plan| {
         let search = searches.next().ok_or("missing thread exploration")?;
         let input = &search.plan.input;
@@ -103,6 +104,7 @@ pub fn threads<C: Eq + Serialize + DeserializeOwned>(
             first_failure: None,
         };
         for path in &search.executions {
+            sampling.observe(&path.run);
             run.steps += path.run.trace.len();
             let stopped = match &path.run.outcome {
                 Outcome::StepLimit => Some(Interruption::StepLimit),
@@ -133,5 +135,5 @@ pub fn threads<C: Eq + Serialize + DeserializeOwned>(
             failure(input, path, seed, reason).record(ctx, case, report.seed)
         })
         .transpose()?;
-    Ok(result(&report, bad))
+    Ok(result(&report, bad, Some(sampling)))
 }

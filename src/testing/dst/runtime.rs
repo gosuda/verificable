@@ -162,7 +162,7 @@ where
         .as_ref()
         .map(|(input, reason)| Failure::input_only(reason).record(ctx, input, batch.seed))
         .transpose()?;
-    let mut event = result(&report, failure);
+    let mut event = result(&report, failure, None);
     // The batch counts executions as samples for input budgeting. The
     // public path and step counts refer only to controlled schedules.
     event["paths"] = json!(0);

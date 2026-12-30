@@ -28,6 +28,74 @@ struct Counts {
     failures: u64,
 }
 
+// Older receipts and real Tokio properties have no seeded schedule counters.
+// Never reconstruct them from the batch total: round robin restarts per input.
+fn sampling_receipt(event: &Value, counts: &Counts, real: bool, retry: bool) -> bool {
+    let (samples, starts) = match (event.get("seeded_samples"), event.get("seeded_starts")) {
+        (None, None) => return true,
+        (Some(s), Some(t)) if !real => (s.as_u64(), t.as_u64()),
+        _ => return false,
+    };
+    let (Some(samples), Some(starts)) = (samples, starts) else {
+        return false;
+    };
+    let Some(round_robins) = counts.samples.checked_sub(samples) else {
+        return false;
+    };
+    let stopped = counts.interrupted
+        && counts.samples < counts.paths
+        && matches!(
+            event["interruption"].as_str(),
+            Some("StepLimit" | "Blocked")
+        );
+    starts
+        .checked_sub(samples)
+        .is_some_and(|n| n <= u64::from(stopped))
+        && round_robins <= counts.inputs.saturating_mul(2)
+        // A seeded input must spend two round robins before its first
+        // seeded start. Every other counted input also needs a path.
+        && (starts == 0 || round_robins >= 2 && counts.paths.saturating_sub(counts.inputs) > starts)
+        && (retry || samples > 0 || !event["failure"]["path_seed"].is_u64())
+}
+
+#[test]
+fn legacy_receipts_remain_valid_but_inconsistent_seeded_counts_do_not() {
+    let mut counts = Counts {
+        seed: 0,
+        probes: 0,
+        attempts: 2,
+        inputs: 2,
+        rejected: 0,
+        duplicates: 0,
+        exhausted: false,
+        paths: 8,
+        samples: 6,
+        steps: 8,
+        interrupted: false,
+        failures: 0,
+    };
+    let valid = |e| sampling_receipt(&e, &counts, false, false);
+    assert!(valid(json!({})));
+    assert!(valid(json!({"seeded_samples":2, "seeded_starts":2})));
+    for bad in [
+        json!({"seeded_samples":2}),
+        json!({"seeded_samples":2, "seeded_starts":null}),
+        json!({"seeded_samples":2, "seeded_starts":1}),
+        json!({"seeded_samples":2, "seeded_starts":3}),
+        json!({"seeded_samples":7, "seeded_starts":7}),
+        json!({"seeded_samples":5, "seeded_starts":5}),
+        json!({"seeded_samples":0, "seeded_starts":0}),
+    ] {
+        assert!(!valid(bad));
+    }
+    counts.interrupted = true;
+    let stopped = json!({"seeded_samples":2, "seeded_starts":3, "interruption":"Blocked"});
+    assert!(sampling_receipt(&stopped, &counts, false, false));
+    assert!(!sampling_receipt(&stopped, &counts, true, false));
+    counts.inputs = 5;
+    assert!(!sampling_receipt(&stopped, &counts, false, false));
+}
+
 // New engines must identify both what was controlled and what a retry
 // observed. The original model and threads receipts predate these fields.
 fn async_receipt(engine: &str, event: &Value, counts: &Counts, retry: bool) -> bool {
@@ -178,11 +246,13 @@ impl Suite {
             return Err(missing());
         }
         if !async_receipt(target.property, &event, &counts, retry)
+            || !sampling_receipt(&event, &counts, real, retry)
             || options.seed.is_some_and(|s| s != counts.seed)
             || retry
                 && (status != "failed" && !(real && status == "not_reproduced")
                     || counts.inputs != 1
                     || counts.paths != u64::from(!real)
+                    || counts.samples != 0
                     || counts.probes > 0)
             || generation.is_none() && (counts.rejected > 0 || counts.probes > 0)
             || counts.inputs > expected

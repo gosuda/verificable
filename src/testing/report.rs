@@ -392,6 +392,12 @@ impl fmt::Display for TestTarget {
                     " dst={engine} seed={} paths={} samples={} steps={} probes={}",
                     dst["seed"], dst["paths"], dst["samples"], dst["steps"], dst["probes"]
                 )?;
+                if let (Some(samples), Some(starts)) = (
+                    dst["seeded_samples"].as_u64(),
+                    dst["seeded_starts"].as_u64(),
+                ) {
+                    write!(f, " seeded_samples={samples} seeded_starts={starts}")?;
+                }
             } else {
                 write!(f, " dst={engine}")?;
             }
