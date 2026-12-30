@@ -1648,6 +1648,66 @@ default to seed 0. Try a new seed in CI, such as `--seed "$GITHUB_RUN_ID"`.
 For registered scenarios, `--seed` overrides each seed and `--cases`
 overrides the generated count. Fixed lists stay intact.
 
+### Check a concurrent history
+
+Suppose two buyers each request 7,000 from a balance of 10,000. A final
+balance of 3,000 looks right even when **both** buyers got approval.
+To detect that error, compare every response and the final state with a
+[sequential refund rule](https://github.com/gosuda/verificable/blob/v0.5.0/cases/refund_history.rs).
+
+From the Verificable checkout or unpacked crate, run the simulation.
+The second command also needs the [proof tools](#install-the-proof-tools).
+
+```sh
+cargo run --locked --features tokio --example refund_history
+cargo verificable --strict cases/refund_history.rs
+```
+
+In this [two-task example](https://github.com/gosuda/verificable/blob/v0.5.0/examples/refund_history.rs),
+the atomic update had a legal order on **10/10** paths. Splitting the
+read and write gave **6/10** paths with no legal order. The example
+replays one failure in seven decisions. These counts depend on the
+yield points in this example. Lean proves a single sequential debit
+under the written contract. The history check tests the concurrent code.
+
+Use `verificable::testing::history::History` to record each `invoke`
+and `respond` under the same operation ID. A linearizable history has
+a sequential order that preserves calls that finished before another
+began. Overlapping calls can appear in either order. Call
+`check(initial, observed, budget, model)` with a deterministic model
+that predicts the response and updates a private copy of the state.
+
+- `Witness` gives a legal order. `Violation` means no order matched
+  after exhaustive search.
+- An empty, pending or invalid history, exhausted budget or model error
+  leaves the question open. The budget counts model calls. Search can
+  grow factorially, so start with a small history.
+
+### Inspect a saved timeline
+
+From a trusted project with a registered scenario named `refund`, save
+the report outside the checkout. Keep the test exit code with it.
+
+```sh
+result=0
+cargo verificable test --json > ../results.json || result=$?
+printf 'test exit %s\n' "$result"
+cargo verificable timeline ../results.json
+cargo verificable timeline --scenario refund --format html ../results.json > ../refund.html
+```
+
+Open the HTML offline. The viewer reads the report without executing
+the project. Exit 0 means it rendered the evidence. Read the test result
+for the verdict. Use `PACKAGE::NAME` to disambiguate a scenario.
+
+Project reports include totals and a preview of the first failing path.
+Gaps mark unavailable or clipped details. A real Tokio retry has no
+recorded schedule. For a successful retry, you can save
+`serde_json::to_writer(file, injector.trace())` in your test and pass
+that JSON array to `timeline` to see call order. Inputs are limited to
+16 MiB. Keep the original report private and review scenario labels
+before sharing the rendered output.
+
 ### Shrink a failing sequence
 
 A store accepts a write, deletes the key, then silently ignores the next
@@ -2012,6 +2072,31 @@ In a controlled simulation, `plan.sim_injector()` records the plan,
 attempts and outcomes. Record application state with `sim::observe` too.
 For registered scenarios, use the printed `--dst-replay` command.
 Only the controlled path checks exact schedule and observation replay.
+
+### Test recovery across a restart
+
+What if the store commits a payout and crashes before recording its
+request ID? A retry can pay the buyer again. Run the
+[recovery example](https://github.com/gosuda/verificable/blob/v0.5.0/examples/refund_recovery.rs)
+from the checkout or unpacked crate.
+
+```sh
+cargo run --locked --features tokio --example refund_recovery
+```
+
+Committing the payout and receipt together paid once per ID across
+32 generated inputs with seed 42. Committing them separately paid
+request 7 twice after the first sync. The example replays that failure
+in five decisions.
+
+`verificable::testing::storage::Log` models one in-memory writer.
+`append` stages bytes, including any partial write. Check the byte
+count before committing. A successful `sync` commits the entire pending
+suffix atomically. An injected failure before sync leaves it pending.
+A lost sync response leaves it committed. Pass the bytes returned by
+`crash()` to `Log::restart` and keep the injector across restarts.
+Only the durable bytes survive. This model excludes torn sectors,
+write reordering and transactions with an external payment service.
 
 ## Run with cargo test
 

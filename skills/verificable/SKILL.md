@@ -919,6 +919,47 @@ and message. Non-text panics share a single marker.
 `passed` means `not_reproduced` and leaves the check incomplete (8).
 Never infer a Tokio schedule from a seed or from the failure recurring.
 
+### Check concurrent responses
+
+Use `verificable::testing::history::History` for a small complete
+history. Record each invocation and response using one operation ID.
+Order events at the boundary where clients observe them. Check the
+responses and final state against an independent sequential rule.
+Use `History::simulated()` inside a controlled simulation to record
+events for replay.
+
+Call `check(initial, observed, budget, model)` with an isolated state
+clone and a deterministic transition that predicts each response.
+Preserve the order of non-overlapping calls. Report `Witness` with the
+legal order or `Violation` with the conflict after exhaustive search.
+Treat `Empty`, `Pending`, `Invalid`, `Exhausted` and `ModelError` as
+inconclusive. The budget counts model calls and cannot stop a callback
+that fails to return.
+
+From the checkout or unpacked crate, run
+`cargo run --locked --features tokio --example refund_history`.
+Compare 10 paths with witnesses against six failing split updates out
+of ten. With proof tools, run
+`cargo verificable --strict cases/refund_history.rs`.
+The theorem covers the sequential refund function. State the simulation
+inputs and scheduling bounds separately.
+
+### Inspect a timeline offline
+
+For a registered scenario named `refund`, save `cargo verificable test
+--json` output outside the project with the test exit code. Run
+`cargo verificable timeline ../results.json` or
+`cargo verificable timeline --scenario refund --format html ../results.json`
+and redirect the HTML to a private file. Use `PACKAGE::NAME` if needed.
+The 16 MiB input limit applies to both files and stdin.
+
+Exit 0 means rendered. The viewer performs no replay. Point out clipped
+or missing events. Keep totals distinct from the first failing path.
+Tokio input retries have no recorded schedule. For a successful retry,
+pass a JSON array from `serde_json::to_writer(file, injector.trace())`
+to the viewer and report the enclosing test result separately. Keep
+the raw report private and review scenario names before sharing.
+
 ### Shrink a failing sequence
 
 Keep the original failure and its recording. For deterministic stateful
@@ -1227,6 +1268,23 @@ succeed. Compare the correct implementation with a test double that pays
 twice. Use the same cases in Tokio and sim. Report the Tokio input retry
 separately from exact sim replay with --dst-replay.
 ```
+
+### Check crash recovery
+
+From the checkout or unpacked crate, run
+`cargo run --locked --features tokio --example refund_recovery`.
+Use `verificable::testing::storage::Log` to model a single writer.
+Check the count returned by `append` before committing. A successful
+`sync` commits the full pending suffix atomically. Injected failure
+before sync leaves it pending. Losing the response after sync still
+commits the bytes. Pass `log.crash()` to `Log::restart` and retain the
+same injector across restarts within one path.
+
+Compare the payout and receipt saved together with a crash between the
+two syncs. Check cumulative payouts by request ID against the original
+requests. The example replays a duplicate payment in five decisions.
+Limit claims to this memory model. It excludes write reordering, torn
+sectors and external service transactions.
 
 ## Compare a proposed change
 
