@@ -57,6 +57,9 @@ pub(super) struct Options {
     pub timeout: Duration,
     pub id: Option<String>,
     pub file: Option<String>,
+    // The result key binds the patch bytes. A runner's temporary file name
+    // may change between CI jobs without changing the selection.
+    #[serde(skip)]
     pub diff: Option<PathBuf>,
 }
 

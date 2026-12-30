@@ -182,6 +182,10 @@ fn repeated_ci_sample_skips_all_four_trials_but_rediscovers_and_checks_the_diff(
     let backend = fs::read_to_string(dir.join("backend")).unwrap();
     assert_eq!(backend.matches("mutants --list").count(), 2);
     assert!(backend.matches("mutants --version").count() >= 2);
+    fs::copy(dir.join("patch"), dir.join("relocated")).unwrap();
+    let mut relocated = flags;
+    relocated[3] = "../relocated";
+    counts(&p.run(&relocated, 0, &[]), 1, 0, 0);
     fs::write(dir.join("patch"), "different diff").unwrap();
     counts(&p.run(&flags, 0, CAUGHT), 0, 1, 0);
     let mut refresh = flags;

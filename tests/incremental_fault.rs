@@ -196,6 +196,10 @@ fn external_diff_tests_dependency_and_lock_invalidate_the_same_site() {
     change("old", WRITE);
     p.check(&args, 6, 6);
     assert_eq!(p.check(&args, 6, 0)["incremental"]["reused"], 3);
+    let copy = p.temp.path().join("relocated.diff");
+    fs::copy(&patch, &copy).unwrap();
+    let relocated = [PARTIAL, &["--in-diff", copy.to_str().unwrap()]].concat();
+    assert_eq!(p.check(&relocated, 6, 0)["incremental"]["reused"], 3);
     change("different removed line", WRITE);
     p.check(&args, 6, 6);
     p.test("let _ = write(&[1; size::N + 1]);");

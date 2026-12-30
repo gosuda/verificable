@@ -31,6 +31,9 @@ Exit 0 preview, 6 tested, 7 test failed, 8 incomplete or no observed fault,
 pub(super) struct Options {
     pub run: bool,
     pub file: Option<String>,
+    // The result key binds the patch bytes. A runner's temporary file name
+    // may change between CI jobs without changing the selection.
+    #[serde(skip)]
     pub diff: Option<PathBuf>,
     pub limit: usize,
     pub timeout: Duration,
