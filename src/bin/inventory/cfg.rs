@@ -10,7 +10,26 @@ use syn::{
 };
 
 type Fact = (String, Option<String>);
-pub(super) struct Cfg(BTreeSet<Fact>);
+pub(super) struct Cfg {
+    facts: BTreeSet<Fact>,
+    // Build scripts and rustflags can put private strings in cfg. Only
+    // publish a custom value seen literally in a source predicate.
+    unpublished: BTreeSet<Fact>,
+}
+
+fn fact(line: &str) -> Option<Fact> {
+    let Predicate::Fact(fact) = syn::parse_str(line).ok()? else {
+        return None;
+    };
+    Some(fact)
+}
+
+fn render((key, value): &Fact) -> String {
+    match value {
+        Some(s) => format!("{key}={s:?}"),
+        None => key.clone(),
+    }
+}
 
 enum Predicate {
     Fact(Fact),
@@ -54,14 +73,35 @@ impl Cfg {
     pub fn new(lines: &[String], features: &[String]) -> Option<Self> {
         let mut facts = BTreeSet::new();
         let mut active = BTreeSet::new();
+        let mut unpublished = BTreeSet::new();
         for line in lines {
-            let Predicate::Fact(fact) = syn::parse_str(line).ok()? else {
+            let fact = fact(line)?;
+            if fact.1.as_ref().is_some_and(|value| {
+                value.contains(['/', '\\']) || value.contains(char::is_control)
+            }) {
                 return None;
-            };
+            }
             match fact.0.as_str() {
                 "test" | "doctest" => return None,
                 "feature" => {
                     active.insert(fact.1.clone()?);
+                }
+                "panic"
+                | "target_abi"
+                | "target_arch"
+                | "target_endian"
+                | "target_env"
+                | "target_family"
+                | "target_feature"
+                | "target_has_atomic"
+                | "target_has_atomic_equal_alignment"
+                | "target_has_atomic_load_store"
+                | "target_has_atomic_primitive_alignment"
+                | "target_os"
+                | "target_pointer_width"
+                | "target_vendor" => {}
+                _ if fact.1.is_some() => {
+                    unpublished.insert(fact.clone());
                 }
                 _ => {}
             }
@@ -83,20 +123,42 @@ impl Cfg {
                 return None;
             }
         }
-        (active == features.iter().cloned().collect()).then_some(Self(facts))
+        (active == features.iter().cloned().collect()).then_some(Self { facts, unpublished })
     }
 
-    fn matches(&self, p: &Predicate) -> bool {
+    pub fn lines(&self) -> Vec<String> {
+        self.facts.iter().map(render).collect()
+    }
+
+    pub fn script(&self, lines: &[String]) -> Option<Vec<String>> {
+        lines
+            .iter()
+            .map(|line| {
+                let fact = fact(line)?;
+                self.facts.contains(&fact).then(|| render(&fact))
+            })
+            .collect()
+    }
+
+    pub fn publishable(&self) -> bool {
+        self.unpublished.is_empty()
+    }
+
+    fn matches(&mut self, p: &Predicate) -> bool {
         match p {
-            Predicate::Fact(key) => self.0.contains(key),
-            Predicate::All(ps) => ps.iter().all(|p| self.matches(p)),
-            Predicate::Any(ps) => ps.iter().any(|p| self.matches(p)),
+            Predicate::Fact(key) => {
+                self.unpublished.remove(key);
+                self.facts.contains(key)
+            }
+            // Visit even the predicates that do not affect the result.
+            Predicate::All(ps) => ps.iter().fold(true, |all, p| all & self.matches(p)),
+            Predicate::Any(ps) => ps.iter().fold(false, |any, p| any | self.matches(p)),
             Predicate::Not(p) => !self.matches(p),
             Predicate::Bool(b) => *b,
         }
     }
 
-    pub fn gate(&self, attrs: &[Attribute]) -> Gate {
+    pub fn gate(&mut self, attrs: &[Attribute]) -> Gate {
         let mut gate = Gate::default();
         for attr in attrs {
             if self.apply(&attr.meta, false, &mut gate).is_none() {
@@ -106,7 +168,7 @@ impl Cfg {
         gate
     }
 
-    fn apply(&self, meta: &Meta, expanded: bool, gate: &mut Gate) -> Option<()> {
+    fn apply(&mut self, meta: &Meta, expanded: bool, gate: &mut Gate) -> Option<()> {
         let path = meta.path();
         if path.is_ident("cfg") {
             let predicate = meta

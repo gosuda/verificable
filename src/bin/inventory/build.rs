@@ -21,8 +21,10 @@ pub(super) struct Identity {
     pub edition: String,
 }
 
+// Only the observed build settings participate in the build fingerprint.
+// Command-line requests and input membership are reported separately.
 #[derive(Serialize)]
-pub(super) struct Context {
+pub(super) struct Settings {
     #[serde(flatten)]
     pub identity: Identity,
     version: String,
@@ -31,13 +33,19 @@ pub(super) struct Context {
     pub target_triple: String,
     host: String,
     pub profile: &'static str,
-    cargo_profile: Value,
+    cargo_profile: CargoProfile,
     pub features: Vec<String>,
+    build_script_cfg: Vec<String>,
+    pub cfg: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub(super) struct Context {
+    #[serde(flatten)]
+    pub settings: Settings,
     requested_features: Vec<String>,
     all_features: bool,
     no_default_features: bool,
-    build_script_cfg: Vec<String>,
-    pub cfg: Vec<String>,
     rustc_inputs: Vec<String>,
     other_inputs: usize,
 }
@@ -181,8 +189,31 @@ impl Metadata {
 #[derive(PartialEq)]
 struct Artifact {
     features: Vec<String>,
-    profile: Value,
+    profile: CargoProfile,
     build_cfg: Vec<String>,
+}
+
+// Admit only the documented settings here. Never hash or print an opaque
+// Cargo message, which can also contain paths and private build output.
+#[derive(Deserialize, Serialize, PartialEq)]
+struct CargoProfile {
+    debug_assertions: bool,
+    debuginfo: Value,
+    opt_level: String,
+    overflow_checks: bool,
+    test: bool,
+}
+
+impl CargoProfile {
+    fn valid(&self) -> bool {
+        !self.test
+            && matches!(self.opt_level.as_str(), "0" | "1" | "2" | "3" | "s" | "z")
+            && (matches!(self.debuginfo.as_u64(), Some(0..=2))
+                || matches!(
+                    self.debuginfo.as_str(),
+                    Some("line-directives-only" | "line-tables-only")
+                ))
+    }
 }
 
 fn invalid() -> Failure {
@@ -191,6 +222,12 @@ fn invalid() -> Failure {
 
 fn strings(value: &Value) -> Result<Vec<String>, Failure> {
     serde_json::from_value(value.clone()).map_err(|_| invalid())
+}
+
+fn sorted(mut values: Vec<String>) -> Vec<String> {
+    values.sort_unstable();
+    values.dedup();
+    values
 }
 
 fn artifact(
@@ -227,12 +264,11 @@ fn artifact(
             if &actual != target {
                 continue;
             }
+            let profile: CargoProfile =
+                serde_json::from_value(json["profile"].clone()).map_err(|_| invalid())?;
             if found.is_some()
                 || json["fresh"] != false
-                || json["profile"]["test"] != false
-                || !json["profile"]["debug_assertions"].is_boolean()
-                || !json["profile"]["overflow_checks"].is_boolean()
-                || !json["profile"]["opt_level"].is_string()
+                || !profile.valid()
                 || json["manifest_path"].as_str().map(Path::new) != Some(&package.manifest_path)
                 || compiling
                     && !strings(&json["filenames"])?
@@ -241,14 +277,18 @@ fn artifact(
             {
                 return Err(invalid());
             }
-            found = Some((strings(&json["features"])?, json["profile"].clone()));
+            found = Some((strings(&json["features"])?, profile));
         }
     }
     let (features, profile) = found.filter(|_| finished).ok_or_else(invalid)?;
+    let has_script = package.targets.iter().any(|t| t.kind == ["custom-build"]);
+    if has_script != build_cfg.is_some() {
+        return Err(invalid());
+    }
     Ok(Artifact {
-        features,
+        features: sorted(features),
         profile,
-        build_cfg: build_cfg.unwrap_or_default(),
+        build_cfg: sorted(build_cfg.unwrap_or_default()),
     })
 }
 
@@ -355,6 +395,8 @@ impl Build {
             ],
             false,
         )?;
+        // A script could restore changed files on its next invocation.
+        snapshot.confirm()?;
         let host = fs::read_to_string(host_path)
             .map_err(|_| invalid())?
             .trim()
@@ -365,7 +407,11 @@ impl Build {
             .map(str::to_owned)
             .collect();
         let cfg = Cfg::new(&lines, &probe.features).ok_or_else(invalid)?;
-        if host.is_empty() || host.contains(char::is_whitespace) {
+        if host.is_empty()
+            || !host
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c))
+        {
             return Err(invalid());
         }
         let deps = scratch.join("inputs.d");
@@ -379,25 +425,30 @@ impl Build {
             return Err(invalid());
         }
         snapshot.confirm()?;
-        let rustc_inputs: Vec<_> = files
-            .iter()
-            .filter_map(|path| snapshot.relative(path))
-            .collect();
-        let context = Context {
+        let rustc_inputs = sorted(
+            files
+                .iter()
+                .filter_map(|path| snapshot.relative(path))
+                .collect(),
+        );
+        let settings = Settings {
             identity,
             version: package.version.clone(),
             root,
-            crate_types: target.crate_types.clone(),
+            crate_types: sorted(target.crate_types.clone()),
             target_triple: opts.triple.clone().unwrap_or_else(|| host.clone()),
             host,
             profile: if opts.release { "release" } else { "dev" },
             cargo_profile: compiled.profile,
             features: compiled.features,
+            build_script_cfg: sorted(cfg.script(&compiled.build_cfg).ok_or_else(invalid)?),
+            cfg: sorted(cfg.lines()),
+        };
+        let context = Context {
+            settings,
             requested_features: opts.features.clone(),
             all_features: opts.all_features,
             no_default_features: opts.no_default_features,
-            build_script_cfg: compiled.build_cfg,
-            cfg: lines,
             other_inputs: files.len() - rustc_inputs.len(),
             rustc_inputs,
         };

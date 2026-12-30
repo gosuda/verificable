@@ -7,6 +7,7 @@
 //! derives its own cfg, source membership and audited theorems.
 mod build;
 mod cfg;
+mod fingerprint;
 mod options;
 mod proof;
 mod report;
@@ -38,10 +39,19 @@ pub(super) fn run(args: Vec<OsString>) -> Result<(), (u8, String)> {
     let result = (|| {
         let opts = Options::parse(args).map_err(input)?;
         required = opts.required.as_deref().map(Review::read).transpose()?;
-        let build = Build::run(&opts, required.as_ref().map(|r| &r.build))?;
-        let mut inventory = source::discover(&build);
+        let mut build = Build::run(&opts, required.as_ref().map(|r| &r.build))?;
+        let mut inventory = source::discover(&mut build);
+        if !build.cfg.publishable() {
+            return Err(tool(
+                "Cannot report custom cfg values absent from the inspected source predicates.",
+            ));
+        }
         if opts.prove {
-            proof::prove(&mut inventory, &build.context.identity.edition, &opts);
+            proof::prove(
+                &mut inventory,
+                &build.context.settings.identity.edition,
+                &opts,
+            );
         }
         build.snapshot.confirm()?;
         Ok((opts, build, inventory))

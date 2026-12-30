@@ -1,6 +1,7 @@
 use super::{
     Failure,
     build::{Context, Identity},
+    fingerprint::Fingerprints,
     input,
     source::{Inventory, Row, State},
 };
@@ -131,7 +132,7 @@ pub(super) fn failure(review: Option<&Review>, (code, reason): &Failure) {
             "scope": "cargo-target", "verified": false, "project_verified": false,
             "inventory_complete": false, "exit_code": code, "error": reason,
             "status": if *code == 2 { "input_error" } else { "tool_error" },
-            "build": null, "items": [], "replayed": 0,
+            "build": null, "fingerprints": null, "items": [], "replayed": 0,
             "required": checks, "required_met": review.map(|_| false),
         })
     );
@@ -146,6 +147,8 @@ pub(super) fn print(
 ) -> Result<(), Failure> {
     let rows = &inventory.items;
     let complete = inventory.unresolved.is_empty();
+    let settings = &context.settings;
+    let fingerprints = complete.then(|| Fingerprints::new(&inventory.sources, settings));
     let checks = required
         .map(|r| r.check(rows, complete))
         .unwrap_or_default();
@@ -192,31 +195,40 @@ pub(super) fn print(
                 "status": status, "exit_code": code,
                 "project_verified": false, "verified": verified, "inventory_complete": complete,
                 "replayed": proved,
-                "build": context, "modules": inventory.modules, "items": rows,
+                "build": context, "fingerprints": fingerprints,
+                "modules": inventory.modules, "items": rows,
                 "unresolved": inventory.unresolved,
                 "summary": {
                     "compiled": compiled, "excluded": excluded, "unsupported": unsupported,
                     "unresolved": inventory.unresolved.len(), "selected": selected, "proved": proved,
                 },
-                "review": Review::proposed(&context.identity, rows),
+                "review": Review::proposed(&settings.identity, rows),
                 "required": checks, "required_met": required.map(|_| required_met),
             })
         );
     } else {
-        let id = &context.identity;
+        let id = &settings.identity;
         println!(
             "member={} package={} kind={} target={} root={} edition={} triple={} profile={} features={}",
             id.member,
             id.package,
             id.kind,
             id.target,
-            context.root,
+            settings.root,
             id.edition,
-            context.target_triple,
-            context.profile,
-            context.features.join(",")
+            settings.target_triple,
+            settings.profile,
+            settings.features.join(",")
         );
-        println!("cfg={}", context.cfg.join(" "));
+        println!("cfg={}", settings.cfg.join(" "));
+        if let Some(ids) = fingerprints {
+            println!(
+                "source_sha256={} build_sha256={}",
+                ids.source_sha256, ids.build_sha256
+            );
+        } else {
+            println!("source_sha256=unavailable build_sha256=unavailable");
+        }
         for row in rows {
             print!("{} {} {}:{}", row.status, row.name, row.file, row.line);
             if let Some(reason) = &row.reason {

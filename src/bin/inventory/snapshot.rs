@@ -97,6 +97,16 @@ impl Snapshot {
         Some(path.to_str()?.replace(std::path::MAIN_SEPARATOR, "/"))
     }
 
+    // Also compare the very bytes passed to the parser. A later confirm()
+    // alone cannot detect a temporary rewrite that was already restored.
+    pub fn matches(&self, canonical: &Path, digest: &[u8]) -> bool {
+        canonical
+            .strip_prefix(&self.canonical_root)
+            .ok()
+            .and_then(|path| self.digests.get(path))
+            .is_some_and(|expected| digest == expected)
+    }
+
     // A generated or rewritten file cannot silently stand for checked-in
     // source. New files are handled separately by the module inventory.
     pub fn confirm(&self) -> Result<(), Failure> {

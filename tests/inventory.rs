@@ -1,7 +1,8 @@
 //! Use actual Cargo and rustc evidence from small, locked, dependency-free
 //! workspaces. No proof tools are needed unless the ignored test is requested.
 use serde_json::{Value, json};
-use std::{fs, path::Path, process::Command};
+use sha2::{Digest, Sha256};
+use std::{fmt::Write, fs, path::Path, process::Command};
 use tempfile::TempDir;
 
 const CLI: &str = env!("CARGO_BIN_EXE_cargo-verificable");
@@ -41,6 +42,9 @@ fn run(root: &Path, args: &[&str], expected: i32) -> Value {
     assert_eq!(data["exit_code"], expected);
     assert_eq!(data["scope"], "cargo-target");
     assert_eq!(data["project_verified"], false);
+    if data["inventory_complete"] == false {
+        assert_eq!(data.get("fingerprints"), Some(&Value::Null));
+    }
     if expected != 0 || !args.contains(&"--prove") {
         assert_eq!(data["verified"], false);
     }
@@ -56,6 +60,251 @@ fn item<'a>(data: &'a Value, name: &str) -> &'a Value {
         .collect::<Vec<_>>();
     assert_eq!(matches.len(), 1, "{name}: {data}");
     matches[0]
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    let mut digest = String::new();
+    for byte in Sha256::digest(bytes) {
+        write!(digest, "{byte:02x}").unwrap();
+    }
+    digest
+}
+
+// Recompute the ID using only the published report and help text.
+fn build_id(build: &Value) -> String {
+    let mut settings = build.clone();
+    for field in [
+        "requested_features",
+        "all_features",
+        "no_default_features",
+        "rustc_inputs",
+        "other_inputs",
+    ] {
+        settings.as_object_mut().unwrap().remove(field).unwrap();
+    }
+    settings.sort_all_objects();
+    sha256(&serde_json::to_vec(&("verificable.inventory.build.v1", settings)).unwrap())
+}
+
+#[test]
+fn effective_cfg_changes_the_build_but_flag_order_does_not() {
+    let tmp = project(
+        r#"
+        #[cfg(tier="retail")] pub fn retail(n:u8) -> u8 { n }
+        #[cfg(tier="other")] pub fn other(n:u8) -> u8 { n }
+        #[cfg(via_config)] pub fn with_flag(n:u8) -> u8 { n }
+        "#,
+    );
+    let root = tmp.path();
+    let configure = |flags: &str| {
+        put(
+            root,
+            ".cargo/config.toml",
+            &format!("[build]\nrustflags=[{flags}]\n"),
+        );
+        run(root, &[], 0)
+    };
+    let first = configure(r#"'--cfg', 'tier="retail"', '--cfg', 'via_config'"#);
+    let reordered = configure(r#"'--cfg', 'via_config', '--cfg', 'tier="retail"'"#);
+    let changed = configure(r#"'--cfg', 'via_config', '--cfg', 'tier="other"'"#);
+    assert_eq!(first["fingerprints"], reordered["fingerprints"]);
+    assert_eq!(item(&first, "retail")["status"], "selected");
+    assert_eq!(item(&changed, "retail")["status"], "excluded");
+    assert_eq!(
+        first["fingerprints"]["source_sha256"],
+        changed["fingerprints"]["source_sha256"]
+    );
+    assert_ne!(
+        first["fingerprints"]["build_sha256"],
+        changed["fingerprints"]["build_sha256"]
+    );
+    let release = run(root, &["--release"], 0);
+    assert_ne!(
+        changed["fingerprints"]["build_sha256"],
+        release["fingerprints"]["build_sha256"]
+    );
+}
+
+#[test]
+fn private_or_inconsistent_script_cfg_cannot_supply_fingerprints() {
+    let tmp = project(BOUNDED);
+    let root = tmp.path();
+    for script in [
+        r#"fn main() {
+            println!("cargo:rustc-cfg=place=\"{}\"", std::env::var("CARGO_MANIFEST_DIR").unwrap());
+        }"#,
+        r#"fn main() { println!("cargo:rustc-cfg=token=\"PRIVATE_BUILD_VALUE\""); }"#,
+        r#"fn main() {
+            println!("cargo:rerun-if-changed=missing");
+            let again = std::path::Path::new("stamp").exists();
+            println!("cargo:rustc-cfg={}", if again { "second" } else { "first" });
+            std::fs::write("stamp", "x").unwrap();
+        }"#,
+    ] {
+        put(root, "build.rs", script);
+        let data = run(root, &[], 3);
+        assert_eq!(data["status"], "tool_error");
+        assert!(data["build"].is_null());
+        assert!(!data.to_string().contains("PRIVATE_BUILD_VALUE"));
+        assert!(data["items"].as_array().unwrap().is_empty());
+        assert!(!root.join("stamp").exists());
+    }
+}
+
+#[test]
+fn rustc_environment_records_are_private_and_outside_the_module_inventory() {
+    let tmp = project("pub const LABEL: &str = env!(\"INVENTORY_LABEL\");");
+    let root = tmp.path();
+    let read = |value: &str| {
+        put(
+            root,
+            ".cargo/config.toml",
+            &format!("[env]\nINVENTORY_LABEL={{value='{value}',force=true}}\n"),
+        );
+        let data = run(root, &[], 0);
+        assert!(!data.to_string().contains(value));
+        assert_eq!(data["build"]["rustc_inputs"], json!(["src/lib.rs"]));
+        data["fingerprints"].clone()
+    };
+    assert_eq!(read("SYNTHETIC_FIRST"), read("SYNTHETIC_SECOND"));
+}
+
+fn pricing(root: &Path) {
+    put(
+        root,
+        "Cargo.toml",
+        &format!("{PACKAGE}[workspace]\n[features]\nproduction=[]\nextra=[]\n"),
+    );
+    put(root, "Cargo.lock", LOCK);
+    put(
+        root,
+        "src/lib.rs",
+        "#[cfg(feature=\"production\")] pub mod pricing;\n",
+    );
+    put(root, "src/pricing.rs", BOUNDED);
+}
+
+#[test]
+fn production_changes_the_build_and_dep_info_but_both_runs_inspect_pricing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    pricing(root);
+    let off = run(root, &[], 0);
+    let on = run(root, &["--features", "production"], 0);
+    assert_eq!(off["build"]["features"], json!([]));
+    assert_eq!(on["build"]["features"], json!(["production"]));
+    assert_eq!(off["build"]["rustc_inputs"], json!(["src/lib.rs"]));
+    assert_eq!(
+        on["build"]["rustc_inputs"],
+        json!(["src/lib.rs", "src/pricing.rs"])
+    );
+    for (data, active) in [(&off, false), (&on, true)] {
+        let b = &data["build"];
+        assert_eq!(b["package"], "inventory");
+        assert_eq!(b["target"], "inventory");
+        assert_eq!(b["kind"], "lib");
+        assert_eq!(b["target_triple"], b["host"]);
+        assert_eq!(
+            b["cfg"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("feature=\"production\"")),
+            active
+        );
+        let state = if active { "compiled" } else { "excluded" };
+        assert_eq!(
+            data["modules"][1],
+            json!({
+                "name": "pricing", "file": "src/pricing.rs", "compilation": state
+            })
+        );
+        let row = item(data, "pricing::in_range");
+        assert_eq!(row["compilation"], state);
+        assert_eq!(row["selected"], active);
+        assert_eq!(row["proved"], false);
+        assert_eq!(
+            data["review"]["targets"].as_array().unwrap().len(),
+            usize::from(active)
+        );
+        let ids = &data["fingerprints"];
+        assert_eq!(
+            ids["sources"],
+            json!({
+                "src/lib.rs": "aee777c65f2bb635d00c2f1aae1faaa1b5b86e0779b3b0ec842b55160888845d",
+                "src/pricing.rs": "cee2a359204ebb633db435d643d9a80589c0ea96e5142b44e50cff6dd3de936c",
+            })
+        );
+        assert_eq!(
+            ids["source_sha256"],
+            "8a47f49fe333582ce5a2374db2636bda1d56a23c8a544a68f340973d24db519d"
+        );
+        assert_eq!(ids["build_sha256"], build_id(b));
+    }
+    assert_eq!(
+        on["review"]["targets"],
+        json!([{
+            "name": "pricing::in_range", "mode": "panic-freedom",
+            "header_sha256": "8decd53aaad7f7759c5bb62fef1b2b1443c489bbd81733b41015d51b8bceb340"
+        }])
+    );
+    assert_ne!(
+        off["fingerprints"]["build_sha256"],
+        on["fingerprints"]["build_sha256"]
+    );
+    put(root, "required.json", &on["review"].to_string());
+    let excluded = run(root, &["--prove", "--required", "required.json"], 8);
+    assert_eq!(excluded["fingerprints"], off["fingerprints"]);
+    assert_eq!(excluded["required"][0]["status"], "excluded");
+    assert_eq!(excluded["required_met"], false);
+}
+
+#[test]
+fn body_edits_need_fresh_proofs_without_changing_a_reviewed_header_or_build() {
+    let tmp = tempfile::tempdir().unwrap();
+    let first = tmp.path().join("one");
+    let second = tmp.path().join("another checkout");
+    pricing(&first);
+    pricing(&second);
+    put(&second, "unrelated.rs", "pub fn ignored() {}");
+    put(&second, ".env", "PRIVATE_DATA");
+    let before = run(&first, &["--features", "production,extra"], 0);
+    let args = ["--features", "extra,production"];
+    let copy = run(&second, &args, 0);
+    assert_eq!(copy["fingerprints"], before["fingerprints"]);
+    assert!(!copy.to_string().contains(second.to_str().unwrap()));
+    assert!(!copy.to_string().contains("PRIVATE_DATA"));
+    put(&second, "pins.json", &before["review"].to_string());
+    put(&second, "src/pricing.rs", &BOUNDED.replace("<= 8", "<= 9"));
+    let edited = run(
+        &second,
+        &["--features", "extra,production", "--required", "pins.json"],
+        8,
+    );
+    assert_eq!(edited["review"], before["review"]);
+    assert_eq!(edited["required"][0]["status"], "unverified");
+    assert_eq!(edited["replayed"], 0);
+    assert_ne!(
+        edited["fingerprints"]["source_sha256"],
+        before["fingerprints"]["source_sha256"]
+    );
+    assert_eq!(
+        edited["fingerprints"]["build_sha256"],
+        before["fingerprints"]["build_sha256"]
+    );
+    let output = Command::new(CLI)
+        .current_dir(&second)
+        .args(["inventory", "--trusted"])
+        .args(args)
+        .env_remove("RUSTFLAGS")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    for key in ["source_sha256", "build_sha256"] {
+        let id = edited["fingerprints"][key].as_str().unwrap();
+        assert!(text.contains(&format!("{key}={id}")), "{text}");
+    }
 }
 
 #[test]
@@ -91,6 +340,7 @@ fn trust_and_valid_arguments_are_required_before_cargo() {
     assert!(help.status.success());
     let help = String::from_utf8(help.stdout).unwrap();
     assert!(help.contains("--trusted") && help.contains("--required"));
+    assert!(help.contains("source_sha256") && help.contains("build_sha256"));
 }
 
 #[test]
@@ -265,6 +515,11 @@ fn configured_paths_aliases_inner_cfg_and_method_owners_preserve_source_identity
         "#![cfg(any())]\npub fn internal(x:u8)->u8{x}",
     );
     let data = run(root, &["--features", "pay"], 0);
+    let sources = &data["fingerprints"]["sources"];
+    assert_eq!(sources["src/lib.rs"], sha256(src.as_bytes()));
+    assert_eq!(sources["src/shared file.rs"], sha256(BOUNDED.as_bytes()));
+    assert_eq!(sources.as_object().unwrap().len(), 5);
+    assert!(sources.get("src/rates/chosen.rs").is_none());
     assert_eq!(
         item(&data, "rates::chosen::alternative")["file"],
         "src/choice.rs"
@@ -348,6 +603,24 @@ fn source_rewrites_build_failures_and_unconfirmed_cfg_never_become_evidence() {
         fs::read_to_string(root.join("src/lib.rs")).unwrap(),
         BOUNDED
     );
+    // A second run of this script would restore the copied file before
+    // compilation. Catch the rewrite at the end of the cfg probe.
+    put(
+        root,
+        "build.rs",
+        r#"fn main() {
+            println!("cargo:rerun-if-changed=missing");
+            if std::path::Path::new("backup").exists() {
+                std::fs::copy("backup", "src/lib.rs").unwrap();
+            } else {
+                std::fs::copy("src/lib.rs", "backup").unwrap();
+                std::fs::write("src/lib.rs", "pub fn changed() {}").unwrap();
+            }
+        }"#,
+    );
+    let restored = run(root, &[], 3);
+    assert!(restored["error"].as_str().unwrap().contains("changed"));
+    assert!(!root.join("backup").exists());
     put(
         root,
         "build.rs",
