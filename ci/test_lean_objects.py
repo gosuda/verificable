@@ -17,13 +17,15 @@ VRML = Path("vrml-v2-fedcba0987654321")
 HAX = Path("packages/hax")
 AENEAS = Path("packages/aeneas/backends/lean")
 MODULES = {
-    HAX: ("Hax", "Hax/Tactic", "CoreModels", "CoreModels/Core/Funs"),
+    HAX: ("Hax", "Hax/Tactic", "CoreModels", "CoreModels/Core/Funs", "CoreModels/Core/Types",
+          "CoreModels/Spec/RustPrimitives/Arithmetic"),
     AENEAS: ("Aeneas", "Aeneas/Std", "AeneasMeta", "AeneasMeta/Async"),
 }
+LOCAL = ("CoreModels/RustPrimitives/Funs", "CoreModels/RustPrimitives/Types",
+         "CoreModels/Core/FunsEpilogue", "CoreModels/Core/FunsPrologue")
 HAX_LIB = HAX / ".lake/build/lib/lean"
+HAX_IR = HAX / ".lake/build/ir"
 AENEAS_LIB = AENEAS / ".lake/build/lib/lean"
-SOURCES = Path(__file__).resolve().parents[1] / "lean/Vermilion"
-TACTICS = sorted(p.relative_to(SOURCES).with_suffix("").as_posix() for p in SOURCES.rglob("*.lean"))
 PRIVATE = b"/home/runner/work/private/Subject/Extraction"
 ERRORS = (OSError, ValueError)
 
@@ -37,18 +39,20 @@ def checkout(graph):
     for package, names in MODULES.items():
         for name in names:
             put(graph / package / f"{name}.lean")
+    for name in LOCAL:
+        put(graph / HAX / f"{name}.lean")
     return graph
 
 
-def build(graph):
-    """Model Lake's module and legacy output profiles, including local diagnostics."""
+def build(graph, *, include_local=False):
+    """Model the pinned Lake package outputs, including local diagnostics."""
     files = set()
 
     def write(path, data):
         put(graph / path, data)
         files.add(path)
 
-    def module(lib, ir, name, modern):
+    def module(lib, ir, name):
         def artifact(suffix):
             root = ir if suffix == "c" else lib
             data = {"c": b"// Lean compiler output\n", "ilean": b"{}"}.get(suffix, b"olean")
@@ -61,11 +65,9 @@ def build(graph):
             write(root / f"{name}.{suffix}.hash", digest.encode())
             return f"{digest}.{suffix}"
 
-        objects = [artifact("olean")]
-        outputs = {"o": objects, "m": modern, "c": artifact("c"), "i": artifact("ilean")}
-        if modern:
-            objects.extend([artifact("olean.server"), artifact("olean.private")])
-            outputs.update(r=artifact("ir"), rs=artifact("ir.sig"))
+        objects = [artifact(suffix) for suffix in ("olean", "olean.server", "olean.private")]
+        outputs = {"o": objects, "m": True, "c": artifact("c"), "i": artifact("ilean"),
+                   "r": artifact("ir"), "rs": artifact("ir.sig")}
         trace = {"schemaVersion": "2025-09-10", "depHash": "abcd" * 4, "outputs": outputs,
                  "log": [{"message": PRIVATE.decode()}], "inputs": [[PRIVATE.decode(), "123"]],
                  "synthetic": False}
@@ -74,13 +76,10 @@ def build(graph):
 
     for package, names in MODULES.items():
         for name in names:
-            module(package / ".lake/build/lib/lean", package / ".lake/build/ir", name, True)
-    record = []
-    for name in TACTICS:
-        module(VRML / "lib", VRML / "ir", name, False)
-        size = (graph / VRML / "lib" / f"{name}.olean").stat().st_size
-        record.append(f"0123456789abcdef {size} {name}.olean\n")
-    write(VRML / "objects", "".join(record).encode())
+            module(package / ".lake/build/lib/lean", package / ".lake/build/ir", name)
+    if include_local:
+        for name in LOCAL:
+            module(HAX_LIB, HAX_IR, name)
     return files
 
 
@@ -114,10 +113,8 @@ class LeanObjects(unittest.TestCase):
             HAX_LIB / "Subject/Extraction/Funs.olean", HAX_LIB / "Hax/Subject.olean",
             HAX_LIB / "Audit.olean", HAX_LIB / "Hax.olean.bak", AENEAS_LIB / "lib.so",
             AENEAS_LIB / "aeneas_AeneasMeta.dylib.trace", AENEAS / ".lake/build/ir/Aeneas.c.o.export",
-            VRML / "lib/SpecAudit.olean", VRML / "ir/Check.c", VRML / "lib/Obligations.lean",
         ]:
             put(self.graph / private)
-        self.assertEqual(len(TACTICS), 12)
         self.assertEqual(self.save(), len(self.files))
         self.assertEqual(graph_name(self.stage, KEY), GRAPH)
         index = json.loads(self.index.read_bytes())
@@ -144,6 +141,46 @@ class LeanObjects(unittest.TestCase):
                 self.assertEqual(data, old.read_bytes())
         self.assertEqual((self.dest / HAX / "Hax.lean").read_bytes(), PRIVATE)
         self.assertFalse((self.dest / "lock").exists())
+
+    def test_rebuild_path_dependent_modules_and_the_entire_vermilion_generation(self):
+        local = build(self.graph, include_local=True) - self.files
+        self.assertEqual(len(local), 4 * 15)
+        # Even clean copies of these modules must stay out of a portable cache.
+        put(self.graph / HAX_LIB / f"{LOCAL[0]}.olean", b"olean/Users/builder/source")
+        put(self.graph / VRML / "lib/Vstd/Seq.olean", b"olean/private/var/job")
+        put(self.graph / VRML / "lib/Obligations.olean", b"olean")
+        put(self.graph / VRML / "ir/Obligations.c", b"// Lean compiler output")
+        put(self.graph / VRML / "objects", b"local record")
+        self.assertEqual(self.save(), len(self.files))
+        self.assertEqual(restore(self.stage, self.dest, KEY), len(self.files))
+        rows = json.loads(self.index.read_bytes())["files"]
+        self.assertEqual({Path(row["path"]) for row in rows}, self.files)
+        for root in (self.stage, self.dest):
+            self.assertFalse(list(root.glob("vrml-v2-*")))
+            self.assertFalse(list(root.rglob("objects")))
+            self.assertFalse(any((root / path).exists() for path in local))
+            self.assertTrue((root / HAX_LIB / "CoreModels/Core/Funs.olean").is_file())
+            self.assertTrue((root / HAX_LIB / "CoreModels/Core/Types.trace").is_file())
+            self.assertTrue((root / HAX_IR / "CoreModels/Spec/RustPrimitives/Arithmetic.c").is_file())
+        self.assertEqual((self.graph / VRML / "objects").read_bytes(), b"local record")
+
+    def test_restoring_cannot_reintroduce_local_outputs_through_the_index(self):
+        self.save()
+        original = self.index.read_bytes()
+        for path in (HAX_LIB / "CoreModels/Core/FunsPrologue.trace",
+                     HAX_IR / "CoreModels/Core/FunsEpilogue.c.hash", VRML / "objects"):
+            data = b"0123456789abcdef"
+            put(self.stage / path, data)
+            index = json.loads(original)
+            index["files"].append({"path": str(path), "size": len(data),
+                                   "sha256": hashlib.sha256(data).hexdigest()})
+            index["files"].sort(key=lambda row: row["path"])
+            self.change_index(index)
+            with self.subTest(path=path):
+                self.reject()
+            (self.stage / path).unlink()
+        self.assertFalse((self.dest / HAX / ".lake").exists())
+        self.assertFalse((self.dest / VRML).exists())
 
     def test_key_and_graph_must_be_exact(self):
         for invalid in ("", "a/b", "key\n", "a b", "a" * 513, "é", None):
@@ -174,32 +211,24 @@ class LeanObjects(unittest.TestCase):
         self.assertEqual((self.graph / HAX_LIB / "Hax.olean").read_bytes(), data)
         self.assertEqual(path.read_bytes(), data[:-1] + b"y")
 
-    def test_incomplete_builds_and_invalid_records_are_not_saved(self):
+    def test_incomplete_shared_builds_are_not_saved(self):
         for relative in (HAX_LIB / "Hax.olean", HAX_LIB / "CoreModels/Core/Funs.ir.sig",
                          AENEAS_LIB / "Aeneas.olean", AENEAS_LIB / "AeneasMeta/Async.trace",
                          AENEAS_LIB / "Aeneas.olean.server.hash", AENEAS_LIB / "Aeneas.olean.private",
-                         VRML / "objects", VRML / "lib/Vstd/Map.olean", VRML / "lib/Obligations.trace",
-                         VRML / "ir/Types.c"):
+                         HAX_LIB / "CoreModels/Core/Funs.trace", HAX_IR / "CoreModels/Core/Types.c"):
             path = self.graph / relative
             data = path.read_bytes()
             path.unlink()
             with self.subTest(file=relative), self.assertRaises(ERRORS):
                 self.save()
             path.write_bytes(data)
-        path = self.graph / VRML / "objects"
-        data = path.read_bytes()
-        for bad in (data[:-1], data + data, b"z" + data[1:], data.replace(b"Metadata", b"../Check"),
-                    data[:17] + b"0" + data[17:]):
-            path.write_bytes(bad)
-            with self.assertRaises(ValueError):
-                self.save()
         self.assertFalse(self.stage.exists())
 
     def test_trace_and_artifact_hashes_must_agree(self):
         for relative, bad in [(HAX_LIB / "Hax.olean.hash", b"0" * 16),
                               (HAX_LIB / "Hax.ir.hash", b"g" * 16),
                               (AENEAS_LIB / "Aeneas.trace", b"{}"),
-                              (VRML / "lib/Prelude.trace", b"[]")]:
+                              (HAX_LIB / "CoreModels/Core/Funs.trace", b"[]")]:
             path = self.graph / relative
             data = path.read_bytes()
             path.write_bytes(bad)
@@ -211,8 +240,10 @@ class LeanObjects(unittest.TestCase):
         for number, (path, data) in enumerate([
             (HAX_LIB / "Hax.olean", b"olean".ljust((256 << 10) - 3) + PRIVATE),
             (HAX_LIB / "Hax.ilean", b'{"name":"Subject.Extraction.Funs"}'),
+            (HAX_LIB / "CoreModels/Core/Funs.olean", b"olean/Users/builder/source"),
+            (HAX_LIB / "CoreModels/Core/Types.olean", b"olean/private/var/job"),
             (AENEAS_LIB / "Aeneas.ir", b"\x7fELF"),
-            (VRML / "ir/Types.c", b"int main(void) {}"),
+            (HAX_IR / "CoreModels/Core/Types.c", b"int main(void) {}"),
         ]):
             original = (self.graph / path).read_bytes()
             put(self.graph / path, data)
@@ -229,16 +260,23 @@ class LeanObjects(unittest.TestCase):
             self.save()
         self.assertFalse(self.stage.exists())
 
-    def test_restore_rejects_reindexed_trace_logs(self):
+    def test_restore_rejects_reindexed_trace_logs_and_private_paths(self):
         self.save()
-        path = VRML / "lib/Prelude.trace"
-        data = (self.graph / path).read_bytes()
-        put(self.stage / path, data)
-        index = json.loads(self.index.read_bytes())
-        row = next(row for row in index["files"] if row["path"] == str(path))
-        row.update(size=len(data), sha256=hashlib.sha256(data).hexdigest())
-        self.change_index(index)
-        self.reject()
+        original = self.index.read_bytes()
+        trace = HAX_LIB / "CoreModels/Core/Funs.trace"
+        for path, data, reason in [
+            (trace, (self.graph / trace).read_bytes(), "unexpected data in saved Lake trace"),
+            (HAX_LIB / "CoreModels/Core/Funs.olean", b"olean/Users/builder/data", "private path"),
+        ]:
+            before = (self.stage / path).read_bytes()
+            put(self.stage / path, data)
+            index = json.loads(original)
+            row = next(row for row in index["files"] if row["path"] == str(path))
+            row.update(size=len(data), sha256=hashlib.sha256(data).hexdigest())
+            self.change_index(index)
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, reason):
+                restore(self.stage, self.dest, KEY)
+            put(self.stage / path, before)
 
     def test_invalid_index_types_duplicates_and_escapes_are_rejected(self):
         self.save()
@@ -276,9 +314,10 @@ class LeanObjects(unittest.TestCase):
     def test_even_unlisted_files_and_directories_reject_the_stage(self):
         self.save()
         for extra in ("lock", "empty", "packages/.git", HAX_LIB / "Hax/Extra.olean",
-                      VRML / "ir/Vstd/Map.setup.json", VRML / "lib/Subject.olean"):
+                      HAX_IR / "Hax.setup.json", HAX_LIB / "Subject.olean",
+                      HAX_LIB / "CoreModels/Core/FunsPrologue.olean", VRML):
             path = self.stage / extra
-            if extra == "empty":
+            if extra in ("empty", VRML):
                 path.mkdir()
             else:
                 put(path)
@@ -291,7 +330,7 @@ class LeanObjects(unittest.TestCase):
 
     def test_links_and_special_files_are_never_read_as_objects(self):
         self.save()
-        for relative in ("index.json", HAX_LIB / "Hax.olean", VRML / "objects"):
+        for relative in ("index.json", HAX_LIB / "Hax.olean", AENEAS_LIB / "Aeneas.trace"):
             path = self.stage / relative
             outside = self.root / path.name
             path.rename(outside)
@@ -310,7 +349,7 @@ class LeanObjects(unittest.TestCase):
         self.assertFalse((self.dest / HAX / ".lake").exists())
 
     def test_save_cannot_read_external_objects_even_through_a_parent_link(self):
-        for path in (self.graph / VRML, self.graph / HAX_LIB / "Hax.olean",
+        for path in (self.graph / AENEAS_LIB, self.graph / HAX_LIB / "Hax.olean",
                      self.graph / HAX / "CoreModels/Core"):
             outside = self.root / "outside"
             path.rename(outside)
@@ -328,7 +367,7 @@ class LeanObjects(unittest.TestCase):
         self.save()
         with self.assertRaises(FileExistsError):
             self.save()
-        for path in (self.stage / VRML, self.stage / AENEAS_LIB, self.graph / HAX,
+        for path in (self.stage / HAX_IR, self.stage / AENEAS_LIB, self.graph / HAX,
                      self.dest / "packages", self.stage):
             outside = self.root / "outside"
             path.rename(outside)
@@ -352,13 +391,10 @@ class LeanObjects(unittest.TestCase):
         self.reject()
         self.assertEqual(existing.read_bytes(), PRIVATE)
 
-    def test_limits_and_ambiguous_tactic_generations_fail_closed(self):
+    def test_cache_limits_fail_closed(self):
         for limit in ("MAX_TOTAL", "MAX_FILES", "MAX_TRACE"):
             with patch.object(lean_objects, limit, 1), self.assertRaises(ValueError):
                 self.save()
-        (self.graph / "vrml-v2-ffff0000ffff0000").mkdir()
-        with self.assertRaises(ValueError):
-            self.save()
         self.assertFalse(self.stage.exists())
 
 

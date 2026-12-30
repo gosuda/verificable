@@ -1,7 +1,8 @@
-"""Transfer shared Lake objects between trusted builds in private directories.
+"""Transfer shared Hax and Aeneas objects between trusted builds in private directories.
 
 The caller pins both package checkouts and discards any incomplete destination.
 The index detects damage. It cannot authenticate the producer of the cache.
+Vermilion stays local as one generation because Vstd/Seq embeds build paths.
 """
 import hashlib
 import json
@@ -15,13 +16,15 @@ PACKAGES = {
     Path("packages/hax"): ("Hax", "CoreModels"),
     Path("packages/aeneas/backends/lean"): ("Aeneas", "AeneasMeta"),
 }
-# Keep the same order as TACTICS in src/project.rs and its objects record.
-VERMILION = (
-    "Metadata", "Obligations", "Prelude", "Types", "Vstd/Bytes", "Vstd/Map",
-    "Vstd/Multiset", "Vstd/Rotate", "Vstd/Seq", "Vstd/SeqLib", "Vstd/Set", "Vstd/Wrapping",
-)
+# These .olean files embed absolute source paths. Leave every output and
+# trace for each module to the next Lake build, even on a different host.
+REBUILD = {
+    "CoreModels/RustPrimitives/Funs",
+    "CoreModels/RustPrimitives/Types",
+    "CoreModels/Core/FunsEpilogue",
+    "CoreModels/Core/FunsPrologue",
+}
 GRAPH = re.compile(r"lake-v1-[0-9a-f]{16}")
-TACTICS = re.compile(r"vrml-v2-[0-9a-f]{16}")
 HASH = re.compile(rb"[0-9a-f]{16}")
 PRIVATE_MODULES = {
     "Subject", "Audit", "SpecAudit", "CorrespondenceAudit", "Correspondence", "VerificableProof",
@@ -32,7 +35,7 @@ PRIVATE_PATH = re.compile(
     rb"|Subject[./]Extraction"
 )
 INDEX = Path("index.json")
-# The pinned build has about 4,800 files and 300 MiB, with no file over 9 MiB.
+# The pinned build shares about 4,600 files and 280 MiB, with no file over 9 MiB.
 MAX_FILES = 8192
 MAX_FILE = 64 << 20
 MAX_TOTAL = 1 << 30
@@ -137,7 +140,7 @@ def _modules(package, namespaces):
                 yield module.as_posix()
 
 
-def _module(files, source, lib, ir, name, *, modern, saving):
+def _module(files, source, lib, ir, name, *, saving):
     for parent in ((lib / name).parent, (ir / name).parent):
         _directory(source / parent)
 
@@ -151,17 +154,19 @@ def _module(files, source, lib, ir, name, *, modern, saving):
         files[sidecar] = digest
         return digest.decode("ascii") + "." + suffix
 
-    outputs = {"m": modern, "o": [artifact("olean")], "i": artifact("ilean"), "c": artifact("c")}
-    if modern:
-        outputs["o"].extend([artifact("olean.server"), artifact("olean.private")])
-        outputs.update(r=artifact("ir"), rs=artifact("ir.sig"))
+    outputs = {
+        "m": True,
+        "o": [artifact("olean"), artifact("olean.server"), artifact("olean.private")],
+        "i": artifact("ilean"), "c": artifact("c"),
+        "r": artifact("ir"), "rs": artifact("ir.sig"),
+    }
     path = lib / f"{name}.trace"
     raw = _read(source / path, MAX_TRACE)
     trace = _json(raw)
     dep = trace.get("depHash")
     if (trace.get("schemaVersion") != "2025-09-10" or not isinstance(dep, str)
             or not re.fullmatch(r"[0-9a-f]{16}", dep) or trace.get("outputs") != outputs
-            or trace["outputs"]["m"] is not modern):
+            or trace["outputs"]["m"] is not True):
         raise ValueError("incomplete Lake trace")
     # Lake 4.36 defaults inputs and log to empty. Both can contain absolute paths.
     files[path] = _encode({"schemaVersion": "2025-09-10", "depHash": dep, "outputs": outputs})
@@ -170,33 +175,18 @@ def _module(files, source, lib, ir, name, *, modern, saving):
 
 
 def _inventory(source, graph, *, saving):
-    tactics = [p.name for p in source.iterdir() if p.name.startswith("vrml-v2-")]
-    if len(tactics) != 1 or not TACTICS.fullmatch(tactics[0]):
-        raise ValueError("expected one Vermilion generation")
-    vrml = Path(tactics[0])
-    _directory(source / vrml)
     files = {}
     for package, namespaces in PACKAGES.items():
         build = package / ".lake/build"
         for name in _modules(graph / package, namespaces):
-            _module(files, source, build / "lib/lean", build / "ir", name,
-                    modern=True, saving=saving)
+            if name in REBUILD:
+                continue
+            _module(files, source, build / "lib/lean", build / "ir", name, saving=saving)
             if len(files) > MAX_FILES:
                 raise ValueError("too many Lean objects")
-
-    record = _read(source / vrml / "objects", 4096)
-    lines = record.splitlines(keepends=True)
-    if len(lines) != len(VERMILION):
-        raise ValueError("incomplete Vermilion record")
-    for name, line in zip(VERMILION, lines):
-        _module(files, source, vrml / "lib", vrml / "ir", name, modern=False, saving=saving)
-        size = _size(source / vrml / "lib" / f"{name}.olean")
-        if not HASH.fullmatch(line[:16]) or line[16:] != f" {size} {name}.olean\n".encode():
-            raise ValueError("invalid Vermilion record")
-    files[vrml / "objects"] = record
-    if len(files) > MAX_FILES or sum(_size(source / p) for p in files) > MAX_TOTAL:
+    if sum(_size(source / p) for p in files) > MAX_TOTAL:
         raise ValueError("oversized Lean cache")
-    return vrml, files
+    return files
 
 
 def _check_stage(stage, files):
@@ -257,7 +247,7 @@ def save(graph: Path, stage: Path, key: str) -> int:
     _directory(stage.parent)
     if not GRAPH.fullmatch(graph.name) or stage.absolute().is_relative_to(graph.absolute()):
         raise ValueError("invalid Lean cache locations")
-    _, files = _inventory(graph, graph, saving=True)
+    files = _inventory(graph, graph, saving=True)
     stage.mkdir(mode=0o700)
     rows = _copy(graph, stage, files)
     raw = _encode({"key": key, "graph": graph.name, "files": rows})
@@ -275,7 +265,7 @@ def restore(stage: Path, graph: Path, key: str) -> int:
     if (graph.name != index["graph"] or graph.absolute().is_relative_to(stage.absolute())
             or stage.absolute().is_relative_to(graph.absolute())):
         raise ValueError("unexpected Lean graph")
-    vrml, files = _inventory(stage, graph, saving=False)
+    files = _inventory(stage, graph, saving=False)
     _check_stage(stage, files)
     rows = index["files"]
     if len(rows) != len(files):
@@ -289,6 +279,5 @@ def restore(stage: Path, graph: Path, key: str) -> int:
             raise ValueError("invalid Lean cache entry")
     for package in PACKAGES:
         (graph / package / ".lake").mkdir(mode=0o700)
-    (graph / vrml).mkdir(mode=0o700)
     _copy(stage, graph, files, rows)
     return len(rows)
