@@ -46,6 +46,7 @@ mod project;
 mod prove;
 mod report;
 mod run;
+pub mod scenario;
 pub mod schedule;
 #[cfg(feature = "tokio")]
 pub mod sim;
