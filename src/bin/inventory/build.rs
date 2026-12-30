@@ -1,11 +1,20 @@
 //! Ask Cargo twice with the same target options. rustc --print=cfg ends
 //! before compilation, so only the second invocation can supply dep-info.
-use super::{Failure, cfg::Cfg, input, options::Options, snapshot::Snapshot, tool};
+use super::{
+    Failure,
+    cfg::Cfg,
+    input,
+    options::{Options, valid_triple},
+    snapshot::Snapshot,
+    tool,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::BTreeSet,
-    env, fs,
+    env,
+    ffi::OsString,
+    fs,
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -107,12 +116,10 @@ fn path_in(root: &Path, path: &Path) -> Result<String, Failure> {
         .ok_or_else(|| input("A selected path is outside the workspace."))
 }
 
-fn cargo(dir: &Path, out: &Path, subcommand: &str) -> Command {
-    let mut cmd = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+fn command(dir: &Path, out: &Path, program: OsString) -> Command {
+    let mut cmd = Command::new(program);
     cmd.current_dir(dir)
         .stdin(Stdio::null())
-        .arg(subcommand)
-        .args(["--locked", "--offline"])
         .env("PWD", dir)
         .env("CARGO_TARGET_DIR", out)
         .env("CARGO_BUILD_TARGET_DIR", out)
@@ -127,13 +134,43 @@ fn cargo(dir: &Path, out: &Path, subcommand: &str) -> Command {
     cmd
 }
 
+fn cargo(dir: &Path, out: &Path, subcommand: &str) -> Command {
+    let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let mut cmd = command(dir, out, cargo);
+    cmd.arg(subcommand).args(["--locked", "--offline"]);
+    cmd
+}
+
 fn output(cmd: &mut Command, stage: &'static str) -> Result<Vec<u8>, Failure> {
-    let output = cmd.output().map_err(|_| tool("Cannot launch Cargo."))?;
+    let output = cmd
+        .output()
+        .map_err(|_| tool("Cannot launch Cargo or rustc."))?;
     if !output.status.success() {
         // Cargo can quote source, build script output and environment values.
         return Err(tool(stage));
     }
     Ok(output.stdout)
+}
+
+fn host_tuple(bytes: &[u8]) -> Result<String, Failure> {
+    let mut lines = std::str::from_utf8(bytes).map_err(|_| invalid())?.lines();
+    match (lines.next(), lines.next()) {
+        (Some(host), None) if valid_triple(host) => Ok(host.to_owned()),
+        _ => Err(invalid()),
+    }
+}
+
+// Cargo 1.89 passes --target host-tuple through literally. Omitting --target
+// would let Cargo's build.target choose a different platform.
+fn rustc_host(dir: &Path, out: &Path) -> Result<String, Failure> {
+    let rustc = env::var_os("RUSTC")
+        .or_else(|| env::var_os("CARGO_BUILD_RUSTC"))
+        .unwrap_or_else(|| "rustc".into());
+    let bytes = output(
+        command(dir, out, rustc).arg("--print=host-tuple"),
+        "Cannot determine the rustc host target.",
+    )?;
+    host_tuple(&bytes)
 }
 
 fn metadata(dir: &Path, out: &Path) -> Result<Metadata, Failure> {
@@ -354,6 +391,10 @@ impl Build {
             ));
         }
         let root = path_in(&snapshot.root, &target.src_path)?;
+        let triple = match &opts.triple {
+            Some(requested) => requested.clone(),
+            None => rustc_host(&cwd, &out)?,
+        };
         let run = |flags: &[String], compiling| {
             let mut cmd = cargo(&cwd, &out, "rustc");
             cmd.args([
@@ -361,7 +402,7 @@ impl Build {
                 "--package",
                 &package.name,
                 "--target",
-                opts.triple.as_deref().unwrap_or("host-tuple"),
+                &triple,
             ]);
             if identity.kind == "lib" {
                 cmd.arg("--lib");
@@ -397,23 +438,18 @@ impl Build {
         )?;
         // A script could restore changed files on its next invocation.
         snapshot.confirm()?;
-        let host = fs::read_to_string(host_path)
-            .map_err(|_| invalid())?
-            .trim()
-            .to_owned();
+        let host = host_tuple(&fs::read(host_path).map_err(|_| invalid())?)?;
+        if opts.triple.is_none() && triple != host {
+            return Err(tool(
+                "The default target differs from the host reported by Cargo's rustc.",
+            ));
+        }
         let lines: Vec<_> = fs::read_to_string(cfg_path)
             .map_err(|_| invalid())?
             .lines()
             .map(str::to_owned)
             .collect();
         let cfg = Cfg::new(&lines, &probe.features).ok_or_else(invalid)?;
-        if host.is_empty()
-            || !host
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c))
-        {
-            return Err(invalid());
-        }
         let deps = scratch.join("inputs.d");
         let compiled = run(&[format!("--emit=dep-info={}", deps.display())], true)?;
         if compiled != probe {
@@ -436,7 +472,7 @@ impl Build {
             version: package.version.clone(),
             root,
             crate_types: sorted(target.crate_types.clone()),
-            target_triple: opts.triple.clone().unwrap_or_else(|| host.clone()),
+            target_triple: triple,
             host,
             profile: if opts.release { "release" } else { "dev" },
             cargo_profile: compiled.profile,

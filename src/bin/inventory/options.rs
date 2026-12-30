@@ -7,8 +7,10 @@ cargo verificable inventory --trusted [--json] [--package NAME] [--lib | --bin N
 
 Run from a Cargo package or workspace with a current Cargo.lock. Select one
 production library or binary, defaulting to the only choice. Use --package
-for a virtual workspace with multiple members. The target defaults to the
-compiler host, even with a Cargo build.target setting. LIST is comma-separated.
+for a virtual workspace with multiple members. Omit --target to build for
+the host from rustc --print=host-tuple. Inventory stops if Cargo's rustc
+reports a different host. Both the default and an explicit --target override
+CARGO_BUILD_TARGET and Cargo's build.target setting. LIST is comma-separated.
 --all-features replaces --features and --no-default-features.
 
 --trusted permits Cargo, build scripts, procedural macros and your configured
@@ -73,6 +75,16 @@ pub(super) struct Options {
     pub required: Option<PathBuf>,
 }
 
+pub(super) fn valid_triple(triple: &str) -> bool {
+    !triple.is_empty()
+        && !triple.starts_with('-')
+        && triple != "host-tuple"
+        && !triple.ends_with(".json")
+        && triple
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c))
+}
+
 impl Options {
     pub fn parse(args: Vec<OsString>) -> Result<Self, &'static str> {
         const USAGE: &str = "Invalid inventory arguments. See cargo verificable inventory --help.";
@@ -96,12 +108,7 @@ impl Options {
                 "--bin" if !opts.lib && opts.bin.is_none() => opts.bin = Some(value()?),
                 "--target" if opts.triple.is_none() => {
                     let triple = value()?;
-                    if triple == "host-tuple"
-                        || triple.ends_with(".json")
-                        || !triple
-                            .bytes()
-                            .all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c))
-                    {
+                    if !valid_triple(&triple) {
                         return Err("Use a built-in target triple or omit --target for the host.");
                     }
                     opts.triple = Some(triple);

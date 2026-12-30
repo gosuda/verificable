@@ -28,16 +28,24 @@ fn project(lib: &str) -> TempDir {
     dir
 }
 
-fn run(root: &Path, args: &[&str], expected: i32) -> Value {
-    let output = Command::new(CLI)
-        .current_dir(root)
+fn command(root: &Path, args: &[&str]) -> Command {
+    let mut cmd = Command::new(CLI);
+    cmd.current_dir(root)
         .args(["verificable", "inventory", "--trusted", "--json"])
         .args(args)
+        .env_remove("CARGO_BUILD_TARGET")
         .env_remove("RUSTFLAGS")
-        .env_remove("CARGO_ENCODED_RUSTFLAGS")
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(expected), "{args:?} {output:?}");
+        .env_remove("CARGO_ENCODED_RUSTFLAGS");
+    cmd
+}
+
+fn run(root: &Path, args: &[&str], expected: i32) -> Value {
+    check(&mut command(root, args), expected)
+}
+
+fn check(cmd: &mut Command, expected: i32) -> Value {
+    let output = cmd.output().unwrap();
+    assert_eq!(output.status.code(), Some(expected), "{cmd:?} {output:?}");
     let data: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(data["exit_code"], expected);
     assert_eq!(data["scope"], "cargo-target");
@@ -45,7 +53,7 @@ fn run(root: &Path, args: &[&str], expected: i32) -> Value {
     if data["inventory_complete"] == false {
         assert_eq!(data.get("fingerprints"), Some(&Value::Null));
     }
-    if expected != 0 || !args.contains(&"--prove") {
+    if expected != 0 || !cmd.get_args().any(|arg| arg == "--prove") {
         assert_eq!(data["verified"], false);
     }
     data
@@ -318,6 +326,7 @@ fn trust_and_valid_arguments_are_required_before_cargo() {
         vec!["--trusted", "--all-features", "--features", "pay"],
         vec!["--trusted", "--all-features", "--no-default-features"],
         vec!["--trusted", "--timeout", "1"],
+        vec!["--trusted", "--target", "host-tuple"],
         vec!["--trusted", "--target", "custom.json"],
         vec!["--trusted", "--required", "not-here.json"],
     ] {
@@ -341,6 +350,79 @@ fn trust_and_valid_arguments_are_required_before_cargo() {
     let help = String::from_utf8(help.stdout).unwrap();
     assert!(help.contains("--trusted") && help.contains("--required"));
     assert!(help.contains("source_sha256") && help.contains("build_sha256"));
+}
+
+#[test]
+fn target_selection_overrides_cargo_defaults_without_fallback() {
+    let tmp = project(BOUNDED);
+    let root = tmp.path();
+    let original = run(root, &[], 0);
+    let host = original["build"]["host"].as_str().unwrap();
+    let failed = run(root, &["--target", "unknown-explicit-target"], 3);
+    assert_eq!(failed["status"], "tool_error");
+    assert!(failed["build"].is_null());
+
+    put(
+        root,
+        ".cargo/config.toml",
+        "[build]\ntarget = 'unknown-config-target'\n",
+    );
+    let configured = run(root, &[], 0);
+    let with_env = |args: &[&str]| {
+        check(
+            command(root, args).env("CARGO_BUILD_TARGET", "unknown-env-target"),
+            0,
+        )
+    };
+    for data in [configured, with_env(&[]), with_env(&["--target", host])] {
+        assert_eq!(data["build"]["target_triple"], host);
+        assert_eq!(data["fingerprints"], original["fingerprints"]);
+        assert_eq!(data["review"], original["review"]);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn conflicting_rustc_host_evidence_stops_before_compilation() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = project(BOUNDED);
+    let root = tmp.path();
+    let before = run(root, &[], 0);
+    put(root, "pins.json", &before["review"].to_string());
+    let tools = tempfile::tempdir().unwrap();
+    let wrapper = tools.path().join("wrapper");
+    let log = tools.path().join("calls");
+    fs::write(
+        &wrapper,
+        r#"#!/bin/sh
+set -eu
+host=
+for arg do
+    case "$arg" in
+        --print=host-tuple=*)
+            echo probe >> "$LOG"
+            host=${arg#--print=host-tuple=} ;;
+        --emit=dep-info=*) echo compile >> "$LOG" ;;
+    esac
+done
+"$@"
+if [ -n "$host" ]; then echo other-unknown-host > "$host"; fi
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+    let failed = check(
+        command(root, &["--required", "pins.json"])
+            .env("RUSTC_WORKSPACE_WRAPPER", wrapper)
+            .env("LOG", &log),
+        3,
+    );
+    assert_eq!(fs::read_to_string(log).unwrap(), "probe\n");
+    assert_eq!(failed["status"], "tool_error");
+    assert!(failed["build"].is_null());
+    assert_eq!(failed["required"][0]["status"], "unresolved");
+    assert_eq!(failed["required_met"], false);
 }
 
 #[test]
