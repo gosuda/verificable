@@ -1,3 +1,4 @@
+pub(super) mod automation;
 mod cargo;
 mod tested;
 mod update;

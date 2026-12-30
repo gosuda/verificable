@@ -34,6 +34,7 @@ cargo verificable test [--json] [--prove | --pbt] [--function NAME] [--cases N] 
 cargo verificable scan [--json] [--function NAME] [--] FILE.rs
 cargo verificable compare --baseline OLD.rs [--json] [--recheck [--edition 2021|2024]] [--function NAME] [--] NEW.rs
 cargo verificable init [--test] [--function NAME] [--] [FILE.rs]
+cargo verificable init --automation [--write] [--json]
 cargo verificable update-reduced [--apply]
 cargo verificable {--help|--version|--print-skill}
 
@@ -90,6 +91,8 @@ Run cargo add --dev 'verificable@=",
     env!("CARGO_PKG_VERSION"),
     "' first. init itself does not verify the file.
 init --test registers a test that also runs the property-based tests.
+init --automation previews advisory PR checks for mutations and faults.
+Add --write to install them in a new workflow.
 update-reduced previews changes to the generated test. Only --apply writes them.
 Review contract changes before applying. Run cargo test to verify the result.
 scan and registration comparisons require no hax or Lean build.
@@ -147,6 +150,10 @@ fn run() -> Result<(), (u8, String)> {
     }
     if args.peek().is_some_and(|a| a == "init") {
         args.next();
+        if args.peek().is_some_and(|arg| arg == "--automation") {
+            args.next();
+            return init::automation::run(args.collect());
+        }
         let tested = args.peek().is_some_and(|arg| arg == "--test");
         let register = if tested {
             args.next();
