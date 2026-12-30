@@ -193,6 +193,11 @@ impl<'a> Context<'a> {
     }
 
     pub(super) fn resolve(&self, path: &Path) -> Option<(&'a ItemFn, &'a str)> {
+        self.definition(path).map(|(f, owner)| (f, owner.code()))
+    }
+
+    // Name lookup inside a callee must use its defining module and Cargo target.
+    pub(super) fn definition(&self, path: &Path) -> Option<(&'a ItemFn, Self)> {
         if path.segments.iter().any(|s| !s.arguments.is_empty()) {
             return None;
         }
@@ -216,7 +221,14 @@ impl<'a> Context<'a> {
         {
             return None;
         }
-        Some((f, self.project.files[&scope.module.path].code()))
+        Some((
+            f,
+            Self {
+                target: scope.target,
+                module: scope.module,
+                ..*self
+            },
+        ))
     }
 
     fn lookup(

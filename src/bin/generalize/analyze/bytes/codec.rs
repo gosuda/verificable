@@ -42,23 +42,14 @@ pub(super) fn supported(cx: &Context<'_>, encoder: &Path, decoder: &Path, wrappe
         _ => "Vec<u8>",
     };
     for (path, input, output) in [(encoder, "&[u8]", "String"), (decoder, "&str", output)] {
-        let Some((f, code)) = cx.resolve(path) else {
+        let Some((f, owner)) = cx.definition(path) else {
             return false;
         };
-        let Some(arg) = signature(f, code, input, output) else {
+        let Some(arg) = signature(f, owner.code(), input, output) else {
             return false;
         };
-        // Resolve helpers where the implementation is defined, including
-        // when a child test imports both functions under different names.
-        let Some(module) = cx.target.modules.iter().find(|m| {
-            m.items
-                .iter()
-                .any(|item| matches!(item, Item::Fn(other) if std::ptr::eq(f, other)))
-        }) else {
-            return false;
-        };
-        let owner = Context { module, ..*cx };
-        if module
+        if owner
+            .module
             .items
             .iter()
             .any(|i| matches!(i, Item::Use(_) | Item::Trait(_) | Item::TraitAlias(_)))

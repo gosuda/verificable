@@ -156,3 +156,32 @@ fn reverse_order_option_and_plain_returns_preserve_the_same_rule() {
         assert!(!log.contains("action=convert"), "{log}");
     }
 }
+
+#[test]
+fn an_integration_test_can_use_a_codec_from_its_own_library() {
+    let dir = package();
+    let root = dir.path();
+    let (library, tests) = CODEC.split_once("#[cfg(test)]").unwrap();
+    let library = library
+        .replace("fn pack", "pub fn pack")
+        .replace("fn unpack", "pub fn unpack");
+    let test = tests.replace("use super::", "use shop::");
+    put(root, "src/lib.rs", &library);
+    put(root, "tests/adapter.rs", &test);
+    let report = generalize(root, &["--test", "adapter"], 0);
+    assert!(report.contains("action=convert"), "{report}");
+    generalize(root, &["--all-tests", "--write"], 0);
+    assert!(cargo(root, &["--test", "adapter"], 0).contains("2 passed"));
+    assert_eq!(read(root, "src/lib.rs"), library);
+    put(root, "tests/adapter.rs", &test);
+    for prefix in [
+        "type String = foreign::Other;",
+        "use custom::Result;",
+        "use custom::ExternalMethods;",
+        "#[cfg(test)]",
+    ] {
+        put(root, "src/lib.rs", &format!("{prefix}\n{library}"));
+        let output = generalize(root, &["--test", "adapter"], 0);
+        assert!(!output.contains("action=convert"), "{output}");
+    }
+}
