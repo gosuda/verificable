@@ -91,11 +91,22 @@ fn both_guides_show_mutation_and_fault_experiments_with_their_limits() {
         .split_once("\n\n")
         .unwrap()
         .0;
+    let summary = README.split_once("## Why Verificable?").unwrap().0;
     for title in ["Mutation testing", "Fault injection"] {
         let anchor = title.to_ascii_lowercase().replace(' ', "-");
         assert!(intro.contains(&format!("[{title}](#{anchor})")));
+        let bullet = summary.split_once(&format!("- **{title} ")).unwrap().1;
+        let bullet = bullet
+            .split_once("\n\n")
+            .unwrap()
+            .0
+            .split("\n- ")
+            .next()
+            .unwrap();
+        assert!(bullet.contains(&format!("](#{anchor})")));
         for guide in [README, SKILL] {
-            assert!(guide.lines().any(|line| line == format!("## {title}")));
+            let heading = format!("## {title}");
+            assert!(guide.lines().any(|line| line == heading));
         }
     }
     for prefix in [
