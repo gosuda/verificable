@@ -2,6 +2,7 @@
 //! declarations rather than treating every .rs file under tests/ as a test.
 mod modules;
 mod names;
+mod sharing;
 
 use serde_json::Value;
 use std::{
@@ -412,7 +413,17 @@ impl Search<'_> {
             hold: hold.or_else(|| module_guard(&file.attrs, self.relative(&real))),
         };
         if !inactive(&file.attrs) {
+            let imports = sharing::imports(&module.items, &dir);
+            let deferred = if imports.is_empty() {
+                self.includes(&real, &module.items, &[]);
+                None
+            } else {
+                Some(module.items.clone())
+            };
             self.items(module, dir, visible && rejected.is_none());
+            if let Some(items) = deferred {
+                self.includes(&real, &items, &imports);
+            }
         }
         self.active.remove(&real);
         match rejected {
@@ -421,35 +432,19 @@ impl Search<'_> {
         }
     }
 
-    fn includes(&mut self, module: &Module) {
-        for (index, item) in module.items.iter().enumerate() {
-            let Item::Macro(item) = item else { continue };
-            if !is_include(item) || inactive(&item.attrs) {
-                continue;
-            }
-            let args = macro_args::<Expr>(&item.mac).filter(|args| args.len() == 1);
-            let arg = args.as_ref().and_then(|args| args.first());
-            let prior = &module.items[..index];
-            let mut path = arg
-                .and_then(|e| include_string(e, self.manifest_dir, prior))
-                .filter(|path| !path.is_empty());
-            if path.is_none() && item.attrs.is_empty() {
-                path = arg.and_then(|e| literal_rule(e, prior));
-            }
+    fn includes(&mut self, file: &Path, items: &[Item], imports: &[PathBuf]) {
+        for site in sharing::includes(self, file, items, imports) {
             // include! is relative to the containing source, even inside
             // inline modules whose ordinary mod declarations use a subdir.
-            if let Some(path) = path {
-                self.reference(module.path.with_file_name(path));
+            if let Some(path) = site.path {
+                self.reference(file.with_file_name(path));
                 continue;
             }
-            let path = module
-                .path
-                .strip_prefix(self.workspace)
-                .unwrap_or(&module.path);
-            let line = item.mac.bang_token.span.start().line;
+            let path = file.strip_prefix(self.workspace).unwrap_or(file);
+            let line = site.line;
             self.unresolved.push(UnresolvedInclude {
                 package: self.package.to_owned(),
-                file_name: arg.and_then(|e| fixed_file_name(e, prior)),
+                file_name: site.file_name,
                 reason: format!(
                     "unresolved include! at {}:{line} in another workspace member may load this file",
                     path.display()
@@ -477,7 +472,6 @@ impl Search<'_> {
                 module.hold.get_or_insert(reason);
             }
         }
-        self.includes(&module);
         modules::fold_complements(&mut module.items);
         let mut children = Vec::new();
         for item in &mut module.items {

@@ -7,6 +7,7 @@ mod properties;
 mod registration;
 mod report;
 mod resolution;
+mod sharing;
 
 use std::{
     fs,
