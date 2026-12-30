@@ -72,7 +72,7 @@ with tarfile.open(archive, "r:gz") as package:
     manifest = tomllib.loads(read("Cargo.toml").decode())
     metadata = manifest["package"]
     check(metadata["name"] == "verificable" and metadata["version"] == release
-          and metadata["description"] == "Lean 4 + property-based testing + deterministic simulation testing for Rust. Replay failures with the exact inputs, thread schedules, and network faults. Start with zero configuration."
+          and metadata["description"] == "Verify Rust contracts with Lean 4. Find bugs with property-based testing, deterministic simulation, mutation testing, and fault injection. Replay failing cases."
           and metadata["license"] == "Apache-2.0" and metadata["build"] is False,
           "unexpected package metadata")
     lock = tomllib.loads(read("Cargo.lock").decode())
