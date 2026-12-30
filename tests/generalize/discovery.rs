@@ -219,6 +219,166 @@ fn missing_and_shared_module_files_are_reported_without_editing_them() {
 }
 
 #[test]
+fn complementary_feature_declarations_load_one_module_in_both_builds() {
+    let dir = package();
+    let root = dir.path();
+    let manifest = read(root, "Cargo.toml");
+    put(
+        root,
+        "Cargo.toml",
+        &format!("{manifest}\n[features]\nextra=[]\n"),
+    );
+    let library = r#"#[cfg(not(feature = "extra"))]
+mod checks;
+#[cfg(feature = "extra")]
+/// Public when enabled.
+pub mod checks;
+"#;
+    put(root, "src/lib.rs", library);
+    put(
+        root,
+        "src/checks.rs",
+        "pub fn id(n: u8) -> u8 { n }\n#[cfg(test)] mod cases;",
+    );
+    let test = "#[test] fn bound() { let n = 1; assert_eq!(crate::checks::id(n), n); }";
+    put(root, "src/checks/cases.rs", test);
+    for args in [
+        &[][..],
+        &["--all-tests", "--write"],
+        &["--all-tests", "--replace"],
+    ] {
+        let report = generalize(root, args, 0);
+        assert_eq!(
+            report.matches("function=checks::cases::bound ").count(),
+            1,
+            "{report}"
+        );
+        assert_eq!(report.matches("action=convert").count(), 1, "{report}");
+        assert_eq!(read(root, "src/lib.rs"), library);
+        if args.is_empty() {
+            assert_eq!(read(root, "src/checks/cases.rs"), test);
+            continue;
+        }
+        let passed = if args.contains(&"--write") {
+            "2 passed"
+        } else {
+            "1 passed"
+        };
+        for build in [&["--lib"][..], &["--lib", "--features", "extra"]] {
+            let out = cargo(root, build, 0);
+            assert!(out.contains(passed), "{out}");
+        }
+    }
+}
+
+#[test]
+fn duplicate_tests_keep_conditional_holds_and_all_owners() {
+    let dir = package();
+    let root = dir.path();
+    let test = "#[test] fn bound() { let n = 1; assert!(crate::refund(n, 9) <= n); }";
+    let library = read(root, "src/lib.rs");
+    put(root, "src/checks.rs", test);
+    for declarations in [
+        r#"mod checks; #[cfg(feature="x")] mod checks;"#,
+        r#"#[cfg(feature="x")] mod checks; mod checks;"#,
+        r#"#[cfg(feature="x")] mod checks; #[cfg(not(feature="y"))] mod checks;"#,
+        r#"#[cfg(feature="x")] #[cfg(unix)] mod checks; #[cfg(not(feature="x"))] mod checks;"#,
+        r#"#[cfg(feature="x")] mod checks; #[cfg(not(feature="x"))] mod checks; mod checks;"#,
+        r#"#[cfg(feature="x")] mod checks; macro_rules! value { () => { 1 } } #[cfg(not(feature="x"))] mod checks;"#,
+        r#"#[cfg(feature="x")] mod checks; #[cfg(not(feature="x"))] #[cfg_attr(test, path="alt.rs")] mod checks;"#,
+    ] {
+        put(root, "src/lib.rs", &format!("{library}{declarations}"));
+        let report = generalize(root, &["--all-tests", "--write"], 0);
+        assert_eq!(
+            report.matches("function=checks::bound ").count(),
+            1,
+            "{declarations}: {report}"
+        );
+        assert!(
+            report.contains("conditional module") && report.contains("Discovered 1 test"),
+            "{report}"
+        );
+        assert!(!report.contains("action=convert"), "{report}");
+        assert_eq!(read(root, "src/checks.rs"), test);
+    }
+    let pair = r#"#[cfg(feature="x")] mod checks; #[cfg(not(feature="x"))] mod checks;"#;
+    put(root, "src/lib.rs", &format!("{library}{pair}"));
+    put(
+        root,
+        "tests/other.rs",
+        r#"#[path="../src/checks.rs"] mod checks;"#,
+    );
+    let report = generalize(root, &["--all-tests", "--replace"], 0);
+    assert_eq!(
+        report.matches("function=checks::bound ").count(),
+        2,
+        "{report}"
+    );
+    assert_eq!(
+        report.matches("multiple Cargo targets").count(),
+        2,
+        "{report}"
+    );
+    assert_eq!(read(root, "src/checks.rs"), test);
+}
+
+#[test]
+fn discovery_distinguishes_paths_modules_and_source_lines() {
+    let dir = package();
+    let root = dir.path();
+    let test = "#[test] fn bound() { let n = 1; assert!(shop::refund(n, 9) <= n); }";
+    // The same checks.rs resolves mod inner relative to two different
+    // directories. The second load shares its child with the other module.
+    put(root, "tests/branches.rs", "mod common;");
+    put(
+        root,
+        "tests/common/checks.rs",
+        &format!("mod inner;\n{test}"),
+    );
+    put(root, "tests/common/checks/inner.rs", test);
+    put(root, "tests/common/inner.rs", test);
+    put(
+        root,
+        "tests/common/mod.rs",
+        &format!(
+            r#"
+#[cfg(feature="x")] mod checks;
+#[cfg(not(feature="x"))] #[path="checks.rs"] mod checks;
+#[path="inner.rs"] mod other;
+#[cfg(feature="x")] mod local {{ {test} }}
+#[cfg(not(feature="x"))] mod local {{ {test} }}
+mod repeated {{ {test} }} #[cfg(test)] mod repeated {{ {test} }}
+"#
+        ),
+    );
+    let out = generalize(root, &["--test", "branches"], 0).replace('\\', "/");
+    for (name, count) in [
+        ("checks", 1),
+        ("checks::inner", 2),
+        ("other", 1),
+        ("local", 2),
+    ] {
+        assert_eq!(
+            out.matches(&format!("function=common::{name}::bound "))
+                .count(),
+            count,
+            "{out}"
+        );
+    }
+    assert!(
+        out.contains("common/checks/inner.rs:1") && out.contains("common/inner.rs:1"),
+        "{out}"
+    );
+    assert!(
+        out.contains("Discovered 7 test")
+            && !out.contains("action=convert")
+            && out.contains("ambiguous test declarations")
+            && out.contains("multiple Cargo targets"),
+        "{out}"
+    );
+}
+
+#[test]
 fn target_filter_does_not_hide_a_second_owner_of_the_same_file() {
     let dir = package();
     let root = dir.path();
@@ -441,6 +601,7 @@ fn ambiguous_rules_and_environment_variables_require_review_before_writing() {
         r#"#[cfg(test)] macro_rules! input { () => { "own.rs" } } include!(input!());"#,
         r#"macro_rules! input { () => { "own.rs" }; ($x:expr) => { $x } } include!(input!());"#,
         r#"macro_rules! input { () => { next!() } } include!(input!());"#,
+        r#"#[derive(Debug)] struct Entry; macro_rules! input { () => { "own.rs" } } include!(input!());"#,
     ] {
         put(root, "counter/src/lib.rs", source);
         let out = generalize(root, &[], 0);
