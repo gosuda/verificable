@@ -2,6 +2,7 @@ mod compare;
 mod doctor;
 mod generalize;
 mod init;
+mod mutate;
 mod output;
 mod testing;
 
@@ -21,7 +22,8 @@ const HELP: &str = concat!(
 cargo verificable [--json] [--strict|--function NAME] [--keep NEW_DIR] [--timeout SECONDS] [--no-cache] [--verbose] [--] FILE.rs
 cargo verificable doctor
 cargo verificable generalize [--json] [--test NAME | --all-tests [--write | --replace]]
-cargo verificable test [--json] [--prove] [--function NAME] [--cases N] [--miri-cases N] [--seed N] [--edition YEAR] [--replay TOKEN] [--dst-replay TOKEN] [--timeout SECONDS] [--keep NEW_DIR] [--no-cache] [--verbose] [--] [FILE.rs]
+cargo verificable mutate [--json] [--list] [--package NAME | --workspace] [--file GLOB] [--in-diff FILE] [--lib | --test NAME] [--limit N] [--timeout SECONDS] [--pbt] [--lean] [--compare BEFORE.json] [--id ID]
+cargo verificable test [--json] [--prove | --pbt] [--function NAME] [--cases N] [--miri-cases N] [--seed N] [--edition YEAR] [--replay TOKEN] [--dst-replay TOKEN] [--timeout SECONDS] [--keep NEW_DIR] [--no-cache] [--verbose] [--] [FILE.rs]
 cargo verificable scan [--json] [--function NAME] [--] FILE.rs
 cargo verificable compare --baseline OLD.rs [--json] [--recheck] [--function NAME] NEW.rs
 cargo verificable init [--test] [--function NAME] [--] [FILE.rs]
@@ -38,7 +40,11 @@ generalize --all-tests --write adds property tests beside the originals.
 generalize --all-tests --replace keeps each example as a regression in place.
 Both changes run Cargo tests first. Only use them on trusted projects.
 Shared files and edits that change init's production exclusions need review.
+mutate uses cargo-mutants 27.1.0 to check which implementation changes tests catch.
+Use mutate --list to preview and mutate --help for test scope and exit codes.
+Register named I/O failures, short writes and lost responses with testing::fault.
 test runs contracts as property-based tests on functions that cannot be proved.
+test --pbt --function NAME FILE.rs also samples a proof candidate. It never verifies it.
 Use test --function 'id::<u8>' id.rs to test one concrete generic function.
 File tests using tokio::select! run on Tokio. --replay retries the input only.
 Shuttle still checks supported uses of tokio::sync::Mutex and yield_now.
@@ -97,6 +103,10 @@ fn run() -> Result<(), (u8, String)> {
         args.next();
     }
     let usage = || (2, HELP.to_owned());
+    if args.peek().is_some_and(|a| a == "mutate") {
+        args.next();
+        return mutate::run(args.collect());
+    }
     if args.peek().is_some_and(|a| a == "generalize") {
         args.next();
         return generalize::run(args.collect());

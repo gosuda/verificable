@@ -12,10 +12,11 @@ use std::{
 };
 use verificable::testing::{Edition, Tester, dst::Options};
 
-const USAGE: &str = "usage: cargo verificable test [--json] [--prove] [--function NAME] [--cases N] [--miri-cases N] [--seed N] [--edition YEAR] [--replay TOKEN] [--dst-replay TOKEN] [--timeout SECONDS] [--keep NEW_DIR] [--no-cache] [--verbose] [--] [FILE.rs]";
+const USAGE: &str = "usage: cargo verificable test [--json] [--prove | --pbt] [--function NAME] [--cases N] [--miri-cases N] [--seed N] [--edition YEAR] [--replay TOKEN] [--dst-replay TOKEN] [--timeout SECONDS] [--keep NEW_DIR] [--no-cache] [--verbose] [--] [FILE.rs]";
 
 struct Request {
     tester: Tester,
+    pbt: bool,
     dst: Options,
     function: Option<String>,
     path: Option<OsString>,
@@ -35,6 +36,7 @@ pub(super) fn function_name(arg: Option<OsString>) -> Option<String> {
 
 fn parse(args: Vec<OsString>) -> Option<Request> {
     let mut tester = Tester::default();
+    let mut pbt = false;
     let mut dst = Options::default();
     let mut function = None;
     let mut path = None;
@@ -56,6 +58,7 @@ fn parse(args: Vec<OsString>) -> Option<Request> {
             }
             Some("--json") => {}
             Some("--prove") => tester.prove = true,
+            Some("--pbt") => pbt = true,
             Some("--no-cache") => tester.verifier.reuse_dependencies = false,
             Some("--verbose") => tester.verifier.verbose = true,
             Some("--function") => function = Some(function_name(args.next())?),
@@ -96,8 +99,12 @@ fn parse(args: Vec<OsString>) -> Option<Request> {
     {
         return None;
     }
+    if pbt && (tester.prove || function.is_none() || path.is_none()) {
+        return None;
+    }
     Some(Request {
         tester,
+        pbt,
         dst,
         function,
         path,
@@ -124,6 +131,7 @@ pub(super) fn run(args: Vec<OsString>) -> Result<(), (u8, String)> {
     };
     let Some(Request {
         tester,
+        pbt,
         dst,
         function,
         path,
@@ -149,7 +157,11 @@ pub(super) fn run(args: Vec<OsString>) -> Result<(), (u8, String)> {
         }
         Err(error) => return Err((2, format!("cannot read {:?}: {error}", file))),
     };
-    let report = match tester.test(&source, function.as_deref()) {
+    let result = match (pbt, function.as_deref()) {
+        (true, Some(name)) => tester.sample(&source, name),
+        _ => tester.test(&source, function.as_deref()),
+    };
+    let report = match result {
         Ok(report) => report,
         Err(error) => return reject("input", error.to_string()),
     };

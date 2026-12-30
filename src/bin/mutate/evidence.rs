@@ -96,7 +96,7 @@ impl Observer {
                     .as_secs()
                     .saturating_add(u64::from(timeout.subsec_nanos() != 0));
                 command
-                    .args(["test", "--json", "--timeout"])
+                    .args(["test", "--json", "--pbt", "--timeout"])
                     .arg(seconds.to_string());
             }
             Self::Lean => {

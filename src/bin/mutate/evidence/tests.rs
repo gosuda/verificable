@@ -26,6 +26,7 @@ fn commands_select_one_function_and_treat_paths_as_literals() {
     assert!(pbt.get_args().eq([
         "test",
         "--json",
+        "--pbt",
         "--timeout",
         "2",
         "--function",

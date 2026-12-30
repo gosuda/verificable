@@ -85,7 +85,7 @@ impl Tester {
                 if file.functions.is_empty() {
                     return Ok(None);
                 }
-                tester.test_file(&text, &file, None, start).map(Some)
+                tester.test_file(&text, &file, None, start, false).map(Some)
             };
             let mut report = match test() {
                 Ok(Some(report)) => report,

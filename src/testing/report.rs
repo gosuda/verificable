@@ -629,8 +629,13 @@ impl TestReport {
                 } else {
                     target.name.clone()
                 };
+                let pbt = if target.outside_proof.is_none() {
+                    " --pbt"
+                } else {
+                    ""
+                };
                 out.push_str(&format!(
-                    "{failure}\n    replay: cargo verificable test{edition} --function {} --replay {} -- {file}\n",
+                    "{failure}\n    replay: cargo verificable test{pbt}{edition} --function {} --replay {} -- {file}\n",
                     name, failure.replay
                 ));
             }
@@ -689,7 +694,7 @@ fn replay_path(path: &str) -> String {
 }
 
 /// The part of a target that is known before anything runs.
-pub(super) fn target(function: &Function, file: &analyze::File) -> TestTarget {
+pub(super) fn target(function: &Function, file: &analyze::File, sample: bool) -> TestTarget {
     let mut target = TestTarget {
         name: function.name.clone(),
         line: function.line,
@@ -717,11 +722,12 @@ pub(super) fn target(function: &Function, file: &analyze::File) -> TestTarget {
             "panic_freedom"
         }
     };
-    if let Some(proof) = file
-        .scan
-        .targets
-        .iter()
-        .find(|t| t.start == function.range.start)
+    if !sample
+        && let Some(proof) = file
+            .scan
+            .targets
+            .iter()
+            .find(|t| t.start == function.range.start)
     {
         target.status = Status::ProofRequired;
         target.property = contracts(proof.mode == crate::Mode::Contracts);
@@ -730,6 +736,11 @@ pub(super) fn target(function: &Function, file: &analyze::File) -> TestTarget {
         target.reason =
             Some("Lean can check this function, so a test does not count. Add --prove".into());
         return target;
+    }
+    if sample && function.outside_proof.is_none() {
+        target.notes.push(
+            "Explicit PBT only. A separate Lean proof is still required for verification.".into(),
+        );
     }
     let plan = match super::program::check(function) {
         Ok(plan) => plan,

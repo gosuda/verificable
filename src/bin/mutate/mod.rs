@@ -1,0 +1,248 @@
+//! Use cargo-mutants for discovery, then test one edit at a time in fresh
+//! Cargo projects so every observer sees the same changed implementation.
+mod cargo;
+mod discover;
+mod evidence;
+mod options;
+mod report;
+mod sandbox;
+
+use cargo::{Outcome, Trial};
+use discover::Mutation;
+use evidence::{Evidence, Observer};
+use options::Options;
+use report::{BACKEND, Observation, Report};
+use sandbox::{Sandbox, Work};
+use std::{
+    collections::BTreeMap, env, ffi::OsString, fs, path::Path, process::Command, time::Duration,
+};
+
+type Failure = (u8, String);
+fn tool(reason: String) -> Failure {
+    (3, reason)
+}
+fn input(reason: String) -> Failure {
+    (2, reason)
+}
+
+pub(super) fn run(args: Vec<OsString>) -> Result<(), Failure> {
+    if args.len() == 1 && matches!(args[0].to_str(), Some("-h" | "--help")) {
+        println!("{}", options::HELP);
+        return Ok(());
+    }
+    let json = args.iter().any(|s| s == "--json");
+    let mut report = Report::default();
+    let parsed = Options::parse(args);
+    let result = match &parsed {
+        Err(reason) => Err(input(format!("{reason}\n{}", options::HELP))),
+        Ok(options) => execute(options, &mut report),
+    };
+    let (status, code) = match &result {
+        Ok(verdict) => *verdict,
+        Err((2, _)) => ("input_error", 2),
+        Err((124, _)) => ("timeout", 124),
+        Err(_) => ("tool_error", 3),
+    };
+    report.print(
+        parsed.as_ref().ok(),
+        json,
+        status,
+        code,
+        result
+            .as_ref()
+            .err()
+            .and_then(|(_, reason)| reason.lines().next()),
+    );
+    result?;
+    if code == 0 {
+        Ok(())
+    } else {
+        Err((code, format!("mutation test {status}")))
+    }
+}
+
+fn backend(work: &Work, cmd: Command, timeout: Duration) -> Result<Vec<u8>, Failure> {
+    let run = work.run(cmd, timeout).map_err(|e| tool(format!(
+        "cannot run cargo-mutants. Install with cargo install cargo-mutants --version '=27.1.0' --locked. {e}"
+    )))?;
+    if run.timed_out {
+        return Err((124, "cargo-mutants timed out".into()));
+    }
+    if run.truncated {
+        return Err(tool(
+            "cargo-mutants output exceeded the capture limit. Narrow --file or --package".into(),
+        ));
+    }
+    if run.code != Some(0) {
+        let message = String::from_utf8_lossy(&run.stderr);
+        let hint = message
+            .lines()
+            .find(|line| !line.is_empty())
+            .unwrap_or("check the package and diff");
+        return Err(tool(format!("cargo-mutants discovery failed. {hint}")));
+    }
+    Ok(run.stdout)
+}
+
+fn execute(opts: &Options, report: &mut Report) -> Result<(&'static str, u8), Failure> {
+    let root = env::current_dir().map_err(|e| input(e.to_string()))?;
+    if !root.join("Cargo.toml").is_file() {
+        return Err(input(
+            "run mutate at a Cargo project root with Cargo.toml".into(),
+        ));
+    }
+    let sandbox = Sandbox::new(&root).map_err(input)?;
+    let mut version = Command::new("cargo-mutants");
+    version.args(["mutants", "--version"]);
+    let output = backend(&sandbox.fresh().map_err(tool)?, version, opts.timeout)?;
+    if String::from_utf8_lossy(&output).trim() != BACKEND {
+        return Err(tool(format!(
+            "mutate requires {BACKEND} to interpret source spans"
+        )));
+    }
+    report.backend = Some(BACKEND.to_owned());
+    let raw = backend(
+        &sandbox.fresh().map_err(tool)?,
+        opts.discovery(),
+        opts.timeout,
+    )?;
+    let found = discover::discover(sandbox.pristine(), &raw).map_err(tool)?;
+    drop(raw);
+    let mut mutations = found.mutants;
+    report.skipped = found.skipped;
+    report.discovered = mutations.len() + report.skipped.len();
+    mutations.sort_by(|a, b| {
+        (&a.package, &a.file, a.line, a.column, &a.id)
+            .cmp(&(&b.package, &b.file, b.line, b.column, &b.id))
+    });
+    if let Some(id) = &opts.id {
+        mutations.retain(|m| &m.id == id);
+        if mutations.len() != 1 {
+            return Err(input(
+                "--id must match one eligible mutation in this selection".into(),
+            ));
+        }
+    }
+    if let Some(limit) = opts.limit {
+        mutations.truncate(limit);
+    }
+    report.select(opts, &mutations).map_err(input)?;
+    if opts.list {
+        return Ok(("listed", 0));
+    }
+    if mutations.is_empty() {
+        return Ok(("empty", 8));
+    }
+
+    let original = trial(&sandbox, opts, None);
+    let repeat = original.conclusive().then(|| trial(&sandbox, opts, None));
+    let baseline = original.classify(repeat.as_ref(), None);
+    let status = baseline.status;
+    report.baseline = Some(baseline);
+    match status {
+        "passed" => {}
+        "timeout" => return Ok(("timeout", 124)),
+        "error" => return Ok(("tool_error", 3)),
+        "unstable" => return Ok(("unstable_baseline", 8)),
+        _ => return Ok(("baseline_failed", 8)),
+    }
+    let mut cache = OriginalEvidence::default();
+    for (m, row) in mutations.iter().zip(&mut report.mutants) {
+        row.cargo = test_mutant(&sandbox, opts, m, &original);
+        if !matches!(row.cargo.status, "caught" | "missed") {
+            continue;
+        }
+        if opts.pbt {
+            row.pbt = Some(cache.observe(Observer::Pbt, &sandbox, m, opts.timeout));
+        }
+        if opts.lean {
+            row.lean = Some(cache.observe(Observer::Lean, &sandbox, m, opts.timeout));
+        }
+    }
+    Ok(report.finish())
+}
+
+fn working_copy(sandbox: &Sandbox, edit: Option<&Mutation>) -> Result<Work, String> {
+    let work = sandbox.fresh()?;
+    if let Some(m) = edit {
+        let path = work.root().join(&m.file);
+        let source =
+            fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", m.file))?;
+        let changed = m.apply(&source)?;
+        fs::write(&path, changed)
+            .map_err(|e| format!("cannot change the copy of {}: {e}", m.file))?;
+    }
+    Ok(work)
+}
+
+fn trial(sandbox: &Sandbox, opts: &Options, edit: Option<&Mutation>) -> Trial {
+    match working_copy(sandbox, edit) {
+        Ok(work) => cargo::run(&work, opts),
+        Err(e) => Trial::Error(e),
+    }
+}
+
+fn test_mutant(sandbox: &Sandbox, opts: &Options, m: &Mutation, original: &Trial) -> Outcome {
+    let first = trial(sandbox, opts, Some(m));
+    let repeat = first.conclusive().then(|| trial(sandbox, opts, Some(m)));
+    first.classify(repeat.as_ref(), Some(original))
+}
+
+#[derive(Default)]
+struct OriginalEvidence {
+    pbt: BTreeMap<(String, Option<String>), Evidence>,
+    lean: BTreeMap<(String, Option<String>), Evidence>,
+}
+
+impl OriginalEvidence {
+    fn observe(
+        &mut self,
+        observer: Observer,
+        sandbox: &Sandbox,
+        m: &Mutation,
+        timeout: Duration,
+    ) -> Observation {
+        let cache = match observer {
+            Observer::Pbt => &mut self.pbt,
+            Observer::Lean => &mut self.lean,
+        };
+        let baseline = cache
+            .entry((m.file.clone(), m.function.clone()))
+            .or_insert_with(|| observe(observer, sandbox, m, false, timeout))
+            .clone();
+        let changed =
+            (baseline.status == "passed").then(|| observe(observer, sandbox, m, true, timeout));
+        Observation { baseline, changed }
+    }
+}
+
+fn observe(
+    observer: Observer,
+    sandbox: &Sandbox,
+    m: &Mutation,
+    changed: bool,
+    timeout: Duration,
+) -> Evidence {
+    let run = || {
+        let work = working_copy(sandbox, changed.then_some(m))?;
+        let original = sandbox.pristine().join(&m.file);
+        let cli = env::current_exe().map_err(|e| e.to_string())?;
+        let function = m.function.as_deref();
+        let cmd = match observer.command(&cli, &original, Path::new(&m.file), function, timeout) {
+            Ok(cmd) => cmd,
+            Err(reason) => return Ok(Evidence::new("unsupported", reason)),
+        };
+        let output = work.run(cmd, timeout)?;
+        if output.timed_out {
+            return Ok(Evidence::new("timeout", "the selected observer timed out"));
+        }
+        if output.truncated {
+            return Ok(Evidence::new(
+                "error",
+                "observer output exceeded the capture limit",
+            ));
+        }
+        Ok(observer.evaluate(output.code, &output.stdout, function))
+    };
+    run().unwrap_or_else(|reason: String| Evidence::new("error", reason))
+}
