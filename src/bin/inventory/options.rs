@@ -27,13 +27,31 @@ rustc cfg and module ancestry. Generated items can make discovery incomplete.
 proof run, default 2700 seconds. A replay covers the standalone source under
 its reported assumptions, never the linked binary or the whole project.
 
+Complete discovery reports two SHA-256 identifiers under fingerprints in JSON.
+source_sha256 covers the exact module files parsed, including excluded modules.
+Each entry in sources maps a workspace-relative path to its raw byte digest.
+build_sha256 covers the member, package version, target, host, triple, profile,
+effective features and cfg. Unrelated files, the checkout path, raw
+environment records and feature request order stay out.
+
+To recompute each SHA-256, hash compact UTF-8 JSON [tag, object] with sorted
+keys. For tag verificable.inventory.source.v1 use fingerprints.sources.
+For verificable.inventory.build.v1 use build without requested_features,
+all_features, no_default_features, rustc_inputs and other_inputs.
+
+Use public cfg flags. Custom string values must occur in inspected source
+predicates. Paths in cfg values are unsupported. Incomplete discovery has
+null fingerprints. These IDs describe one observation of a trusted build.
+They cannot attest to dependencies, macro expansions or generated machine code.
+
 To require proofs, inspect the review object in --json output. Keep at least
 one entry in its targets array and save that object as FILE. Keep it outside
 the proposed changes. Run --prove --required FILE for each feature set,
 profile and target triple. The member, Cargo target, edition, names, modes and
 header hashes must match. Each hash covers the original declaration from
-its first attribute or signature through the opening brace. A previous
-report cannot supply proof evidence.
+its first attribute or signature through the opening brace. A body edit
+changes the source ID and needs a fresh proof under the same header pin.
+A previous report cannot supply proof evidence.
 Without --prove, every required proof is missing.
 
 Exit 0 for a complete inventory or successful proof check, 1 for open goals,

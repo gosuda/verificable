@@ -1,12 +1,16 @@
 //! Walk declarations from exactly one Cargo root. File membership alone
 //! is insufficient: the same file can be mounted at several module paths.
 mod projection;
-use super::{build::Build, cfg::Gate, proof::Plan};
+use super::{build::Build, cfg::Gate, fingerprint::hex, proof::Plan};
 use projection::Projection;
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeSet, fs, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::PathBuf,
+};
 use syn::{Attribute, Item, ext::IdentExt, spanned::Spanned};
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
@@ -64,6 +68,7 @@ pub(super) struct Gap {
 
 #[derive(Default)]
 pub(super) struct Inventory {
+    pub sources: BTreeMap<String, String>,
     pub items: Vec<Row>,
     pub modules: Vec<Module>,
     pub unresolved: Vec<Gap>,
@@ -71,14 +76,15 @@ pub(super) struct Inventory {
 }
 
 struct Walk<'a> {
-    build: &'a Build,
+    build: &'a mut Build,
     inventory: Inventory,
     visiting: BTreeSet<PathBuf>,
     used: BTreeSet<PathBuf>,
     budget: usize,
 }
 
-pub(super) fn discover(build: &Build) -> Inventory {
+pub(super) fn discover(build: &mut Build) -> Inventory {
+    let root = build.snapshot.root.join(&build.context.settings.root);
     let mut walk = Walk {
         build,
         inventory: Inventory::default(),
@@ -86,15 +92,11 @@ pub(super) fn discover(build: &Build) -> Inventory {
         used: BTreeSet::new(),
         budget: 32 * 1024 * 1024,
     };
-    walk.file(
-        "",
-        Some(build.snapshot.root.join(&build.context.root)),
-        State::Compiled,
-        false,
-    );
-    for path in build.files.difference(&walk.used) {
+    walk.file("", Some(root), State::Compiled, false);
+    for path in walk.build.files.difference(&walk.used) {
         if path.extension().is_some_and(|e| e == "rs") {
-            let name = build
+            let name = walk
+                .build
                 .snapshot
                 .relative(path)
                 .unwrap_or_else(|| "<generated or external Rust>".into());
@@ -225,6 +227,9 @@ impl Walk<'_> {
                 return None;
             }
             let text = fs::read_to_string(path).ok()?;
+            if text.len() != bytes {
+                return None;
+            }
             verificable::check_source_limits(&text).ok()?;
             let parsed = syn::parse_file(&text).ok()?;
             Some((path, name.clone(), text, parsed))
@@ -241,6 +246,15 @@ impl Walk<'_> {
             }
             return;
         };
+        let digest = Sha256::digest(text.as_bytes());
+        if !self.build.snapshot.matches(path, &digest) {
+            self.module(prefix, Some(name), State::Unresolved);
+            self.gap(prefix, "module source changed during the inventory");
+            return;
+        }
+        // Include excluded modules we actually inspected, once per path.
+        // Neither unrelated workspace files nor rustc's env records belong here.
+        self.inventory.sources.insert(name.clone(), hex(&digest));
         self.budget -= text.len();
         let mut state = parent;
         if state == State::Compiled {
@@ -314,7 +328,7 @@ impl Walk<'_> {
     fn items(&mut self, file: &File<'_>, scope: &Scope, items: &[Item]) {
         let mut projection = Projection::new(file, items);
         if !matches!(
-            self.build.context.identity.edition.as_str(),
+            self.build.context.settings.identity.edition.as_str(),
             "2021" | "2024"
         ) {
             projection.block("proofs require Rust 2021 or 2024");
@@ -486,12 +500,7 @@ impl Walk<'_> {
         let range = span.byte_range();
         let header_sha256 = body.map(|b| {
             let end = b.brace_token.span.open().byte_range().end;
-            use std::fmt::Write;
-            let mut hash = String::with_capacity(64);
-            for byte in Sha256::digest(&file.text.as_bytes()[range.start..end]) {
-                write!(hash, "{byte:02x}").expect("write to string");
-            }
-            hash
+            hex(&Sha256::digest(&file.text.as_bytes()[range.start..end]))
         });
         let index = self.inventory.items.len();
         self.inventory.items.push(Row {
