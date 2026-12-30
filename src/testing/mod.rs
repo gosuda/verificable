@@ -49,6 +49,7 @@ mod run;
 pub mod schedule;
 #[cfg(feature = "tokio")]
 pub mod sim;
+pub mod storage;
 pub mod threads;
 mod types;
 
