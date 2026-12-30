@@ -122,6 +122,11 @@ with tarfile.open(archive, "r:gz") as package:
              for section in sections]
     check(sections and contents.strip() == "\n".join(links) + "\n\n</details>",
           "expected a collapsed link to each README section in order above the badges")
+    headings = re.findall(r"^#{1,6} (.+)$", readme, re.M)
+    labels = [re.sub(r"\[([^]]+)\]\([^)]+\)", r"\1", heading) for heading in headings]
+    anchors = {re.sub(r"[^\w -]", "", label.lower()).replace(" ", "-") for label in labels}
+    missing = set(re.findall(r"\]\(#([^)]+)\)", readme)) - anchors
+    check(not missing, f"missing README headings for links to {sorted(missing)}")
     badge_block, _, after_badges = badges.partition("</p>")
     rows = badge_block.split("<br>")
     check(title.strip() == f"# Verificable\n\n**{formula}**"

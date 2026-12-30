@@ -2459,7 +2459,7 @@ Never refresh a registration just to clear a failure. With changes to apply,
 only the generated test. Keep the backup private until review is complete.
 Both commands refuse to drop targets or contracts, narrow an unconditional
 target with `requires` or add production exclusions to automatic selection.
-Neither command runs a proof. See [upgrade instructions](#upgrade-to-040)
+Neither command runs a proof. See [upgrade instructions](#upgrade-to-050)
 for older tests.
 
 Cargo runs existing unit tests only for files compiled into a test target.
