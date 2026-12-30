@@ -328,7 +328,11 @@ fn proof_registration_uses_the_inherited_member_edition_and_keeps_it_on_update()
 #[test]
 fn proof_registration_requires_one_supported_edition_and_the_api_it_calls() {
     for (settings, version, reason) in [
-        ("edition='2018'", "0.4.0", "Rust 2018 supports tests only"),
+        (
+            "edition='2018'",
+            "0.4.0",
+            "Rust 2018 is supported for tests only",
+        ),
         (
             "edition='2021'\n[lib]\nedition='2024'",
             "0.4.0",

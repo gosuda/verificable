@@ -56,7 +56,7 @@ impl ProofTemplate {
             Ok(Edition::Rust2024) => Ok(Self::Rust2024),
             Ok(Edition::Rust2021) => Ok(Self::PackageEdition),
             Ok(edition) => Err(format!(
-                "Lean proofs support Rust editions 2021 and 2024. Rust {edition} supports tests only"
+                "Lean proofs support Rust 2021 and 2024. Rust {edition} is supported for tests only"
             )),
         }
     }

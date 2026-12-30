@@ -161,7 +161,7 @@ fn registered_contracts_signatures_and_exclusions_are_checked_before_proving() {
         original.replace("edition='2021'", "edition='2018'"),
     )
     .unwrap();
-    check("rust2021", SINGLE, "Rust 2018 supports tests only");
+    check("rust2021", SINGLE, "Rust 2018 is supported for tests only");
     check("rust2021", &SINGLE.replace("r > x", "true"), HEADER);
     fs::write(&manifest, format!("{original}\n[lib]\nedition='2024'")).unwrap();
     check("rust2021", SINGLE, "its targets use 2021 and 2024");
