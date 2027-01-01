@@ -3,6 +3,7 @@
 //! program that exits without a final one.
 pub mod calls;
 mod many;
+pub use many::Observer;
 
 use super::{
     choices::{self, Candidate, Hints, Object, Source},
@@ -849,8 +850,21 @@ impl Program {
                     {
                         break;
                     }
-                    let mut source = Source::resume(fixed.to_vec(), rng.next(), self.hints);
-                    if let Some(guide) = &guide {
+                    let mut prefix = fixed.to_vec();
+                    let proposal = if let Exploration::Many(search) = &mut mode
+                        && !scheduled
+                        && attempt >= probes
+                    {
+                        search.propose()
+                    } else {
+                        None
+                    };
+                    let targeted = proposal.is_some();
+                    if let Some(words) = proposal {
+                        prefix.extend(words);
+                    }
+                    let mut source = Source::resume(prefix, rng.next(), self.hints);
+                    if !targeted && let Some(guide) = &guide {
                         // Keep ordinary draws for independent checks, also
                         // when a tiny constructed domain keeps repeating.
                         let ordinary = repeated || attempt % 128 == 127;
@@ -912,6 +926,9 @@ impl Program {
                     } else {
                         dropped.extend(run.dropped);
                         INPUTS.fetch_add(1, Ordering::Relaxed);
+                        if let Exploration::Many(search) = &mut mode {
+                            search.record(&source, fixed.len(), true);
+                        }
                     }
                 }
                 (Verdict::Filtered, _) => drop(FILTERED.fetch_add(1, Ordering::Relaxed)),
@@ -927,6 +944,9 @@ impl Program {
                         event(&self.simplify(source, first, SHRINK_ATTEMPTS, guided));
                         return;
                     };
+                    if first.kind != "requires_panicked" {
+                        search.record(&source, fixed.len(), false);
+                    }
                     if search.observe(self, source, first, guided) {
                         stopped = true;
                         break;
@@ -1123,7 +1143,7 @@ fn object(input: &Input) -> String {
 }
 
 /// `INDEX SINK SEED COMMAND ...`, written only by the parent process.
-pub fn main(targets: &[Target], hints: Hints, lines: u32) {
+pub fn main(targets: &[Target], hints: Hints, lines: u32, observer: Option<Observer>) {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [index, sink, seed, command, rest @ ..] = args.as_slice() else {
         panic!("this program is started by cargo verificable test");
@@ -1166,7 +1186,7 @@ pub fn main(targets: &[Target], hints: Hints, lines: u32) {
                 &decode(fixed),
                 scheduled == "scheduled",
                 match command.as_str() {
-                    "many" => Exploration::Many(many::Search::default()),
+                    "many" => Exploration::Many(many::Search::new(observer)),
                     "measure" => Exploration::Measure,
                     _ => Exploration::First,
                 },

@@ -2,6 +2,7 @@
 //! for a function that was only tested.
 mod coverage;
 mod project;
+mod search;
 
 use super::output;
 use serde_json::{Value, json};
@@ -14,12 +15,14 @@ use std::{
 };
 use verificable::testing::{
     CallTestReport, CodeCoverage, Edition, TestReport, Tester, dst::Options,
+    multiple::MultipleReport,
 };
 
-const USAGE: &str = "usage: cargo verificable test [--json] [--coverage [--lcov NEW_FILE]] [--prove | --pbt] [--function NAME] [--cases N] [--miri-cases N] [--seed N] [--edition YEAR] [--replay TOKEN] [--dst-replay TOKEN] [--timeout SECONDS] [--keep NEW_DIR] [--no-cache] [--verbose] [--] [FILE.rs]\n       cargo verificable test --pbt --check-calls --function NAME [--json] [--replay TOKEN] [--] FILE.rs";
+const USAGE: &str = "usage: cargo verificable test [--json] [--coverage [--lcov NEW_FILE]] [--prove | --pbt] [--function NAME] [--cases N] [--miri-cases N] [--seed N] [--edition YEAR] [--replay TOKEN] [--dst-replay TOKEN] [--timeout SECONDS] [--keep NEW_DIR] [--no-cache] [--verbose] [--] [FILE.rs]\n       cargo verificable test --pbt --check-calls --function NAME [--json] [--replay TOKEN] [--] FILE.rs\n       cargo verificable test --pbt --function NAME [--max-failures N] [--classify LABEL=EXPR] [--cover LABEL:COUNT|LABEL:N/D] [--target EXPR] FILE.rs";
 
 struct Request {
     tester: Tester,
+    search: search::Search,
     pbt: bool,
     check_calls: bool,
     dst: Options,
@@ -42,6 +45,7 @@ pub(super) fn function_name(arg: Option<OsString>) -> Option<String> {
 
 fn parse(args: Vec<OsString>) -> Option<Request> {
     let mut tester = Tester::default();
+    let mut search = search::Search::default();
     let mut pbt = false;
     let mut check_calls = false;
     let mut dst = Options::default();
@@ -53,7 +57,7 @@ fn parse(args: Vec<OsString>) -> Option<Request> {
     while let Some(arg) = args.next() {
         let text = arg.to_str().map(str::to_owned);
         if let Some(flag) = text.as_deref().filter(|s| s.starts_with("--")) {
-            if seen.iter().any(|s| s == flag) {
+            if !matches!(flag, "--classify" | "--cover") && seen.iter().any(|s| s == flag) {
                 return None;
             }
             seen.push(flag.to_owned());
@@ -65,6 +69,9 @@ fn parse(args: Vec<OsString>) -> Option<Request> {
                 break;
             }
             Some("--json") => {}
+            Some(flag @ ("--max-failures" | "--classify" | "--cover" | "--target")) => {
+                search.option(flag, args.next()?.to_str()?)?;
+            }
             Some("--coverage") => tester.coverage = true,
             Some("--lcov") => {
                 let value = args.next()?;
@@ -131,7 +138,17 @@ fn parse(args: Vec<OsString>) -> Option<Request> {
     if check_calls && (!pbt || path.as_ref().is_some_and(|file| file == "-")) {
         return None;
     }
+    if search.active()
+        && (!pbt
+            || tester.coverage
+            || check_calls
+            || tester.replay.is_some()
+            || path.as_ref().is_some_and(|file| file == "-"))
+    {
+        return None;
+    }
     Some(Request {
+        search,
         tester,
         pbt,
         check_calls,
@@ -178,6 +195,7 @@ pub(super) fn run(args: Vec<OsString>) -> Result<(), (u8, String)> {
         Err((2, message))
     };
     let Some(Request {
+        search,
         tester,
         pbt,
         check_calls,
@@ -190,7 +208,7 @@ pub(super) fn run(args: Vec<OsString>) -> Result<(), (u8, String)> {
     else {
         return reject("usage", USAGE.into());
     };
-    if tester.coverage {
+    if tester.coverage || search.active() {
         verificable::incremental::bypass();
     }
     let Some(file) = path else {
@@ -212,7 +230,15 @@ pub(super) fn run(args: Vec<OsString>) -> Result<(), (u8, String)> {
     };
     if check_calls && let Some(name) = function.as_deref() {
         return match tester.sample_with_calls(&source, name) {
-            Ok(report) => finish(&report.report, Some(&report), &file, json, lcov.as_deref()),
+            Ok(report) => finish(&report.report, Details::Calls(&report), &file, json, None),
+            Err(error) => reject("input", error.to_string()),
+        };
+    }
+    if search.active()
+        && let Some(name) = function.as_deref()
+    {
+        return match search.run(&tester, &source, name) {
+            Ok(report) => finish(&report.report, Details::Search(&report), &file, json, None),
             Err(error) => reject("input", error.to_string()),
         };
     }
@@ -221,14 +247,20 @@ pub(super) fn run(args: Vec<OsString>) -> Result<(), (u8, String)> {
         _ => tester.test(&source, function.as_deref()),
     };
     match result {
-        Ok(report) => finish(&report, None, &file, json, lcov.as_deref()),
+        Ok(report) => finish(&report, Details::Plain, &file, json, lcov.as_deref()),
         Err(error) => reject("input", error.to_string()),
     }
 }
 
+enum Details<'a> {
+    Plain,
+    Calls(&'a CallTestReport),
+    Search(&'a MultipleReport),
+}
+
 fn finish(
     report: &TestReport,
-    checked: Option<&CallTestReport>,
+    details: Details<'_>,
     file: &OsStr,
     json: bool,
     lcov: Option<&Path>,
@@ -242,7 +274,11 @@ fn finish(
         coverage::export(path, files)
     });
     if json {
-        let mut value = checked.map_or_else(|| report.json(), CallTestReport::json);
+        let mut value = match details {
+            Details::Plain => report.json(),
+            Details::Calls(calls) => calls.json(),
+            Details::Search(search) => search.json(),
+        };
         if let Some(error) = &report.error {
             value["error"] = output::diagnostic(error);
         }
@@ -251,10 +287,14 @@ fn finish(
         }
         verificable::incremental::annotate(&mut value);
         println!("{value}");
-    } else if let Some(checked) = checked {
-        print!("{}", checked.text(&file.to_string_lossy()));
     } else {
-        print!("{}", report.text(&file.to_string_lossy()));
+        let path = file.to_string_lossy();
+        let text = match details {
+            Details::Plain => report.text(&path),
+            Details::Calls(calls) => calls.text(&path),
+            Details::Search(search) => search.text(&path),
+        };
+        print!("{text}");
     }
     if !json && let Some(export) = export {
         println!("{export}");

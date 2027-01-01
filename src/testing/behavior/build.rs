@@ -203,7 +203,7 @@ pub(super) fn generate(
     }
     let _ = writeln!(
         main,
-        "fn main() {{ rt::main(&[{targets}], choices::Hints {{ numbers: &{numbers:?}, texts: &{texts:?} }}, {lines}); }}"
+        "fn main() {{ rt::main(&[{targets}], choices::Hints {{ numbers: &{numbers:?}, texts: &{texts:?} }}, {lines}, None); }}"
     );
     Ok(Program {
         flavor: Flavor::Direct,

@@ -1,6 +1,6 @@
 //! The discovery process waits for each decision. The supervisor can replay
 //! an input with the same Runner before advancing the one generator.
-use super::MultipleReport;
+use super::{MultipleReport, objectives::Measurements};
 use crate::{
     Error,
     testing::{
@@ -151,7 +151,7 @@ pub(super) fn explore(
     native: &Executable<'_>,
     cases: usize,
     report: &mut MultipleReport,
-) -> Result<(), Error> {
+) -> Result<Option<Measurements>, Error> {
     let runner = native.runner;
     let program = &native.program;
     let (fixed, limit, order) = native.exploration(Method::Pbt);
@@ -192,9 +192,14 @@ pub(super) fn explore(
 
 /// Only a complete final event can establish that a function passed. Keep
 /// the last available counters on an interrupted run.
-fn finish(native: &Executable<'_>, seen: &Sites, run: &mut MethodRun) -> Result<(), Error> {
+fn finish(
+    native: &Executable<'_>,
+    seen: &Sites,
+    run: &mut MethodRun,
+) -> Result<Option<Measurements>, Error> {
     let path = native.runner.dir.join("many.jsonl");
     let mut done = false;
+    let mut measurements = None;
     let mut cases = 0;
     for (i, line) in BufReader::new(fs::File::open(path)?).lines().enumerate() {
         if done {
@@ -213,7 +218,12 @@ fn finish(native: &Executable<'_>, seen: &Sites, run: &mut MethodRun) -> Result<
                 counts(&event, run)?;
                 return Err(Error::Timeout("test"));
             }
-            Some("done") => done = true,
+            Some("done") => {
+                done = true;
+                if let Some(data) = event.get("measure") {
+                    measurements = Some(Measurements::deserialize(data).map_err(|_| evidence())?);
+                }
+            }
             Some("unchecked") => {
                 return Err(Error::Evidence(
                     "the test program lacks overflow checks or debug assertions".into(),
@@ -250,5 +260,5 @@ fn finish(native: &Executable<'_>, seen: &Sites, run: &mut MethodRun) -> Result<
         }
     }
     native.runner.remaining("test")?;
-    done.then_some(()).ok_or_else(evidence)
+    done.then_some(measurements).ok_or_else(evidence)
 }

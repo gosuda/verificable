@@ -1342,6 +1342,78 @@ when the rules change.
 
 </details>
 
+### Measure the inputs and find more than one failure
+
+Use the [three small functions](https://github.com/gosuda/verificable/blob/v0.8.0/tests/objectives/inputs.rs)
+in a checkout. The first run checks whether enough inputs exercise each
+condition. The second steers generation toward a large sum. The third
+finds two panic sites and one broken postcondition.
+
+```sh
+file=tests/objectives/inputs.rs
+cargo verificable test --pbt --function next --classify 'even=x%2==0' \
+  --classify 'last=x==255' --cover even:1/3 --cover last:1 --json "$file"
+cargo verificable test --pbt --function load --target 'x+y' --seed 42 --cases 32 "$file"
+cargo verificable test --pbt --function classify --max-failures 3 --json "$file"
+```
+
+- **Distribution.** Of 256 byte values, one fails `requires`. Of the
+  remaining 255, 127 are even and one is 255. Labels may overlap.
+  `--cover` requires a count or a fraction of admitted inputs. Unmet
+  requirements leave the result incomplete (exit 8). The report separates
+  filtered and duplicate attempts. A failing input counts once. Shrinking,
+  replay and confirmation add no observations.
+- **Search.** `--target` maximizes one integer expression. After required
+  probes it alternates changes to a best passing input with ordinary draws.
+  Full enumeration keeps its order. Read `targets[].search.best` for a
+  decimal score and replay token. A score only describes a value seen
+  within this budget.
+- **Failures.** Request 1 to 16 distinct causes. The generator shares one
+  seed, case budget and deadline. It groups by failure kind and, for a
+  panic, by source location including column. Each reduction must preserve
+  that cause and repeat in a fresh process. The example yields inputs
+  `0`, `4` and `7` (exit 7). Replay each `targets[].failures[].replay`
+  separately. The ordinary `failure` is the first. Check `unstable` and
+  `unconfirmed` before interpreting an incomplete search.
+
+Use these options with one synchronous `--pbt --function NAME FILE.rs`.
+They bypass result reuse and exclude Miri, explicit replay, call guards
+and LLVM coverage. Label conditions and scores use by-value Boolean or
+integer arguments up to 64 bits, unsuffixed integers, comparisons,
+`&&`, `||`, `!` and checked `i128` arithmetic (`+`, `-`, `*`, `/`, `%`).
+Undefined arithmetic makes a successful test incomplete. The Rust API is
+`Tester::sample_with_objectives`, or `Tester::sample_many` for failures alone.
+
+### Generate stateful tests
+
+The Rust examples run without Tokio. Each prints the choices behind its result.
+
+```sh
+cargo run --locked --example distribution
+cargo run --locked --example stateful_refunds
+cargo run --locked --example targeted
+```
+
+The [distribution example](https://github.com/gosuda/verificable/blob/v0.8.0/examples/distribution.rs)
+counts three inputs and five paths separately. Two paths retry a lost
+reply. Guided samples give observed fractions. Only an explicitly supplied,
+fixed number of independent, identically distributed draws with replacement
+can use `distribution::Mode::Iid` for simultaneous 95% Hoeffding bounds.
+The caller must justify that assumption.
+
+The [stateful example](https://github.com/gosuda/verificable/blob/v0.8.0/examples/stateful_refunds.rs)
+uses `stateful::Bundle` to pass a payment to later commands. Seed 1
+reduces 27 commands and seven scheduling decisions to five commands
+and one decision. Pay, refund, lose the reply, crash during restart,
+then retry. Replay shows 200 cents paid on the broken path and 100 on
+the fixed path. The reduction is local to its deletion policy.
+
+In the [queue example](https://github.com/gosuda/verificable/blob/v0.8.0/examples/targeted.rs),
+`search::run` compares the same seed and budgets. Ordinary sampling
+misses the bug at seed 42. On attempt 11 the targeted run stores 260
+jobs as four, then reduces the failure to 256 stored as zero. Use the
+printed replay commands to retry both implementations.
+
 ### Test a whole project
 
 Run this in a Cargo workspace or package. **Only test code you trust.**

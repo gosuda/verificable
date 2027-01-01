@@ -597,6 +597,19 @@ pub(super) fn generate_with_hints(
     hints: &Hints,
     calls: Option<&calls::Plan>,
 ) -> Result<Program, Error> {
+    generate_observed(file, functions, flavor, edition, hints, calls, None)
+}
+
+/// Only a single direct PBT target can install an input observer.
+pub(super) fn generate_observed(
+    file: &File,
+    functions: &[&Function],
+    flavor: Flavor,
+    edition: Edition,
+    hints: &Hints,
+    calls: Option<&calls::Plan>,
+    observer: Option<&str>,
+) -> Result<Program, Error> {
     let all = functions
         .iter()
         .enumerate()
@@ -635,7 +648,11 @@ pub(super) fn generate_with_hints(
             );
         }
         let text = module(file, group, calls, |index, name, plan| {
-            checker(index, name, plan, calls.is_some())
+            let mut body = checker(index, name, plan, calls.is_some())?;
+            if let Some(observer) = observer {
+                body.push_str(observer);
+            }
+            Ok(body)
         })?;
         files.push((path, text));
     }
@@ -646,10 +663,15 @@ pub(super) fn generate_with_hints(
     let start = calls.map_or_else(String::new, |p| {
         format!("rt::calls::start({});\n    ", p.len())
     });
+    let measurement = if observer.is_some() {
+        "Some(subject::verificable_tests::observations())"
+    } else {
+        "None"
+    };
     let main = format!(
         "#![allow(warnings, clippy::all)]\nextern crate verificable_std as std;\n\
          extern crate verificable_std as core;\nuse verificable_runtime::{{choices, rt}};\n{modules}\n\
-         fn main() {{\n    {start}rt::main(&[{}], choices::Hints {{ numbers: &{numbers:?}, texts: &{texts:?} }}, {lines});\n}}\n",
+         fn main() {{\n    {start}rt::main(&[{}], choices::Hints {{ numbers: &{numbers:?}, texts: &{texts:?} }}, {lines}, {measurement});\n}}\n",
         targets.concat(),
     );
     files.push(("main.rs", main));
@@ -769,7 +791,7 @@ impl Program {
             .collect();
         let own: Vec<_> = own.iter().map(String::as_str).collect();
         let mut library =
-            "#![allow(warnings)]\npub mod choices;\nuse choices::MAX_LENGTH;\npub mod generation;\nmod guidance;\nmod memory;\n#[macro_use]\npub mod rt;\n"
+            "#![allow(warnings)]\npub mod choices;\nuse choices::MAX_LENGTH;\npub mod generation;\nmod guidance;\nmod score;\nmod memory;\n#[macro_use]\npub mod rt;\n"
                 .to_owned();
         let mut files: Vec<(&str, String)> = vec![
             ("Cargo.lock", lock.into()),
@@ -801,6 +823,14 @@ impl Program {
             (
                 "verificable-runtime/src/rt/many.rs",
                 include_str!("harness/rt/many.rs").into(),
+            ),
+            (
+                "verificable-runtime/src/rt/many/feedback.rs",
+                include_str!("harness/rt/many/feedback.rs").into(),
+            ),
+            (
+                "verificable-runtime/src/score.rs",
+                include_str!("search/guide.rs").into(),
             ),
             (
                 "verificable-runtime/Cargo.toml",

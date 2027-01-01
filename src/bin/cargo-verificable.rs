@@ -74,6 +74,9 @@ inventory runs Cargo for one trusted target. Use --help for build and proof scop
 Register named I/O failures, short writes and lost responses with testing::fault.
 test runs contracts as property-based tests on functions that cannot be proved.
 test --pbt --function NAME FILE.rs also samples a proof candidate. It never verifies it.
+For one synchronous sample, --max-failures N confirms up to 16 distinct failures.
+Use --classify LABEL=EXPR and --cover LABEL:COUNT or LABEL:N/D on scalar inputs.
+Use --target EXPR to maximize an observed integer score on passing inputs.
 Use test --coverage for native line and region counts. --lcov NEW_FILE exports lines.
 Coverage reruns passing native tests and their contracts. External effects can repeat.
 Use test --pbt --check-calls --function NAME FILE.rs to test each reached

@@ -76,7 +76,7 @@ mod harness {
     #[allow(dead_code)]
     pub mod choices;
     #[cfg(test)]
-    use super::generation::plan as generation;
+    use super::{generation::plan as generation, search::guide as score};
     #[cfg(test)]
     pub mod guidance;
     #[cfg(test)]

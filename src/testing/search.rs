@@ -43,7 +43,7 @@
 //! A repeat can expose drift visible to these checks. It cannot isolate
 //! side effects, interrupt a callback or detect changes hidden by equality.
 
-mod guide;
+pub(super) mod guide;
 mod replay;
 
 use super::{cases::Generator, harness::choices};

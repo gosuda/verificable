@@ -4,6 +4,10 @@
 //! format. Each confirmed failure can be replayed on its own with
 //! [`Tester::sample`]. Only run code you trust.
 mod events;
+mod expressions;
+mod objectives;
+
+pub use objectives::{Objectives, Score};
 
 use super::{
     Class, Edition, Failure, Generation, Method, MethodStatus, Status, TestReport, Tester, analyze,
@@ -33,6 +37,12 @@ pub struct MultipleReport {
     pub unstable: Vec<Failure>,
     /// Candidates lacking evidence, for example after a replay timed out.
     pub unconfirmed: Vec<Failure>,
+    /// Observed label counts, including inputs that found a failure.
+    pub distribution: Option<super::distribution::Report>,
+    /// Admitted inputs with at least one undefined label expression.
+    pub undefined_labels: u64,
+    /// Best observed score and proposal counters when targeting was requested.
+    pub score: Option<Score>,
 }
 
 impl Deref for MultipleReport {
@@ -54,6 +64,21 @@ impl MultipleReport {
             target["failures"] = self.failures.iter().map(Failure::json).collect();
             target["unstable"] = self.unstable.iter().map(Failure::json).collect();
             target["unconfirmed"] = self.unconfirmed.iter().map(Failure::json).collect();
+            if let Some(distribution) = &self.distribution {
+                target["distribution"] = distribution.json();
+                target["distribution"]["undefined"] = self.undefined_labels.into();
+            }
+            if let Some(score) = &self.score {
+                target["search"] = serde_json::json!({
+                    "expression": score.expression,
+                    "proposals": score.proposals,
+                    "scored": score.scored,
+                    "undefined": score.undefined,
+                    "best": score.best.as_ref().map(|(n, token)| serde_json::json!({
+                        "score": n.to_string(), "replay": token,
+                    })),
+                });
+            }
         }
         value
     }
@@ -74,6 +99,23 @@ impl MultipleReport {
             self.unstable.len(),
             self.unconfirmed.len()
         );
+        if let Some(report) = &self.distribution {
+            out.push_str(&report.text());
+            if self.undefined_labels > 0 {
+                let _ = writeln!(out, "undefined label inputs={}", self.undefined_labels);
+            }
+        }
+        if let Some(score) = &self.score {
+            let _ = write!(
+                out,
+                "target={:?} proposals={} scored={} undefined={}",
+                score.expression, score.proposals, score.scored, score.undefined
+            );
+            if let Some((best, token)) = &score.best {
+                let _ = write!(out, " best={best} replay={token}");
+            }
+            out.push('\n');
+        }
         out
     }
 
@@ -177,7 +219,22 @@ impl Tester {
         function: &str,
         limit: usize,
     ) -> Result<MultipleReport, Error> {
+        self.sample_with_objectives(source, function, limit, &Objectives::default())
+    }
+
+    /// Run [`Self::sample_many`] with label conditions and an optional score.
+    /// Only original admitted inputs count towards labels. Passing ones can
+    /// steer later draws, after mandatory probes and outside enumeration.
+    /// Scores describe observed samples. They do not prove maximality.
+    pub fn sample_with_objectives(
+        &self,
+        source: &str,
+        function: &str,
+        limit: usize,
+        objectives: &Objectives,
+    ) -> Result<MultipleReport, Error> {
         let start = Instant::now();
+        objectives.validate()?;
         if !(1..=MAX_FAILURES).contains(&limit) {
             return Err(Error::Input(format!(
                 "max failures must be between 1 and {MAX_FAILURES}"
@@ -201,6 +258,9 @@ impl Tester {
             failures: Vec::new(),
             unstable: Vec::new(),
             unconfirmed: Vec::new(),
+            distribution: None,
+            undefined_labels: 0,
+            score: None,
         };
         let target = &result.targets[0];
         if target.status == Status::Unsupported {
@@ -217,20 +277,35 @@ impl Tester {
                 "multiple failures require a synchronous function without Miri".into(),
             ));
         }
+        let plan = program::check(root).map_err(Error::Input)?;
+        let observation = objectives.compile(&plan.params)?;
         let _entry = Entry::new(Check::Pbt, &target.name, None);
+        let mut measurements = None;
         let outcome = self.verifier.workspace(start, |runner| {
             fs::create_dir(runner.dir.join("run"))?;
-            let program = program::generate(
-                source,
+            let hints = program::hints(source, &file, selected.iter().copied(), None);
+            let program = program::generate_observed(
                 &file,
                 &selected,
                 program::Flavor::Direct,
                 self.edition,
+                &hints,
+                None,
+                observation.as_deref(),
             )?;
             let native = self.direct(runner, &program)?;
-            events::explore(&native, self.cases, &mut result)
+            measurements = events::explore(&native, self.cases, &mut result)?;
+            Ok(())
         });
         result.finish(self.cases, outcome);
+        if result.report.error.is_none()
+            && let Err(error) = objectives.attach(&mut result, measurements)
+        {
+            result.report.error = Some(error);
+            let target = &mut result.report.targets[0];
+            target.status = Status::Incomplete;
+            target.methods[0].status = MethodStatus::Missing;
+        }
         Ok(result)
     }
 }

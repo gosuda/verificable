@@ -1,6 +1,8 @@
 //! The generator keeps its deck, probes, and distinct input set alive while
 //! the parent checks each new witness in a fresh copy of this executable.
+mod feedback;
 use super::{Failure, Guide, PANIC, Program, SHRINK_ATTEMPTS, Source, quote};
+pub use feedback::Observer;
 use std::{
     collections::HashSet,
     fs,
@@ -25,9 +27,27 @@ pub(super) fn location(site: Option<&str>) -> String {
 pub(super) struct Search {
     seen: HashSet<(&'static str, Option<String>)>,
     requires_panics: u64,
+    feedback: Option<Box<feedback::Feedback>>,
 }
 
 impl Search {
+    pub(super) fn new(observer: Option<Observer>) -> Self {
+        Self {
+            feedback: observer.map(|o| Box::new(feedback::Feedback::new(o))),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn propose(&mut self) -> Option<Vec<u64>> {
+        self.feedback.as_mut()?.propose()
+    }
+
+    pub(super) fn record(&mut self, source: &Source, prefix: usize, passed: bool) {
+        if let Some(feedback) = &mut self.feedback {
+            feedback.record(&source.choices(), prefix, passed);
+        }
+    }
+
     pub(super) fn observe(
         &mut self,
         program: &Program,
@@ -57,7 +77,10 @@ impl Search {
             r#","observations":{},"requires_panics":{}"#,
             self.seen.len(),
             self.requires_panics
-        )
+        ) + &self
+            .feedback
+            .as_ref()
+            .map_or_else(String::new, |f| f.event())
     }
 
     /// Publish atomically. The parent removes the file to resume or renames

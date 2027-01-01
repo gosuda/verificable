@@ -659,6 +659,33 @@ the file has any. It fails if a header changes, or a function, type, constant, m
 or import that a contract uses. Review that change as a change of the contract, then
 delete the file and register again.
 
+### Check input coverage and distinct failures
+
+For a synchronous file sample, add `--classify 'large=x>=100'` and
+`--cover large:1/10` to `test --pbt --function NAME FILE.rs`.
+Use `--cover large:3` for a minimum count. Each input can match multiple
+labels. Read `distribution` on the selected target. Exclude duplicates,
+rejections, replays and reductions. An unmet requirement gives exit 8.
+Keep this separate from LLVM source coverage.
+
+`--target 'x+y'` steers draws toward higher scores after mandatory probes.
+Read `search.best.score` as decimal and keep its replay token. Use by-value
+Boolean or integer inputs up to 64 bits, comparisons and checked i128
+arithmetic. Undefined scores or labels make a pass incomplete. Never
+infer an optimum or an unbiased probability from this search.
+
+Use `--max-failures N` (1 to 16) for separate failure kinds and panic
+sites. Inspect `failures`, `unstable` and `unconfirmed`. Replay every
+confirmed token on its own. These options share one budget and exclude
+Miri, async, explicit replay, `--coverage` and `--check-calls`.
+
+Run the `distribution`, `stateful_refunds` and `targeted` examples with
+`cargo run --locked --example NAME`. Separate input and path frequencies.
+Only use `Mode::Iid` for a predeclared number of independent draws from
+one distribution with replacement. In a state machine, carry real
+outputs to later commands in `stateful::Bundle`, replay the shortened
+commands and decisions, then run the same case on the fix.
+
 ### Test an async function
 
 For self-contained code, run `cargo verificable test --json FILE.rs`
