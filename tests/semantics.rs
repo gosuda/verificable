@@ -1,7 +1,7 @@
 //! End-to-end checks for the extra expression proof on eligible functions.
 #![cfg(not(windows))]
 
-use verificable::{inspect, verify};
+use verificable::{Error, Mode, inspect, verify};
 
 const SOURCE: &str = r#"
 #[hax_lib::ensures(|r| r == !x)]
@@ -60,4 +60,68 @@ fn checked_arithmetic_and_short_circuiting_keep_their_original_guards() {
             .iter()
             .all(|d| !d.role.starts_with("semantic_") || d.goals.is_none())
     );
+}
+
+const INC: &str = "#[hax_lib::requires(x < 255 && a <= b)]
+#[hax_lib::ensures(|r| r > x && r == x + 1)]
+fn inc(x:u8,a:bool,b:bool)->u8{x+1}";
+const BIT: &str = "fn bit(x:bool)->bool{(if x{1u8}else{0u8})==1u8}";
+
+#[test]
+#[ignore = "runs two fresh hax extractions and Lean kernel replays"]
+fn boolean_order_and_typed_literals_receive_independent_proofs() {
+    for (source, mode, name, part, operators) in [
+        (INC, Mode::Contracts, "inc", "pre", ["Bin.ble", "Expr.and"]),
+        (
+            BIT,
+            Mode::PanicFreedom,
+            "bit",
+            "body",
+            ["Expr.ite", "literal"],
+        ),
+    ] {
+        let (result, listing) = inspect::collect(|| verify(source));
+        let report = result.unwrap();
+        assert_eq!(report.mode, mode);
+        assert_eq!(report.theorems.len(), 1);
+        assert_eq!(
+            report.theorems[0].name,
+            format!("subject.{name}.spec.proof")
+        );
+        let declarations = listing.unwrap().declarations;
+        let claim = |role: &str| {
+            declarations
+                .iter()
+                .find(|d| d.target == name && d.role == role)
+                .unwrap_or_else(|| panic!("missing {role} for {name}"))
+        };
+        claim("source_correct");
+        claim("semantic_correct");
+        claim(&format!("semantic_{part}_compile"));
+        claim(&format!("semantic_{part}_iff"));
+        let tree = claim(&format!("semantic_{part}"));
+        for operator in operators {
+            assert!(
+                tree.dependencies
+                    .contains(&format!("Verificable.Semantics.{operator}"))
+            );
+        }
+        if mode == Mode::PanicFreedom {
+            assert!(!declarations.iter().any(|d| d.role == "semantic_pre"));
+        }
+    }
+}
+
+#[test]
+#[ignore = "runs hax and Lean on two false postconditions"]
+fn false_postconditions_leave_open_goals_and_no_inspection() {
+    // inc(0, false, false) meets the guard but fails a < b. bit(true) returns true.
+    for wrong in [
+        INC.replace("r > x", "a < b && r > x"),
+        format!("#[hax_lib::ensures(|r| r != x)] {BIT}"),
+    ] {
+        let (result, listing) = inspect::collect(|| verify(&wrong));
+        assert!(matches!(result, Err(Error::OpenGoals { .. })), "{result:?}");
+        assert!(listing.is_none());
+    }
 }
