@@ -5,14 +5,15 @@ use crate::Error;
 use serde_json::Value;
 use std::{collections::BTreeSet, env, path::Path, process::Command};
 
-pub(super) fn metadata(manifest: &Path) -> Command {
+pub(super) fn metadata(manifest: &Path) -> Result<Command, Error> {
+    crate::Workspace::check_metadata_home()?;
     let mut command = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
     crate::Workspace::project_environment(&mut command);
     command
         .args(["metadata", "--no-deps", "--frozen", "--format-version", "1"])
         .arg("--manifest-path")
         .arg(manifest);
-    command
+    Ok(command)
 }
 
 // The edition of an example, benchmark or build script does not determine
@@ -37,7 +38,7 @@ impl Edition {
     /// that tests do not support is an error. Libraries, binaries and test
     /// targets must use the package edition.
     pub fn of_package(root: &Path) -> Result<Self, Error> {
-        let output = metadata(&root.join("Cargo.toml")).output()?;
+        let output = metadata(&root.join("Cargo.toml"))?.output()?;
         let refuse = |reason: String| {
             let package = root.display();
             Err(Error::Input(format!(

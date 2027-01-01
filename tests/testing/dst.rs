@@ -545,7 +545,7 @@ esac
         fs::write(&config, "[env]\nMODEL = 'private-value'").unwrap();
         let reason = String::from_utf8(run(&wrapper, &["--fresh"]).stderr).unwrap();
         assert!(
-            reason.contains(&format!("cache/{file} sets `env`")),
+            reason.contains(&format!("$CARGO_HOME/{file} sets `env`")),
             "{reason}"
         );
         assert!(reason.contains("CARGO_HOME"), "{reason}");

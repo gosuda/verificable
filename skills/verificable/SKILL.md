@@ -213,9 +213,14 @@ Only the Cargo download receives registry credentials from the environment.
 Verificable checks its own Rust dependency archives against pinned hashes.
 If a Cargo setting blocks a proof, report the exact file and setting. A
 separate `CARGO_HOME` with the required archives can avoid the conflict.
-Do not edit global settings. Offline project commands use filtered
-environments but still rely on the checkout's Cargo files, user Cargo
-settings, project dependencies and selected wrappers. Review them first.
+Do not edit global settings. Project discovery checks both Cargo home
+configuration files for `env`, `include`, `build.target-dir` and
+`build.build-dir`. Inventory and test builds also constrain compiler
+settings such as wrappers, flags, targets and profiles. Use a separate
+`CARGO_HOME` with the project's cached dependencies if a setting conflicts.
+Review the checkout's Cargo files, selected executables, build scripts,
+mirrors and dependency patches. An external patch can prevent reuse.
+The pinned archive checks cover Verificable's own dependencies.
 For trusted tests that rely on ordinary environment inputs, explicitly
 list names in `VERIFICABLE_TEST_ENV`, for example
 `VERIFICABLE_TEST_ENV=STRICT STRICT=1 cargo verificable fault --run`.

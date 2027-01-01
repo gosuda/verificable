@@ -3703,16 +3703,24 @@ and local registries can supply archives. Directory-only sources such
 as `cargo vendor` cannot supply the required archive. Included Cargo
 configuration and custom linkers are unsupported for isolated builds.
 
-**Trusted projects.** Project discovery runs `cargo metadata --no-deps
---frozen --format-version 1` without building the package. Registered
-simulations, inventory builds, generalization, faults, mutations and the
-initial Cargo tests in `check` can run project code. Cargo still reads
-project settings, including configuration from the checkout and the
-user's Cargo home. Registered simulation builds check the home settings
-and override compiler options. Review the project lockfile, dependencies,
-build scripts and selected wrappers yourself. The pinned archive check
-applies only to Verificable's own dependencies. An offline Cargo command
-does not prevent project code from making network calls.
+**Trusted projects.** Project discovery uses `cargo metadata --no-deps
+--frozen --format-version 1` without compiling the package. Before it
+runs, Verificable checks both `config` and `config.toml` in the Cargo
+home. It refuses `env`, `include`, `build.target-dir` and `build.build-dir`.
+It names the file and key without printing the value. If you need these
+settings elsewhere, use a separate `CARGO_HOME` with the required offline
+dependencies for verification.
+
+Inventory builds, generalization tests, fault and mutation trials and
+the Cargo baseline in `check` also reject home settings for the compiler,
+wrappers, flags, targets and profiles. You can keep `build.jobs`.
+Registered simulations check home settings and override compiler
+options. Review the checkout's own configuration, selected Cargo
+executable, lockfile, dependencies and build scripts before running them.
+Project builds can use registry mirrors and local dependency patches.
+A patch outside the recorded tree can prevent incremental reuse.
+The archive checks above cover Verificable's own dependencies. Project
+code can access the network even while Cargo is offline.
 
 If trusted tests need additional inputs, name them explicitly. For example,
 `VERIFICABLE_TEST_ENV=STRICT STRICT=1 cargo verificable fault --run`

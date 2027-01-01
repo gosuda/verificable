@@ -94,7 +94,7 @@ pub(super) fn discover(dir: &Path, runner: &Runner<'_>, workspace: bool) -> Resu
         .ok_or_else(|| Error::Input("no Cargo.toml in this directory or its parents".into()))?;
     let stdout = runner.dir.join("metadata.json");
     let stderr = runner.dir.join("metadata.log");
-    let mut command = edition::metadata(&manifest);
+    let mut command = edition::metadata(&manifest)?;
     command
         .current_dir(dir)
         .stdin(Stdio::null())

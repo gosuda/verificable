@@ -702,6 +702,63 @@ exec cargo "$@"
     assert!(!dir.path().join("target").exists());
 }
 
+#[test]
+fn discovery_rejects_ambient_output_paths_before_running_cargo() {
+    let dir = project(GOOD);
+    let home = tempfile::tempdir().unwrap();
+    let missing = home.path().join("missing-cargo");
+    for (file, setting) in [("config", "target-dir"), ("config.toml", "build-dir")] {
+        let key = format!("build.{setting}");
+        write(home.path(), file, format!("{key}='private-output'\n"));
+        for json in [false, true] {
+            let mut cmd = command(&["--fresh"]);
+            if json {
+                cmd.arg("--json");
+            }
+            let output = cmd
+                .current_dir(dir.path())
+                .env("CARGO_HOME", home.path())
+                .env("CARGO", &missing)
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(3), "{output:?}");
+            let reason = String::from_utf8(output.stderr).unwrap();
+            if json {
+                let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert_eq!(report["exit_code"], 3);
+                assert_eq!(report["verified"], false);
+            } else {
+                assert!(
+                    reason.contains(&format!("$CARGO_HOME/{file} sets `{key}`")),
+                    "{reason}"
+                );
+            }
+            for text in [
+                reason.as_str(),
+                std::str::from_utf8(&output.stdout).unwrap(),
+            ] {
+                assert!(!text.contains("private-output"));
+                assert!(!text.contains(&*home.path().to_string_lossy()));
+            }
+        }
+        fs::remove_file(home.path().join(file)).unwrap();
+    }
+    // The project can still specify its own target directory.
+    write(
+        dir.path(),
+        ".cargo/config.toml",
+        "[build]\ntarget-dir='artifacts'\n",
+    );
+    let result = command(&["--fresh", "--json"])
+        .current_dir(dir.path())
+        .env("CARGO_HOME", home.path())
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(6), "{result:?}");
+    assert!(!dir.path().join("Cargo.lock").exists());
+    assert!(!dir.path().join("artifacts").exists());
+}
+
 #[cfg(unix)]
 #[test]
 fn cargo_metadata_has_the_same_timeout_as_the_tests() {

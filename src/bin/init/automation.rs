@@ -102,6 +102,7 @@ fn project() -> Result<(), Failure> {
     if !inspect("Cargo.toml")?.is_some_and(|m| m.is_file()) {
         return Err(input(cargo_root));
     }
+    verificable::Workspace::check_metadata_home().map_err(|e| (3, e.to_string()))?;
     let mut cargo = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
     verificable::Workspace::project_environment(&mut cargo);
     let cargo = cargo

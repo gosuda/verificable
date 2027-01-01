@@ -569,6 +569,7 @@ fn field<'a>(value: &'a Value, name: &str) -> Result<&'a str, String> {
 }
 
 pub(super) fn discover(filter: Option<&str>) -> Result<Project, String> {
+    verificable::Workspace::check_metadata_home().map_err(|e| e.to_string())?;
     let mut command = super::cargo();
     verificable::Workspace::project_environment(&mut command);
     let output = command
