@@ -479,24 +479,28 @@ mod script {
                 ],
             );
             fs::write(&patch, diff).unwrap();
+            self.fault_report(code, &self.runner.path().join("receipts"))
+        }
+
+        fn fault_report(&self, code: i32, cache: &Path) -> Value {
             let output = Command::new(env!("CARGO_BIN_EXE_cargo-verificable"))
-                .current_dir(root)
+                .current_dir(self.repo.path())
+                .env("VERIFICABLE_INCREMENTAL", "on")
+                .env("VERIFICABLE_INCREMENTAL_DIR", cache)
                 .args([
                     "verificable",
                     "fault",
                     if code == 0 { "--list" } else { "--run" },
+                    "--incremental",
                     "--in-diff",
                 ])
-                .arg(patch)
+                .arg(self.runner.path().join("source.diff"))
                 .args(["--limit", "5", "--timeout", "180", "--json"])
                 .output()
                 .unwrap();
             assert_eq!(output.status.code(), Some(code), "{output:?}");
-            let mut report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
             assert_eq!(report["exit_code"], code);
-            // Keep the real campaign evidence. The stand-in CLI supplies the
-            // incremental metadata, as it does for the mutation fixtures.
-            report["incremental"] = incremental("fault", "executed");
             report
         }
 
@@ -701,6 +705,61 @@ mod script {
         job.sample("mutate", 7, &missed.to_string(), false, "Surviving");
     }
 
+    fn seed_cache(cache: &Path, count: usize) {
+        fs::create_dir(cache).unwrap();
+        for n in 0..count {
+            fs::write(cache.join(format!("{n:064x}.json")), r#"{"schema":1}"#).unwrap();
+        }
+    }
+
+    #[test]
+    fn reject_257_imported_or_new_records() {
+        let job = Job::new();
+        let runner = job.runner.path();
+        let cache = runner.join("verificable-incremental-mutate");
+        seed_cache(&cache, 257);
+        tool(
+            &runner.join("bin"),
+            "cargo.entries",
+            r#"
+            dir="$VERIFICABLE_INCREMENTAL_DIR"
+            test -z "$(ls -A "$dir")"
+            cp "$dir"/../restored/*.json "$dir/""#,
+        );
+        let report = mutation("caught", 0, &["caught"]);
+        job.sample("mutate", 0, &report.to_string(), true, "reused: 0");
+        assert!(!cache.exists());
+        assert!(fs::read(runner.join("outputs")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn retain_rewritten_records_and_check_every_file_before_eviction() {
+        let job = Job::new();
+        let runner = job.runner.path();
+        let cache = runner.join("verificable-incremental-mutate");
+        seed_cache(&cache, 256);
+        let report = mutation("caught", 0, &["caught"]).to_string();
+        let update = |old: usize, replacement: &str| {
+            let new = old + 1;
+            let body = format!(
+                r#"cd "$VERIFICABLE_INCREMENTAL_DIR"
+                echo '{replacement}' > {old:064x}.json
+                echo '{{}}' > {new:064x}.json
+                touch -t 200001010000 *.json"#
+            );
+            tool(&runner.join("bin"), "cargo.entries", &body);
+            job.sample("mutate", 0, &report, true, "reused: 0");
+        };
+        update(255, "{}");
+        for n in [255, 256] {
+            let file = cache.join(format!("{n:064x}.json"));
+            assert_eq!(fs::read(file).unwrap(), b"{}\n");
+        }
+        update(256, "invalid");
+        assert!(!cache.exists());
+        assert!(fs::read(runner.join("outputs")).unwrap().is_empty());
+    }
+
     #[test]
     fn never_share_uncontrolled_cache_files_or_follow_links() {
         let job = Job::new();
@@ -869,6 +928,42 @@ mod script {
         }
     }
 
+    fn check_full_cache_rollover(job: &Job, passing: &Value) {
+        let runner = job.runner.path();
+        let cache = runner.join("verificable-incremental-fault");
+        seed_cache(&cache, 256);
+        // Add the eight actual CLI records to a full restore in the installed script.
+        assert_eq!(fs::read_dir(runner.join("receipts")).unwrap().count(), 8);
+        tool(
+            &runner.join("bin"),
+            "cargo.entries",
+            r#"
+            dir="$VERIFICABLE_INCREMENTAL_DIR"
+            test "$(ls -A "$dir" | wc -l)" -eq 256
+            cp "$(dirname "$0")"/../receipts/*.json "$dir/""#,
+        );
+        let summary = job.sample(
+            "fault",
+            6,
+            &passing.to_string(),
+            true,
+            "All selected fault checks passed",
+        );
+        assert!(summary.contains("attempted: 5") && summary.contains("passed: 5"));
+        assert_eq!(
+            fs::read_to_string(runner.join("outputs")).unwrap(),
+            "save=true\n"
+        );
+        assert_eq!(fs::read_dir(&cache).unwrap().count(), 256);
+        fs::remove_file(runner.join("bin/cargo.entries")).unwrap();
+
+        // Let the CLI check the saved evidence again, including every key and checksum.
+        let warm = job.fault_report(6, &cache);
+        assert_eq!(warm["incremental"]["reused"], 8);
+        assert_eq!(warm["incremental"]["executed"], 0);
+        job.sample("fault", 6, &warm.to_string(), true, "reused: 8");
+    }
+
     #[test]
     fn a_fault_point_can_have_several_attempts_but_no_preview_or_partial_pass() {
         let mut job = Job::new();
@@ -888,14 +983,7 @@ fn retry() {
         assert_eq!(passing["summary"]["held"], 1);
         assert_eq!(passing["attempts"][0]["nth"], 2);
         assert_eq!(passing["attempts"][4]["prefix_bytes"], 1);
-        let summary = job.sample(
-            "fault",
-            6,
-            &passing.to_string(),
-            true,
-            "All selected fault checks passed",
-        );
-        assert!(summary.contains("attempted: 5") && summary.contains("passed: 5"));
+        check_full_cache_rollover(&job, &passing);
         for (key, wrong) in [
             ("/sites/0/reason", Value::Null),
             ("/sites/1/id", passing["sites"][0]["id"].clone()),
