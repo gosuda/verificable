@@ -132,17 +132,22 @@ fn effective(config: &Table) -> Option<String> {
     })
 }
 
-/// The variable with the linker of this host, which beats every setting.
-pub(crate) fn linker() -> Option<&'static str> {
+/// Override Cargo's linker settings for the host. On macOS, GCC on PATH
+/// can omit compact unwind information and make Rust abort before it
+/// can catch a panic.
+pub(crate) fn linker() -> Option<(&'static str, &'static str)> {
     use std::env::consts::{ARCH, OS};
-    match (ARCH, OS) {
-        ("aarch64", "macos") => Some("CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER"),
-        ("aarch64", "linux") if cfg!(target_env = "gnu") => {
-            Some("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER")
+    linker_for(OS, ARCH, cfg!(target_env = "gnu"))
+}
+
+fn linker_for(os: &str, arch: &str, gnu: bool) -> Option<(&'static str, &'static str)> {
+    match (os, arch, gnu) {
+        ("macos", "aarch64", _) => {
+            Some(("CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER", "/usr/bin/cc"))
         }
-        ("x86_64", "linux") if cfg!(target_env = "gnu") => {
-            Some("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER")
-        }
+        ("macos", "x86_64", _) => Some(("CARGO_TARGET_X86_64_APPLE_DARWIN_LINKER", "/usr/bin/cc")),
+        ("linux", "aarch64", true) => Some(("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER", "cc")),
+        ("linux", "x86_64", true) => Some(("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER", "cc")),
         _ => None,
     }
 }
@@ -150,6 +155,26 @@ pub(crate) fn linker() -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_macs_pin_the_system_linker_and_only_gnu_linux_pins_cc() {
+        for arch in ["x86_64", "aarch64"] {
+            let cargo = format!("CARGO_TARGET_{}", arch.to_ascii_uppercase());
+            let darwin = format!("{cargo}_APPLE_DARWIN_LINKER");
+            let linux = format!("{cargo}_UNKNOWN_LINUX_GNU_LINKER");
+            assert_eq!(
+                linker_for("macos", arch, false),
+                Some((darwin.as_str(), "/usr/bin/cc"))
+            );
+            assert_eq!(
+                linker_for("linux", arch, true),
+                Some((linux.as_str(), "cc"))
+            );
+            assert_eq!(linker_for("linux", arch, false), None);
+            assert_eq!(linker_for("windows", arch, true), None);
+        }
+        assert_eq!(linker_for("macos", "unknown", false), None);
+    }
 
     #[test]
     fn a_cargo_home_above_the_workspace_may_only_have_harmless_settings() {
