@@ -428,9 +428,13 @@ fn a_paths_override_does_not_replace_shuttle() {
     .unwrap();
     let home = cargo_home(&format!("paths = ['{}']", copy.path().display())).unwrap();
     // Share the downloads, so that only the setting differs.
-    if let Some(user) = std::env::var_os("CARGO_HOME") {
-        let user = std::path::PathBuf::from(user).join("registry");
-        std::os::unix::fs::symlink(user, home.path().join("registry")).unwrap();
+    let registry = super::user_cargo_home().join("registry");
+    if registry.is_dir() {
+        std::os::unix::fs::symlink(
+            registry.canonicalize().unwrap(),
+            home.path().join("registry"),
+        )
+        .unwrap();
     }
     let mut command = command(&["--cases", "10", "--function", "Bank::transfer"]);
     let output = run(command.env("CARGO_HOME", home.path()), SOURCE);

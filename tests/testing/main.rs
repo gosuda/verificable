@@ -421,15 +421,18 @@ fn a_missing_cargo_is_a_tool_error_and_not_a_pass() {
 
 const ADD: &str = "pub fn add(data: &[u8]) -> u8 { let mut n = 0u8; for b in data { n += *b } n }";
 
-/// A Cargo home with the linker that this computer needs and one more setting.
-fn cargo_home(extra: &str) -> Option<tempfile::TempDir> {
-    let user = std::env::var_os("CARGO_HOME")
+fn user_cargo_home() -> std::path::PathBuf {
+    std::env::var_os("CARGO_HOME")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| {
             #[allow(deprecated)]
             std::env::home_dir().unwrap().join(".cargo")
-        });
-    let base = fs::read_to_string(user.join("config.toml")).unwrap_or_default();
+        })
+}
+
+/// A Cargo home with the linker that this computer needs and one more setting.
+fn cargo_home(extra: &str) -> Option<tempfile::TempDir> {
+    let base = fs::read_to_string(user_cargo_home().join("config.toml")).unwrap_or_default();
     // A second table with the same name would be invalid TOML.
     let table = extra.lines().find(|line| line.starts_with('['));
     if table.is_some_and(|table| base.contains(table)) {
