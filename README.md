@@ -15,6 +15,7 @@
 - [Generalize an existing Rust test](#generalize-an-existing-rust-test)
 - [Mutation testing](#mutation-testing)
 - [Fault injection](#fault-injection)
+- [Run all five checks](#run-all-five-checks)
 - [Run with cargo test](#run-with-cargo-test)
 - [Use the library](#use-the-library)
 - [Read the result](#read-the-result)
@@ -756,6 +757,14 @@ before rustup's `bin` on `PATH`. Check that `cargo +1.100.1 --version` names
 ```sh
 cargo +1.100.1 install --locked --version '=0.7.0' verificable
 ```
+
+The fork can ignore `CARGO_TARGET_DIR`. With earlier versions,
+`fault --run` and `mutate` could leave a build for each copy in
+`$CARGO_HOME/targets`. In 0.7.0 both commands use the official Cargo
+from the selected Rust toolchain inside their disposable copies when
+they detect the fork. Keep that Cargo installed. If it cannot be
+selected, the build stops. Verificable leaves previous builds alone.
+The first `cargo test` in `check` still uses your project's own Cargo.
 
 **Check the installation.** With either Cargo, `cargo verificable --version`
 should print `verificable 0.7.0`. Cargo installs `cargo-verificable` and
@@ -2249,8 +2258,8 @@ fn caps_two() {
 
 Returning `1` for every input passes `caps_two`. It breaks the rule
 `cap(input) <= input` at zero. Use [cargo-mutants](https://mutants.rs/)
-to list possible changes, then measure which ones the tests catch. Only
-`mutate` needs this optional tool. Run from a trusted project root with
+to list possible changes, then measure which ones the tests catch. The mutation
+stage of `check` uses the same tool. Run from a trusted project root with
 dependencies already cached. Cargo, build scripts and tests can run code
 with your permissions. Temporary copies do not provide OS isolation.
 The timeout bounds the command. A detached process can outlive it,
@@ -2317,6 +2326,25 @@ a tool error gives 3 and a timeout gives
 124. Check the JSON for partial results. In this repository the advisory
 [PR report](https://github.com/gosuda/verificable/blob/v0.7.0/.github/workflows/mutation.yml)
 samples at most five changes to library lines. It does not gate a merge.
+
+### Diagnose a failed Cargo build
+
+`mutate` and `fault --run` need evidence that the tests actually ran.
+If Cargo cannot complete a build, check the tool error (3). The text
+output shows up to five trailing lines of Cargo's error output, limited
+to 256 bytes each. Review them for local paths before sharing. JSON omits
+the excerpt and gives a short `cause`.
+
+| Cause | Next step |
+| --- | --- |
+| `disk_full` | Check the available space on the build and temporary volumes. |
+| `offline_dependency` | Fetch the locked dependencies before running offline. |
+| `lockfile` | Check the lockfile against the manifest for this workspace. |
+| `unknown` | Inspect the text diagnostic and repeat the original Cargo command. |
+
+An edit that makes the Rust source fail to compile is `unviable`.
+Neither that edit nor an infrastructure error counts as a caught
+mutation or a failed injected test.
 
 ### Ask for a regression test
 
@@ -2429,7 +2457,8 @@ call again without controlling the scheduler.
 Run only trusted projects with disposable resources. Build scripts, tests
 and external effects can repeat. Run from the locked project root with
 dependencies cached. The default scope is workspace unit and integration
-tests. Use `--package NAME`, `--lib` or `--test NAME` to narrow the tests.
+tests. `--package NAME` selects both operations and tests in one member.
+`--lib` and `--test NAME` narrow only the tests.
 `--file` and `--in-diff` filter operation definitions under `src/`.
 
 The scanner recognizes supported public sync and async functions and
@@ -2444,6 +2473,44 @@ seconds. Adjust `--limit` and `--timeout` to suit the project. Review
 failed. Exit 6 means the selected observed faults passed the existing
 assertions. Exit 8 covers missing calls, budget limits and unstable runs.
 A passing test can still lack an assertion about the final state.
+
+### Continue a workspace fault run
+
+Use `--workspace` for every supported fault at every observed successful
+call. A slow suite can take many runs. Save the report outside the
+workspace so it cannot change the inputs to the next run.
+
+~~~sh
+results=$(mktemp -d)
+cargo verificable fault --run --workspace --timeout 3600 --json > "$results/first.json"
+# If there is unfinished work, give it another hour.
+cargo verificable fault --run --resume "$results/first.json" --timeout 3600 --json > "$results/next.json"
+~~~
+
+Both commands remove the default five-site and five-attempt limits.
+`--limit N` applies each cap separately for that invocation. Use
+`--package NAME` in place of `--workspace` to focus on one member.
+Repeat the same package, file, diff, test, ID, call and action filters
+when resuming. The source, lockfile, workspace location and test list
+must still match. Keep the private incremental cache. The report alone
+cannot authorize skipping a test. `--fresh` repeats the work.
+
+Read `summary.found`, `eligible`, `reached` and `tested` as counts of
+operations. `skipped_by_reason` groups unsupported definitions.
+`remaining` lists known attempts, including interrupted ones.
+`unobserved` lists sites whose call counts are still unknown.
+Check `resume.restored_attempts` and `timing.attempt_ms` for each run.
+A restored or reused attempt has no new duration. A confirmed failure
+keeps exit 7 even if `timed_out` is true. A timeout alone exits 124.
+
+We kept all selected tests in each attempt. On macOS ARM64 with Cargo
+1.100.1, running five tests twice took a median 625 ms per attempt
+versus 652 ms for just the caller. Adding a 50 ms wait to each of the
+four unrelated tests changed those medians to 2,117 ms and 673 ms.
+Each median covers eight pairs, split between failure and lost response.
+The cost depends on the suite and load. A caller filter can also hide
+assertions in other tests. To repeat the comparison from a checkout, run
+`cargo test --locked --bin cargo-verificable fault::runner::tests::compare_attempt_cost -- --exact --ignored --nocapture`.
 
 ### Run both checks on pull requests
 
@@ -2490,6 +2557,59 @@ A lost sync response leaves it committed. Pass the bytes returned by
 `crash()` to `Log::restart` and keep the injector across restarts.
 Only the durable bytes survive. This model excludes torn sectors,
 write reordering and transactions with an external payment service.
+
+## Run all five checks
+
+From a trusted Cargo workspace root, run the existing tests first, then
+check proofs, properties, simulations, faults and mutations in one command.
+Use disposable resources. Build scripts and tests can run many times.
+Install the [proof tools](#install-the-proof-tools) and cargo-mutants
+27.1.0, commit the lockfile and fetch dependencies before the offline
+fault and mutation runs.
+
+~~~sh
+cargo verificable check
+git diff --unified=0 origin/main...HEAD > ../changes.diff
+cargo verificable check --in-diff ../changes.diff --limit 5 --timeout 900 --json
+~~~
+
+The default covers all members and shares 2,700 seconds across the run.
+`--limit` caps fault sites, fault attempts and edits separately.
+`--seed` and `--cases` control generated inputs and registered scenarios.
+`--fresh` repeats reusable checks. A diff selects added or edited lines.
+Source checks include callers in the same file and expand to the file
+when changed lines fall outside functions. They do not infer callers in
+other files. The Cargo baseline and registered scenarios still cover all
+members. Use the whole workspace for changes to dependencies or deletions.
+
+If the initial workspace tests fail, the command stops. A later open
+proof or missing proof tool leaves the other methods free to run within
+the budget. A registered proof is itself a Cargo test, so it needs its
+tools even for the baseline. Run `check` outside the test suite. Only
+the CLI starts the two campaigns that edit copies and rerun Cargo.
+
+The `verificable.check.v1` JSON report separates `cargo` from
+`methods.proof`, `property`, `simulation`, `fault` and `mutation`.
+Each method reports passed, failed, incomplete and skipped counts,
+elapsed milliseconds, reasons and the original evidence. Read counts
+within each method. A caught mutation counts as a pass. A missed edit
+or a failing test takes priority (7), followed by timeout (124), tool
+error (3), invalid input (2), open goals (1), incomplete or skipped
+work (8), then tested (6). A tested result never earns exit 0.
+The combined report never claims to have proved the workspace.
+
+In the [registered example](https://github.com/gosuda/verificable/blob/v0.7.0/ci/check_registered.py),
+all three Cargo tests passed. The run proved one function, tested two,
+ran one simulation and passed two fault attempts. The proof caught a
+mutation that returned 1 for every input. Returning 0 always satisfied
+the weak upper bound, so the tests missed that edit. The command exited 7.
+
+For one advisory PR job, preview `cargo verificable init --automation --check`
+and add `--write` to install it. It checks the diff with a limit of five
+and a 900-second budget. It does not install the proof tools. Only a
+validated tested result can save incremental results for that same
+repository PR. The [two-job workflow](#run-both-checks-on-pull-requests)
+remains the default. Setup refuses to overwrite a different workflow.
 
 ## Run with cargo test
 
@@ -2668,6 +2788,53 @@ Even a successful replay can leave a change pending review. An open goal
 the proposed contracts separately. Neither local approval nor
 `update-reduced --apply` grants CI approval.
 
+#### Compare the same inputs
+
+A contract that limits a discount to five units does not specify when
+the discount starts. Save this as `old.rs`. In `new.rs` change `>=` to
+`>` and leave the contract intact.
+
+~~~rust
+#[hax_lib::ensures(|r| r <= 5)]
+pub fn discount(quantity: u32) -> u32 {
+    if quantity >= 10 { 5 } else { 0 }
+}
+~~~
+
+~~~sh
+cargo verificable compare --baseline old.rs new.rs
+cargo verificable compare --baseline old.rs --behavior --json new.rs
+cargo verificable compare --baseline old.rs --behavior --function discount --replay v1-0a new.rs
+~~~
+
+The first command returns 0 because the declarations match. The second
+returns 5 with `changes=[]`. Inspect `behavior.targets[].witness`.
+At quantity 10 the old version returns 5 and the new one returns 0.
+The third command replays that input. A reviewer decides which behavior
+the policy requires.
+
+Run this on two **trusted** standalone files. `--behavior` runs each
+version twice on copies of each generated input that both `requires`
+conditions accept. It compares returns, final `&mut` values and whether
+a call panics. Panic messages do not matter. If a version disagrees
+with itself, the target is `unstable`. A reproducible difference gets
+a smaller witness when possible and a fresh confirmation. Shrinking
+does not guarantee a global minimum.
+
+Read the declarations and the experiment separately. A changed
+precondition can still require review even if all shared inputs agree.
+`tested` (6) reports how many distinct inputs were compared. It makes
+no claim for other inputs. New, removed or ambiguous targets, changed
+signatures or referenced types, incomparable results, async functions
+and code requiring Miri can be skipped. Check each `reason`, `inputs`
+and `filtered` count. With no other change requiring review, skipped,
+unstable or insufficient evidence leaves the experiment incomplete (8).
+
+Use `--cases N`, `--seed N`, `--timeout SECONDS` and `--edition`
+(2018, 2021 or 2024). Replay one `--function` at a time. Experiments
+always run afresh. They do not test postconditions. Run `--recheck`
+separately for a proof against the reviewed contract.
+
 ## Use the library
 
 Run `cargo add verificable@=0.7.0`, put `packet.rs` in the application root
@@ -2726,7 +2893,7 @@ when capturing output. A scan uses its own format and never proves a target.
 | 2 | Invalid invocation, unreadable file, unsupported input or blocked selection |
 | 3 | Tool, compilation, workspace or evidence failure |
 | 4 | Automatic selection proved only part of the file. Review exclusions |
-| 5 | Comparison requires independent review, even if the earlier contract replayed |
+| 5 | A declaration, coverage or behavior change needs review, even if the old contract replayed |
 | 6 | Every selected target was proved or tested, and at least one was only tested |
 | 7 | A test found a failing input, a simulation found a failing path, or a file test input ran for more than 10 seconds |
 | 8 | A required test or simulation is incomplete, or a function is unsupported or still needs a proof |
@@ -2735,6 +2902,66 @@ when capturing output. A scan uses its own format and never proves a target.
 Use `-` for stdin, `-- -case.rs` for a path starting with a dash and
 `--verbose` for stages. `--timeout SECONDS` changes the 2700-second budget
 for commands and lock waits. Use `Verifier` to set timeouts and verbosity in Rust.
+
+### See which lines a generated test reached
+
+From a checkout, try a contract that excludes the largest signed byte.
+The example accepts 255 inputs and filters out 127. Its branch for 127
+contains two executable lines that none of those inputs reach.
+
+~~~sh
+rustup component add llvm-tools-preview
+cargo verificable test --coverage --seed 82 tests/coverage/branch.rs
+cargo verificable test --coverage --seed 82 --lcov adjust.info --json tests/coverage/branch.rs
+~~~
+
+The result is `tested` (6) with 4 of 6 lines covered. The uncovered range
+is lines 6 and 7 in the original file. In a scratch copy, change
+`x < 127` to `x <= 127` and run it again. Coverage rises to 6/6.
+The contract still checks only that the result is positive. Even full
+line coverage would miss a positive but incorrect result.
+
+Omit the file to collect project totals. Text and JSON report
+`code_coverage` on each target, file and project. Check `status` first.
+
+| Status | Interpretation |
+| --- | --- |
+| `measured` | `methods` lists the measured runs. `lines` and `regions` each have `covered` and `total` counts. |
+| `incomplete` | Some evidence is missing. A crash, timeout or failed exploration can leave no usable profile. |
+| `unavailable` | The compiler's LLVM tools are missing or incompatible, or the program could not be measured. |
+| `not_run` | No eligible native generated test ran for this selection. |
+
+Read `reason` and `excluded` before interpreting totals. Missing counts
+are null. `uncovered` gives inclusive `start` and `end` line numbers for
+a target or file, and is null for the project. A physical line counts
+once per file even if safe and unsafe code use separate generated modules.
+Regions are compiler regions. Neither number measures branches, schedules,
+or the set of functions selected for proof.
+
+Measurement runs the generated native program with Rust's
+`-C instrument-coverage` and matching `llvm-profdata` and `llvm-cov`.
+Verificable never installs tools automatically. It bypasses result reuse.
+It counts native property, schedule and cancellation runs on selected
+functions. Contracts, generated checks, the harness, proof-only targets,
+Miri, registered scenarios, replay and `--check-calls` are outside this
+measurement. A failing exploration can shrink and recheck inputs in the
+same process. Verificable discards that profile instead of counting the
+extra executions.
+
+`--lcov NEW_FILE` exports measured source lines without overwriting an
+existing file. Check `lcov.status` for `written` or `not_written` and
+read `lcov.reason` on failure. There is no minimum coverage threshold.
+Coverage and export status do not turn a test into a proof or change its
+exit policy. The extra work uses the same timeout.
+
+For ordinary Cargo tests and registered `dst_test!` scenarios, use
+[cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov) on the Cargo
+test binaries. In a two-function library on macOS ARM64, version 0.8.7
+recorded just the first function with `cargo llvm-cov --lib` and just
+the second with `cargo llvm-cov --test verificable_dst`. Running
+`cargo llvm-cov --tests --lcov --output-path cargo.info` covered both.
+The private programs built by `cargo verificable test` have their own
+profiles and need `--coverage`.
 
 ### Inspect the proof evidence
 

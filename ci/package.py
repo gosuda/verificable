@@ -53,6 +53,17 @@ with tarfile.open(archive, "r:gz") as package:
     missing = correspondence - nonempty
     check(not missing, f"missing or empty source correspondence modules: {sorted(missing)}")
     testing = {
+        "src/testing/coverage.rs", "src/testing/coverage/llvm.rs",
+        "src/testing/coverage/mapping.rs", "src/bin/testing/coverage.rs",
+        "tests/coverage_cli.rs", "tests/coverage/branch.rs", "tests/coverage/mixed.rs",
+        "src/testing/behavior.rs", "src/testing/behavior/events.rs", "tests/behavior.rs",
+        "src/bin/mutate/sandbox/toolchain.rs", "src/bin/mutate/sandbox/guard.rs",
+        "tests/fork_sandbox.rs", "tests/cargo_build_failures.rs",
+        "src/bin/mutate/cargo/diagnostic.rs",
+        "src/bin/check/mod.rs", "src/bin/check/report.rs", "src/bin/check/options.rs",
+        "src/testing/project/check.rs", "tests/check.rs", "tests/fault_workspace.rs",
+        "src/bin/fault/members.rs", "src/bin/fault/report.rs", "src/bin/fault/resume.rs",
+        "src/bin/init/automation/workflow/check.rs", "src/bin/init/automation/workflow/fault.rs",
         "src/incremental.rs", "src/incremental/lean.rs", "src/incremental/storage.rs",
         "src/testing/incremental.rs", "src/testing/project/dst/cache.rs",
         "src/bin/mutate/incremental.rs", "src/bin/fault/incremental.rs",
@@ -290,7 +301,14 @@ with tarfile.open(archive, "r:gz") as package:
             "cargo verificable mutate --list --file src/lib.rs",
             "cargo run --locked --features tokio --example fault_refund",
             "cargo verificable test --pbt --function NAME FILE.rs",
-        )), "missing generalization, mutation, sampling or lost response guidance")
+            "cargo verificable check", "verificable.check.v1",
+            "cargo verificable init --automation --check",
+            "cargo verificable fault --run --workspace",
+            "cargo verificable fault --run --resume",
+            "cargo verificable test --coverage", "code_coverage",
+        )), "missing guidance on a packaged CLI command")
+        check("cargo verificable compare --baseline old.rs --behavior" in guide.lower(),
+              "missing behavior comparison guidance")
     verified, invariant, retry, registered = re.findall(
         r"^```rust\n(.*?)^```$", skill, flags=re.S | re.M)
     check(verified == sample and invariant in bank, "Agent Skill example drifted from tested source")

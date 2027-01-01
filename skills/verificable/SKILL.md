@@ -526,6 +526,21 @@ input does not test the function. Run the whole test again after the fix.
 Use another `--seed` to try other inputs, orders and dropped calls. Preserve
 the code, generator, limits and seed to repeat the same draws.
 
+### Measure generated code coverage
+
+Use `cargo verificable test --coverage --seed 82 --json FILE.rs` or
+omit the file for a project. Add `--lcov NEW_FILE` for line export and
+check `lcov.status`. Keep the normal exit policy. Read `code_coverage`
+at target, file and project level. Report `lines` and `regions` with
+denominators, `methods` and inclusive original `uncovered` ranges.
+Quote the reason for `incomplete`, `unavailable` or `not_run`. Never
+convert absent counts to zero. Use the active compiler's
+`rustup component add llvm-tools-preview` if the tools are missing.
+Measurements bypass reuse. They exclude contracts, the generated harness,
+Miri, replay, shrinking, call guards and registered scenarios. Use
+`cargo llvm-cov --tests` for ordinary tests and registered simulations.
+A hit shows execution only. Check assertions independently.
+
 ### Test a concrete generic function
 
 For a top-level `fn id<T: Copy + PartialEq>(x: T) -> T` in `id.rs`, use
@@ -1310,14 +1325,20 @@ and confirm it makes no further changes.
 
 ## Mutation testing
 
-Use `cargo verificable mutate` from a trusted Cargo root. Only this command
-requires `cargo install cargo-mutants --version '=27.1.0' --locked`.
+Use `cargo verificable mutate` from a trusted Cargo root. The mutation step of
+`check` uses the same backend. Install it with `cargo install cargo-mutants --version '=27.1.0' --locked`.
 Preview with `cargo verificable mutate --list --file src/lib.rs --json`.
 Check excluded candidates before running. Copies protect the working
 files, but Cargo, build scripts and tests execute with local permissions.
 Detached processes can outlive a timeout. On Windows this can include
 a descendant whose parent already exited.
 Cache dependencies first. Runs are offline and use the lockfile if present.
+
+A failed Cargo build in `mutate` or `fault --run` is a tool error (3).
+Read `cause` in JSON. For `disk_full` check free space, for
+`offline_dependency` prefetch dependencies, for `lockfile` check the
+locked graph, and for `unknown` inspect the bounded text diagnostic.
+Never count a build failure as a caught edit or injected test failure.
 
 1. Select implementations with `--file`, `--package` or `--workspace`.
    Use `--in-diff FILE` for changed implementation lines. Keep standard
@@ -1386,12 +1407,40 @@ Report failed assertions (7), tested cases (6), incomplete or unobserved
 calls (8), timeouts (124) and tool errors separately. Review incomplete
 counts even on exit 7. Use explicit plans for controlled path replay.
 
+Use `cargo verificable fault --run --workspace --timeout 3600 --json`
+for all supported actions on successful calls. The sample default caps
+sites and attempts at five each. `--workspace` and `--resume FILE`
+remove both caps unless you set `--limit N`. Use `--package NAME` in
+place of `--workspace` to select one member's definitions and tests.
+Save JSON outside the workspace. Continue a limited run with
+`cargo verificable fault --run --resume FILE --timeout 3600 --json`
+and repeat the original selectors, including any diff. Keep the same
+root, sources, lockfile, tests and private cache. Inspect `remaining`,
+`unobserved`, `summary.skipped_by_reason`, `resume.restored_attempts`
+and `timing.attempt_ms`. Use `--fresh` to repeat previous attempts.
+Preserve confirmed failures (7) even if the run also timed out.
+
 For PR automation, preview `cargo verificable init --automation --json`
 in the Git and Cargo root. With approval, add `--write` and inspect
 `.github/workflows/verificable-checks.yml`. Preserve other workflows and
 registrations. The two advisory jobs check changed Rust lines under
 `src/` against existing tests with a committed lockfile, read-only access
 and public dependencies. Keep secrets and shared writable caches separate.
+
+Use `cargo verificable check --json` at a trusted workspace root to
+run all five methods. Use `--in-diff changes.diff --limit 5 --timeout 900`
+for a bounded PR run. The default budget is 2,700 seconds. The diff
+keeps full workspace tests and scenarios. Source checks can follow
+same-file callers. Use a full run for deleted or cross-file dependencies.
+Install cargo-mutants 27.1.0 for edits. Run check outside Cargo tests.
+The initial Cargo suite has to pass, including registered proofs.
+After that, missing proof tools and open goals allow other checks to run.
+Report `cargo` and each of the five `methods` in `verificable.check.v1`
+separately with counts, elapsed time, omissions and evidence. A failed
+test or missed edit (7) takes priority over a timeout. A tested result
+(6) is finite. Never call the whole workspace verified. Preview
+`cargo verificable init --automation --check` for one advisory job with
+the same PR limits. It does not install the proof tools.
 
 Run `cargo run --locked --features tokio --example fault_refund` from a
 checkout. Verify 100 cents once per ID and 200 for the broken store.
@@ -1467,6 +1516,16 @@ The default is 2024. Add
 Preserve `review_required` even on a proof failure. Exit 5 requires
 independent review even after a successful recheck. Local approval and
 `update-reduced --apply` cannot approve a CI change.
+
+When asked whether the same inputs still produce the same outputs,
+run `cargo verificable compare --baseline OLD.rs --behavior --json NEW.rs`
+on trusted files. Review `changes` separately. Both preconditions must
+admit an input. Check `behavior.targets[].inputs`, `filtered`, `status`,
+`reason` and `witness`. Use `--function NAME --replay TOKEN` to recheck
+a difference in return, panic or `&mut` state. Review stable differences
+(5) against the intent. Identify unstable or skipped cases separately.
+Only claim agreement on the tested inputs (6). The comparison runs fresh,
+does not check `ensures` and cannot replace a separate `--recheck`.
 
 ## Reuse a verified result
 
