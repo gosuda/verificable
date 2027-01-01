@@ -36,6 +36,7 @@ mod environment;
 mod guard;
 pub mod incremental;
 mod input;
+pub mod inspect;
 mod loops;
 mod methods;
 mod preconditions;
@@ -272,7 +273,13 @@ impl Verifier {
         edition: Edition,
     ) -> Result<Report, Error> {
         let manifest = project::SubjectManifest::new(edition)?;
-        let mut entry = incremental::lean::entry(self, original, input, scope, edition);
+        let mut entry = if inspect::requested() {
+            // Keep the dependency cache and accounting, but never read or
+            // write an incremental proof result for a declaration query.
+            incremental::Entry::new(incremental::Method::Lean, "inspect", None)
+        } else {
+            incremental::lean::entry(self, original, input, scope, edition)
+        };
         if let Some(report) = entry.lookup(|value| incremental::lean::decode(value, input)) {
             incremental::theorems(report.theorems.len(), true);
             return Ok(report);
