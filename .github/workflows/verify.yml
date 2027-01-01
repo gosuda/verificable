@@ -194,6 +194,14 @@ jobs:
           cargo +1.100.1 test --locked --features tokio --doc -- testing::sim testing::dst testing::fault
           cargo +1.100.1 test --locked --features tokio --test fault_refund --test history --test recovery
           cargo +1.100.1 test --locked --features tokio --test incremental_dst
+      - name: Reproduce the lost reply and the idempotent retry
+        if: *rust
+        run: |
+          sysroot=$(rustup run 1.100.1 rustc --print sysroot)
+          export PATH="$sysroot/bin:$PATH"
+          export RUSTUP_TOOLCHAIN=1.100.1
+          python3 -B demo/asciinema/lost-reply/test_record.py
+          python3 -B demo/asciinema/lost-reply/record.py --check
       - name: Compare scheduled messages with TCP and replay the recorded refund
         if: *rust
         working-directory: benchmarks/turmoil
