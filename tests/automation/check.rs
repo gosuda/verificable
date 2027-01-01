@@ -36,11 +36,12 @@ fn suite(method: &str) -> Value {
     let status = if proof { "verified" } else { "tested" };
     let mut target = json!({
         "name":"private", "line":2, "start":11, "end":32, "status":status,
-        "property":"panic_freedom", "classes":[], "methods":[], "missing":[], "failure":null, "reason":null
+        "property":"panic_freedom", "classes":[], "methods":[], "missing":[], "failure":null, "reason":null,
+        "requires":false, "generation":null
     });
     if !proof {
         target["methods"] = json!([{"name":method,"inputs":2,"status":"passed","attempts":2,
-            "filtered":0,"duplicates":0,"reason":null}]);
+            "exhaustive":method == "pbt","filtered":0,"duplicates":0,"guided":0,"unchecked":0,"reason":null}]);
     }
     if method == "pbt" {
         target["classes"] = json!(["other"]);
@@ -54,7 +55,7 @@ fn suite(method: &str) -> Value {
     json!({
         "status":status, "exit_code":if proof {0} else {6}, "verified":proof, "file_verified":false,
         "version":env!("CARGO_PKG_VERSION"), "scope":"file", "seed":0, "edition":"2021",
-        "elapsed_ms":10, "path":"private.rs", "error":null, "targets":[target]
+        "elapsed_ms":10, "path":format!("src/private_{method}.rs"), "error":null, "targets":[target]
     })
 }
 
@@ -114,18 +115,203 @@ fn outcome(report: &mut Value, status: &str, code: i32) {
     report["exit_code"] = json!(code);
 }
 
+fn cacheable_job() -> Job {
+    let job = Job::with_args(&["--check"]);
+    tool(
+        &job.runner.path().join("bin"),
+        "cargo.entries",
+        r#"echo '{"schema":1}' > "$VERIFICABLE_INCREMENTAL_DIR/$(printf '%064x' 42).json""#,
+    );
+    job
+}
+
+#[test]
+fn a_rust_2018_proof_cannot_pass_or_save_results() {
+    let job = cacheable_job();
+    let mut data = report();
+    data["methods"]["proof"]["evidence"][0]["edition"] = json!("2018");
+    job.sample("check", 6, &data.to_string(), false, "inconsistent");
+    data["methods"]["proof"]["evidence"][0]["edition"] = json!("2024");
+    data["methods"]["property"]["evidence"][0]["edition"] = json!("2018");
+    job.sample("check", 6, &data.to_string(), true, "Proof | verified | 1");
+    let mut conflict = data.clone();
+    conflict["methods"]["property"]["evidence"][0]["path"] =
+        data["methods"]["proof"]["evidence"][0]["path"].clone();
+    job.sample("check", 6, &conflict.to_string(), false, "inconsistent");
+
+    let mut proof = suite("lean");
+    outcome(&mut proof, "input_error", 2);
+    proof["edition"] = json!("2018");
+    proof["verified"] = json!(false);
+    proof["error"] = json!({"kind":"input", "message":"private"});
+    proof["targets"][0]["status"] = json!("proof_required");
+    proof["targets"][0]["reason"] = json!("private");
+    data["methods"]["proof"] = method("input_error", 2, [0, 0, 1, 0], proof);
+    outcome(&mut data, "input_error", 2);
+    omit_units(&mut data, &["lean"]);
+    let summary = job.sample(
+        "check",
+        2,
+        &data.to_string(),
+        false,
+        "Proof | input error | 0 | 0 | 1 | 0",
+    );
+    assert!(summary.contains("Property | tested | 1"));
+}
+
+#[test]
+fn a_short_sample_cannot_pass_or_save_results() {
+    let job = cacheable_job();
+    for (inputs, exhaustive, valid) in [
+        (1, json!(false), false),
+        (999, json!(false), false),
+        (1000, json!(false), true),
+        (1, json!(true), true),
+        (1, json!(1), false),
+        (1000, Value::Null, false),
+    ] {
+        let mut data = report();
+        let pbt = &mut data["methods"]["property"]["evidence"][0]["targets"][0]["methods"][0];
+        pbt["exhaustive"] = exhaustive;
+        pbt["inputs"] = json!(inputs);
+        pbt["attempts"] = json!(inputs);
+        let message = if valid {
+            "Property | tested | 1"
+        } else {
+            "inconsistent"
+        };
+        job.sample("check", 6, &data.to_string(), valid, message);
+    }
+    let mut data = report();
+    let pbt = &mut data["methods"]["property"]["evidence"][0]["targets"][0]["methods"][0];
+    pbt.as_object_mut().unwrap().remove("exhaustive");
+    job.sample("check", 6, &data.to_string(), false, "inconsistent");
+}
+
+#[test]
+fn input_budgets_distinguish_filtered_enumerations_miri_and_registered_tokio() {
+    let job = cacheable_job();
+    let mut data = report();
+    let t = &mut data["methods"]["property"]["evidence"][0]["targets"][0];
+    t["classes"] = json!(["unsafe"]);
+    t["requires"] = json!(true);
+    t["generation"] = json!("filter");
+    t["methods"][0]["inputs"] = json!(1);
+    t["methods"][0]["attempts"] = json!(65536);
+    t["methods"][0]["filtered"] = json!(65535);
+    t["methods"].as_array_mut().unwrap().push(json!({
+        "name":"miri","status":"passed","inputs":1,"attempts":0,"reason":null
+    }));
+    let suite = &mut data["methods"]["simulation"]["evidence"][0];
+    suite["seed"] = json!(42);
+    let t = &mut suite["targets"][0];
+    t["property"] = json!("tokio");
+    t["methods"][0]["name"] = json!("pbt");
+    t["dst"].as_object_mut().unwrap().extend(
+        json!({
+            "engine":"tokio","paths":0,"samples":0,"steps":0,"seed":42,
+            "schedule_controlled":false,"replay_mode":"input_only","replay_outcome":null
+        })
+        .as_object()
+        .unwrap()
+        .clone(),
+    );
+    job.sample(
+        "check",
+        6,
+        &data.to_string(),
+        true,
+        "Simulation | tested | 1",
+    );
+    for (path, wrong) in [
+        ("/requires", json!(false)),
+        ("/methods/0/exhaustive", json!(false)),
+        ("/methods/0/guided", json!(1)),
+        ("/methods/0/unchecked", json!(1)),
+        ("/methods/1/inputs", json!(0)),
+    ] {
+        let mut invalid = data.clone();
+        let t = &mut invalid["methods"]["property"]["evidence"][0]["targets"][0];
+        *t.pointer_mut(path).unwrap() = wrong;
+        job.sample("check", 6, &invalid.to_string(), false, "inconsistent");
+    }
+}
+
+#[test]
+fn real_rust_2018_enumeration_sampling_and_counterexample_survive_the_workflow() {
+    use std::env;
+
+    let mut job = Job::with_args(&["--check"]);
+    let root = job.repo.path();
+    fs::write(root.join("Cargo.toml"), MANIFEST.replace("2021", "2018")).unwrap();
+    fs::remove_file(root.join("member/src/bin/private.rs")).unwrap();
+    job.prepare_campaign(
+        "pub fn small(n:i8)->i8 { n >> 1 }\n\
+         pub fn large(n:i32)->i32 { n >> 1 }\n\
+         pub fn broken(n:i8)->i8 { n + 1 }\n\
+         #[test] fn smoke() { assert_eq!(small(2),1); }\n",
+    );
+    // Only mutation discovery is a stand-in. Cargo, test generation, failure
+    // replay, check's JSON and the workflow reporter all run locally.
+    let runner = job.runner.path();
+    tool(
+        runner,
+        "cargo-mutants",
+        r#"
+        case "$*" in
+          "mutants --version") echo 'cargo-mutants 27.1.0' ;;
+          "mutants --list --json --no-config"*) echo '[]' ;;
+          *) exit 1 ;;
+        esac"#,
+    );
+    let path = env::var_os("PATH").unwrap();
+    let path = env::join_paths(
+        [runner.to_owned()]
+            .into_iter()
+            .chain(env::split_paths(&path)),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_cargo-verificable"))
+        .current_dir(job.repo.path())
+        .env_remove("VERIFICABLE_CHECK_ACTIVE")
+        .env_remove("CARGO_TARGET_DIR")
+        .env("CARGO_NET_OFFLINE", "true")
+        .env("VERIFICABLE_INCREMENTAL_DIR", runner.join("receipts"))
+        .env("PATH", path)
+        .args(["verificable", "check", "--in-diff"])
+        .arg(runner.join("source.diff"))
+        .args([
+            "--limit",
+            "5",
+            "--timeout",
+            "900",
+            "--incremental",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(7), "{output:?}");
+    let data: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let row = &data["methods"]["property"]["evidence"][0];
+    assert_eq!(row["edition"], "2018");
+    let targets = &row["targets"];
+    assert_eq!(targets[0]["methods"][0]["exhaustive"], true);
+    assert_eq!(targets[0]["methods"][0]["inputs"], 256);
+    assert_eq!(targets[1]["methods"][0]["exhaustive"], false);
+    assert_eq!(targets[1]["methods"][0]["inputs"], 1000);
+    assert_eq!(targets[2]["failure"]["reproduced"], true);
+    assert_eq!(targets[2]["failure"]["input"]["n"], "127");
+    let raw = std::str::from_utf8(&output.stdout).unwrap();
+    let summary = job.sample("check", 7, raw, false, "Property | failed | 2 | 1 | 0 | 1");
+    assert!(summary.contains("Mutation | skipped") && !summary.contains("broken"));
+}
+
 #[test]
 fn one_sample_lists_the_five_results_and_reuses_only_within_its_own_cache() {
-    let mut job = Job::with_args(&["--check"]);
+    let mut job = cacheable_job();
     let runner = job.runner.path();
     let bin = runner.join("bin");
     let outputs = runner.join("outputs");
-    tool(
-        &bin,
-        "cargo.entries",
-        r#"
-        echo '{"schema":1}' > "$VERIFICABLE_INCREMENTAL_DIR/$(printf '%064x' 42).json""#,
-    );
     let mut data = report();
     let summary = job.sample("check", 6, &data.to_string(), true, "Checks reused: 0");
     for line in [
@@ -170,6 +356,7 @@ fn missing_tools_and_unsupported_targets_do_not_promote_other_methods() {
     let mut data = report();
     let mut proof = suite("lean");
     outcome(&mut proof, "incomplete", 8);
+    proof["edition"] = json!("2018");
     proof["verified"] = json!(false);
     proof["targets"][0]["status"] = json!("proof_required");
     proof["targets"][0]["reason"] = json!("cargo-hax is missing. Run cargo verificable doctor");
@@ -223,6 +410,67 @@ fn missing_tools_and_unsupported_targets_do_not_promote_other_methods() {
 }
 
 #[test]
+fn changed_files_outside_discovery_are_skipped_by_both_source_checks() {
+    let job = cacheable_job();
+    let mut data = report();
+    let reason = "changed Rust source outside project discovery";
+    let skipped = json!({"path":"member/src/private.rs", "status":"skipped", "reason":reason, "elapsed_ms":0});
+    outcome(&mut data, "incomplete", 8);
+    for name in ["proof", "property"] {
+        let m = &mut data["methods"][name];
+        outcome(m, "incomplete", 8);
+        m["skipped"] = json!(1);
+        m["reasons"] = json!([reason]);
+        m["evidence"].as_array_mut().unwrap().push(skipped.clone());
+    }
+    let summary = job.sample(
+        "check",
+        8,
+        &data.to_string(),
+        false,
+        "Proof | incomplete | 1 | 0 | 0 | 1",
+    );
+    assert!(summary.contains("Property | incomplete | 1 | 0 | 0 | 1"));
+    assert_eq!(
+        summary
+            .matches("Changed files outside project discovery.")
+            .count(),
+        2
+    );
+    for (path, wrong) in [
+        ("/methods/proof/skipped", json!(0)),
+        ("/methods/property/reasons", json!(["private"])),
+        ("/methods/property/evidence/1/path", json!("src/other.rs")),
+        ("/methods/proof/evidence/1/reason", json!("private")),
+        ("/methods/proof/evidence/1/elapsed_ms", json!(false)),
+    ] {
+        let mut invalid = data.clone();
+        *invalid.pointer_mut(path).unwrap() = wrong;
+        job.sample("check", 8, &invalid.to_string(), false, "inconsistent");
+    }
+    for name in ["proof", "property"] {
+        let m = &mut data["methods"][name];
+        *m = method("skipped", 8, [0, 0, 0, 1], skipped.clone());
+        m["elapsed_ms"] = json!(0);
+        m["reasons"] = json!([reason]);
+    }
+    omit_units(&mut data, &["lean", "pbt"]);
+    job.sample(
+        "check",
+        8,
+        &data.to_string(),
+        false,
+        "Property | skipped | 0 | 0 | 0 | 1",
+    );
+    for name in ["proof", "property"] {
+        let m = &mut data["methods"][name];
+        m["skipped"] = json!(2);
+        m["evidence"].as_array_mut().unwrap().push(skipped.clone());
+    }
+    job.sample("check", 8, &data.to_string(), false, "inconsistent");
+}
+
+#[test]
 fn passing_inputs_do_not_replace_a_required_miri_run() {
     let job = Job::with_args(&["--check"]);
     let mut data = report();
@@ -239,6 +487,72 @@ fn passing_inputs_do_not_replace_a_required_miri_run() {
     outcome(&mut data, "incomplete", 8);
     let summary = job.sample("check", 8, &data.to_string(), false, "Miri unavailable.");
     assert!(summary.contains("Property | incomplete | 0 | 0 | 1 | 0"));
+}
+
+#[test]
+fn a_reproduced_native_failure_survives_a_later_miri_timeout_or_tool_error() {
+    let job = cacheable_job();
+    for (code, status, kind, run, detail) in [
+        (124, "timeout", "timeout", "timeout", "Timed out."),
+        (3, "tool_error", "tool", "missing", "Tool error."),
+    ] {
+        let timeout = code == 124;
+        let mut file = suite("pbt");
+        outcome(&mut file, status, code);
+        file["error"] = json!({"kind":kind,"stage":"miri","message":"private"});
+        let t = &mut file["targets"][0];
+        t["classes"] = json!(["unsafe"]);
+        t["status"] = json!(if timeout { "timeout" } else { "failed" });
+        t["missing"] = json!(["miri"]);
+        t["methods"][0]["status"] = json!("failed");
+        t["methods"][0]["exhaustive"] = json!(false);
+        t["methods"].as_array_mut().unwrap().push(json!({
+            "name":"miri","inputs":0,"status":run,"reason":"private"
+        }));
+        t["failure"] = json!({"kind":"function_panicked","method":"pbt","reproduced":true});
+        let mut data = report();
+        outcome(&mut data, "failed", 7);
+        data["timed_out"] = json!(timeout);
+        let property = &mut data["methods"]["property"];
+        *property = method("failed", 7, [0, 1, 0, 0], file);
+        property["timed_out"] = json!(timeout);
+        let summary = job.sample(
+            "check",
+            7,
+            &data.to_string(),
+            false,
+            "Property | failed | 0 | 1 | 0 | 0",
+        );
+        assert!(summary.contains(detail) && summary.contains("Failure observed."));
+        if timeout {
+            let mut bad = data.clone();
+            bad["methods"]["property"]["timed_out"] = json!(false);
+            job.sample("check", 7, &bad.to_string(), false, "inconsistent");
+            let mut bad = data.clone();
+            bad["methods"]["property"]["evidence"][0]["targets"][0]["status"] = json!("failed");
+            job.sample("check", 7, &bad.to_string(), false, "inconsistent");
+        } else {
+            data["methods"]["property"]["evidence"][0]["targets"][0]["status"] =
+                json!("incomplete");
+            job.sample(
+                "check",
+                7,
+                &data.to_string(),
+                false,
+                "Property | failed | 0 | 1 | 0 | 0",
+            );
+        }
+        let t = &mut data["methods"]["property"]["evidence"][0]["targets"][0];
+        t["failure"]["reproduced"] = json!(false);
+        job.sample("check", 7, &data.to_string(), false, "inconsistent");
+        outcome(&mut data, status, code);
+        let property = &mut data["methods"]["property"];
+        outcome(property, status, code);
+        property["failed"] = json!(0);
+        property["incomplete"] = json!(1);
+        let expected = format!("Property | {} | 0 | 0 | 1 | 0", status.replace('_', " "));
+        job.sample("check", code, &data.to_string(), false, &expected);
+    }
 }
 
 #[test]
@@ -469,6 +783,10 @@ fn diagnostics_are_bounded_labels_and_never_replace_execution_evidence() {
     let mut row = passing_fault();
     row["cause"] = json!("lockfile");
     job.sample("fault", 6, &row.to_string(), false, "inconsistent");
+    let mut row = passing_fault();
+    row["schema"] = json!("verificable.mutate.v1");
+    row["command"] = json!("mutate");
+    job.sample("fault", 6, &row.to_string(), false, "inconsistent");
 }
 
 #[test]
@@ -497,11 +815,13 @@ fn reject_invalid_scope_budgets_statuses_and_conflicting_nested_evidence() {
             json!("tested"),
         ),
         ("/methods/proof/evidence/0/verified", json!(false)),
+        ("/methods/proof/evidence/0/seed", json!(false)),
         (
             "/methods/proof/evidence/0/targets/0/property",
             json!("model"),
         ),
         ("/methods/property/passed", json!(true)),
+        ("/methods/property/evidence/0/seed", json!(1)),
         (
             "/methods/property/evidence/0/targets/0/classes",
             json!(["unsafe"]),
@@ -570,6 +890,7 @@ fn reject_invalid_scope_budgets_statuses_and_conflicting_nested_evidence() {
         ("/incremental/replayed_now", json!(0)),
         ("/incremental/truncated", json!(true)),
         ("/incremental/units/0/method", json!("check")),
+        ("/incremental/units/1/name", json!("wrong")),
         ("/incremental/units/7/name", json!("private")),
     ] {
         let mut bad = valid.clone();
@@ -577,6 +898,9 @@ fn reject_invalid_scope_budgets_statuses_and_conflicting_nested_evidence() {
         let summary = job.sample("check", 6, &bad.to_string(), false, "inconsistent");
         assert!(!summary.contains("Proof | verified"), "{path}");
     }
+    let mut missing = valid.clone();
+    omit_units(&mut missing, &["pbt"]);
+    job.sample("check", 6, &missing.to_string(), false, "inconsistent");
     let mut missing = valid.clone();
     missing["methods"]
         .as_object_mut()
@@ -587,13 +911,24 @@ fn reject_invalid_scope_budgets_statuses_and_conflicting_nested_evidence() {
     extra["methods"]["mutation"]["evidence"][0]["mutants"][0]["suggestion"] =
         json!({"status":"confirmed"});
     job.sample("check", 6, &extra.to_string(), false, "inconsistent");
-    for (key, value) in [
-        ("error", json!("private")),
-        ("verified", json!(true)),
-        ("file_verified", json!(true)),
+    let mut missing = valid.clone();
+    let stats = missing["methods"]["fault"]["evidence"][0]["summary"]
+        .as_object_mut()
+        .unwrap();
+    stats.remove("planned");
+    stats.remove("interrupted");
+    job.sample("check", 6, &missing.to_string(), false, "inconsistent");
+    for (name, key, value) in [
+        ("proof", "schema", json!("verificable.check.v1")),
+        ("property", "incremental", incremental("pbt", "executed")),
+        ("fault", "schema", json!("verificable.mutate.v1")),
+        ("fault", "command", json!("check")),
+        ("fault", "error", json!("private")),
+        ("fault", "verified", json!(true)),
+        ("fault", "file_verified", json!(true)),
     ] {
         let mut bad = valid.clone();
-        bad["methods"]["fault"]["evidence"][0][key] = value;
+        bad["methods"][name]["evidence"][0][key] = value;
         job.sample("check", 6, &bad.to_string(), false, "inconsistent");
     }
     let text = valid.to_string();
