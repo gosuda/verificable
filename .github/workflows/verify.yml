@@ -58,6 +58,7 @@ jobs:
             python3 -B "ci/test_$suite.py"
           done
           python3 -IB benchmarks/setup/test_measure.py
+          python3 -IB benchmarks/project/check.py
           python3 -IB -m unittest discover -s examples/evidence
       - name: Install the pinned Cargo fork
         run: python3 -B ci/install_cargo.py

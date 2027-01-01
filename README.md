@@ -330,6 +330,13 @@ checks only the inputs and schedules it explores.
 
 </details>
 
+In a [separate study of fancy-regex 0.20.0](https://github.com/gosuda/verificable/tree/v0.8.0/benchmarks/project),
+we chose four tests and four functions in advance. Automatic conversion
+produced no properties. Four agent-written properties agreed with the
+matcher on 2,432 input pairs. None of the four functions could be proved
+in its original file. One isolated body passed with a contract, and an
+edit to that body left a goal open. The study found no upstream defect.
+
 ## Agent Skill
 
 Install the [Verificable skill](https://github.com/gosuda/verificable/tree/main/skills/verificable)
