@@ -46,6 +46,139 @@ impl Fixture {
         assert_eq!(value["verified"], false);
         value
     }
+
+    fn sample(&self, flags: &[&str], code: i32) -> Value {
+        let dir = self.home.dir().join("history");
+        let args = [
+            "--pbt",
+            "--function",
+            "f",
+            "--examples",
+            dir.to_str().unwrap(),
+        ];
+        self.run(&[args.as_slice(), flags].concat(), true, code)
+    }
+
+    fn two_panics() -> Self {
+        let p = Self::new(r#"fn f(x:bool){if x{panic!("b")} panic!("a")}"#);
+        let first = p.sample(&["--max-failures", "2"], 7);
+        assert_eq!(first["examples"]["saved"], 2);
+        assert_eq!(first["targets"][0]["failures"][1]["input"]["x"], "true");
+        p
+    }
+}
+
+#[test]
+fn replaying_a_locationless_unwind_cannot_confirm_it() {
+    let p = Fixture::two_panics();
+    fs::write(
+        &p.source,
+        "fn f(x:bool){if x{std::panic::resume_unwind(Box::new(x))}}",
+    )
+    .unwrap();
+    for flags in [
+        &["--max-failures", "2"][..],
+        &["--classify", "yes=x", "--target", "1"],
+    ] {
+        let fresh = p.run(
+            &[&["--pbt", "--function", "f", "--no-examples"][..], flags].concat(),
+            true,
+            8,
+        );
+        let replayed = p.sample(flags, 8);
+        assert_eq!(replayed["targets"], fresh["targets"]);
+        assert_eq!(replayed["examples"]["replayed"], 2);
+        assert_eq!(replayed["examples"]["unreproduced"], 1);
+        assert_eq!(replayed["examples"]["saved"], 0);
+        assert!(replayed.get("failure_from_example").is_none());
+        let target = &replayed["targets"][0];
+        assert!(target["failure"].is_null());
+        assert!(target["failures"].as_array().unwrap().is_empty());
+        assert!(target["unstable"].as_array().unwrap().is_empty());
+        let [only] = target["unconfirmed"].as_array().unwrap().as_slice() else {
+            panic!("expected one observation: {target}");
+        };
+        assert_eq!(only["input"]["x"], "true");
+        assert_eq!(only["reproduced"], false);
+        assert_eq!(only["shrunk"], false);
+    }
+}
+
+#[test]
+fn an_interrupted_history_keeps_its_confirmed_primary_and_no_sample_counts() {
+    let p = Fixture::two_panics();
+    fs::write(
+        &p.source,
+        r#"fn f(x:bool){if x{panic!("b")} std::process::exit(0)}"#,
+    )
+    .unwrap();
+    let report = p.sample(&["--max-failures", "2"], 3);
+    assert_eq!(report["error"]["kind"], "evidence");
+    assert_eq!(report["failure_from_example"], true);
+    assert_eq!(report["examples"]["same_failure"], 1);
+    assert_eq!(report["examples"]["replayed"], 1);
+    assert_eq!(report["examples"]["saved"], 0);
+    let target = &report["targets"][0];
+    assert_eq!(target["status"], "incomplete");
+    assert_eq!(target["methods"][0]["attempts"], 0);
+    assert_eq!(target["methods"][0]["inputs"], 0);
+    assert_eq!(target["failures"].as_array().unwrap().len(), 1);
+    assert_eq!(target["failure"], target["failures"][0]);
+    assert_eq!(target["failure"]["input"]["x"], "true");
+    assert_eq!(target["failure"]["reproduced"], true);
+    assert!(target["unstable"].as_array().unwrap().is_empty());
+    assert!(target["unconfirmed"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn an_interrupted_recheck_does_not_erase_identical_evidence() {
+    let p = Fixture::two_panics();
+    // The file exists only while the generator waits for the supervisor.
+    // Interrupt the fresh check after both historical runs have finished.
+    fs::write(
+        &p.source,
+        r#"fn f(x: bool) {
+        if x {
+            if std::path::Path::new("../pending").exists() { std::process::exit(0) }
+            panic!("b")
+        }
+    }"#,
+    )
+    .unwrap();
+    let report = p.sample(&["--max-failures", "2"], 3);
+    let target = &report["targets"][0];
+    assert_eq!(report["examples"]["replayed"], 2);
+    assert_eq!(report["examples"]["unreproduced"], 0);
+    assert_eq!(target["methods"][0]["inputs"], 2);
+    assert_eq!(report["failure_from_example"], true);
+    assert_eq!(target["failures"].as_array().unwrap().len(), 1);
+    assert_eq!(target["failure"], target["failures"][0]);
+    assert_eq!(target["failure"]["input"]["x"], "true");
+    assert_eq!(target["failure"]["reproduced"], true);
+    assert_eq!(target["failure"]["shrunk"], false);
+    assert!(target["unconfirmed"].as_array().unwrap().is_empty());
+    assert!(target["unstable"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn a_recording_cannot_override_a_panic_that_moved_during_fresh_confirmation() {
+    let p = Fixture::two_panics();
+    fs::write(
+        &p.source,
+        r#"fn f(x: bool) {
+        if !x { return }
+        if std::env::args().any(|arg| arg == "confirm") { panic!("same") } else { panic!("same") }
+    }"#,
+    )
+    .unwrap();
+    let report = p.sample(&["--max-failures", "2"], 8);
+    let target = &report["targets"][0];
+    assert!(target["failure"].is_null());
+    assert!(target["failures"].as_array().unwrap().is_empty());
+    assert!(target["unconfirmed"].as_array().unwrap().is_empty());
+    assert_eq!(target["unstable"].as_array().unwrap().len(), 1);
+    assert_eq!(target["unstable"][0]["input"]["x"], "true");
+    assert_eq!(target["unstable"][0]["reproduced"], false);
 }
 
 #[test]

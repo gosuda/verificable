@@ -1,8 +1,8 @@
 //! Compile the direct program once. Check historical cases in new processes
 //! before consulting the ordinary result cache or drawing any fresh input.
-use super::{Error, Summary, evidence, file, import, snapshot::Snapshot, storage};
+use super::{Confirmation, Error, Summary, Witness, file, import, snapshot::Snapshot, storage};
 use crate::testing::{
-    Failure, Generation, Kind, Method, MethodStatus, Status, TestReport, TestTarget, Tester,
+    Failure, Generation, Kind, MethodStatus, Status, TestReport, TestTarget, Tester,
     analyze::{File, Function},
     corpus::Outcome,
     generic,
@@ -10,7 +10,7 @@ use crate::testing::{
     program::{self, Flavor},
     run::Executable,
 };
-use std::{fs, time::Instant};
+use std::{collections::HashSet, fs, time::Instant};
 
 pub(super) struct Run<'a> {
     pub tester: &'a Tester,
@@ -24,22 +24,55 @@ pub(super) struct Run<'a> {
 }
 
 #[derive(Default)]
-struct History {
+pub(in crate::testing) struct History {
     inputs: u64,
-    failures: Vec<Failure>,
+    pub failures: Vec<Witness>,
 }
 
 impl History {
+    // Only distinct confirmations spend the limit. This pass does not
+    // contribute to the fresh generator's counters or its stopping rule.
+    pub fn replay_saved(
+        &mut self,
+        snapshot: &Snapshot,
+        native: &Executable<'_>,
+        summary: &mut Summary,
+        limit: usize,
+    ) -> Result<(), Error> {
+        if let Some((_, entry)) = snapshot.single_target() {
+            let mut confirmed = HashSet::new();
+            for case in entry.cases.iter().rev() {
+                let next = self.failures.len();
+                self.replay(native, 0, case, summary, true)?;
+                if let Some(found) = self.failures.get(next)
+                    && found.failure.reproduced
+                {
+                    confirmed.insert(found.cause());
+                    if confirmed.len() == limit {
+                        break;
+                    }
+                }
+            }
+        }
+        snapshot.remaining().map(drop)
+    }
+
     fn replay(
         &mut self,
         program: &Executable<'_>,
         index: usize,
         case: &storage::Case,
         summary: &mut Summary,
-        keep_all: bool,
+        search: bool,
     ) -> Result<(), Error> {
-        let observe =
-            || file::Replay::Example(index).observe(program.runner, &program.program, &case.tape);
+        let observe = || {
+            let replay = if search {
+                file::Replay::Confirm(program.seed)
+            } else {
+                file::Replay::Example(index)
+            };
+            replay.observe(program.runner, &program.program, &case.tape)
+        };
         let found = observe()?;
         let outcome = match &found {
             None => Outcome::Stale,
@@ -61,26 +94,21 @@ impl History {
         if observation.failure.is_none() {
             return Ok(());
         }
-        let second = observe();
-        let reproduced = matches!(&second, Ok(Some(again)) if again == &observation);
-        summary.unreproduced += usize::from(!reproduced);
+        let second = if search {
+            observation.confirm(program, &case.tape, true)
+        } else {
+            observe().map(|again| match again {
+                Some(again) if again == observation => Confirmation::Confirmed,
+                _ => Confirmation::Changed,
+            })
+        };
         // A display change can make the old input stale. A new failure on
         // that exact tape is still evidence against the current code.
-        let (kind, message, result) = observation.failure.ok_or_else(evidence)?;
-        let kind = import::file_kind(&kind).ok_or_else(evidence)?;
-        self.inputs += u64::from(kind != Kind::RequiresPanicked);
-        if keep_all || self.failures.is_empty() {
-            self.failures.push(Failure {
-                kind,
-                method: Method::Pbt,
-                message,
-                input: observation.input.into_iter().collect(),
-                result,
-                order: Vec::new(),
-                replay: case.tape.clone(),
-                shrunk: false,
-                reproduced,
-            });
+        let witness = observation.witness(case.tape.clone(), false, &second)?;
+        summary.unreproduced += usize::from(!witness.failure.reproduced);
+        self.inputs += u64::from(witness.failure.kind != Kind::RequiresPanicked);
+        if search || self.failures.is_empty() {
+            self.failures.push(witness);
         }
         second.map(drop)
     }
@@ -89,17 +117,27 @@ impl History {
         if self.failures.is_empty() {
             return;
         }
+        if let Some(output) = all {
+            target.failure = self
+                .failures
+                .iter()
+                .find(|w| w.failure.reproduced)
+                .map(|w| w.failure.clone());
+            output.extend(self.failures.into_iter().map(|w| w.failure));
+            if target.failure.is_none() {
+                target.methods[0].reason = Some("no saved failure could be confirmed".into());
+                return;
+            }
+        } else {
+            // An ordinary run retries stored inputs before drawing any new
+            // ones and reports the first failure even if it changed.
+            target.failure = self.failures.into_iter().next().map(|w| w.failure);
+        }
         target.status = Status::Failed;
         target.methods[0].status = MethodStatus::Failed;
         target.methods[0].inputs = self.inputs;
         if target.generation.is_some() {
             target.generation = Some(Generation::Filter);
-        }
-        if let Some(output) = all {
-            target.failure = self.failures.first().cloned();
-            output.extend(self.failures);
-        } else {
-            target.failure = self.failures.into_iter().next();
         }
     }
 }

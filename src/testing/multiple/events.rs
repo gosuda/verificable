@@ -4,7 +4,8 @@ use super::{MultipleReport, objectives::Measurements};
 use crate::{
     Error,
     testing::{
-        Failure, Kind, Method, MethodRun,
+        Method, MethodRun,
+        corpus::examples::{Confirmation, History, Observation},
         harness::choices,
         run::{Executable, MISSED_PROBES},
     },
@@ -12,7 +13,7 @@ use crate::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap},
     fs,
     io::{BufRead, BufReader},
     path::Path,
@@ -47,52 +48,12 @@ struct Candidate {
     reproduced: bool,
 }
 
-impl Candidate {
-    /// A fresh run must consume the entire tape and agree on the site, even
-    /// when the next failure has the very same kind and message.
-    fn replay(&self, native: &Executable<'_>) -> Result<bool, Error> {
-        let path = native.runner.dir.join("confirmation.jsonl");
-        fs::File::create(&path)?;
-        native.runner.run_subject(
-            "confirmation",
-            &native.program,
-            &[
-                "0",
-                "../confirmation.jsonl",
-                &native.seed.to_string(),
-                "confirm",
-                &self.replay,
-            ],
-        )?;
-        let output = fs::read_to_string(path)?;
-        let events = output
-            .lines()
-            .map(serde_json::from_str::<Value>)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| evidence())?;
-        match events.as_slice() {
-            [case, last] if case["event"] == "case" && case["replay"] == self.replay => {
-                match last["event"].as_str() {
-                    Some("slow") => Err(Error::Timeout("confirmation")),
-                    Some("stale") => Ok(false),
-                    Some("corpus") if last["replay"] == self.replay => Ok(last["input"]
-                        == json!(self.input)
-                        && last["site"] == json!(self.site)
-                        && last["failure"] == json!([self.kind, self.message, self.result])),
-                    _ => Err(evidence()),
-                }
-            }
-            [last] if last["event"] == "stale" => Ok(false),
-            _ => Err(evidence()),
-        }
-    }
-}
-
-type Sites = HashSet<(&'static str, Option<String>)>;
+pub(super) type Sites = HashMap<(&'static str, Option<String>), Confirmation>;
 
 fn confirm(
     native: &Executable<'_>,
     path: &Path,
+    history: &History,
     seen: &mut Sites,
     report: &mut MultipleReport,
 ) -> Result<(), Error> {
@@ -103,46 +64,23 @@ fn confirm(
     // Keep progress even if the deadline expires before a final event.
     counts(&event, &mut report.report.targets[0].methods[0])?;
     let candidate = Candidate::deserialize(&event).map_err(|_| evidence())?;
-    let kind = match Kind::parse(&candidate.kind) {
-        Some(
-            kind @ (Kind::FunctionPanicked
-            | Kind::EnsuresPanicked
-            | Kind::RequiresPanicked
-            | Kind::InvariantPanicked
-            | Kind::EnsuresViolated
-            | Kind::InvariantViolated),
-        ) => kind,
-        _ => return Err(evidence()),
-    };
-    if !seen.insert((kind.as_str(), candidate.site.clone()))
-        || choices::decode(&candidate.replay).is_none()
-    {
+    if choices::decode(&candidate.replay).is_none() {
         return Err(evidence());
     }
-    let located = !candidate.kind.ends_with("_panicked") || candidate.site.is_some();
-    let checked = if located && candidate.reproduced {
-        candidate.replay(native)
-    } else {
-        Ok(false)
+    let observation = Observation {
+        input: candidate.input,
+        failure: Some((candidate.kind, candidate.message, candidate.result)),
+        site: candidate.site,
     };
-    let reproduced = matches!(checked, Ok(true));
-    let failure = Failure {
-        kind,
-        method: Method::Pbt,
-        message: candidate.message,
-        input: candidate.input.into_iter().collect(),
-        result: candidate.result,
-        order: Vec::new(),
-        replay: candidate.replay,
-        shrunk: reproduced && candidate.shrunk,
-        reproduced,
-    };
-    if reproduced {
-        report.failures.push(failure);
-    } else if !located || checked.is_err() {
-        report.unconfirmed.push(failure);
-    } else {
-        report.unstable.push(failure);
+    let checked = observation.confirm(native, &candidate.replay, candidate.reproduced);
+    let witness = observation.witness(candidate.replay, candidate.shrunk, &checked)?;
+    if seen.insert(witness.cause(), witness.confirmation).is_some() {
+        return Err(evidence());
+    }
+    // An interrupted recheck supplies no new verdict. Keep an identical
+    // earlier confirmation, without crediting the interrupted reduction.
+    if checked.is_ok() || !history.failures.iter().any(|old| old.confirms(&witness)) {
+        report.record(witness);
     }
     checked.map(drop)
 }
@@ -151,6 +89,8 @@ pub(super) fn explore(
     native: &Executable<'_>,
     cases: usize,
     report: &mut MultipleReport,
+    history: &History,
+    seen: &mut Sites,
 ) -> Result<Option<Measurements>, Error> {
     let runner = native.runner;
     let program = &native.program;
@@ -167,7 +107,6 @@ pub(super) fn explore(
         order,
     ];
     let pending = runner.dir.join("pending");
-    let mut seen = Sites::new();
     let generated = thread::scope(|scope| {
         let child = thread::Builder::new()
             .spawn_scoped(scope, || runner.run_subject("test", program, &args))?;
@@ -176,7 +115,7 @@ pub(super) fn explore(
                 runner.pause("test", Duration::from_millis(10))?;
                 continue;
             }
-            let check = confirm(native, &pending, &mut seen, report);
+            let check = confirm(native, &pending, history, seen, report);
             if check.is_err() || report.failures.len() == report.limit {
                 fs::rename(&pending, runner.dir.join("stop"))?;
                 check?;
@@ -187,7 +126,7 @@ pub(super) fn explore(
         child.join().map_err(|_| evidence())?
     });
     generated?;
-    finish(native, &seen, &mut report.report.targets[0].methods[0])
+    finish(native, seen, &mut report.report.targets[0].methods[0])
 }
 
 /// Only a complete final event can establish that a function passed. Keep
@@ -239,7 +178,7 @@ fn finish(
             .and_then(|n| n.checked_add(panics))
             .ok_or_else(evidence)?;
         let guard_sites = seen
-            .iter()
+            .keys()
             .filter(|(kind, _)| *kind == "requires_panicked")
             .count() as u64;
         if actual.checked_add(run.duplicates) != Some(run.attempts)

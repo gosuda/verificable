@@ -70,9 +70,11 @@ mod replay;
 mod snapshot;
 mod storage;
 
-pub(in crate::testing) use snapshot::Binding;
+pub(in crate::testing) use file::{Confirmation, Observation, Witness};
+pub(in crate::testing) use replay::History;
+pub(in crate::testing) use snapshot::{Binding, Snapshot};
 
-use super::{Edition, Error, digest, evidence, file, import, invalid, store};
+use super::{Edition, Error, digest, file, import, invalid, store};
 use crate::{
     dependencies::sha256,
     testing::{Failure, TestReport, Tester, analyze, generic},
@@ -81,7 +83,6 @@ use crate::{
 use directory::Directory;
 use serde::Serialize;
 use serde_json::Value;
-use snapshot::Snapshot;
 use std::{
     fmt,
     path::{Path, PathBuf},
@@ -154,9 +155,10 @@ impl fmt::Display for Summary {
 /// stored inputs pass, the result remains incomplete until new inputs run.
 #[must_use]
 pub struct Prime {
-    /// The first current failure, if any, or a diagnostic in `error`.
+    /// The first confirmed failure, if any, and any diagnostic in `error`.
     pub report: TestReport,
-    /// Every current failure in replay order, newest input first.
+    /// Every current failure in replay order, newest input first. Check
+    /// `reproduced` before using one as a confirmed counterexample.
     pub failures: Vec<Failure>,
     /// Outcomes of the historical inputs only.
     pub summary: Summary,
@@ -170,25 +172,36 @@ impl Prime {
     /// can share the same deadline. Call [Self::validate] before the first
     /// save if a custom search intends to report a success.
     pub fn save(&self, token: &str, failure: &Value) -> Result<bool, Error> {
-        let Some((database, name)) = self.snapshot.single_target() else {
-            return Err(invalid("private examples need one safe direct sample"));
-        };
-        if self.report.error.is_some() || !self.snapshot.current_source() {
-            return Err(Error::Evidence(
-                "cannot save an example from an incomplete or changed run".into(),
-            ));
-        }
-        database.insert(
-            name,
-            Case::confirmed(name, token, failure)?,
-            self.snapshot.remaining()?,
-        )
+        self.snapshot.save(&self.report, token, failure)
     }
 
     /// Call before accepting a custom success, before saving new examples.
     /// A concurrent change or expired budget requires a new run.
     pub fn validate(&self) -> Result<(), Error> {
         self.snapshot.validate()
+    }
+}
+
+impl Snapshot {
+    pub(in crate::testing) fn save(
+        &self,
+        report: &TestReport,
+        token: &str,
+        failure: &Value,
+    ) -> Result<bool, Error> {
+        let Some((database, entry)) = self.single_target() else {
+            return Err(invalid("private examples need one safe direct sample"));
+        };
+        if report.error.is_some() || !self.current_source() {
+            return Err(Error::Evidence(
+                "cannot save an example from an incomplete or changed run".into(),
+            ));
+        }
+        database.insert(
+            &entry.name,
+            Case::confirmed(&entry.name, token, failure)?,
+            self.remaining()?,
+        )
     }
 }
 
@@ -288,6 +301,27 @@ impl Database {
             summary,
             snapshot,
         })
+    }
+
+    // A built-in search already has the selected target and compiles its
+    // own observer. Reuse both to replay the same program before discovery.
+    pub(in crate::testing) fn prepare_search(
+        &self,
+        tester: &Tester,
+        source: &str,
+        report: &TestReport,
+        selected: &[&analyze::Function],
+        start: Instant,
+    ) -> Result<Rc<Snapshot>, Error> {
+        self.check(tester, Some(&report.targets[0].name), true)?;
+        Snapshot::load(
+            self,
+            source,
+            report,
+            selected,
+            start,
+            tester.verifier.timeout,
+        )
     }
 
     fn check(&self, tester: &Tester, function: Option<&str>, sample: bool) -> Result<(), Error> {

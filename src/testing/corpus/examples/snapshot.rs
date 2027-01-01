@@ -18,7 +18,7 @@ use std::{
 const MAX_REPLAYS: usize = 128;
 
 pub(super) struct Entry {
-    name: String,
+    pub name: String,
     key: String,
     id: Option<String>,
     pub cases: Vec<Case>,
@@ -26,7 +26,7 @@ pub(super) struct Entry {
     changed: Cell<bool>,
 }
 
-pub(super) struct Snapshot {
+pub(in crate::testing) struct Snapshot {
     database: Database,
     entries: Vec<Entry>,
     source: fs::Metadata,
@@ -130,7 +130,7 @@ impl Snapshot {
             .ok()
     }
 
-    pub fn get(&self, name: &str) -> Option<&Entry> {
+    pub(super) fn get(&self, name: &str) -> Option<&Entry> {
         self.find(name).map(|i| &self.entries[i])
     }
 
@@ -138,11 +138,11 @@ impl Snapshot {
         self.entries.is_empty()
     }
 
-    pub fn single_target(&self) -> Option<(&Database, &str)> {
+    pub(super) fn single_target(&self) -> Option<(&Database, &Entry)> {
         let [one] = self.entries.as_slice() else {
             return None;
         };
-        Some((&self.database, &one.name))
+        Some((&self.database, one))
     }
 
     pub fn has_cases(&self) -> bool {
