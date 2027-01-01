@@ -1339,6 +1339,10 @@ files, but Cargo, build scripts and tests execute with local permissions.
 Detached processes can outlive a timeout. On Windows this can include
 a descendant whose parent already exited.
 Cache dependencies first. Runs are offline and use the lockfile if present.
+When using the huacnlee fork, keep the selected toolchain's official
+Cargo installed for disposable builds. A custom `CARGO` wrapper selects
+its own backend. Direct it to the toolchain's Cargo to keep output in
+the copy and test binary names stable.
 
 A failed Cargo build in `mutate` or `fault --run` is a tool error (3).
 Read `cause` in JSON. For `disk_full` check free space, for

@@ -106,23 +106,34 @@ fn real_offline_and_locked_cargo_diagnostics_are_distinct() {
 #[cfg(unix)]
 mod unix {
     use super::*;
-    use std::{env, os::unix::fs::PermissionsExt, path::Path};
+    use std::{
+        env,
+        os::unix::fs::PermissionsExt,
+        path::{Path, PathBuf},
+    };
 
     fn executable(path: &Path, script: &str) {
         fs::write(path, script).unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
     }
 
-    fn wrapped_fault(dir: &TempDir, wrapper: &Path) -> Command {
+    // The wrapper selects its own backend. The Cargo that compiled this test
+    // can be a fork that names each copy's test binary differently.
+    fn toolchain_cargo() -> PathBuf {
         let sysroot = Command::new("rustc")
             .args(["--print", "sysroot"])
             .output()
             .unwrap();
         assert!(sysroot.status.success());
-        let bin = Path::new(std::str::from_utf8(&sysroot.stdout).unwrap().trim()).join("bin");
+        Path::new(std::str::from_utf8(&sysroot.stdout).unwrap().trim())
+            .join("bin")
+            .join("cargo")
+    }
+
+    fn wrapped_fault(dir: &TempDir, wrapper: &Path) -> Command {
         let mut cmd = cli(dir, "fault");
         cmd.env("CARGO", wrapper)
-            .env("REAL_CARGO", bin.join("cargo"))
+            .env("REAL_CARGO", toolchain_cargo())
             .env("VERIFICABLE_INCREMENTAL", "on")
             .env("VERIFICABLE_INCREMENTAL_DIR", dir.path().join("results"))
             .arg("--json");
@@ -288,7 +299,7 @@ fi
 exec "$REAL_CARGO" "$@"
 "#;
         let mut cmd = scripted(&dir, "mutate", script);
-        cmd.env("REAL_CARGO", env!("CARGO")).arg("--pbt");
+        cmd.env("REAL_CARGO", toolchain_cargo()).arg("--pbt");
         let result = failure(&mut cmd, "offline_dependency", "no matching package named");
         assert_eq!(result["baseline"]["status"], "passed");
         assert_eq!(result["summary"]["attempted"], 0);
@@ -345,7 +356,7 @@ esac
 exec "$REAL_CARGO" "$@"
 "#;
         let mut cmd = scripted(&dir, "fault", script);
-        cmd.env("REAL_CARGO", env!("CARGO"))
+        cmd.env("REAL_CARGO", toolchain_cargo())
             .args(["--action", "fail"]);
         let report = failure(&mut cmd, "disk_full", "No space left on device");
         assert_eq!(report["original_tests"], 1);

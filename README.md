@@ -764,6 +764,10 @@ The fork can ignore `CARGO_TARGET_DIR`. With earlier versions,
 from the selected Rust toolchain inside their disposable copies when
 they detect the fork. Keep that Cargo installed. If it cannot be
 selected, the build stops. Verificable leaves previous builds alone.
+If you set `CARGO` to a custom wrapper, Verificable preserves it. Have
+the wrapper invoke the toolchain's Cargo. A wrapper that launches the
+fork directly can still leave builds behind and produce different test
+binary names across copies, invalidating a fault observation.
 The first `cargo test` in `check` still uses your project's own Cargo.
 
 **Check the installation.** With either Cargo, `cargo verificable --version`
