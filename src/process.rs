@@ -1,5 +1,9 @@
 //! All child commands share one wall-clock budget, including first-use setup.
-use crate::{Error, dependencies, environment, settings};
+use crate::{
+    Error, dependencies,
+    environment::{self, Purpose},
+    settings,
+};
 use std::{
     env,
     fs::{self, File},
@@ -9,12 +13,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-// Cargo resolves a relative CARGO_HOME against its own working directory.
+// Resolve a relative CARGO_HOME before changing the child's working directory.
 pub(crate) fn cargo_home() -> Option<PathBuf> {
-    env::var_os("CARGO_HOME")
+    let home = env::var_os("CARGO_HOME")
         .filter(|p| !p.is_empty())
         .map(PathBuf::from)
-        .or_else(|| env::var_os("HOME").map(|p| PathBuf::from(p).join(".cargo")))
+        .or_else(|| env::home_dir().map(|home| home.join(".cargo")))?;
+    Some(std::path::absolute(&home).unwrap_or(home))
 }
 
 // Find cargo-hax as Cargo does, but without an alias from the settings: first
@@ -40,18 +45,28 @@ pub(crate) fn cargo_hax() -> io::Result<PathBuf> {
 // Use the private Cargo home and none of the caller's settings. The caller
 // first makes sure that nothing else applies from the directories above.
 fn configure_extraction(command: &mut Command, root: &Path) {
-    // Encoded rustflags would mask hax's own compilation flags. Use the
-    // ordinary variable and verify the resulting Charon operations as well.
+    configure_build(command, root);
     command
         .env("CARGO_HOME", root.join(dependencies::HOME))
         .env("CARGO_NET_OFFLINE", "true")
+        .env("CARGO_PROFILE_DEV_OVERFLOW_CHECKS", "true")
+        .env("CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS", "true");
+}
+
+// Even cargo fetch can query rustc. These are the overrides that make the
+// corresponding user settings harmless in settings::effective.
+pub(crate) fn configure_build(command: &mut Command, root: &Path) {
+    // Encoded rustflags would mask hax's own compilation flags.
+    command
         .env("CARGO_TARGET_DIR", root.join("target"))
         .env("CARGO_BUILD_BUILD_DIR", root.join("target"))
-        .env("CARGO_PROFILE_DEV_OVERFLOW_CHECKS", "true")
-        .env("CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS", "true")
         .env("RUSTFLAGS", "-Coverflow-checks=yes")
         .env("RUSTC_WRAPPER", "")
         .env("RUSTC_WORKSPACE_WRAPPER", "")
+        // Charon can remove the direct wrapper variables. Its nested Cargo
+        // must still ignore wrappers in an enclosing Cargo home.
+        .env("CARGO_BUILD_RUSTC_WRAPPER", "")
+        .env("CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER", "")
         .envs(settings::linker());
 }
 
@@ -325,7 +340,12 @@ impl Runner<'_> {
             }
             _ => Command::new(program),
         };
-        environment::isolate(&mut command);
+        let purpose = match (program, log) {
+            ("cargo-hax", "tools") | ("lake", "mathlib") => Purpose::Tools,
+            ("lean" | "lake", _) => Purpose::Lean,
+            _ => Purpose::Offline,
+        };
+        environment::isolate(&mut command, purpose);
         command
             .args(args)
             .current_dir(cwd)
@@ -352,50 +372,52 @@ impl Runner<'_> {
             eprintln!("[{log}] {program} {}", args.join(" "));
         }
         self.finish(command, log, lock)
-            .map_err(environment::explain)
+            .map_err(|e| environment::explain(e, purpose))
     }
 
-    /// Download the locked crates with the caller's own environment, Cargo
-    /// home and credentials. Nothing from this step reaches a proof until its
-    /// checksum matches.
+    /// Allow registry credentials and transport settings only for the download.
+    /// The caller checks each archive against the lock before unpacking it.
     pub fn fetch(&self, root: &Path) -> Result<(), Error> {
         const STAGE: &str = "fetch";
         self.remaining(STAGE)?;
-        settings::check_parents(root, cargo_home().as_deref())?;
+        let home = cargo_home();
+        settings::check_parents(root, home.as_deref())?;
+        settings::check_home(home.as_deref(), true)?;
         let args = ["fetch", "--locked"];
         let mut command = Command::new("cargo");
+        environment::isolate(&mut command, Purpose::Fetch);
+        configure_build(&mut command, root);
         command
             .args(args)
             .current_dir(root)
             .stdin(Stdio::null())
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("CARGO_TERM_COLOR", "never");
-        // Cargo can log requests with their credentials.
-        for name in ["CARGO_LOG", "CARGO_HTTP_DEBUG", "RUST_LOG"] {
-            command.env_remove(name);
-        }
         if self.verbose {
             eprintln!("[{STAGE}] cargo {}", args.join(" "));
         }
-        let result = self.finish(command, STAGE, None);
-        let redact = |text: &str| environment::redact(text, cargo_home().as_deref());
+        // Never put unredacted Cargo output into a retained workspace log.
+        let mut output = tempfile::tempfile_in(self.dir)?;
+        command
+            .stdout(output.try_clone()?)
+            .stderr(output.try_clone()?);
+        let result = self.run_command(command, STAGE, None);
+        output.rewind()?;
+        let mut bytes = Vec::new();
+        output.read_to_end(&mut bytes)?;
         let file = self.dir.join(format!("{STAGE}.log"));
-        if file.is_file() {
-            let text = String::from_utf8_lossy(&fs::read(&file)?).into_owned();
-            fs::write(&file, redact(&text))?;
-        }
-        match result {
-            Err(Error::Tool {
-                stage,
+        let text = String::from_utf8_lossy(&bytes);
+        fs::write(&file, environment::redact(&text, home.as_deref()))?;
+        let status = result?;
+        if !status.success() {
+            return Err(Error::Tool {
+                stage: STAGE,
                 status,
-                diagnostic,
-            }) => Err(Error::Tool {
-                stage,
-                status,
-                diagnostic: redact(&diagnostic),
-            }),
-            result => result.map(drop),
+                // A token can span the tail boundary.
+                diagnostic: tail(&file)?,
+            });
         }
+        Ok(())
     }
 
     /// Run a program built from the user's source. It inherits no variables,
@@ -418,7 +440,9 @@ impl Runner<'_> {
         for name in ["HOME", "USERPROFILE", "TMPDIR", "TMP", "TEMP"] {
             command.env(name, &private);
         }
-        if let Some(root) = env::var_os("SystemRoot") {
+        if cfg!(windows)
+            && let Some(root) = env::var_os("SystemRoot")
+        {
             command.env("SystemRoot", root);
         }
         self.finish(command, log, None).map(drop)
@@ -563,7 +587,7 @@ mod tests {
             "fn main() { let x = std::env::args().count() as u8 + 254; println!(\"{}\", x + 1); }",
         )
         .unwrap();
-        let run = |config: &str, isolated: bool| {
+        let prepare = |config: &str, isolated: bool| {
             fs::write(home.join("config.toml"), config).unwrap();
             let _ = fs::remove_dir_all(root.join("target"));
             let mut command = Command::new("cargo");
@@ -573,6 +597,7 @@ mod tests {
             for (key, _) in env::vars_os() {
                 let name = key.as_encoded_bytes();
                 if name.starts_with(b"CARGO_PROFILE_")
+                    || name.starts_with(b"CARGO_BUILD_RUSTC")
                     || name.starts_with(b"RUSTC")
                     || name.ends_with(b"RUSTFLAGS")
                 {
@@ -582,8 +607,9 @@ mod tests {
             if isolated {
                 configure_extraction(&mut command, &root);
             }
-            command.output().unwrap()
+            command
         };
+        let run = |config: &str, isolated| prepare(config, isolated).output().unwrap();
         let refuses = |output: std::process::Output, message: &str, config: &str| {
             assert_eq!(output.status.code(), Some(101), "{config}");
             let stderr = String::from_utf8(output.stderr).unwrap();
@@ -612,6 +638,14 @@ mod tests {
             refuses(run(config, false), "/nonexistent/tool", config);
             settings::check_parents(&root, Some(&home)).unwrap();
             refuses(run(config, true), overflow, config);
+            // Charon removes the direct wrapper variables before starting
+            // another Cargo. It still reads the enclosing configuration.
+            let nested = prepare(config, true)
+                .env_remove("RUSTC_WORKSPACE_WRAPPER")
+                .env_remove("RUSTC_WRAPPER")
+                .output()
+                .unwrap();
+            refuses(nested, overflow, config);
         }
     }
 

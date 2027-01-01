@@ -2,8 +2,9 @@
 //!
 //! Cargo, rustc, hax, Lake and Lean read many variables, and a later version
 //! can add more. Start from an empty environment and pass only what a normal
-//! installation needs to find and download the pinned tools.
-use crate::{Error, workspace::shared_cache};
+//! installation needs for the current command. Downloads can use network
+//! settings. Only Cargo's download inherits registry tokens from the environment.
+use crate::{Error, process::cargo_home, workspace::shared_cache};
 use std::{env, ffi::OsStr, fs, path::Path, process::Command};
 use toml::{Table, Value};
 
@@ -21,16 +22,20 @@ const PASSED: &[&str] = &[
     // Aeneas compiles its Lean library to native code only if this is unset.
     // It is part of the key of the shared Lake cache.
     "CI",
-    // Limits that cannot change a result.
+    // Build parallelism and toolchain selection.
     "CARGO_BUILD_JOBS",
-    "LEAN_NUM_THREADS",
-    // Toolchains and rustup mirrors.
-    "CARGO_HOME",
-    "ELAN_HOME",
-    "RUSTUP_DIST_SERVER",
     "RUSTUP_HOME",
     "RUSTUP_TOOLCHAIN",
-    "RUSTUP_UPDATE_ROOT",
+    // Where the C compiler and the tools find their libraries. A host that
+    // sets these relies on them as much as on PATH.
+    "DEVELOPER_DIR",
+    "DYLD_LIBRARY_PATH",
+    "LD_LIBRARY_PATH",
+    "LIBRARY_PATH",
+    "SDKROOT",
+];
+
+const NETWORK: &[&str] = &[
     // Proxies, certificates and the agent for a Git URL rewritten to SSH.
     "ALL_PROXY",
     "HTTPS_PROXY",
@@ -45,13 +50,28 @@ const PASSED: &[&str] = &[
     "SSH_AUTH_SOCK",
     "SSL_CERT_DIR",
     "SSL_CERT_FILE",
-    // Where the C compiler and the tools find their libraries. A host that
-    // sets these relies on them as much as on PATH.
-    "DEVELOPER_DIR",
-    "DYLD_LIBRARY_PATH",
-    "LD_LIBRARY_PATH",
-    "LIBRARY_PATH",
-    "SDKROOT",
+];
+
+// Do not forward entire Cargo sections. Even today's HTTP options include
+// request tracing, and a registry can select an executable credential provider.
+const FETCH: &[&str] = &[
+    "CARGO_HTTP_CAINFO",
+    "CARGO_HTTP_CHECK_REVOKE",
+    "CARGO_HTTP_LOW_SPEED_LIMIT",
+    "CARGO_HTTP_MULTIPLEXING",
+    "CARGO_HTTP_PROXY",
+    "CARGO_HTTP_PROXY_CAINFO",
+    "CARGO_HTTP_SSL_VERSION",
+    "CARGO_HTTP_TIMEOUT",
+    "CARGO_HTTP_USER_AGENT",
+    "CARGO_NET_GIT_FETCH_WITH_CLI",
+    "CARGO_NET_OFFLINE",
+    "CARGO_NET_RETRY",
+    "CARGO_REGISTRIES_CRATES_IO_PROTOCOL",
+    "CARGO_REGISTRY_SECRET_KEY",
+    "CARGO_REGISTRY_SECRET_KEY_SUBJECT",
+    "CARGO_REGISTRY_TOKEN",
+    "HTTP_TIMEOUT",
 ];
 
 // Compiler wrappers from Nix read their flags and libraries from these.
@@ -85,20 +105,72 @@ const WINDOWS_COMPILER: &[&str] = &[
     "WindowsSdkDir",
 ];
 
-fn passes(name: &OsStr, windows: bool) -> bool {
-    let Some(name) = name.to_str() else {
+#[derive(Clone, Copy)]
+pub(crate) enum Purpose {
+    Offline,
+    Lean,
+    Tools,
+    Fetch,
+    Project,
+}
+
+fn registry(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix("CARGO_REGISTRIES_") else {
         return false;
     };
-    // Windows ignores case in names, and reports Path or SYSTEMROOT.
-    let same = |a: &str, b: &str| a == b || windows && a.eq_ignore_ascii_case(b);
-    let listed = |names: &[&str]| names.iter().any(|listed| same(listed, name));
-    let starts = |prefix: &&str| {
-        let start = name.get(..prefix.len());
-        start.is_some_and(|start| same(prefix, start))
-    };
-    listed(PASSED)
-        || windows && (listed(WINDOWS) || listed(WINDOWS_COMPILER))
-        || PREFIXES.iter().any(starts)
+    ["_INDEX", "_TOKEN", "_SECRET_KEY", "_SECRET_KEY_SUBJECT"]
+        .iter()
+        .any(|suffix| {
+            rest.strip_suffix(suffix).is_some_and(|id| {
+                !id.is_empty()
+                    && id
+                        .bytes()
+                        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_')
+            })
+        })
+}
+
+impl Purpose {
+    fn passes(self, name: &OsStr, windows: bool) -> bool {
+        let Some(name) = name.to_str() else {
+            return false;
+        };
+        // Windows ignores case in names, and reports Path or SYSTEMROOT.
+        let upper = windows.then(|| name.to_ascii_uppercase());
+        let name = upper.as_deref().unwrap_or(name);
+        let listed = |names: &[&str]| names.contains(&name);
+        if listed(PASSED)
+            || PREFIXES.iter().any(|prefix| name.starts_with(prefix))
+            || windows
+                && WINDOWS
+                    .iter()
+                    .chain(WINDOWS_COMPILER)
+                    .any(|key| key.eq_ignore_ascii_case(name))
+        {
+            return true;
+        }
+        match self {
+            Self::Offline => false,
+            Self::Lean => matches!(name, "ELAN_HOME" | "LEAN_NUM_THREADS"),
+            Self::Tools => {
+                listed(NETWORK)
+                    || matches!(
+                        name,
+                        "ELAN_HOME"
+                            | "LEAN_NUM_THREADS"
+                            | "RUSTUP_DIST_SERVER"
+                            | "RUSTUP_UPDATE_ROOT"
+                    )
+            }
+            Self::Fetch => {
+                listed(NETWORK) || listed(FETCH) || registry(name) || name == "CARGO_HOME"
+            }
+            Self::Project => matches!(
+                name,
+                "CARGO" | "CARGO_HOME" | "CARGO_REGISTRIES_CRATES_IO_PROTOCOL"
+            ),
+        }
+    }
 }
 
 fn compiler_keys(windows: bool) -> impl Iterator<Item = &'static str> {
@@ -130,9 +202,14 @@ pub(crate) fn thread_compiler(command: &mut Command) {
 }
 
 /// Replace the inherited environment with the variables on the list.
-pub(crate) fn isolate(command: &mut Command) {
+pub(crate) fn isolate(command: &mut Command, purpose: Purpose) {
     command.env_clear();
-    command.envs(env::vars_os().filter(|(name, _)| passes(name, cfg!(windows))));
+    command.envs(env::vars_os().filter(|(name, _)| purpose.passes(name, cfg!(windows))));
+    if matches!(purpose, Purpose::Project | Purpose::Fetch)
+        && let Some(home) = cargo_home()
+    {
+        command.env("CARGO_HOME", home);
+    }
     // hax and Mathlib then use the same cache as Verificable. If there is no
     // private one, the check of the extraction tools ends the run.
     match shared_cache() {
@@ -141,12 +218,30 @@ pub(crate) fn isolate(command: &mut Command) {
     };
 }
 
+impl crate::Workspace {
+    /// Filter the environment of a trusted project's offline command.
+    /// Cargo still reads configuration files. Apply any explicit overrides
+    /// after this call, since it clears prior environment changes too.
+    #[doc(hidden)]
+    pub fn project_environment(command: &mut Command) {
+        isolate(command, Purpose::Project);
+        command
+            .env("RUSTUP_AUTO_INSTALL", "0")
+            .env("CARGO_FORK_AUTO_UPDATE", "0")
+            .env("CARGO_NET_OFFLINE", "true");
+    }
+}
+
 /// Name the variables that `isolate` left out, for a command that failed.
 /// Their values can be secret.
 pub(crate) fn left_out() -> String {
+    omitted(Purpose::Lean)
+}
+
+fn omitted(purpose: Purpose) -> String {
     let mut names: Vec<_> = env::vars_os()
         .map(|(name, _)| name)
-        .filter(|name| !passes(name, cfg!(windows)))
+        .filter(|name| !purpose.passes(name, cfg!(windows)))
         .map(|name| name.to_string_lossy().into_owned())
         // Windows keeps the current directory of each drive in =C:.
         .filter(|name| !name.starts_with('='))
@@ -162,7 +257,7 @@ pub(crate) fn left_out() -> String {
 }
 
 /// Add those names to the output of a failed tool.
-pub(crate) fn explain(error: Error) -> Error {
+pub(crate) fn explain(error: Error, purpose: Purpose) -> Error {
     match error {
         Error::Tool {
             stage,
@@ -171,7 +266,7 @@ pub(crate) fn explain(error: Error) -> Error {
         } => Error::Tool {
             stage,
             status,
-            diagnostic: diagnostic + &left_out(),
+            diagnostic: diagnostic + &omitted(purpose),
         },
         other => other,
     }
@@ -183,6 +278,7 @@ pub(crate) fn redact(text: &str, cargo_home: Option<&Path>) -> String {
     let mut secrets: Vec<String> = env::vars_os()
         .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
         .filter(|(name, _)| {
+            let name = name.to_ascii_uppercase();
             name.starts_with("CARGO_REGISTR")
                 && (name.ends_with("_TOKEN") || name.ends_with("_SECRET_KEY"))
         })
@@ -194,6 +290,8 @@ pub(crate) fn redact(text: &str, cargo_home: Option<&Path>) -> String {
         credentials(&Value::Table(table.unwrap_or_default()), &mut secrets);
     }
     let mut text = text.to_owned();
+    // A short token may be a prefix of a longer one.
+    secrets.sort_unstable_by_key(|secret| std::cmp::Reverse(secret.len()));
     for secret in secrets.iter().filter(|secret| !secret.is_empty()) {
         text = text.replace(secret, "[removed]");
     }
@@ -238,7 +336,9 @@ mod tests {
         for windows in [false, true] {
             let keys: Vec<_> = compiler_keys(windows).collect();
             for name in &keys {
-                assert!(passes(OsStr::new(name), windows), "{name}");
+                for purpose in [Purpose::Offline, Purpose::Project] {
+                    assert!(purpose.passes(OsStr::new(name), windows), "{name}");
+                }
             }
             for name in ["PATH", "RUSTUP_TOOLCHAIN"] {
                 assert!(keys.contains(&name), "{name}");
@@ -277,8 +377,8 @@ mod tests {
 
     #[test]
     fn only_listed_names_pass() {
-        let passes = |name: &str, windows| super::passes(OsStr::new(name), windows);
-        for name in ["PATH", "https_proxy", "RUSTUP_DIST_SERVER", "NIX_LDFLAGS"] {
+        let passes = |name: &str, windows| Purpose::Offline.passes(OsStr::new(name), windows);
+        for name in ["PATH", "RUSTUP_HOME", "NIX_LDFLAGS"] {
             assert!(passes(name, false) && passes(name, true), "{name}");
         }
         for name in [
@@ -301,11 +401,64 @@ mod tests {
     }
 
     #[test]
+    fn only_downloads_receive_network_settings_and_only_fetch_receives_tokens() {
+        use Purpose::*;
+        for windows in [false, true] {
+            for purpose in [Offline, Lean, Project, Fetch, Tools] {
+                let passes = |name: &str| purpose.passes(OsStr::new(name), windows);
+                for name in NETWORK {
+                    assert_eq!(passes(name), matches!(purpose, Fetch | Tools), "{name}");
+                }
+                for name in [
+                    "CARGO_REGISTRIES_TEAM_2_TOKEN",
+                    "CARGO_REGISTRIES_TEAM_2_INDEX",
+                    "CARGO_REGISTRIES_TEAM_2_SECRET_KEY",
+                    "CARGO_REGISTRY_TOKEN",
+                    "CARGO_HTTP_PROXY_CAINFO",
+                    "CARGO_NET_OFFLINE",
+                ] {
+                    assert_eq!(passes(name), matches!(purpose, Fetch), "{name}");
+                }
+                assert_eq!(
+                    passes("Cargo_Registries_Team_Token"),
+                    windows && matches!(purpose, Fetch)
+                );
+                assert_eq!(passes("RUSTUP_DIST_SERVER"), matches!(purpose, Tools));
+                assert_eq!(passes("ELAN_HOME"), matches!(purpose, Lean | Tools));
+                assert_eq!(passes("LEAN_NUM_THREADS"), matches!(purpose, Lean | Tools));
+                assert_eq!(passes("CARGO"), matches!(purpose, Project));
+                assert_eq!(passes("CARGO_HOME"), matches!(purpose, Project | Fetch));
+                assert_eq!(
+                    passes("CARGO_REGISTRIES_CRATES_IO_PROTOCOL"),
+                    matches!(purpose, Project | Fetch)
+                );
+                for name in [
+                    "CARGO_REGISTRIES__TOKEN",
+                    "CARGO_REGISTRIES_X_CREDENTIAL_PROVIDER",
+                    "CARGO_REGISTRY_GLOBAL_CREDENTIAL_PROVIDERS",
+                    "CARGO_REGISTRIES_X_TOKEN_EXTRA",
+                    "CARGO_HTTP_DEBUG",
+                    "CARGO_NET_NEW",
+                    "RUSTC_WRAPPER",
+                    "RUSTFLAGS",
+                    "CARGO_BUILD_RUSTC",
+                    "CARGO_BUILD_RUSTC_WRAPPER",
+                    "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
+                    "PRIVATE_VALUE",
+                ] {
+                    assert!(!passes(name), "{name}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn credentials_are_removed_from_the_output_of_cargo() {
         let home = tempfile::tempdir().unwrap();
         fs::write(
             home.path().join("credentials.toml"),
-            "[registries.private]\ntoken = 'Bearer a1b2'\n[registry]\nsecret-key = 'k3.secret.x'",
+            "[registries.one]\ntoken = 'Bearer a1'\n[registries.two]\ntoken = 'Bearer a1b2'\n\
+             [registry]\nsecret-key = 'k3.secret.x'",
         )
         .unwrap();
         let text = "error: failed to get `https://user:p@ss@mirror.invalid/index/`\n\

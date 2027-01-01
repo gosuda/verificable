@@ -5,7 +5,7 @@ use super::{
     dst::Suite,
     modules::Root,
 };
-use crate::{Error, process::Runner, workspace::canonical};
+use crate::{Error, Workspace, process::Runner, workspace::canonical};
 use serde_json::Value;
 use std::{
     fs::{self, File},
@@ -95,6 +95,7 @@ pub(super) fn discover(dir: &Path, runner: &Runner<'_>, workspace: bool) -> Resu
     let stdout = runner.dir.join("metadata.json");
     let stderr = runner.dir.join("metadata.log");
     let mut command = edition::metadata(&manifest);
+    Workspace::project_environment(&mut command);
     command
         .current_dir(dir)
         .stdin(Stdio::null())

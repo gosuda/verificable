@@ -662,6 +662,48 @@ fn replay_quotes_the_path_and_includes_even_the_default_edition() {
 
 #[cfg(unix)]
 #[test]
+fn project_metadata_runs_the_selected_cargo_without_build_or_download_variables() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = project(PROOF);
+    let wrapper = dir.path().join("metadata-cargo");
+    fs::write(
+        &wrapper,
+        r#"#!/bin/sh
+set -eu
+test "$1" = metadata
+test "$CARGO_NET_OFFLINE" = true
+test -z "${PRIVATE_VALUE+x}${CARGO_HTTP_PROXY+x}${CARGO_REGISTRY_TOKEN+x}${SSH_AUTH_SOCK+x}"
+test -z "${RUSTC_WRAPPER+x}${CARGO_BUILD_RUSTFLAGS+x}${CARGO_PROFILE_DEV_OVERFLOW_CHECKS+x}"
+echo metadata > "$0.log"
+exec cargo "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+    let output = command(&["--json", "--fresh"])
+        .env("CARGO", &wrapper)
+        .env("PRIVATE_VALUE", "private-value")
+        .env("CARGO_REGISTRY_TOKEN", "private-value")
+        .env("CARGO_HTTP_PROXY", "https://proxy.invalid")
+        .env("SSH_AUTH_SOCK", "private-value")
+        .env("CARGO_BUILD_RUSTFLAGS", "unlisted")
+        .env("CARGO_PROFILE_DEV_OVERFLOW_CHECKS", "false")
+        .env("RUSTC_WRAPPER", "/nonexistent")
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(8), "{output:?}");
+    assert_eq!(
+        fs::read_to_string(wrapper.with_extension("log")).unwrap(),
+        "metadata\n"
+    );
+    assert!(!dir.path().join("Cargo.lock").exists());
+    assert!(!dir.path().join("target").exists());
+}
+
+#[cfg(unix)]
+#[test]
 fn cargo_metadata_has_the_same_timeout_as_the_tests() {
     use std::os::unix::fs::PermissionsExt;
     let dir = project(GOOD);

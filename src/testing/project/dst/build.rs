@@ -3,7 +3,12 @@
 use super::{
     BTreeSet, Error, NAME, Path, PathBuf, Runner, SUFFIX, Suite, Value, fs, input, missing,
 };
-use crate::{environment, process::cargo_home, settings, workspace::canonical};
+use crate::{
+    Workspace, environment,
+    process::{cargo_home, configure_build},
+    settings,
+    workspace::canonical,
+};
 use std::{
     env,
     ffi::OsStr,
@@ -25,7 +30,9 @@ pub(super) fn subject(exe: &Path, dir: &Path, threads: bool) -> Command {
     for key in ["HOME", "USERPROFILE", "TMPDIR", "TMP", "TEMP"] {
         cmd.env(key, dir);
     }
-    if let Some(system) = env::var_os("SystemRoot") {
+    if cfg!(windows)
+        && let Some(system) = env::var_os("SystemRoot")
+    {
         cmd.env("SystemRoot", system);
     }
     // Only the scoped-thread adapter invokes rustc. Ordinary models and
@@ -38,11 +45,8 @@ pub(super) fn subject(exe: &Path, dir: &Path, threads: bool) -> Command {
 
 fn isolated(program: impl AsRef<OsStr>) -> Command {
     let mut cmd = Command::new(program);
-    environment::isolate(&mut cmd);
-    cmd.env("RUSTUP_AUTO_INSTALL", "0")
-        .env("CARGO_FORK_AUTO_UPDATE", "0")
-        .env("CARGO_NET_OFFLINE", "true")
-        .stdin(Stdio::null());
+    Workspace::project_environment(&mut cmd);
+    cmd.stdin(Stdio::null());
     cmd
 }
 
@@ -51,6 +55,22 @@ fn isolated(program: impl AsRef<OsStr>) -> Command {
 // Keep any other selected Cargo, including an explicit CARGO wrapper.
 fn cargo(runner: &Runner<'_>) -> Result<Command, Error> {
     const FORK: &str = "huacnlee/cargo ";
+    let selected = PathBuf::from(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    // A wrapper may forward --version to a different Cargo or implement
+    // only metadata and test. Keep the actual invocation in either case.
+    let named_cargo = |path: &Path| {
+        path.file_name().is_some_and(|name| {
+            name == "cargo" || cfg!(windows) && name.eq_ignore_ascii_case("cargo.exe")
+        })
+    };
+    if selected.is_relative() && selected.components().count() > 1 {
+        return Ok(isolated(std::path::absolute(selected)?));
+    }
+    if !named_cargo(&selected)
+        && !(selected.is_absolute() && selected.canonicalize().is_ok_and(|p| named_cargo(&p)))
+    {
+        return Ok(isolated(selected));
+    }
     let probe = |program: &OsStr, args: &[&str]| {
         let stdout = runner.dir.join("probe.txt");
         let mut cmd = isolated(program);
@@ -70,9 +90,12 @@ fn cargo(runner: &Runner<'_>) -> Result<Command, Error> {
         }
         read(&stdout)
     };
-    let selected = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    if !probe(&selected, &["--version"])?.contains(FORK) {
-        return Ok(isolated(selected));
+    match probe(selected.as_os_str(), &["--version"]) {
+        Ok(version) if version.starts_with("cargo ") && version.contains(FORK) => {}
+        // A failed version query does not identify a fork. Let the actual
+        // build report its own error, even for a script named cargo.
+        Ok(_) | Err(Error::Tool { .. }) => return Ok(isolated(selected)),
+        Err(error) => return Err(error),
     }
     if runner.verbose {
         eprintln!(
@@ -86,7 +109,9 @@ fn cargo(runner: &Runner<'_>) -> Result<Command, Error> {
     if cargo.is_absolute() && cargo.is_file() {
         let version = probe(cargo.as_os_str(), &["--version"])?;
         if version.starts_with("cargo ") && !version.contains(FORK) {
-            return Ok(isolated(cargo));
+            let mut cmd = isolated(&cargo);
+            cmd.env("CARGO", cargo);
+            return Ok(cmd);
         }
     }
     let reason = "DST needs Cargo shipped with the active Rust toolchain. huacnlee/cargo ignores --target-dir";
@@ -99,11 +124,14 @@ fn cargo(runner: &Runner<'_>) -> Result<Command, Error> {
 impl Suite {
     pub(super) fn build(&self, runner: &Runner<'_>) -> Result<PathBuf, Error> {
         runner.remaining("dst-build")?;
-        settings::check_parents(runner.dir, cargo_home().as_deref())?;
+        let home = cargo_home();
+        settings::check_parents(runner.dir, home.as_deref())?;
+        settings::check_home(home.as_deref(), false)?;
         let target = runner.dir.join("target");
         let stdout = runner.dir.join("cargo.json");
         let stderr = runner.dir.join("cargo.log");
         let mut cmd = cargo(runner)?;
+        configure_build(&mut cmd, runner.dir);
         cmd.current_dir(runner.dir)
             .args([
                 "test",
@@ -119,14 +147,8 @@ impl Suite {
             .arg(&self.manifest)
             .arg("--target-dir")
             .arg(&target)
-            .env("CARGO_BUILD_BUILD_DIR", &target)
-            .env("CARGO_TARGET_DIR", &target)
             .env("CARGO_INCREMENTAL", "0")
             .env("CARGO_PROFILE_TEST_DEBUG", "0")
-            .env("RUSTC_WRAPPER", "")
-            .env("RUSTC_WORKSPACE_WRAPPER", "")
-            .env("RUSTFLAGS", "-Coverflow-checks=yes")
-            .envs(settings::linker())
             .stdout(File::create(&stdout)?)
             .stderr(File::create(&stderr)?);
         if runner.verbose {

@@ -160,6 +160,42 @@ fn private_or_inconsistent_script_cfg_cannot_supply_fingerprints() {
 }
 
 #[test]
+fn trusted_inventory_keeps_project_settings_but_drops_unrelated_variables() {
+    let tmp = project(BOUNDED);
+    let root = tmp.path();
+    put(
+        root,
+        ".cargo/config.toml",
+        "[env]\nPROJECT_OPTION='enabled'\n",
+    );
+    put(
+        root,
+        "build.rs",
+        r#"fn main() {
+            assert_eq!(std::env::var("PROJECT_OPTION").unwrap(), "enabled");
+            for key in ["PRIVATE_VALUE", "CARGO_REGISTRY_TOKEN", "CARGO_HTTP_PROXY",
+                        "SSH_AUTH_SOCK", "CARGO_PROFILE_DEV_OVERFLOW_CHECKS"] {
+                assert!(std::env::var_os(key).is_none(), "{key}");
+            }
+        }"#,
+    );
+    let data = check(
+        command(root, &[])
+            .env("PRIVATE_VALUE", "private-value")
+            .env("CARGO_REGISTRY_TOKEN", "private-value")
+            .env("CARGO_HTTP_PROXY", "https://proxy.invalid")
+            .env("SSH_AUTH_SOCK", "private-value")
+            .env("CARGO_PROFILE_DEV_OVERFLOW_CHECKS", "false")
+            .env("RUSTFLAGS", "--invalid-test-flag"),
+        0,
+    );
+    assert!(data["build"]["cargo_profile"]["overflow_checks"] == true);
+    assert_eq!(item(&data, "in_range")["status"], "selected");
+    assert!(!data.to_string().contains("private-value"));
+    assert!(!root.join("target").exists());
+}
+
+#[test]
 fn rustc_environment_records_are_private_and_outside_the_module_inventory() {
     let tmp = project("pub const LABEL: &str = env!(\"INVENTORY_LABEL\");");
     let root = tmp.path();
@@ -392,7 +428,7 @@ fn conflicting_rustc_host_evidence_stops_before_compilation() {
     put(root, "pins.json", &before["review"].to_string());
     let tools = tempfile::tempdir().unwrap();
     let wrapper = tools.path().join("wrapper");
-    let log = tools.path().join("calls");
+    let log = wrapper.with_extension("log");
     fs::write(
         &wrapper,
         r#"#!/bin/sh
@@ -401,9 +437,9 @@ host=
 for arg do
     case "$arg" in
         --print=host-tuple=*)
-            echo probe >> "$LOG"
+            echo probe >> "$0.log"
             host=${arg#--print=host-tuple=} ;;
-        --emit=dep-info=*) echo compile >> "$LOG" ;;
+        --emit=dep-info=*) echo compile >> "$0.log" ;;
     esac
 done
 "$@"
@@ -412,17 +448,25 @@ if [ -n "$host" ]; then echo other-unknown-host > "$host"; fi
     )
     .unwrap();
     fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
-    let failed = check(
-        command(root, &["--required", "pins.json"])
-            .env("RUSTC_WORKSPACE_WRAPPER", wrapper)
-            .env("LOG", &log),
-        3,
-    );
-    assert_eq!(fs::read_to_string(log).unwrap(), "probe\n");
-    assert_eq!(failed["status"], "tool_error");
-    assert!(failed["build"].is_null());
-    assert_eq!(failed["required"][0]["status"], "unresolved");
-    assert_eq!(failed["required_met"], false);
+    let wrappers = [
+        "RUSTC_WORKSPACE_WRAPPER",
+        "RUSTC_WRAPPER",
+        "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
+        "CARGO_BUILD_RUSTC_WRAPPER",
+    ];
+    for key in wrappers {
+        let mut cmd = command(root, &["--required", "pins.json"]);
+        for name in wrappers {
+            cmd.env_remove(name);
+        }
+        let failed = check(cmd.env(key, &wrapper), 3);
+        assert_eq!(fs::read_to_string(&log).unwrap(), "probe\n", "{key}");
+        fs::remove_file(&log).unwrap();
+        assert_eq!(failed["status"], "tool_error");
+        assert!(failed["build"].is_null());
+        assert_eq!(failed["required"][0]["status"], "unresolved");
+        assert_eq!(failed["required_met"], false);
+    }
 }
 
 #[test]
