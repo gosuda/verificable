@@ -25,9 +25,9 @@
 //! ```
 //!
 //! Each decision polls **one** ready task once, cancels one task, delivers
-//! one timer or resolves one branch-order request. A wake makes its task
-//! runnable. Repeated wakes coalesce. There is no assumed FIFO order among
-//! ready tasks. Time starts at zero and advances only when no work is ready.
+//! one timer or resolves one branch-order or [stream] choice. A wake makes
+//! its task runnable. Repeated wakes coalesce. Ready tasks need not run in
+//! FIFO order. Time starts at zero and advances only when no work is ready.
 //! At the next deadline every tied timer is a separate alternative. A woken
 //! task can run before another timer at the same instant is delivered.
 //!
@@ -48,6 +48,7 @@
 pub mod restart;
 mod runtime;
 mod select;
+pub mod stream;
 pub mod sync;
 pub mod task;
 pub mod time;
