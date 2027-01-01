@@ -1757,8 +1757,10 @@ whose parents only the user can write to.
 Never change permissions to get past this check without the user's approval.
 Commands receive only [listed variables](https://github.com/gosuda/verificable#what-a-run-takes-from-your-setup)
 and none of the user's Cargo settings. A failed command names the variables it
-did not receive. If exit 3 names a Cargo setting, prefer a `TMPDIR` outside the
-home directory over editing the user's file. If it names a crate archive or an
+did not receive. A private `TMPDIR` outside the project avoids its parent
+settings. For a blocked fetch or registered simulation, use a separate
+`CARGO_HOME` with the required archives. Missing Tokio or Shuttle methods
+can give an incomplete result (exit 8). If exit 3 names a crate archive or an
 extraction tool that differs from the official one, report it. With approval,
 delete exactly what the message names and rerun.
 The Lake dependency cache is separate from incremental results. On a

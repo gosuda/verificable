@@ -3562,8 +3562,10 @@ can override the isolated build. Keep logs private.
 
 **Pinned dependencies.** Verificable compares the SHA-256 of each Rust
 archive with its own lockfile before unpacking a fresh copy. If an
-archive is missing, it tries a locked download. A mismatch stops the run
-with exit 3 and names the file. Remove that archive and retry. Mirrors
+archive is missing, it tries a locked download. A mismatch stops a proof
+with exit 3 and names the file. When a generated Tokio or Shuttle test
+cannot prepare a required method, the test can be incomplete (exit 8).
+Remove a damaged archive and retry. Mirrors
 and local registries can supply archives. Directory-only sources such
 as `cargo vendor` cannot supply the required archive. Included Cargo
 configuration and custom linkers are unsupported for isolated builds.
@@ -3608,8 +3610,10 @@ Your own Cargo home is the only exception. It can be above a workspace in
 as those for `sccache` or `mold`. If the file has a setting that could still change
 the result, for example `[env]`, `paths`, `[patch]`, `build.rustc` or
 `build.target`, the run stops with exit 3. The message names the file and the
-setting. Remove the setting, or set `TMPDIR` to a private directory outside your
-home directory.
+setting. A private `TMPDIR` outside the affected tree can avoid a setting
+in a parent directory. Downloads and registered simulations still check
+the Cargo home. Use a separate `CARGO_HOME` with the needed archives or
+remove the incompatible setting there.
 
 cargo-hax installs Charon and Aeneas in the shared cache. Before each extraction,
 Verificable compares these programs with the SHA-256 of the official ones. If one
