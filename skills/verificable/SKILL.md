@@ -1076,6 +1076,22 @@ of ten. With proof tools, run
 The theorem covers the sequential refund function. State the simulation
 inputs and scheduling bounds separately.
 
+### Check overlapping transactions
+
+Run `cargo run --locked --features tokio --example transactions`.
+Create a fresh `testing::transaction::Store` for each `sim` path.
+Check the payout cap separately from `check_snapshot()` and
+`check_serializable(budget)`. The latter respects real-time order
+and treats each transaction as one operation. Use `commit_with` to
+explore a disconnect before commit and a lost response after commit.
+Check the retry with and without a request ID stored in the same transaction.
+
+Use `History::unknown(id)` for an explicit unknown outcome. Show the
+witness choices from `resolutions`. Keep missing outcomes pending.
+Wrap custom database errors with a `fault::Plan` injector and check
+`finish()` and the final state. Describe the SQLite comparison on
+macOS as an input-only retry on real Tokio.
+
 ### Inspect a timeline offline
 
 For a registered scenario named `refund`, save `cargo verificable test

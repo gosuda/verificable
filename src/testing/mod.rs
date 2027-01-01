@@ -59,6 +59,8 @@ pub mod sim;
 pub mod storage;
 pub mod threads;
 #[cfg(feature = "tokio")]
+pub mod transaction;
+#[cfg(feature = "tokio")]
 pub mod turmoil;
 mod types;
 

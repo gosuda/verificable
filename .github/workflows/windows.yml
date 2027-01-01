@@ -76,9 +76,11 @@ jobs:
         run: |
           python -IB ci/tokio_tree.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --features tokio --lib -- testing::sim:: testing::dst:: testing::fault::
+          cargo test --locked --features tokio --lib -- testing::sim:: testing::dst:: testing::fault:: testing::transaction::
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --features tokio --test fault_refund --test history --test recovery --test turmoil_network --test storage_crash --test storage_crash_disk --test storage_crash_node --test storage_crash_refund
+          cargo test --locked --features tokio --test fault_refund --test history --test recovery --test turmoil_network `
+            --test transactions --test transactions_history --test transactions_refunds --test transactions_sqlite `
+            --test storage_crash --test storage_crash_disk --test storage_crash_node --test storage_crash_refund
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo run --locked --features tokio --example tokio_refund
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

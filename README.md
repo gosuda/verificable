@@ -2031,6 +2031,48 @@ that predicts the response and updates a private copy of the state.
   leaves the question open. The budget counts model calls. Search can
   grow factorially, so start with a small history.
 
+### Check overlapping transactions and lost replies
+
+Can two 70-cent refunds both pass a 100-cent limit? Run the
+[transaction example](https://github.com/gosuda/verificable/blob/v0.8.0/examples/transactions.rs)
+from the checkout or unpacked crate.
+
+```sh
+cargo run --locked --features tokio --example transactions
+```
+
+Both tasks read the same two balances and update different keys.
+Snapshot isolation lets both commit on 30 of 33 schedules. Those runs
+pay 140 cents even though the snapshot check passes. The serializable
+store respects the cap on all 33 schedules. Check the business rule
+separately from the store's isolation guarantee.
+
+Create a fresh `testing::transaction::Store` in each `sim` path.
+`begin` takes a snapshot. Read and write keys, then call `rollback` or
+await `commit`. Snapshot mode rejects conflicting writes. Serializable
+mode also rejects commits if a key read since the snapshot changed.
+`check_serializable(budget)` searches for an order of whole transactions
+that respects real time. `check_snapshot()` checks the recorded snapshots,
+write conflicts and final values. This model covers point operations.
+It excludes SQL queries, locks and external side effects.
+
+Give `commit_with` the choices `CommitAction::Disconnect` and
+`CommitAction::LoseResponse`. Both can return `Commit::Unknown`.
+One breaks the connection before the write. The other loses a successful
+reply. Retrying without a request ID pays twice on one of two paths.
+Saving the ID with the payout pays once on both. On the client, record
+`history.unknown(id)`. For a witness, `history.resolutions(&report.verdict)`
+shows which calls it applied once and which it skipped. A missing outcome
+still yields `Pending`.
+
+For a database-specific error type, wrap the commit with
+`Plan::new().on("refund.commit", 1, Action::LoseResponse)` and use
+`injector.call_async("refund.commit", || commit())`. Keep the injector
+across retries, call `finish()` and read the persisted balance.
+`fault --run` skips custom errors. The [SQLite test on macOS](https://github.com/gosuda/verificable/blob/v0.8.0/tests/transactions_sqlite.rs)
+compares four retry inputs against the same expected payouts and
+receipts. Real Tokio repeats inputs without controlling SQLite's schedule.
+
 ### Inspect a saved timeline
 
 From a trusted project with a registered scenario named `refund`, save

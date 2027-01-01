@@ -27,6 +27,7 @@ tracked = git("ls-tree", "-r", "--name-only", "HEAD", "--", "src", "tests", "lea
               "examples/minimal_scenario.rs", "examples/refund_history.rs",
               "examples/refund_recovery.rs", "examples/schedule_cost.rs", "examples/schedule_cost",
               "examples/storage_crash.rs", "examples/storage_crash_paths.rs",
+              "examples/transactions.rs", "examples/transactions",
               "skills/verificable",
               "demo/quota/quota.rs", "demo/quota/reproduce.sh",
               "demo/check.sh", "demo/grid", "demo/packet", "demo/refund", "demo/seller-balance",
@@ -119,7 +120,7 @@ with tarfile.open(archive, "r:gz") as package:
           "missing network, Lean or refund example or packaged example source")
     check("cases/refund_history.rs" in names, "missing sequential refund contract")
     for name in ("tokio_refund", "fault_refund", "refund_history", "refund_recovery",
-                 "storage_crash", "storage_crash_paths"):
+                 "storage_crash", "storage_crash_paths", "transactions"):
         check(any(e["name"] == name and e["path"] == f"examples/{name}.rs"
                   and e.get("required-features") == ["tokio"] for e in manifest["example"]),
               f"expected {name} behind the tokio feature")
