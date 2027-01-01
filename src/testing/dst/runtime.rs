@@ -1,11 +1,14 @@
-//! A real Tokio runtime executes an async property once per admitted input.
-//! Only the explicit simulation records scheduling decisions and events.
+//! Real Tokio and simulated hosts retry an input. Only sim records choices.
 use super::{
     Cases, Context, DeserializeOwned, Error, Serialize, Status, Value, json,
     replay::{self, Failure},
     result,
 };
-use crate::testing::{cases::Execution, sim::Runtime};
+use crate::testing::{
+    cases::{Execution, Interruption},
+    sim::Runtime,
+    turmoil::World,
+};
 use std::{
     future::Future,
     panic::{AssertUnwindSafe, catch_unwind},
@@ -100,6 +103,56 @@ where
     C: Clone + Eq + Serialize + DeserializeOwned,
     F: Future<Output: Property>,
 {
+    run_inputs(ctx, cases, |input, _, _| {
+        let runtime = ::tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .build()
+            .map_err(|_| "cannot start Tokio runtime")?;
+        // A constructor may create a timer or call spawn before returning.
+        Ok(
+            match runtime.block_on(async { property(input).await.check() }) {
+                Ok(()) => Attempt::Done,
+                Err(reason) => Attempt::Failed(reason),
+            },
+        )
+    })
+}
+
+#[doc(hidden)]
+pub fn turmoil<C>(
+    ctx: &Context<'_>,
+    cases: Cases<'_, C>,
+    setup: impl Fn(&mut World, C),
+) -> Result<Value, Error>
+where
+    C: Clone + Eq + Serialize + DeserializeOwned,
+{
+    run_inputs(ctx, cases, |input, seed, ticks| {
+        let mut world = World::new(seed);
+        setup(&mut world, input);
+        Ok(match world.drive(ticks) {
+            Ok(None) => Attempt::Done,
+            Ok(Some(stop)) => Attempt::Interrupted(stop),
+            Err(reason) => Attempt::Failed(reason.to_string()),
+        })
+    })
+}
+
+enum Attempt {
+    Done,
+    Interrupted(Interruption),
+    Failed(String),
+}
+
+fn run_inputs<C>(
+    ctx: &Context<'_>,
+    cases: Cases<'_, C>,
+    run: impl Fn(C, u64, usize) -> Result<Attempt, String>,
+) -> Result<Value, Error>
+where
+    C: Clone + Eq + Serialize + DeserializeOwned,
+{
     if let Some(saved) = &ctx.replay
         && (saved.schedule_seed != 0 || saved.path_seed.is_some() || !saved.choices.is_empty())
     {
@@ -107,36 +160,31 @@ where
     }
     let batch = ctx.prepare(cases.input_only())?;
     let report = batch.run(|plan| {
-        let runtime = ::tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .start_paused(true)
-            .build()
-            .map_err(|_| "cannot start Tokio runtime")?;
-        let input = plan.input.clone();
-        // Construct the future inside the runtime too. A constructor may
-        // create a timer or call spawn before returning the future.
+        // Use the root seed. Retrying one input drops its original index.
         let outcome = catch_unwind(AssertUnwindSafe(|| {
-            runtime.block_on(async { property(input).await.check() })
+            run(plan.input.clone(), batch.seed, plan.limits.steps)
         }));
-        let failure = match outcome {
-            Ok(Ok(())) => None,
-            Ok(Err(reason)) => Some(format!("error: {reason}")),
+        let (failure, interruption) = match outcome {
+            Ok(Err(error)) => return Err(error),
+            Ok(Ok(Attempt::Done)) => (None, None),
+            Ok(Ok(Attempt::Interrupted(stop))) => (None, Some(stop)),
+            Ok(Ok(Attempt::Failed(reason))) => (Some(format!("error: {reason}")), None),
             Err(payload) => {
                 let message = payload
                     .downcast_ref::<String>()
                     .map(String::as_str)
                     .or_else(|| payload.downcast_ref::<&str>().copied())
                     .unwrap_or("non-text panic payload");
-                Some(format!("panic: {message}"))
+                (Some(format!("panic: {message}")), None)
             }
         };
         Ok(Execution {
             paths: 1,
-            samples: 1,
+            samples: usize::from(interruption.is_none()),
             steps: 0,
             exhaustive: false,
-            interrupted: false,
-            interruption: None,
+            interrupted: interruption.is_some(),
+            interruption,
             failures: usize::from(failure.is_some()),
             first_failure: failure.map(|reason| (plan.input.clone(), reason)),
         })
@@ -149,7 +197,7 @@ where
             || report.exhausted
             || report.error.is_some()
         {
-            return Err(Error::Evidence("incomplete Tokio regression".into()));
+            return Err(Error::Evidence("incomplete input retry".into()));
         }
         return match (report.status, report.first_failure) {
             (Status::Sampled, None) => Ok(expected.input_only(None)),

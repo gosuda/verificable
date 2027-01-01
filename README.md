@@ -1484,7 +1484,7 @@ For registered `model`, `threads` and `sim` scenarios, `dst.seeded_samples`
 counts seeded paths that completed or failed. `dst.seeded_starts` also
 counts an interrupted seeded path. Both exclude round robin. For library
 models use `Cases::check_with_sampling` or `Batch::check_with_sampling`.
-Real Tokio retries have no controlled schedule count.
+Real Tokio and Turmoil retries have no controlled schedule count.
 
 For `model` and `threads`, use `cargo verificable test --dst-replay TOKEN`
 to repeat the first failing path. Omit the file, `--function`, `--seed`,
@@ -1665,7 +1665,7 @@ private token into `cargo verificable test --dst-replay TOKEN --json`.
 The same failing path exits 7. A change to the recorded choices, observed
 reply or failure invalidates this replay (exit 2).
 
-The same command retries a `tokio` failure with the saved input.
+The same command retries a `tokio` or `turmoil` failure with the saved input.
 Read `dst.replay_outcome`. A matching failure kind and message give
 `same_failure`. A new failure gives `different_failure`. Both exit 7.
 If the input passes this time, the outcome is `passed` and the result
@@ -1706,6 +1706,48 @@ Without duplicate protection the retry pays 200 cents for a 100-cent
 refund. The example checks this expected failure and replays it in the
 simulator. It then retries the input on Tokio with duplicate protection.
 The example exits 0 when these checks pass. It uses library replay.
+
+### Test a service on simulated hosts
+
+Enable the same `tokio` feature and copy the [refund scenario](https://github.com/gosuda/verificable/blob/v0.8.0/examples/turmoil/refund.rs)
+to `tests/verificable_dst.rs` in a trusted package. It sends request 7,
+cuts the return link after the store commits, then retries after 50 ms
+of virtual time. Run `cargo test --test verificable_dst -- --show-output`
+and `cargo verificable test --json`. The healthy and interrupted cases
+both pay 100 cents. Change `DEDUPLICATE` to `false` to see the second
+case pay 200 cents and exit 7.
+
+In `dst_test!(refund, turmoil, cases, |world, input| { ... })`, register
+a factory with `world.host` and a check with `world.client`. Each input
+starts a fresh seeded world with one Tokio runtime per host. Use
+`verificable::testing::turmoil::hosts::net` for TCP and UDP, and Tokio
+timers for deadlines. Ordinary `tokio::net` sockets still use the OS.
+
+- `world.restart("store", 3, 7)` crashes a registered server after tick
+  3 and runs its factory again after tick 7. Each tick is 1 ms. The
+  step budget limits ticks. A missing client, a remaining restart or
+  a client still waiting at the limit leaves an incomplete result.
+- The report uses method `dst`, engine `turmoil`, `schedule_controlled=false`
+  and zero controlled paths. A successful sample runs again next time.
+  `--dst-replay` retries the input and network seed. Task decisions such
+  as which ready `tokio::select!` branch wins can still change.
+- To explore delivery choices with `sim`, create a fresh
+  `testing::turmoil::net::Net` for every path. Use the
+  [packet adapter](https://github.com/gosuda/verificable/blob/v0.8.0/src/testing/turmoil/network.rs)
+  and its `net::shim::tokio::net` sockets. A tick offers explicit choices
+  such as delivery, delay and loss. Keep each socket in its host future.
+  The two socket stacks have separate networks.
+- On Unix, [`disk::Disk`](https://github.com/gosuda/verificable/blob/v0.8.0/src/testing/turmoil/disk.rs)
+  installs `turmoil-fs` and `turmoil-io-uring` together for a closure
+  or the polls of a future. Use one disk per host. Drop file handles
+  before calling `disk.crash()`. Host restart does not crash a separate
+  disk automatically. The published queue requires an unsafe submission
+  by its caller. Refresh the completion queue with `sync()` and consume
+  the completion to apply a simulated write or sync.
+
+The default build uses none of the four Turmoil crates. Windows supports
+the two network stacks. Real disks, kernel I/O and blocking calls stay
+outside these models.
 
 ### Test a Tokio function
 
@@ -1948,7 +1990,7 @@ the earlier case intact. Compare the traces before saving a separate case.
 
 For a registered simulation, use `--package shop --scenario payment` in
 place of the file, function and edition. Models, threads and `sim` check
-recorded decisions and observations. Real Tokio retries only the input.
+recorded decisions and observations. Real Tokio and Turmoil retry only the input.
 File cases cover safe single calls. For a Cargo regression test, use
 `verificable::testing::corpus::file(...).check(...)` or
 `verificable::testing::corpus::scenario(...).check(...)` before drawing
@@ -3174,7 +3216,7 @@ cargo verificable --fresh --json packet.rs
 | --- | --- | --- |
 | Lean | A group of connected scalar functions, including their contracts and call obligations. A named check includes its dependencies. Strict checks, methods, shared types and large graphs can use one result for the whole selection. | Parsing, selection and any registration checks. A miss requires extraction, proof, correspondence, axiom audit and kernel replay. |
 | Property tests | One completed direct PBT run for the same function, dependencies, generation hints, edition, seed and input budget. | Analysis and selection. A changed sampling plan invalidates the affected samples. |
-| Deterministic simulation | One registered `model`, `threads` or `sim` scenario with a known seed and validated completion record. | Registration, workspace checks and receipt validation. Real Tokio retries and ambiguous seeds run again. |
+| Deterministic simulation | One registered `model`, `threads` or `sim` scenario with a known seed and validated completion record. | Registration, workspace checks and receipt validation. Real Tokio, Turmoil and ambiguous seeds run again. |
 | Mutation testing | A specific edit caught by repeatable Cargo tests. | Discovery and selection. Missed edits run again. `--compare`, `--lean` and `--pbt` observers run fresh. Cached rows omit detector names. |
 | Fault injection | The paired baseline, observed calls and each confirmed injection from a completed, passing campaign. | Site discovery, selection and consistency checks. A new trial still needs two independent executions. |
 
@@ -3906,7 +3948,7 @@ message paths. With delayed TCP retransmission the same bug appeared on
 90 of 114 paths. The default TCP stack recovered the reply before the
 retry on all 30 paths. These counts describe three bounded searches.
 They illustrate why `sim` uses explicit message delivery for this example.
-The experiment runs separately and adds no dependency to Verificable.
+The benchmark runs separately. The [Tokio feature](#test-a-service-on-simulated-hosts) also makes these socket adapters available to tests.
 
 Rattle uses [AnTT for contracts and proofs](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/antt/README.md).
 Its [declaration reports](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/antt/docs/tooling.md#L111-L129)
@@ -3920,6 +3962,6 @@ For a Go service, Homun brings property tests and deterministic simulation
 to Go's test runner. In Rust, Verificable lets you register scenarios with
 Cargo and prove a pure helper separately. A proof of that helper covers
 its contract. The scenarios cover the inputs and schedules they ran.
-You can replay a recorded simulation path exactly. On real Tokio,
+You can replay a recorded simulation path exactly. On real Tokio or Turmoil,
 [replaying a case](#register-tokio-scenarios) retries the input and
 leaves scheduling to the runtime.

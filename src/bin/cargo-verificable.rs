@@ -81,7 +81,7 @@ Project mode also runs direct dst_test! scenarios in tests/verificable_dst.rs.
 Enable the tokio feature for dst_test! with tokio (inputs) or sim (controlled paths).
 Only use trusted projects and dependencies. Cargo builds this test with --frozen.
 When a token is available, use --dst-replay TOKEN without a file or --prove.
-It replays a controlled path or retries only the input on real Tokio.
+It replays a controlled path or retries the input on real Tokio or Turmoil.
 For test, --function, --replay, --keep and --edition require a file.
 Async tests check overlapping calls and cancellation when the model applies.
 The first run may download pinned crates.

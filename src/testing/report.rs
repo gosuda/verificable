@@ -389,10 +389,10 @@ impl fmt::Display for TestTarget {
         }
         if let Some(dst) = &self.dst {
             let engine = dst["engine"].as_str().unwrap_or_default();
-            if engine == "tokio" {
+            if super::dst::input_only(engine) {
                 write!(
                     f,
-                    " runtime=tokio seed={} probes={} schedule_controlled=false",
+                    " runtime={engine} seed={} probes={} schedule_controlled=false",
                     dst["seed"], dst["probes"]
                 )?;
             } else if dst["seed"].is_u64() {
@@ -642,7 +642,7 @@ impl TestReport {
                 if target.dst.is_some() {
                     failure.write_details(&mut out).unwrap();
                     out.push('\n');
-                    let action = if target.property == "tokio" {
+                    let action = if super::dst::input_only(target.property) {
                         "retry input only"
                     } else {
                         "replay"

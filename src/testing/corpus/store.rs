@@ -140,7 +140,10 @@ impl Case {
                     || record.name != *name
                     || record.engine != *engine
                     || Edition::named(edition).is_none()
-                    || !matches!(engine.as_str(), "tokio" | "sim" | "model" | "threads")
+                    || !matches!(
+                        engine.as_str(),
+                        "tokio" | "turmoil" | "sim" | "model" | "threads"
+                    )
                 {
                     return Err(malformed());
                 }

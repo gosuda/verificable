@@ -6,6 +6,8 @@
 #[cfg(unix)]
 pub mod disk;
 pub mod network;
+mod world;
+pub use world::World;
 
 /// Multi-host Tokio simulator, including its own `hosts::net` sockets.
 pub use ::turmoil as hosts;

@@ -22,7 +22,7 @@ archive = Path(sys.argv[1])
 release = "0.7.0"
 prefix = f"verificable-{release}/"
 tracked = git("ls-tree", "-r", "--name-only", "HEAD", "--", "src", "tests", "lean",
-              "cases", "examples/network.rs", "examples/lean_schedule",
+              "cases", "examples/network.rs", "examples/turmoil", "examples/lean_schedule",
               "examples/refund_schedule", "examples/tokio_refund.rs", "examples/fault_refund.rs",
               "examples/minimal_scenario.rs", "examples/refund_history.rs",
               "examples/refund_recovery.rs", "examples/schedule_cost.rs", "examples/schedule_cost",

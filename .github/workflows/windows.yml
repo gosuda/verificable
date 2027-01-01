@@ -74,9 +74,11 @@ jobs:
           python ci/repository.py "$env:RUNNER_TEMP\stable.log"
       - name: Test Tokio properties and replay the refund simulation
         run: |
+          python -IB ci/tokio_tree.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --features tokio --lib -- testing::sim:: testing::dst:: testing::fault::
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --features tokio --test fault_refund --test history --test recovery
+          cargo test --locked --features tokio --test fault_refund --test history --test recovery --test turmoil_network
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo run --locked --features tokio --example tokio_refund
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

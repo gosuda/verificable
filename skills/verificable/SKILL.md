@@ -986,8 +986,8 @@ original test, input and seed.
 
 Enable the `tokio` feature on the package's direct Verificable 0.7.0
 dev-dependency for these additional `dst_test!` engines. Use the same
-`tests/verificable_dst.rs` registration rules. The property takes an
-owned input and returns `()` or `Result<(), String>`. See the
+`tests/verificable_dst.rs` registration rules. The `tokio` and `sim` properties take an
+owned input and return `()` or `Result<(), String>`. See the
 [two replies example](https://github.com/gosuda/verificable/blob/v0.7.0/README.md#register-tokio-scenarios).
 
 - With `tokio`, use `verificable::testing::dst::tokio` or the project's
@@ -1006,12 +1006,25 @@ owned input and returns `()` or `Result<(), String>`. See the
   Report `dst`, `controlled_path`, `dst.schedule_controlled=true` and the
   paths, samples and interruptions.
 
-For both engines run `cargo test --test verificable_dst -- --show-output`
+- With `turmoil`, register a synchronous `|world, input|` closure. Call
+  `world.host` and `world.client` with `testing::turmoil::hosts::net`
+  sockets. Use `world.restart` to crash a server and rerun its factory.
+  Ordinary `tokio::net` still uses the OS. Report `dst`, `input_only`,
+  `schedule_controlled=false` and zero controlled paths. Never count
+  these samples as exhaustive or reuse their success.
+- For explicit packet choices under `sim`, use a fresh `turmoil::net::Net`
+  with `turmoil::network::Network` on each path. Use that network's
+  `net::shim::tokio::net` sockets. On Unix, scope simulated storage and
+  ring operations to a separate `turmoil::disk::Disk` per host. Crash it
+  explicitly after closing open files. See the
+  [refund scenario](https://github.com/gosuda/verificable/blob/v0.8.0/examples/turmoil/refund.rs).
+
+For each engine run `cargo test --test verificable_dst -- --show-output`
 and `cargo verificable test --json`. With a token, run
 `cargo verificable test --dst-replay TOKEN --json`.
 A `sim` replay must match the input, decisions, events,
-observations and failure. A mismatch is an input error (2). A `tokio`
-retry runs just the input. Read `dst.replay_outcome`. Both `same_failure`
+observations and failure. A mismatch is an input error (2). A `tokio` or `turmoil`
+retry runs the input with its seed. Read `dst.replay_outcome`. Both `same_failure`
 and `different_failure` exit 7. Only the former matches the failure kind
 and message. Non-text panics share a single marker.
 `passed` means `not_reproduced` and leaves the check incomplete (8).

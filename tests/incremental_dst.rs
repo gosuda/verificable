@@ -45,6 +45,8 @@ verificable::dst_test!(random, model,
 const REAL: &str = r#"
 verificable::dst_test!(real, tokio, Cases::fixed([()]),
     { mark("K"); |_| async {} });
+verificable::dst_test!(cluster, turmoil, Cases::fixed([()]),
+    |world, ()| { mark("H"); world.client("worker", async { Ok(()) }); });
 "#;
 
 #[test]
@@ -73,7 +75,7 @@ fn registered_scenarios_reuse_only_confirmed_controlled_successes() {
     fs::write(&policy, "pub const ALLOW: bool = true;").unwrap();
     // Default offline builds need not have downloaded Tokio.
     let (features, sim, real, controlled, retry) = if cfg!(feature = "tokio") {
-        ("'tokio'", SIM, REAL, "MTS", "ERK")
+        ("'tokio'", SIM, REAL, "MTS", "ERKH")
     } else {
         ("", "", "", "MT", "ER")
     };

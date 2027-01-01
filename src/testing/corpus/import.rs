@@ -153,7 +153,7 @@ pub(super) fn select(wanted: Selection<'_>, json: &str) -> Result<Case, Error> {
             let dst = &item["dst"];
             let bad = &dst["failure"];
             let record = Replay::decode(replay)?;
-            let real = record.engine == "tokio";
+            let real = crate::testing::dst::input_only(&record.engine);
             let reason = text(bad, "reason")?;
             let input = if bad["input_encoding"] == "json-text" {
                 text(bad, "input")?.to_owned()
@@ -170,13 +170,19 @@ pub(super) fn select(wanted: Selection<'_>, json: &str) -> Result<Case, Error> {
                 || item["property"] != record.engine
                 || record.package != package
                 || record.name != name
-                || method != if real { "pbt" } else { "dst" }
+                || method
+                    != if record.engine == "tokio" {
+                        "pbt"
+                    } else {
+                        "dst"
+                    }
                 || failure["input"]["case"] != input
                 || failure["message"] != reason
                 || bad["replay"] != replay
                 || !complete(dst)
                 || !complete(bad)
                 || !record.matches(bad)
+                || real && ["paths", "samples", "steps"].iter().any(|k| dst[*k] != 0)
                 || (real || record.engine == "sim")
                     && (dst["schedule_controlled"] != !real
                         || dst["replay_mode"]

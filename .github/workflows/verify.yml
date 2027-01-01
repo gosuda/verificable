@@ -85,7 +85,7 @@ jobs:
         run: |
           cargo +1.100.1 fmt --all --check
           cargo +1.100.1 clippy --locked --all-targets -- -D warnings
-          cargo +1.100.1 clippy --locked --features tokio --lib --test testing --test fault_refund \
+          cargo +1.100.1 clippy --locked --features tokio --lib --test testing --test fault_refund --test turmoil_disk --test turmoil_network \
             --example tokio_refund --example fault_refund -- -D warnings
           cargo +1.100.1 package --locked --list
       - name: Inspect the Cargo archive and install the candidate
@@ -175,7 +175,7 @@ jobs:
           cargo +1.89.0 test --locked --features tokio --lib --target-dir "$RUNNER_TEMP/msrv" -- testing::sim:: testing::dst:: testing::fault::
           cargo +1.89.0 run --locked --features tokio --example tokio_refund --target-dir "$RUNNER_TEMP/msrv"
           cargo +1.89.0 run --locked --features tokio --example fault_refund --target-dir "$RUNNER_TEMP/msrv"
-          cargo +1.89.0 test --locked --features tokio --test history --test recovery --target-dir "$RUNNER_TEMP/msrv"
+          cargo +1.89.0 test --locked --features tokio --test history --test recovery --test turmoil_disk --test turmoil_network --target-dir "$RUNNER_TEMP/msrv"
       - name: Build and test from source before adding the installed CLI to PATH
         if: *rust
         id: bootstrap
@@ -191,13 +191,14 @@ jobs:
         if: *rust
         id: tokio
         run: |
+          python3 -IB ci/tokio_tree.py
           cargo +1.100.1 test --locked --features tokio --lib --test testing -- \
             testing::sim:: testing::dst:: testing::fault:: dst::async_scenarios:: --test-threads=1 | tee "$RUNNER_TEMP/tokio.log"
           grep -Eq '^test testing::sim::.* \.\.\. ok$' "$RUNNER_TEMP/tokio.log"
           grep -Eq '^test testing::dst::tests_runtime::.* \.\.\. ok$' "$RUNNER_TEMP/tokio.log"
-          test "$(grep -Ec '^test dst::async_scenarios::.* \.\.\. ok$' "$RUNNER_TEMP/tokio.log")" -ge 2
-          cargo +1.100.1 test --locked --features tokio --doc -- testing::sim testing::dst testing::fault
-          cargo +1.100.1 test --locked --features tokio --test fault_refund --test history --test recovery
+          test "$(grep -Ec '^test dst::async_scenarios::.* \.\.\. ok$' "$RUNNER_TEMP/tokio.log")" -ge 3
+          cargo +1.100.1 test --locked --features tokio --doc -- testing::sim testing::dst testing::fault testing::turmoil
+          cargo +1.100.1 test --locked --features tokio --test fault_refund --test history --test recovery --test turmoil_disk --test turmoil_network
           cargo +1.100.1 test --locked --features tokio --test incremental_dst
       - name: Reproduce the lost reply and the idempotent retry
         if: *rust

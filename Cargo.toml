@@ -12,7 +12,7 @@ categories = ["development-tools", "command-line-utilities"]
 include = [
     "/src/**/*.rs", "/src/testing/harness/shuttle.lock", "/src/testing/harness/tokio.lock",
     "/tests/**/*.rs", "/cases/*.rs",
-    "/examples/network.rs", "/examples/tokio_refund.rs", "/examples/fault_refund.rs",
+    "/examples/turmoil/*.rs", "/examples/network.rs", "/examples/tokio_refund.rs", "/examples/fault_refund.rs",
     "/examples/minimal_scenario.rs", "/examples/refund_history.rs", "/examples/refund_recovery.rs",
     "/examples/refund_schedule/*.rs",
     "/examples/schedule_cost.rs", "/examples/schedule_cost/*.rs",

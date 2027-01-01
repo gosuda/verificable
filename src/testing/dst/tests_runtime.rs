@@ -16,6 +16,96 @@ fn context() -> Context<'static> {
 }
 
 #[test]
+fn host_restart_rebuilds_the_server_and_each_input_has_its_own_clock() {
+    let ctx = Context {
+        engine: "turmoil",
+        ..context()
+    };
+    let event = turmoil(&ctx, Cases::fixed([1u8, 2]), |world, delay| {
+        let boots = std::rc::Rc::new(Cell::new(0));
+        let starts = boots.clone();
+        world.host("api", move || {
+            let starts = starts.clone();
+            async move {
+                starts.set(starts.get() + 1);
+                std::future::pending().await
+            }
+        });
+        world.restart("api", 3, 4 + usize::from(delay));
+        world.client("reader", async move {
+            ::tokio::time::sleep(Duration::from_millis(12)).await;
+            assert_eq!(boots.get(), 2);
+            Ok(())
+        });
+    })
+    .unwrap();
+    assert_eq!(event["status"], "sampled", "{event}");
+    assert_eq!(event["inputs"], 2);
+    assert_eq!(event["steps"], 0);
+}
+
+#[test]
+fn an_empty_early_or_unfinished_host_check_never_passes() {
+    let ctx = Context {
+        engine: "turmoil",
+        ..context()
+    };
+    let cases = || Cases::fixed([()]);
+    let empty = turmoil(&ctx, cases(), |_, _| {}).unwrap();
+    let early = turmoil(&ctx, cases(), |world, _| {
+        world.host("db", std::future::pending);
+        world.restart("db", 5, 10);
+        world.client("test", async { Ok(()) });
+    })
+    .unwrap();
+    let stuck = turmoil(&ctx, cases(), |world, _| {
+        world.client("test", std::future::pending());
+    })
+    .unwrap();
+    for (event, why) in [
+        (empty, "Blocked"),
+        (early, "External"),
+        (stuck, "StepLimit"),
+    ] {
+        assert_eq!(event["status"], "interrupted", "{event}");
+        assert_eq!(event["interruption"], why);
+        assert!(event["failure"].is_null());
+    }
+}
+
+#[test]
+fn failed_server_does_not_leak_into_a_second_run_or_another_engine() {
+    let ctx = Context {
+        engine: "turmoil",
+        ..context()
+    };
+    let cases = || Cases::fixed([()]).seed(99);
+    let event = turmoil(&ctx, cases(), |world, _| {
+        world.host("db", || async { Err("rejected".into()) });
+        world.client("test", std::future::pending());
+    })
+    .unwrap();
+    assert_eq!(event["status"], "failed");
+    assert!(
+        event["failure"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("rejected")
+    );
+    let record =
+        |event: &Value| Replay::decode(event["failure"]["replay"].as_str().unwrap()).unwrap();
+    let bad = record(&event);
+    let real = tokio(&context(), cases(), |_| async { Err("other".to_string()) }).unwrap();
+    assert!(!bad.different_failure(&record(&real)));
+    let good = turmoil(&ctx, cases(), |world, _| {
+        world.host("db", std::future::pending);
+        world.client("test", async { Ok(()) });
+    })
+    .unwrap();
+    assert_eq!(good["status"], "sampled");
+}
+
+#[test]
 fn real_tokio_starts_fresh_and_executes_the_property_once_per_input() {
     let calls = Cell::new(0);
     let event = tokio(&context(), Cases::fixed([1, 2, 3]), |n| {

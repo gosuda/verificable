@@ -41,13 +41,13 @@ def simulation(t, run):
     require(number(run["duplicates"]) and run["duplicates"] == event["duplicates"])
     require(event["samples"] <= event["paths"] and (not event["samples"] or event["status"] == "sampled"))
     if "seeded_samples" in event or "seeded_starts" in event:
-        require(t["property"] != "tokio" and number(event["seeded_samples"]) and number(event["seeded_starts"]))
+        require(t["property"] not in ("tokio", "turmoil") and number(event["seeded_samples"]) and number(event["seeded_starts"]))
         require(event["seeded_samples"] == event["seeded_starts"] <= event["samples"])
-    if t["property"] in ("sim", "tokio"):
+    if t["property"] in ("sim", "tokio", "turmoil"):
         controlled = t["property"] == "sim"
         require(event["schedule_controlled"] is controlled and event["replay_outcome"] is None)
         require(event["replay_mode"] == ("controlled_path" if controlled else "input_only"))
-    if t["property"] == "tokio":
+    if t["property"] in ("tokio", "turmoil"):
         require(event["status"] == "sampled" and not event["paths"] and not event["steps"])
     else:
         require(event["paths"] >= event["inputs"] and event["steps"])
@@ -103,7 +103,7 @@ def target(name, t, notes):
             if run["status"] == "not_applicable":
                 require(run["name"] in ("schedules", "cancellation") and text(run["reason"]))
         if name == "simulation":
-            require(t["classes"] == [] and t["property"] in ("model", "threads", "sim", "tokio"))
+            require(t["classes"] == [] and t["property"] in ("model", "threads", "sim", "tokio", "turmoil"))
             require(len(runs) == 1 and runs[0]["name"] == ("pbt" if t["property"] == "tokio" else "dst"))
         else:
             classes = t["classes"]

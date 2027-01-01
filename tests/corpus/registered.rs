@@ -110,6 +110,11 @@ fn child(fixture: &str, state: String) -> Result<(), String> {
             |input, _| property(input.initial as u8, &state),
         ),
         #[cfg(feature = "tokio")]
+        "turmoil" => dst::turmoil(ctx, cases, |world, n| {
+            let state = state.clone();
+            world.client("check", async move { Ok(property(n, &state)?) });
+        }),
+        #[cfg(feature = "tokio")]
         "tokio" => dst::tokio(ctx, cases, |n| {
             let state = &state;
             async move {
@@ -214,6 +219,17 @@ fn save(engine: &str, name: &str, event: &Value) -> Value {
         edited["files"][0]["targets"][0]["dst"]["failure"][field] = value;
         assert!(selected.save(dir.path(), &edited.to_string()).is_err());
     }
+    if engine == "turmoil" {
+        for (key, value) in [
+            ("paths", json!(1)),
+            ("steps", json!(1)),
+            ("schedule_controlled", json!(true)),
+        ] {
+            let mut edited = report.clone();
+            edited["files"][0]["targets"][0]["dst"][key] = value;
+            assert!(selected.save(dir.path(), &edited.to_string()).is_err());
+        }
+    }
     let saved = selected.save(dir.path(), &report.to_string()).unwrap();
     let text = fs::read_to_string(dir.path().join(format!("{}.json", saved.id))).unwrap();
     assert!(!text.contains("ignored"));
@@ -308,6 +324,8 @@ fn checks_registered_cases_against_the_saved_path_or_input() -> Result<(), Strin
         ("sim", 4, 16),
         #[cfg(feature = "tokio")]
         ("tokio", 0, 0),
+        #[cfg(feature = "tokio")]
+        ("turmoil", 0, 0),
     ] {
         let event = run(engine, "broken", None, false);
         assert_eq!(event["status"], "failed");
@@ -330,7 +348,7 @@ fn checks_registered_cases_against_the_saved_path_or_input() -> Result<(), Strin
         }
         assert_eq!(retry("missing")["status"], "input_error");
         let once = run(engine, "fixed", Some(&entry), false);
-        if engine == "tokio" {
+        if matches!(engine, "tokio" | "turmoil") {
             assert_eq!(once["status"], "not_reproduced");
             assert_eq!(once["replay_outcome"], "passed");
             assert_eq!(once["paths"], 0);
