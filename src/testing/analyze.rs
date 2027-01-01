@@ -976,6 +976,20 @@ pub(super) fn analyze(source: &str) -> Result<File, Error> {
 
 pub(super) fn selected(source: &str, selection: &generic::Selection<'_>) -> Result<File, Error> {
     let scan = crate::scan_with_calls(source, None)?;
+    with_scan(source, selection, scan)
+}
+
+/// Keep the scalar call inventory limited to the requested root and its helpers.
+pub(super) fn for_calls(source: &str, root: &str) -> Result<File, Error> {
+    let scan = crate::scan_with_calls(source, Some(root))?;
+    with_scan(source, &generic::Selection::Named(root), scan)
+}
+
+fn with_scan(
+    source: &str,
+    selection: &generic::Selection<'_>,
+    scan: crate::CallGraph,
+) -> Result<File, Error> {
     let original = source.strip_prefix('\u{feff}').unwrap_or(source);
     let offset = source.len() - original.len();
     let file = syn::parse_file(original)?;

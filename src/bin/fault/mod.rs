@@ -1,5 +1,6 @@
 //! Black-box fault campaigns on copies of trusted Cargo workspaces.
 mod events;
+mod incremental;
 mod options;
 mod runner;
 mod select;
@@ -86,14 +87,31 @@ impl Report {
         }
     }
 
-    fn print(&self, json: bool) -> Result<(), Failure> {
+    fn print(&self, json: bool, cache: Option<&incremental::Campaign>) -> Result<(), Failure> {
         if json {
-            let result = serde_json::to_string(self).map_err(|e| tool(e.to_string()))?;
-            if result.len() > 16 * 1024 * 1024 {
+            let mut value = serde_json::to_value(self).map_err(|e| tool(e.to_string()))?;
+            verificable::incremental::annotate(&mut value);
+            // Check the output limit before committing evidence. Only the
+            // decimal stored count can grow when the writes succeed.
+            let reserve = if cache.is_some() {
+                usize::MAX.ilog10() as usize
+            } else {
+                0
+            };
+            let mut result = value.to_string();
+            if result.len() + reserve > 16 * 1024 * 1024 {
                 return Err(tool("fault report exceeds 16 MiB. Narrow the scope"));
+            }
+            if let Some(cache) = cache {
+                cache.store();
+                verificable::incremental::annotate(&mut value);
+                result = value.to_string();
             }
             println!("{result}");
             return Ok(());
+        }
+        if let Some(cache) = cache {
+            cache.store();
         }
         for site in &self.sites {
             println!(
@@ -141,20 +159,24 @@ impl Report {
     }
 }
 
-fn execute(options: &Options, report: &mut Report) -> Result<(), Failure> {
+fn execute(
+    options: &Options,
+    report: &mut Report,
+) -> Result<Option<incremental::Campaign>, Failure> {
     let deadline = Instant::now() + options.timeout;
     let root = std::env::current_dir().map_err(|e| tool(e.to_string()))?;
     let sandbox = Sandbox::new(&root).map_err(tool)?;
-    report.sites = select::sites(sandbox.pristine(), options)?;
+    let (sites, key) = incremental::discover(sandbox.pristine(), options)?;
+    report.sites = sites;
     let sites: Vec<_> = report.sites.iter().filter(|s| s.reason.is_none()).collect();
     report.summary.discovered = sites.len();
     report.summary.held = report.sites.len() - sites.len();
     if !options.run {
-        return Ok(());
+        return Ok(None);
     }
     if sites.is_empty() {
         report.incomplete("no eligible fault sites");
-        return Ok(());
+        return Ok(None);
     }
     let selected: Vec<_> = sites.into_iter().take(options.limit).cloned().collect();
     report.summary.selected = selected.len();
@@ -167,7 +189,9 @@ fn execute(options: &Options, report: &mut Report) -> Result<(), Failure> {
     if report.summary.discovered > selected.len() {
         report.incomplete("site limit reached. Narrow --file, --id or --in-diff");
     }
-    runner::campaign(options, &sandbox, deadline, &selected, report)
+    let mut cache = incremental::Campaign::new(key, sandbox.pristine(), &selected, report);
+    runner::campaign(options, &sandbox, deadline, &selected, report, &mut cache)?;
+    Ok(Some(cache))
 }
 
 pub(crate) fn run(args: Vec<OsString>) -> Result<(), Failure> {
@@ -181,7 +205,14 @@ pub(crate) fn run(args: Vec<OsString>) -> Result<(), Failure> {
     let run = options.as_ref().is_ok_and(|o| o.run);
     let result = options.and_then(|o| execute(&o, &mut report));
     report.finish(run, result.as_ref().err());
-    report.print(json)?;
+    // A later limit or unstable trial invalidates all new evidence,
+    // including successful pairs from earlier in this campaign.
+    let cache = result
+        .as_ref()
+        .ok()
+        .and_then(Option::as_ref)
+        .filter(|_| report.exit_code == 6 && verificable::incremental::active());
+    report.print(json, cache)?;
     result?;
     if report.exit_code == 0 {
         Ok(())

@@ -1,8 +1,11 @@
 mod calls;
 mod evidence;
+mod open;
+
+pub(crate) use open::open_goals;
 
 // Only count tactics available in the exact Lean code bundled with the CLI.
-const NATIVE_TACTICS: &[&str] = &[
+pub(crate) const NATIVE_TACTICS: &[&str] = &[
     "grind",
     "omega",
     "simp_all",
@@ -23,7 +26,7 @@ use crate::{
     Error, Mode, Report, Selected, Theorem,
     input::{DirectCalls, Target},
 };
-use std::fmt::Write;
+use std::fmt::{self, Write};
 
 fn indices(positions: &[usize]) -> String {
     positions
@@ -47,6 +50,47 @@ set_option maxHeartbeats 4000000
 namespace subject
 "#;
 
+// Record the source lines as we emit each declaration, including loop
+// proofs and the separate domain theorems. Never infer a plan from a log.
+struct Region {
+    label: String,
+    theorem: usize,
+    tactic: usize,
+}
+
+#[derive(Default)]
+struct Script {
+    text: String,
+    lines: usize,
+    regions: Vec<Region>,
+}
+
+impl Write for Script {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        self.text.push_str(text);
+        self.lines += text.matches('\n').count();
+        Ok(())
+    }
+}
+
+impl Script {
+    fn theorem(&mut self, label: &str, body: fmt::Arguments<'_>) {
+        let theorem = self.lines + 1;
+        writeln!(self, "{body}").unwrap();
+        self.regions.push(Region {
+            label: label.to_owned(),
+            theorem,
+            tactic: self.lines + 1,
+        });
+        writeln!(
+            self,
+            r#"  verificable_goals "{label}" => hax_mvcgen
+    using "vrml""#
+        )
+        .unwrap();
+    }
+}
+
 /// Use hax's theorem statements verbatim except for layout. Never infer a
 /// replacement proposition from the Rust names or the example contracts.
 pub(crate) fn scripts_for(
@@ -55,6 +99,16 @@ pub(crate) fn scripts_for(
     selected: &[Selected],
     direct_calls: &DirectCalls,
 ) -> Result<(String, String), Error> {
+    let (script, audit) = generate(targets, template, selected, direct_calls)?;
+    Ok((script.text, audit))
+}
+
+fn generate(
+    targets: &[Target],
+    template: &str,
+    selected: &[Selected],
+    direct_calls: &DirectCalls,
+) -> Result<(Script, String), Error> {
     let graph = calls::Graph::new(targets, selected, direct_calls)?;
     let mut lines = template
         .lines()
@@ -97,7 +151,8 @@ pub(crate) fn scripts_for(
             statements.len()
         )));
     }
-    let mut script = String::from(PRELUDE);
+    let mut script = Script::default();
+    script.write_str(PRELUDE).unwrap();
     let mut audit = String::from(
         "import VerificableProof\nimport Audit\nimport SpecAudit\nimport Correspondence\nimport CorrespondenceAudit\n",
     );
@@ -131,16 +186,15 @@ pub(crate) fn scripts_for(
         } else {
             String::new()
         };
-        writeln!(
-            script,
-            r#"
-{statement} := by
+        writeln!(script).unwrap();
+        script.theorem(
+            name,
+            format_args!(
+                r#"{statement} := by
   unfold _root_.subject.{name}.spec _root_.subject.{name}{call}
-  unfold _root_.subject.{name}.post{pre}{loop_proof}
-  verificable_goals "{name}" => hax_mvcgen
-    using "vrml""#
-        )
-        .unwrap();
+  unfold _root_.subject.{name}.post{pre}{loop_proof}"#
+            ),
+        );
         writeln!(
             audit,
             r#"
@@ -168,7 +222,7 @@ run_cmd do
             writeln!(audit, "run_cmd Verificable.auditLeaf `subject.{name}").unwrap();
         }
     }
-    script.push_str("\nend subject\n");
+    script.write_str("\nend subject\n").unwrap();
     Ok((script, audit))
 }
 

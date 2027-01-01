@@ -1,7 +1,7 @@
 //! What the tests found, as values, JSON and text. Neither format ever
 //! uses the words of a proof result for a function that was only tested.
 use super::{
-    Generation,
+    CallTestReport, Generation,
     analyze::{self, Function},
     harness::choices::MAX_LENGTH,
     types::Param,
@@ -160,6 +160,10 @@ names! {
         Crashed = "crashed",
         /// This input did not finish within ten seconds.
         TimedOut = "timed_out",
+        /// A reached helper's `requires` was false. Its body did not run.
+        CallRequiresViolated = "call_requires_violated",
+        /// Evaluating a reached helper's `requires` panicked.
+        CallRequiresPanicked = "call_requires_panicked",
     }
 }
 
@@ -423,7 +427,7 @@ impl fmt::Display for TestTarget {
             write!(f, ": {reason}")?;
         }
         for note in &self.notes {
-            write!(f, " note: {note}.")?;
+            write!(f, " note: {}.", note.trim_end_matches('.'))?;
         }
         for run in &self.methods {
             write!(f, "\n  {} {}", run.method, run.status)?;
@@ -601,6 +605,15 @@ impl TestReport {
     // A project can mix editions. Make its replay commands self-contained.
     #[doc(hidden)]
     pub fn text_with_edition(&self, file: &str, explicit: bool) -> String {
+        self.render(file, explicit, None)
+    }
+
+    pub(super) fn render(
+        &self,
+        file: &str,
+        explicit: bool,
+        calls: Option<&CallTestReport>,
+    ) -> String {
         let mut out = String::new();
         let file = replay_path(file);
         let edition = match explicit {
@@ -609,6 +622,9 @@ impl TestReport {
         };
         for target in &self.targets {
             out.push_str(&format!("{target}\n"));
+            if let Some(calls) = calls {
+                calls.write_details(&mut out);
+            }
             if let Some(failure) = &target.failure {
                 if target.dst.is_some() {
                     failure.write_details(&mut out).unwrap();
@@ -635,7 +651,9 @@ impl TestReport {
                 } else {
                     target.name.clone()
                 };
-                let pbt = if target.outside_proof.is_none() {
+                let pbt = if calls.is_some() {
+                    " --pbt --check-calls"
+                } else if target.outside_proof.is_none() {
                     " --pbt"
                 } else {
                     ""

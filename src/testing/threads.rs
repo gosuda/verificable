@@ -185,6 +185,7 @@ pub(super) fn compile_edition(source: &str, edition: super::Edition) -> Result<P
         // The standalone worker only needs the std-only scheduler. Its
         // library-side Lean adapter depends on Cargo and is never called.
         ("schedule/lean.rs", ""),
+        ("schedule/reduction.rs", ""),
         ("wire.rs", include_str!("threads/wire.rs")),
         ("runtime.rs", include_str!("threads/runtime.rs")),
         ("subject.rs", &converted.source),

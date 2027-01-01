@@ -3,16 +3,14 @@ use super::{
     Failure, Generation, Kind, MethodRun, MethodStatus, Status, TestReport, TestTarget, Tester,
     analyze::{File, Function},
     asynchronous,
+    calls::Events,
+    incremental::Work,
     program::{self, Flavor, Program},
     report::Method,
     run::Executable,
 };
 use crate::{Error, process::Runner};
 use std::{fs, path::PathBuf};
-
-fn overlapping(function: &Function) -> bool {
-    function.plan.as_ref().is_ok_and(|p| p.overlap.is_some())
-}
 
 /// A method that still has to run. The others already have a reason.
 fn pending(run: &MethodRun) -> bool {
@@ -26,24 +24,33 @@ impl Tester {
         file: &File,
         runner: &Runner<'_>,
         selected: &[&Function],
-        runnable: &[usize],
+        work: &Work,
         report: &mut TestReport,
     ) -> Result<(), Error> {
         fs::create_dir(runner.dir.join("run"))?;
-        let (tasks, direct): (Vec<usize>, Vec<usize>) =
-            runnable.iter().partition(|&&i| overlapping(selected[i]));
-        let (tokio, tasks): (Vec<usize>, Vec<usize>) = tasks
+        let (tokio, tasks): (Vec<usize>, Vec<usize>) = work
+            .tasks
             .iter()
             .partition(|&&i| selected[i].plan.as_ref().is_ok_and(|p| p.real_tokio()));
         let generate = |indices: &[usize], flavor| {
             let functions: Vec<_> = indices.iter().map(|&i| selected[i]).collect();
-            program::generate(source, file, &functions, flavor, self.edition)
+            if flavor == Flavor::Direct {
+                program::generate_with_hints(
+                    file,
+                    &functions,
+                    flavor,
+                    self.edition,
+                    &work.hints,
+                    None,
+                )
+            } else {
+                program::generate(source, file, &functions, flavor, self.edition)
+            }
         };
-        if !direct.is_empty() {
-            let program = generate(&direct, Flavor::Direct)?;
-            confirm(program.prepare(runner)?)?;
-            let native = self.executable(runner, &program, program.compile(runner)?);
-            for (index, &i) in direct.iter().enumerate() {
+        if !work.direct.is_empty() {
+            let program = generate(&work.direct, Flavor::Direct)?;
+            let native = self.direct(runner, &program)?;
+            for (index, &i) in work.direct.iter().enumerate() {
                 self.check(&mut report.targets[i], index, &native, &native)?;
             }
         }
@@ -140,6 +147,15 @@ impl Tester {
         Ok(())
     }
 
+    pub(super) fn direct<'a>(
+        &self,
+        runner: &'a Runner<'a>,
+        program: &Program,
+    ) -> Result<Executable<'a>, Error> {
+        confirm(program.prepare(runner)?)?;
+        Ok(self.executable(runner, program, program.compile(runner)?))
+    }
+
     fn executable<'a>(
         &self,
         runner: &'a Runner<'a>,
@@ -159,13 +175,13 @@ impl Tester {
 
     /// Run the methods of one function. `interpreted` is the program that
     /// Miri can run. It holds the same functions as `native`.
-    fn check(
+    pub(super) fn check(
         &self,
         target: &mut TestTarget,
         index: usize,
         native: &Executable<'_>,
         interpreted: &Executable<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<Option<Events>, Error> {
         let replay = self
             .replay
             .as_deref()
@@ -174,6 +190,7 @@ impl Tester {
         let mut exhaustive = true;
         let mut error = None;
         let mut local = false;
+        let mut calls = None;
         for run in &mut target.methods {
             if run.method == Method::Miri || !pending(run) {
                 continue;
@@ -201,6 +218,7 @@ impl Tester {
             accepted.extend(finding.accepted);
             *run = finding.run;
             target.failure = finding.failure;
+            calls = finding.calls;
             error = finding.error;
         }
         if target.generation.is_some() && target.methods.iter().all(|run| run.guided == 0) {
@@ -217,7 +235,7 @@ impl Tester {
                 run.status = MethodStatus::Skipped;
                 run.reason = Some("the native test already failed".into());
                 settle(target);
-                return Ok(());
+                return Ok(calls);
             }
             let token = target.failure.as_ref().map(|f| f.replay.as_str());
             let mut finding = match token.or(self.replay.as_deref()) {
@@ -242,7 +260,7 @@ impl Tester {
             target.notes.push(note.into());
         }
         settle(target);
-        error.map_or(Ok(()), Err)
+        error.map_or(Ok(calls), Err)
     }
 }
 

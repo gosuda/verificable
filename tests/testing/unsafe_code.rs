@@ -4,6 +4,7 @@ use super::{command, json, target};
 use serde_json::{Value, json as object};
 use std::process::Command;
 
+#[cfg(unix)]
 const INSTALL: &str =
     "rustup toolchain install nightly-2026-11-25 --profile minimal --component miri,rust-src";
 

@@ -34,7 +34,9 @@ mod correspondence;
 mod dependencies;
 mod environment;
 mod guard;
+pub mod incremental;
 mod input;
+pub mod inspect;
 mod loops;
 mod methods;
 mod preconditions;
@@ -190,7 +192,7 @@ pub struct Verifier {
     /// Print the stage and command to standard error.
     pub verbose: bool,
     /// Share pinned Lake packages and Vermilion build outputs between runs.
-    /// Defaults to true. The subject, proofs, audit and replay always run afresh.
+    /// Defaults to true. Setting this to false also disables result reuse.
     pub reuse_dependencies: bool,
 }
 
@@ -218,7 +220,7 @@ pub fn verify_contracts(source: &str) -> Result<Report, Error> {
 }
 
 impl Verifier {
-    /// Check a fresh Rust 2024 extraction using the pinned Lean toolchain and tactic modules.
+    /// Check Rust 2024 with the pinned Lean tools or reuse matching audited evidence.
     pub fn verify(&self, source: &str) -> Result<Report, Error> {
         self.verify_in_edition(source, Edition::default())
     }
@@ -249,15 +251,20 @@ impl Verifier {
         require_contracts: bool,
         edition: Edition,
     ) -> Result<Report, Error> {
-        let start = Instant::now();
-        let input = input::parse(source)?;
-        input.check_assumptions()?;
-        if require_contracts && input.mode != Mode::Contracts {
-            return Err(Error::Input(
-                "explicit hax_lib::ensures contracts required".into(),
-            ));
-        }
-        self.run(start, source, &input, None, edition)
+        crate::inspect::verification(|| {
+            let start = Instant::now();
+            let input = input::parse(source)?;
+            input.check_assumptions()?;
+            input.check_loop_names()?;
+            if require_contracts && input.mode != Mode::Contracts {
+                return Err(Error::Input(
+                    "explicit hax_lib::ensures contracts required".into(),
+                ));
+            }
+            incremental::automatic(self.keep.is_none() && self.reuse_dependencies, || {
+                self.run(start, source, &input, None, edition)
+            })
+        })
     }
 
     fn run(
@@ -269,7 +276,18 @@ impl Verifier {
         edition: Edition,
     ) -> Result<Report, Error> {
         let manifest = project::SubjectManifest::new(edition)?;
-        self.workspace(start, |runner| {
+        let mut entry = if inspect::requested() {
+            // Keep the dependency cache and accounting, but never read or
+            // write an incremental proof result for a declaration query.
+            incremental::Entry::new(incremental::Method::Lean, "inspect", None)
+        } else {
+            incremental::lean::entry(self, original, input, scope, edition)
+        };
+        if let Some(report) = entry.lookup(|value| incremental::lean::decode(value, input)) {
+            incremental::theorems(report.theorems.len(), true);
+            return Ok(report);
+        }
+        let report = self.workspace(start, |runner| {
             if let Some(scan) = scope {
                 fs::write(runner.dir.join("selection.json"), scan.json().to_string())?;
             }
@@ -281,7 +299,12 @@ impl Verifier {
                 scope.map(|graph| &graph.scan),
                 &manifest,
             )
-        })
+        })?;
+        if incremental::active() {
+            incremental::theorems(report.theorems.len(), false);
+            entry.store(&incremental::lean::encode(&report));
+        }
+        Ok(report)
     }
 
     /// Proofs and tests share the private directory, its cleanup after an

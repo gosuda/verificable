@@ -204,7 +204,7 @@ fn exclusion_check(excluded: &[(String, String)]) -> String {
     )
 }
 
-fn test_source(registration: &Registration, own_library: bool) -> String {
+fn test_source(registration: &Registration, own_library: bool, accounting: bool) -> String {
     let (marker, test) = if own_library {
         (SELF_MARKER, SELF_TEST)
     } else {
@@ -229,21 +229,49 @@ fn test_source(registration: &Registration, own_library: bool) -> String {
         ));
     }
     let exclusions = exclusion_check(&registration.excluded);
-    // Keep the original 2024 call byte for byte. A package-aware test
-    // resolves the edition again after the header and scope checks.
-    let proof = match registration.template {
-        ProofTemplate::Rust2024 => format!(
-            r#"    let report = verificable::verify_pinned_scope(
+    // Older libraries still need the original registration, byte for byte.
+    let (setup, call) = match registration.template {
+        ProofTemplate::Rust2024 => (
+            "",
+            format!(
+                r#"verificable::verify_pinned_scope(
         &source, {function:?}, expected, Scope::{scope:?}, conditional,
-    )?;"#
+    )"#
+            ),
         ),
-        ProofTemplate::PackageEdition => format!(
+        ProofTemplate::PackageEdition => (
             r#"    let package = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let edition = verificable::testing::Edition::of_package(package)?;
-    let report = verificable::Verifier::default().verify_pinned_scope_in_edition(
+"#,
+            format!(
+                r#"verificable::Verifier::default().verify_pinned_scope_in_edition(
         &source, {function:?}, expected, Scope::{scope:?}, conditional, edition,
-    )?;"#
+    )"#
+            ),
         ),
+    };
+    let (proof, counts) = if accounting {
+        (
+            format!(
+                r#"{setup}    let check = || {call};
+    let (report, replayed, reused) = if let Some(mode) = verificable::incremental::default_mode() {{
+        let (result, counts) = verificable::incremental::run(mode, check);
+        (result?, counts.replayed_now, counts.reused_theorems)
+    }} else {{
+        let result = check()?;
+        let replayed = result.theorems.len();
+        (result, replayed, 0)
+    }};
+    assert_eq!(replayed + reused, report.theorems.len());"#
+            ),
+            r#"    println!("replayed {replayed} theorem(s)");
+    println!("reused {reused} theorem(s)");"#,
+        )
+    } else {
+        (
+            format!("{setup}    let report = {call}?;"),
+            r#"    println!("replayed {} theorem(s)", report.theorems.len());"#,
+        )
     };
     let body = format!(
         r#"extern crate verificable;
@@ -282,7 +310,7 @@ fn verify_source() -> Result<(), Box<dyn std::error::Error>> {{
         let closer = if proof.used_vrml() {{ "vrml" }} else {{ "hax_mvcgen" }};
         println!("{{}} goals={{}} closed_by={{closer}}", proof.name, proof.conditions);
     }}
-    println!("replayed {{}} theorem(s)", report.theorems.len());
+{counts}
     Ok(())
 }}
 "#
@@ -456,7 +484,24 @@ pub(super) fn register(input: &Path, function: Option<&str>) -> Result<(), Strin
         super::describe(&scan);
     }
     let registration = Registration::from_scan(template, &file, function, &source, &scan)?;
-    let contents = test_source(&registration, manifest.own_library);
+    // Repeating init after upgrading a dependency preserves a previously
+    // generated registration. Never infer compatibility from a marker alone.
+    let legacy = test_source(&registration, manifest.own_library, false);
+    let previous = if manifest.accounting
+        && fs::symlink_metadata(TEST)
+            .is_ok_and(|m| m.is_file() && m.len() <= legacy.len() as u64 * 2)
+    {
+        fs::read(TEST).ok()
+    } else {
+        None
+    };
+    let accounting = manifest.accounting
+        && !previous.is_some_and(|prior| checkout_text(&legacy, &prior).as_bytes() == prior);
+    let contents = if accounting {
+        test_source(&registration, manifest.own_library, true)
+    } else {
+        legacy
+    };
     verificable::check_source_limits(&contents)
         .map_err(|e| format!("cannot register {TEST}: {e}"))?;
     install(&contents, &original, manifest.update.as_deref(), &slot)
@@ -471,7 +516,16 @@ pub(super) fn register(input: &Path, function: Option<&str>) -> Result<(), Strin
     println!(
         "Removing all contracts switches a standalone check to panic freedom. A registered contract test will fail."
     );
-    println!("The shared cache reuses dependencies only. Every test run checks fresh proofs.");
+    if manifest.accounting || manifest.own_library {
+        println!(
+            "Matching proof evidence can be reused. Set VERIFICABLE_INCREMENTAL=fresh to force a new replay."
+        );
+        if !accounting {
+            println!(
+                "This existing registration prints the total theorem count. See the incremental log for reused evidence."
+            );
+        }
+    }
     if scan.scope == Scope::Partial {
         println!("Partial coverage pins production exclusions by kind, name and count.");
     }

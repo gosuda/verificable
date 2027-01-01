@@ -26,7 +26,7 @@ const MANIFEST: &str = include_str!("../lean/lake-manifest.json");
 const HAX_REV: &str = "commit=c11a456ec29ac39154cd5e98bc5a9dab26496b39";
 const LEAN_REV: &str = "611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9";
 // The toolchain and Cargo that hax 0.5.1 always uses to compile the subject.
-const HAX_TOOLCHAIN: &str = "nightly-2026-11-25";
+pub(crate) const HAX_TOOLCHAIN: &str = "nightly-2026-11-25";
 const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
 const MACROS: [&str; 3] = ["hax-lib", "hax-lib-macros", "hax-lib-macros-types"];
 
@@ -674,14 +674,13 @@ fn build_and_prove(
     if runner.dir.join("messages.log").metadata()?.len() > 4 * 1024 * 1024 {
         return Err(Error::Evidence("oversized proof transcript".into()));
     }
-    let log = runner.run(
-        lean,
-        "prove",
-        "lean",
-        &["--run", "Diagnostics.lean", "../../messages.log"],
-    )?;
+    let mut args = vec!["--run", "Diagnostics.lean", "../../messages.log"];
+    args.extend_from_slice(proof::NATIVE_TACTICS);
+    let log = runner.run(lean, "prove", "lean", &args)?;
     match (failed, log.lines().last()) {
-        (Some(_), Some("DIAGNOSTICS OPEN")) => return Err(Error::OpenGoals { diagnostic: log }),
+        (Some(_), Some("DIAGNOSTICS OPEN")) => {
+            return Err(proof::open_goals(lean, input, selected, log));
+        }
         (Some(status), _) => {
             return Err(Error::Tool {
                 stage: "prove",
@@ -738,7 +737,12 @@ fn build_and_prove(
         &["env", "leanchecker", "-v", "VerificableProof"],
         lock,
     );
-    related.replayed(replay)
+    let report = related.replayed(replay)?;
+    if crate::inspect::requested() {
+        crate::inspect::Plan::new(input, selected, &report, &log, &audit)?
+            .inspect(runner, lean, lock)?;
+    }
+    Ok(report)
 }
 
 #[cfg(test)]

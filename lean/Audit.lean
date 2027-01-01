@@ -314,7 +314,9 @@ elab "verificable_goals " fn:str " => " generate:tactic
     unless ["vrml", "grind", "skip"].contains closer do throwError "unexpected discharger"
     let .ok syntaxTree := Parser.runParserCategory (← getEnv) `tactic closer
       | throwError "unavailable discharger {closer}"
-    let step : TSyntax `tactic := ⟨syntaxTree⟩
+    -- Reparse a single name, then report errors at its original use in
+    -- the proof file. The parser's own input always starts on line one.
+    let step : TSyntax `tactic := ⟨syntaxTree.copyHeadTailInfoFrom tacticName.raw⟩
     -- all_goals on a singleton triggers the unused-tactic linter.
     if goals.length == 1 then evalTactic step
     else evalTactic (← `(tactic| all_goals $step:tactic))

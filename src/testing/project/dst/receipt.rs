@@ -6,11 +6,11 @@ use super::{
 };
 use crate::testing::{
     Failure, Generation, Kind,
-    dst::{CONTROLS, RECEIPT, thread_stage},
+    dst::{CONTROLS, RECEIPT, digest, thread_stage},
 };
 use serde::Deserialize;
 use serde_json::json;
-use std::process::{ExitStatus, Stdio};
+use std::process::Stdio;
 
 #[derive(Deserialize)]
 struct Counts {
@@ -133,7 +133,162 @@ fn async_receipt(engine: &str, event: &Value, counts: &Counts, retry: bool) -> b
         && event.get("replay_outcome") == Some(&outcome)
 }
 
+// Called only after record has checked the scope and coverage. Require the
+// current, closed success schema before persisting anything from a child.
+fn success(target: &TestTarget, seed: u64, cases: Option<usize>) -> Option<&Value> {
+    let event = target.dst.as_ref()?;
+    let run = target.methods.first()?;
+    let fields = event.as_object()?;
+    let sim = target.property == "sim";
+    let probes = event["probes"].as_u64()?;
+    // Only generated cases spend probes or skip duplicates. They can be
+    // sampled even if all schedules were exhaustive. Fixed lists ignore --cases.
+    let generated =
+        probes != 0 || run.duplicates > 0 || event["status"] == "sampled" && event["samples"] == 0;
+    let valid_probes = match target.generation {
+        Some(Generation::Direct) => matches!(probes, 4 | 6 | 8 | 10),
+        Some(Generation::Partial) => matches!(probes, 8 | 12 | 16 | 20),
+        Some(Generation::Filter) => matches!(probes, 0 | 4 | 6 | 8 | 10),
+        None => probes == 0,
+    };
+    if target.status != Status::Tested
+        || run.status != MethodStatus::Passed
+        || target.failure.is_some()
+        || target.reason.is_some()
+        || !matches!(target.property, "model" | "sim" | "threads")
+        || event["seed"] != seed
+        || !event["seeded_samples"].is_u64()
+        || event["seeded_samples"] != event["seeded_starts"]
+        || event["steps"].as_u64()? < event["paths"].as_u64()?
+        || !valid_probes
+        || generated
+            && (event["status"] == "passed" || cases.is_some_and(|n| run.inputs > n as u64))
+        || !fields.keys().all(|name| match name.as_str() {
+            "protocol" | "package" | "name" | "engine" | "status" | "seed" | "inputs"
+            | "generation" | "probes" | "attempts" | "rejected" | "duplicates" | "exhausted"
+            | "paths" | "samples" | "steps" | "interrupted" | "failures" | "failure" | "error"
+            | "interruption" | "seeded_samples" | "seeded_starts" => true,
+            "schedule_controlled" | "replay_mode" | "replay_outcome" => sim,
+            _ => false,
+        })
+    {
+        return None;
+    }
+    Some(event)
+}
+
+pub(super) fn payload(target: &TestTarget, seed: u64, cases: Option<usize>) -> Option<Value> {
+    let mut value = success(target, seed, cases)?.clone();
+    for field in ["package", "name"] {
+        value[field] = json!(digest(&value[field]));
+    }
+    Some(value)
+}
+
+#[test]
+fn cached_success_must_match_the_current_declaration_and_every_counter() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = dir.path().join("Cargo.toml");
+    let src = dir.path().join(super::SOURCE);
+    fs::create_dir(src.parent().unwrap()).unwrap();
+    fs::write(&manifest, "").unwrap();
+    fs::write(
+        &src,
+        "v::dst_test!(private_name, model, Cases::fixed([1,2]), start, observe);",
+    )
+    .unwrap();
+    let package = json!({
+        "name":"private_pkg", "id":"pkg", "manifest_path":manifest, "edition":"2021",
+        "targets":[{"name":super::NAME, "src_path":src, "edition":"2021", "kind":["test"], "test":true}]
+    });
+    let suite = Suite::discover(&package, super::Edition::Rust2021)
+        .unwrap()
+        .unwrap();
+    let target = &suite.declared.as_ref().unwrap()[0];
+    let options = Options::default();
+    let mut run = target.clone();
+    suite
+        .record(
+            &mut run,
+            &options,
+            json!({
+                "protocol":1, "package":"private_pkg", "name":"private_name", "engine":"model",
+                "status":"passed", "seed":0, "generation":null, "inputs":2, "attempts":2,
+                "rejected":0, "duplicates":0, "probes":0, "exhausted":false, "paths":2,
+                "samples":0, "steps":2, "seeded_samples":0, "seeded_starts":0, "failures":0,
+                "interrupted":false, "interruption":null, "failure":null, "error":null
+            }),
+        )
+        .unwrap();
+    let saved = payload(&run, 0, None).unwrap();
+    assert!(!saved.to_string().contains("private_"));
+    let restore = |value: &Value| suite.restore(target, &options, 0, value);
+    assert_eq!(restore(&saved).unwrap().dst, run.dst);
+    assert!(suite.restore(target, &options, 1, &saved).is_none());
+    let limited = Options {
+        cases: Some(1),
+        ..Options::default()
+    };
+    assert!(suite.restore(target, &limited, 0, &saved).is_some());
+    let mut generated = saved.clone();
+    generated["status"] = json!("sampled");
+    assert!(suite.restore(target, &limited, 0, &generated).is_none());
+    for key in saved.as_object().unwrap().keys() {
+        let mut bad = saved.clone();
+        bad.as_object_mut().unwrap().remove(key);
+        assert!(restore(&bad).is_none(), "missing {key}");
+    }
+    for (key, value) in [
+        ("status", json!("empty")),
+        ("name", json!("other")),
+        ("package", json!("other")),
+        ("engine", json!("sim")),
+        ("attempts", json!(1)),
+        ("duplicates", json!(1)),
+        ("inputs", json!(0)),
+        ("paths", json!(0)),
+        ("steps", json!(1)),
+        ("samples", json!(1)),
+        ("seeded_starts", json!(1)),
+        ("failures", json!(1)),
+        ("exhausted", json!(true)),
+        ("interrupted", json!(true)),
+        ("failure", json!({})),
+        ("error", json!("secret")),
+        ("extra", json!("secret")),
+    ] {
+        let mut bad = saved.clone();
+        bad[key] = value;
+        assert!(restore(&bad).is_none(), "{key}");
+    }
+    run.dst.as_mut().unwrap()["extra"] = json!("secret");
+    assert!(payload(&run, 0, None).is_none());
+}
+
 impl Suite {
+    pub(super) fn restore(
+        &self,
+        target: &TestTarget,
+        options: &Options,
+        seed: u64,
+        event: &Value,
+    ) -> Option<TestTarget> {
+        if options.replay.is_some()
+            || !matches!(event["status"].as_str(), Some("passed" | "sampled"))
+            || event["package"] != digest(&self.package)
+            || event["name"] != digest(&target.name)
+        {
+            return None;
+        }
+        let mut event = event.clone();
+        event["package"] = json!(self.package);
+        event["name"] = json!(target.name);
+        let mut restored = target.clone();
+        self.record(&mut restored, options, event).ok()?;
+        success(&restored, seed, options.cases)?;
+        Some(restored)
+    }
+
     pub(super) fn execute(
         &self,
         runner: &Runner<'_>,
@@ -166,8 +321,13 @@ impl Suite {
         }
         let status = runner.run_command(cmd, "dst-test", None)?;
         let text = build::read(&dir.join(RECEIPT))?;
-        let event = serde_json::from_str(&text).map_err(|_| missing())?;
-        let result = self.record(target, options, status, event);
+        let event: Value = serde_json::from_str(&text).map_err(|_| missing())?;
+        let passed = matches!(event["status"].as_str(), Some("passed" | "sampled"));
+        let result = if status.code() == Some(if passed { 0 } else { 101 }) {
+            self.record(target, options, event)
+        } else {
+            Err(missing())
+        };
         if runner.verbose
             && let Err(Error::Evidence(reason)) = &result
         {
@@ -180,11 +340,9 @@ impl Suite {
         &self,
         target: &mut TestTarget,
         options: &Options,
-        exit: ExitStatus,
         event: Value,
     ) -> Result<(), Error> {
         let status = event["status"].as_str().ok_or_else(missing)?;
-        let passed = matches!(status, "passed" | "sampled");
         let real = target.property == "tokio";
         let run_error = if real {
             "Tokio property test failed to run"
@@ -195,7 +353,6 @@ impl Suite {
             || event["name"] != target.name
             || event["package"] != self.package
             || event["engine"] != target.property
-            || exit.code() != Some(if passed { 0 } else { 101 })
         {
             return Err(missing());
         }

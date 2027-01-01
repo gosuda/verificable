@@ -84,7 +84,7 @@ fn parts(header: &str) -> Option<[Option<String>; 3]> {
     Some(result)
 }
 
-fn decode(text: &str) -> Option<(Registration, bool)> {
+fn decode(text: &str) -> Option<(Registration, bool, bool)> {
     let own_library = match text.lines().next()? {
         MARKER => false,
         super::SELF_MARKER => true,
@@ -149,9 +149,13 @@ fn decode(text: &str) -> Option<(Registration, bool)> {
         excluded,
     };
     // Never patch a template, trust a marker alone or discard other tests.
+    let accounting = fields.0.contains_key("check");
     (!saved.targets.is_empty()
-        && checkout_text(&test_source(&saved, own_library), text.as_bytes()) == text)
-        .then_some((saved, own_library))
+        && checkout_text(
+            &test_source(&saved, own_library, accounting),
+            text.as_bytes(),
+        ) == text)
+        .then_some((saved, own_library, accounting))
 }
 
 fn preview(
@@ -337,7 +341,7 @@ fn replace(
 pub(super) fn run(apply: bool) -> Result<(), String> {
     test_permissions().map_err(|e| format!("cannot inspect {TEST}: {e}"))?;
     let original = fs::read_to_string(TEST).map_err(|e| format!("cannot read {TEST}: {e}"))?;
-    let (old, own_library) = decode(&original).ok_or(REFUSE)?;
+    let (old, own_library, accounting) = decode(&original).ok_or(REFUSE)?;
     let (path, file) = package_file(Path::new(&old.file))?;
     if file != old.file {
         return Err("registered source path now resolves to a different file".into());
@@ -346,7 +350,7 @@ pub(super) fn run(apply: bool) -> Result<(), String> {
     let function = old.function.as_deref();
     let scan = verificable::scan(&source, function).map_err(|e| e.to_string())?;
     let new = Registration::from_scan(old.template, &file, function, &source, &scan)?;
-    let updated = test_source(&new, own_library);
+    let updated = test_source(&new, own_library, accounting);
     let updated = checkout_text(&updated, original.as_bytes());
     println!("Registration comparison only. No proof was run.");
     preview(&old, &new, &scan, &source)?;
@@ -367,7 +371,7 @@ pub(super) fn run(apply: bool) -> Result<(), String> {
     }
     let slot = old.template.slot();
     let plan = cargo::manifest_plan(&manifest, &slot)?;
-    if plan.own_library != own_library {
+    if plan.own_library != own_library || (accounting && !plan.accounting) {
         return Err(REFUSE.into());
     }
     if plan.update.is_some() {

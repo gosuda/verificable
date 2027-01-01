@@ -1,5 +1,7 @@
 //! Verification output is separate from the scan protocol. Only a Report,
 //! which the library returns after audit and replay, can supply theorems.
+pub(super) mod claims;
+pub(crate) mod goals;
 use serde_json::{Value, json};
 use verificable::{CallGraph, Error, Scope, SelectionReport, Theorem, testing::Edition};
 
@@ -92,7 +94,17 @@ pub(super) fn reject(
     failure: Failure<'_>,
     edition: Option<Edition>,
 ) -> (u8, String) {
-    write_error(base(strict, scan, edition), failure)
+    let mut value = base(strict, scan, edition);
+    if let Failure::Verify(error @ Error::OpenGoals { .. }) = failure {
+        value["open_goals"] = json!(open_goals(scan, error));
+    }
+    write_error(value, failure)
+}
+
+pub(super) fn open_goals(graph: Option<&CallGraph>, error: &Error) -> goals::OpenGoals {
+    graph
+        .and_then(|g| goals::identify(g, error.open_obligations(), 0, |t| Some(t.name.clone())))
+        .unwrap_or_else(goals::OpenGoals::unknown)
 }
 
 fn write_error(mut value: Value, failure: Failure<'_>) -> (u8, String) {
@@ -107,6 +119,7 @@ fn write_error(mut value: Value, failure: Failure<'_>) -> (u8, String) {
     });
     value["exit_code"] = json!(code);
     value["error"] = json!({"kind": kind, "stage": stage, "message": message});
+    verificable::incremental::annotate(&mut value);
     println!("{value}");
     (code, message.into())
 }
@@ -130,6 +143,7 @@ pub(super) fn verified(
     selection: &SelectionReport,
     graph: &CallGraph,
     edition: Edition,
+    inspection: Option<&verificable::inspect::Inspection>,
 ) -> Result<(), (u8, String)> {
     let SelectionReport { report, scan } = selection;
     let mut value = base(strict, Some(graph), Some(edition));
@@ -164,6 +178,9 @@ pub(super) fn verified(
             }
         }
     }
+    if let Some(listing) = inspection {
+        value["inspection"] = json!(listing);
+    }
     value["theorems"] = Value::Array(theorems);
     value["replayed"] = json!(report.theorems.len());
     value["rungs"] = json!(report.rungs);
@@ -176,6 +193,7 @@ pub(super) fn verified(
     value["status"] = json!("verified");
     value["exit_code"] = json!(0);
     value["error"] = Value::Null;
+    verificable::incremental::annotate(&mut value);
     println!("{value}");
     Ok(())
 }

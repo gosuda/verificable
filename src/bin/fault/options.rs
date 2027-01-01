@@ -5,6 +5,7 @@ pub(super) const HELP: &str = "\
 cargo verificable fault [--list | --run] [--file PATH | --in-diff FILE]
     [--package NAME] [--lib | --test NAME] [--limit N] [--timeout SECONDS]
     [--id ID] [--nth N] [--action fail|lose-response|partial-write] [--json]
+    [--incremental | --fresh]
 
 Preview candidate Result boundaries under src/ without running project code.
 --file selects an exact project-relative Rust source path. --in-diff selects
@@ -15,19 +16,24 @@ Cargo tests only. Run at the root of a trusted, locked Cargo project.
 have the privileges of the caller. Real external side effects can repeat.
 Use disposable fixtures. Copies do not isolate files outside the project.
 Two clean runs and two observation runs must agree before injecting a fault.
+--incremental reuses confirmed passes from complete campaigns. --fresh
+repeats all checks and updates saved passes. Both rescan the current sites.
 --limit caps sites and fault attempts separately (default 5, maximum 256).
 --timeout bounds the entire run in seconds (default 180). --nth is a
 one-based call number across the serial Cargo run and requires --id.
-A retry checks the site and rediscovers the call. Scheduling can change.
+Ordinary retries rediscover the call. Scheduling can change.
 A test failure needs review. Passing tests do not establish recovery.
 
 Exit 0 preview, 6 tested, 7 test failed, 8 incomplete or no observed fault,
 2 invalid request, 3 tool or evidence error, 124 timeout.";
 
-#[derive(Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub(super) struct Options {
     pub run: bool,
     pub file: Option<String>,
+    // The result key binds the patch bytes. A runner's temporary file name
+    // may change between CI jobs without changing the selection.
+    #[serde(skip)]
     pub diff: Option<PathBuf>,
     pub limit: usize,
     pub timeout: Duration,

@@ -147,20 +147,19 @@ fn locked_version(
 
 // With no resolved version, require a lower bound that guarantees the new
 // registration API. Never create a lockfile or fetch a dependency during init.
-fn requires_api(req: &VersionReq, slot: &Slot) -> bool {
+fn requires_api(req: &VersionReq, min: &Version) -> bool {
     req.comparators.iter().any(|c| {
         if matches!(c.op, Op::Less | Op::LessEq) {
             return false;
         }
         let mut lower = Version::new(c.major, c.minor.unwrap_or(0), c.patch.unwrap_or(0));
         lower.pre = c.pre.clone();
-        let min = slot.min_api();
         let below = Version::new(min.major, min.minor, min.patch.saturating_sub(1));
-        lower >= min || (c.op == Op::Greater && min.patch > 0 && lower == below)
+        lower >= *min || (c.op == Op::Greater && min.patch > 0 && lower == below)
     })
 }
 
-fn check_dependency(package: &Value, workspace: &Path, slot: &Slot) -> Result<(), String> {
+fn check_dependency(package: &Value, workspace: &Path, slot: &Slot) -> Result<bool, String> {
     let mut dependencies = package["dependencies"]
         .as_array()
         .ok_or(ADD)?
@@ -175,6 +174,7 @@ fn check_dependency(package: &Value, workspace: &Path, slot: &Slot) -> Result<()
         })
         .peekable();
     dependencies.peek().ok_or(ADD)?;
+    let mut accounting = true;
     for dependency in dependencies {
         let req = VersionReq::parse(dependency["req"].as_str().ok_or(ADD)?)
             .map_err(|_| slot.upgrade())?;
@@ -187,15 +187,16 @@ fn check_dependency(package: &Value, workspace: &Path, slot: &Slot) -> Result<()
         } else {
             locked_version(package, workspace, slot)?
         };
-        let supported = match resolved {
-            Some(version) => version >= slot.min_api() && req.matches(&version),
-            None => requires_api(&req, slot),
+        let supports = |min: &Version| match &resolved {
+            Some(version) => version >= min && req.matches(version),
+            None => requires_api(&req, min),
         };
-        if !supported {
+        accounting &= supports(&Version::new(0, 6, 0));
+        if !supports(&slot.min_api()) {
             return Err(slot.upgrade());
         }
     }
-    Ok(())
+    Ok(accounting)
 }
 
 // An integration test can use its own package's library. A matching crate
@@ -285,6 +286,7 @@ fn parse_manifest(original: &str) -> Result<Table, String> {
 pub(super) struct ManifestPlan {
     pub update: Option<String>,
     pub own_library: bool,
+    pub accounting: bool,
 }
 
 pub(super) fn manifest_plan(original: &str, slot: &Slot) -> Result<ManifestPlan, String> {
@@ -304,9 +306,9 @@ pub(super) fn manifest_plan(original: &str, slot: &Slot) -> Result<ManifestPlan,
     if !declared && !own_library {
         return Err(ADD.into());
     }
-    if declared {
-        check_dependency(&info, &workspace, slot)?;
-    }
+    // The reviewed base CLI regenerates our own registration byte for
+    // byte. Its replay counts come from the library's accounting log.
+    let accounting = declared && check_dependency(&info, &workspace, slot)? && !own_library;
     let present = registered(&info, slot)?;
     let tests = doc.get("test").and_then(toml::Value::as_array);
     // Cargo metadata does not expose harness=false and can omit incomplete targets.
@@ -325,6 +327,7 @@ pub(super) fn manifest_plan(original: &str, slot: &Slot) -> Result<ManifestPlan,
         return Ok(ManifestPlan {
             update: None,
             own_library,
+            accounting,
         });
     }
     let eol = if original.contains("\r\n") {
@@ -347,6 +350,7 @@ pub(super) fn manifest_plan(original: &str, slot: &Slot) -> Result<ManifestPlan,
     Ok(ManifestPlan {
         update: Some(updated),
         own_library,
+        accounting,
     })
 }
 

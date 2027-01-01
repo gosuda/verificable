@@ -47,6 +47,15 @@ pub(super) fn run(args: Vec<OsString>) -> Result<(), (u8, String)> {
             ));
         }
         if opts.prove {
+            if verificable::incremental::active() {
+                if inventory.unresolved.is_empty() {
+                    let ids =
+                        fingerprint::Fingerprints::new(&inventory.sources, &build.context.settings);
+                    verificable::incremental::bind(ids.build_sha256.as_bytes());
+                } else {
+                    verificable::incremental::bypass();
+                }
+            }
             proof::prove(
                 &mut inventory,
                 &build.context.settings.identity.edition,

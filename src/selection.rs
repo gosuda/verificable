@@ -2,6 +2,8 @@
 //! Both scan and verification use this same analysis of the same input bytes.
 mod calls;
 mod context;
+mod diagnostics;
+mod partition;
 #[cfg(test)]
 mod semantics;
 
@@ -277,6 +279,23 @@ struct Candidate<'a> {
 }
 
 fn select<'a>(source: &'a str, function: Option<&str>) -> Result<Selection<'a>, Error> {
+    select_group(source, function, None)
+}
+
+fn select_group<'a>(
+    source: &'a str,
+    function: Option<&str>,
+    group: Option<HashSet<&str>>,
+) -> Result<Selection<'a>, Error> {
+    Ok(select_source(source, function, group)?.0)
+}
+
+// The scan diagnostic also needs the exact parsed file, before any projection.
+fn select_source<'a>(
+    source: &'a str,
+    function: Option<&str>,
+    group: Option<HashSet<&str>>,
+) -> Result<(Selection<'a>, syn::File, usize), Error> {
     crate::guard::source(source)?;
     let file = syn::parse_file(source)?;
     let ctx = Context::new(&file);
@@ -360,12 +379,14 @@ fn select<'a>(source: &'a str, function: Option<&str>) -> Result<Selection<'a>, 
     let (scan, input) = if let Some(root) = function {
         let requested = input::calls::reachable(root, &edges);
         assemble(None, items, ctx.blockers, function, Some(requested))
+    } else if group.is_some() {
+        assemble(None, items, ctx.blockers, None, group)
     } else {
         let original = input::parse_with_calls(source, edges).ok();
         assemble(original, items, ctx.blockers, None, None)
     }?;
     let graph = CallGraph::new(scan, function, input.direct_calls.clone(), &file, offset)?;
-    Ok(Selection { graph, input })
+    Ok((Selection { graph, input }, file, offset))
 }
 
 fn method_item<'a>(
@@ -737,13 +758,27 @@ impl Verifier {
         edition: Edition,
         validate: impl FnOnce(&Scan) -> Result<(), Error>,
     ) -> Result<SelectionReport, Error> {
-        let start = Instant::now();
-        let Selection { graph, input } = select(projection, function)?;
-        validate(&graph)?;
-        let report = self.run(start, original, &input, Some(&graph), edition)?;
-        Ok(SelectionReport {
-            report,
-            scan: graph.scan,
+        crate::inspect::verification(|| {
+            let start = Instant::now();
+            let Selection { graph, input } = select(projection, function)?;
+            validate(&graph)?;
+            input.check_loop_names()?;
+            crate::incremental::automatic(self.keep.is_none() && self.reuse_dependencies, || {
+                let parts = (crate::incremental::active()
+                    && self.keep.is_none()
+                    && self.reuse_dependencies)
+                    .then(|| partition::split(projection, &graph))
+                    .flatten();
+                let report = if let Some(parts) = parts {
+                    partition::verify(self, start, original, &graph, parts, edition)?
+                } else {
+                    self.run(start, original, &input, Some(&graph), edition)?
+                };
+                Ok(SelectionReport {
+                    report,
+                    scan: graph.scan,
+                })
+            })
         })
     }
 }

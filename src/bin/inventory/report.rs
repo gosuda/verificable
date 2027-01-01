@@ -125,17 +125,16 @@ impl Review {
 
 pub(super) fn failure(review: Option<&Review>, (code, reason): &Failure) {
     let checks = review.map(|r| r.check(&[], false)).unwrap_or_default();
-    println!(
-        "{}",
-        json!({
-            "version": env!("CARGO_PKG_VERSION"),
-            "scope": "cargo-target", "verified": false, "project_verified": false,
-            "inventory_complete": false, "exit_code": code, "error": reason,
-            "status": if *code == 2 { "input_error" } else { "tool_error" },
-            "build": null, "fingerprints": null, "items": [], "replayed": 0,
-            "required": checks, "required_met": review.map(|_| false),
-        })
-    );
+    let mut value = json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "scope": "cargo-target", "verified": false, "project_verified": false,
+        "inventory_complete": false, "exit_code": code, "error": reason,
+        "status": if *code == 2 { "input_error" } else { "tool_error" },
+        "build": null, "fingerprints": null, "items": [], "replayed": 0,
+        "required": checks, "required_met": review.map(|_| false),
+    });
+    verificable::incremental::annotate(&mut value);
+    println!("{value}");
 }
 
 pub(super) fn print(
@@ -187,25 +186,26 @@ pub(super) fn print(
     };
 
     if json {
-        println!(
-            "{}",
-            json!({
-                "version": env!("CARGO_PKG_VERSION"),
-                "scope": "cargo-target", "proof_scope": "standalone-source",
-                "status": status, "exit_code": code,
-                "project_verified": false, "verified": verified, "inventory_complete": complete,
-                "replayed": proved,
-                "build": context, "fingerprints": fingerprints,
-                "modules": inventory.modules, "items": rows,
-                "unresolved": inventory.unresolved,
-                "summary": {
-                    "compiled": compiled, "excluded": excluded, "unsupported": unsupported,
-                    "unresolved": inventory.unresolved.len(), "selected": selected, "proved": proved,
-                },
-                "review": Review::proposed(&settings.identity, rows),
-                "required": checks, "required_met": required.map(|_| required_met),
-            })
-        );
+        let mut value = json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "scope": "cargo-target", "proof_scope": "standalone-source",
+            "status": status, "exit_code": code,
+            "project_verified": false, "verified": verified, "inventory_complete": complete,
+            "replayed": proved,
+            "build": context, "fingerprints": fingerprints,
+            "modules": inventory.modules, "items": rows,
+            "unresolved": inventory.unresolved,
+            "summary": {
+                "compiled": compiled, "excluded": excluded, "unsupported": unsupported,
+                "unresolved": inventory.unresolved.len(), "selected": selected, "proved": proved,
+            },
+            "review": Review::proposed(&settings.identity, rows),
+            "required": checks, "required_met": required.map(|_| required_met),
+        });
+        if prove {
+            verificable::incremental::annotate(&mut value);
+        }
+        println!("{value}");
     } else {
         let id = &settings.identity;
         println!(
@@ -233,6 +233,9 @@ pub(super) fn print(
             print!("{} {} {}:{}", row.status, row.name, row.file, row.line);
             if let Some(reason) = &row.reason {
                 print!(" {reason}");
+            }
+            if let Some(goals) = &row.open_goals {
+                print!(" {goals}");
             }
             if let Some(mode) = &row.mode {
                 print!(" mode={mode} requires={}", row.requires.unwrap_or_default());

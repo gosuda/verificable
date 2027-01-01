@@ -53,4 +53,4 @@ local_cli=(cargo run --locked --bin cargo-verificable --)
 "${local_cli[@]}" doctor
 "${local_cli[@]}" init src/proof/evidence.rs
 "${local_cli[@]}" update-reduced
-cargo test --locked --no-fail-fast -- --nocapture
+cargo test --locked --no-fail-fast -- --show-output

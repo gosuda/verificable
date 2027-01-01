@@ -28,6 +28,7 @@
 //! Unlike a proof, a test executes the code. Only test sources you trust.
 mod analyze;
 mod asynchronous;
+mod calls;
 pub mod cases;
 mod contract;
 pub mod corpus;
@@ -38,6 +39,7 @@ pub mod fault;
 mod generation;
 mod generic;
 pub mod history;
+mod incremental;
 mod listing;
 mod mentions;
 mod names;
@@ -72,6 +74,7 @@ mod harness {
     pub mod rt;
 }
 
+pub use calls::{CallFailure, CallObservation, CallTestReport};
 pub use generation::Generation;
 pub use report::{
     Class, Edition, Failure, Kind, Method, MethodRun, MethodStatus, Status, TestReport, TestTarget,
@@ -258,36 +261,57 @@ impl Tester {
         start: Instant,
         sample: bool,
     ) -> Result<TestReport, Error> {
-        let (mut report, selected) = self.prepare(file, function, sample)?;
-        let with = |report: &TestReport, status| -> Vec<usize> {
-            let targets = report.targets.iter().enumerate();
-            targets
-                .filter(|(_, t)| t.status == status)
-                .map(|(i, _)| i)
-                .collect()
-        };
-        let runnable = with(&report, Status::Incomplete);
-        if !runnable.is_empty() {
-            let result = self.verifier.workspace(start, |runner| {
-                self.execute(source, file, runner, &selected, &runnable, &mut report)
-            });
-            report.error = result.err();
-            generic::finish(&mut report);
-        }
-        let provable = with(&report, Status::ProofRequired);
-        if !provable.is_empty() {
+        let reusable = self.replay.is_none()
+            && self.verifier.keep.is_none()
+            && self.verifier.reuse_dependencies;
+        crate::incremental::automatic(reusable, || {
+            let (mut report, selected) = self.prepare(file, function, sample)?;
+            let with = |report: &TestReport, status| -> Vec<usize> {
+                let targets = report.targets.iter().enumerate();
+                targets
+                    .filter(|(_, t)| t.status == status)
+                    .map(|(i, _)| i)
+                    .collect()
+            };
+            let runnable = with(&report, Status::Incomplete);
             let tested = !runnable.is_empty();
-            self.prove(
-                source,
-                file,
-                function,
-                start,
-                tested,
-                &mut report,
-                &provable,
-            );
-        }
-        Ok(report)
+            if tested {
+                let work = incremental::Work::new(
+                    self,
+                    source,
+                    file,
+                    &selected,
+                    runnable,
+                    &mut report,
+                    sample,
+                );
+                if !work.is_empty() {
+                    let result = self.verifier.workspace(start, |runner| {
+                        self.execute(source, file, runner, &selected, &work, &mut report)
+                    });
+                    if let Err(error) = result {
+                        report.error = Some(error);
+                    }
+                }
+                generic::finish(&mut report);
+                if report.error.is_none() {
+                    work.store(&report);
+                }
+            }
+            let provable = with(&report, Status::ProofRequired);
+            if !provable.is_empty() {
+                self.prove(
+                    source,
+                    file,
+                    function,
+                    start,
+                    tested,
+                    &mut report,
+                    &provable,
+                );
+            }
+            Ok(report)
+        })
     }
 
     /// Check that the source still matches the registration, then test and

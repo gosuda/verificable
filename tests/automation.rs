@@ -127,8 +127,15 @@ fn only_the_fixed_destination_and_explicit_write_are_supported() {
         assert_eq!(json(root, args, 2)["status"], "input_error");
     }
     assert!(!root.join(".github").exists());
-    let help = run(root, &["--help"], 0);
-    assert!(String::from_utf8(help.stdout).unwrap().contains(WORKFLOW));
+    let help = String::from_utf8(run(root, &["--help"], 0).stdout).unwrap();
+    for marker in [
+        WORKFLOW,
+        "--incremental",
+        "same-repository PRs",
+        "Forks run",
+    ] {
+        assert!(help.contains(marker), "{marker}");
+    }
 }
 
 #[test]
@@ -276,6 +283,11 @@ fn pull_request_jobs_are_separate_advisory_and_pinned() {
         "fetch-depth: 0",
         "BASE_SHA: ${{ github.event.pull_request.base.sha }}",
         "HEAD_SHA: ${{ github.event.pull_request.head.sha }}",
+        "CACHE_ALLOWED: ${{ steps.restore.outcome == 'success' }}",
+        "RESTORED: ${{ steps.restore.outputs.cache-matched-key != '' }}",
+        "success() && steps.sample.outputs.save == 'true'",
+        "steps.restore.outcome == 'success' && steps.restore.outputs.cache-primary-key != ''",
+        "key: ${{ steps.restore.outputs.cache-primary-key }}",
         "cargo install --locked --debug --version '=27.1.0' cargo-mutants",
         concat!(
             "cargo install --locked --debug --version '=",
@@ -287,11 +299,35 @@ fn pull_request_jobs_are_separate_advisory_and_pinned() {
     }
     let actions: Vec<_> = workflow
         .lines()
-        .filter_map(|s| s.trim().strip_prefix("- uses: "))
+        .filter_map(|s| s.trim().trim_start_matches("- ").strip_prefix("uses: "))
         .collect();
-    assert_eq!(actions.len(), 1);
-    let pin = actions[0].strip_prefix("actions/checkout@").unwrap();
-    assert!(pin.len() == 40 && pin.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert_eq!(
+        actions,
+        [
+            "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
+            "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+            "actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        ]
+    );
+    for marker in [
+        "github.event_name == 'pull_request' &&",
+        "github.event.pull_request.head.repo.full_name == github.repository &&",
+        "!github.event.pull_request.head.repo.fork &&",
+        "github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number)",
+        "path: ${{ runner.temp }}/verificable-incremental-${{ matrix.check }}\n",
+    ] {
+        assert_eq!(workflow.matches(marker).count(), 2, "{marker}");
+    }
+    let prefix = concat!(
+        "verificable-init-v1-pr-${{ github.event.pull_request.number }}-",
+        "${{ github.event.pull_request.base.sha }}-${{ runner.os }}-${{ runner.arch }}-",
+        env!("CARGO_PKG_VERSION"),
+        "-${{ github.job }}-${{ matrix.check }}-"
+    );
+    assert_eq!(workflow.matches("restore-keys:").count(), 1);
+    assert!(workflow.contains(&format!("restore-keys: {prefix}\n")));
+    let suffix = "${{ github.run_id }}-${{ github.run_attempt }}";
+    assert!(workflow.contains(&format!("key: {prefix}{suffix}\n")));
     for forbidden in [
         "pull_request_target",
         "secrets.",
@@ -300,7 +336,7 @@ fn pull_request_jobs_are_separate_advisory_and_pinned() {
         "--lib",
         "cargo test",
         "cargo verificable test",
-        "actions/cache",
+        "actions/cache@",
         "upload-artifact",
     ] {
         assert!(!workflow.contains(forbidden), "{forbidden}");
@@ -321,6 +357,7 @@ mod script {
         script: String,
         base: String,
         head: String,
+        cache_allowed: bool,
     }
 
     fn commit(path: &Path) -> String {
@@ -353,6 +390,7 @@ mod script {
                 .unwrap()
                 .1
                 .lines()
+                .take_while(|line| line.is_empty() || line.starts_with("          "))
                 .map(|line| line.strip_prefix("          ").unwrap_or(line))
                 .collect::<Vec<_>>()
                 .join("\n");
@@ -377,19 +415,31 @@ mod script {
                 &bin,
                 "cargo",
                 r#"
-                test -z "${GITHUB_TOKEN-}${GITHUB_ENV-}${GITHUB_STEP_SUMMARY-}${RUNNER_TEMP-}"
+                test -z "${GITHUB_TOKEN-}${GITHUB_ENV-}${GITHUB_STEP_SUMMARY-}${GITHUB_OUTPUT-}${RUNNER_TEMP-}"
+                test -z "${ACTIONS_RUNTIME_TOKEN-}${CACHE_ALLOWED-}${RESTORED-}"
                 test "$CARGO_HOME" = "$(dirname "$HOME")/cargo"
                 test "$RUSTUP_HOME" = "$(dirname "$HOME")/rustup"
                 echo "$*" >> "$0.calls"
                 echo private >&2
                 case "$1" in
-                  install) test -d ./home ;;
-                  fetch) test -f Cargo.toml && test "$2" = --locked ;;
+                  install)
+                    test -d ./home
+                    test "$CARGO_TARGET_DIR" = "$(dirname "$HOME")/build"
+                    test -z "${VERIFICABLE_INCREMENTAL_DIR-}" ;;
+                  fetch)
+                    test -f Cargo.toml
+                    test "$2" = --locked
+                    test -z "${VERIFICABLE_INCREMENTAL_DIR-}" ;;
                   verificable)
+                    work="$(dirname "$(dirname "$0")")/verificable-sample-$2"
+                    test "$CARGO_HOME" = "$work/cargo"
+                    test "$VERIFICABLE_INCREMENTAL_DIR" = "$work/incremental"
+                    test -d "$VERIFICABLE_INCREMENTAL_DIR"
                     test "$CARGO_NET_OFFLINE" = true
-                    test "$4" = --in-diff
-                    test "$6 $7 $8 $9 ${10}" = "--limit 5 --timeout 180 --json"
-                    cp "$5" "$0.patch"
+                    test "$4 $5" = "--incremental --in-diff"
+                    test "$7 $8 $9 ${10} ${11}" = "--limit 5 --timeout 180 --json"
+                    cp "$6" "$0.patch"
+                    if [ -x "$0.entries" ]; then "$0.entries"; fi
                     cat "$0.report"
                     exit "$(cat "$0.code")" ;;
                   *) exit 1 ;;
@@ -401,6 +451,7 @@ mod script {
                 script,
                 base,
                 head,
+                cache_allowed: true,
             }
         }
 
@@ -428,15 +479,22 @@ mod script {
                 ],
             );
             fs::write(&patch, diff).unwrap();
+            self.fault_report(code, &self.runner.path().join("receipts"))
+        }
+
+        fn fault_report(&self, code: i32, cache: &Path) -> Value {
             let output = Command::new(env!("CARGO_BIN_EXE_cargo-verificable"))
-                .current_dir(root)
+                .current_dir(self.repo.path())
+                .env("VERIFICABLE_INCREMENTAL", "on")
+                .env("VERIFICABLE_INCREMENTAL_DIR", cache)
                 .args([
                     "verificable",
                     "fault",
                     if code == 0 { "--list" } else { "--run" },
+                    "--incremental",
                     "--in-diff",
                 ])
-                .arg(patch)
+                .arg(self.runner.path().join("source.diff"))
                 .args(["--limit", "5", "--timeout", "180", "--json"])
                 .output()
                 .unwrap();
@@ -455,6 +513,16 @@ mod script {
             message: &str,
         ) -> String {
             let runner = self.runner.path();
+            // A hosted job gets a fresh runner. Preserve just the simulated
+            // actions/cache directory between attempts, not the install.
+            let work = runner.join(format!("verificable-sample-{check}"));
+            if work.exists() {
+                fs::remove_dir_all(work).unwrap();
+            }
+            let cache = runner.join(format!("verificable-incremental-{check}"));
+            let restored = self.cache_allowed && cache.symlink_metadata().is_ok();
+            let outputs = runner.join("outputs");
+            fs::write(&outputs, "").unwrap();
             fs::write(runner.join("bin/cargo.report"), raw).unwrap();
             fs::write(runner.join("bin/cargo.code"), code.to_string()).unwrap();
             fs::write(runner.join("bin/cargo.calls"), "").unwrap();
@@ -470,8 +538,12 @@ mod script {
                 .env("CHECK", check)
                 .env("BASE_SHA", &self.base)
                 .env("HEAD_SHA", &self.head)
+                .env("CACHE_ALLOWED", self.cache_allowed.to_string())
+                .env("RESTORED", restored.to_string())
                 .env("GITHUB_TOKEN", "private")
+                .env("ACTIONS_RUNTIME_TOKEN", "private")
                 .env("GITHUB_ENV", "private")
+                .env("GITHUB_OUTPUT", &outputs)
                 .env("GITHUB_STEP_SUMMARY", &summary)
                 .output()
                 .unwrap();
@@ -488,8 +560,20 @@ mod script {
             );
             assert!(summary.contains(message), "{summary} {calls}");
             assert!(!summary.contains("private"), "{summary}");
+            if !success || !self.cache_allowed {
+                assert!(fs::read(outputs).unwrap().is_empty());
+            }
             summary
         }
+    }
+
+    fn incremental(check: &str, status: &str) -> Value {
+        let mut info = json!({
+            "schema":1, "mode":"reuse", "reused":0, "executed":0, "bypassed":0,
+            "units":[{"method":check, "name":"private", "status":status}]
+        });
+        info[status] = json!(1);
+        info
     }
 
     fn fault_summary(counts: [usize; 8]) -> Value {
@@ -531,6 +615,7 @@ mod script {
             })
             .collect();
         let mut data = json!({
+            "incremental":incremental("mutate", "executed"),
             "command":"mutate", "schema":"verificable.mutate.v1", "version":env!("CARGO_PKG_VERSION"),
             "backend":"cargo-mutants 27.1.0", "status":status, "exit_code":code,
             "verified":false, "file_verified":false, "comparison":null, "error":null,
@@ -546,6 +631,187 @@ mod script {
             data["summary"][key] = json!(count(key));
         }
         data
+    }
+
+    fn passing_fault() -> Value {
+        let id = "a".repeat(64);
+        json!({
+            "incremental":incremental("fault", "executed"),
+            "status":"tested", "exit_code":6, "summary":fault_summary([1,1,2,2,2,0,0,0]),
+            "original_tests":1, "sites":[{"id":id,"file":"src/private.rs","function":"private",
+                "line":1,"end_line":1,"reason":null,"write":false}],
+            "observations":[{"id":id,"status":"observed","calls":1,"successful":1}],
+            "attempts":[{"id":id,"nth":1,"action":"fail","status":"passed"},
+                        {"id":id,"nth":1,"action":"lose-response","status":"passed"}]
+        })
+    }
+
+    #[test]
+    fn reuse_is_pr_and_method_local_and_never_replaces_report_validation() {
+        let mut job = Job::new();
+        let runner = job.runner.path();
+        let bin = runner.join("bin");
+        let cache = runner.join("verificable-incremental-mutate");
+        let outputs = runner.join("outputs");
+        let file = cache.join(format!("{:064x}.json", 42));
+        tool(
+            &bin,
+            "cargo.entries",
+            r#"
+            entry="$VERIFICABLE_INCREMENTAL_DIR/$(printf '%064x' 42).json"
+            if [ -f "$entry" ]; then
+              test "$(cat "$entry")" = '{"schema":1}'
+              touch "$0.restored"
+            else
+              echo '{"schema":1}' > "$entry"
+            fi"#,
+        );
+        let mut report = mutation("caught", 0, &["caught"]);
+        let sample = |job: &Job, data: &Value, pass, message: &str| {
+            job.sample("mutate", 0, &data.to_string(), pass, message);
+        };
+        sample(&job, &report, true, "reused: 0");
+        assert_eq!(fs::read_to_string(&outputs).unwrap(), "save=true\n");
+        assert_eq!(fs::read_dir(&cache).unwrap().count(), 1);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "{\"schema\":1}\n");
+
+        // A fork ignores even an existing cache directory and cannot claim a hit.
+        job.cache_allowed = false;
+        sample(&job, &report, true, "reused: 0");
+        report["incremental"] = incremental("mutate", "reused");
+        sample(&job, &report, false, "inconsistent");
+        assert!(!bin.join("cargo.entries.restored").exists());
+        job.cache_allowed = true;
+
+        // Fault and mutation checks cannot share even identically named entries.
+        let mut fault = passing_fault();
+        job.sample("fault", 6, &fault.to_string(), true, "reused: 0");
+        assert_eq!(fs::read_to_string(&outputs).unwrap(), "save=true\n");
+        assert!(!bin.join("cargo.entries.restored").exists());
+        fault["incremental"] = incremental("fault", "reused");
+        job.sample("fault", 6, &fault.to_string(), true, "reused: 1");
+        assert!(bin.join("cargo.entries.restored").exists());
+        fs::remove_file(bin.join("cargo.entries.restored")).unwrap();
+        sample(&job, &report, true, "reused: 1");
+        assert!(bin.join("cargo.entries.restored").exists());
+        assert!(fs::read(outputs).unwrap().is_empty());
+
+        // Restoring a previous success cannot mask missing evidence or failures.
+        fs::create_dir(&cache).unwrap();
+        fs::write(file, "{\"schema\":1}").unwrap();
+        report["mutants"][0]["failed_tests"] = json!([]);
+        sample(&job, &report, false, "inconsistent");
+        let missed = mutation("missed", 7, &["missed"]);
+        job.sample("mutate", 7, &missed.to_string(), false, "Surviving");
+    }
+
+    fn seed_cache(cache: &Path, count: usize) {
+        fs::create_dir(cache).unwrap();
+        for n in 0..count {
+            fs::write(cache.join(format!("{n:064x}.json")), r#"{"schema":1}"#).unwrap();
+        }
+    }
+
+    #[test]
+    fn reject_257_imported_or_new_records() {
+        let job = Job::new();
+        let runner = job.runner.path();
+        let cache = runner.join("verificable-incremental-mutate");
+        seed_cache(&cache, 257);
+        tool(
+            &runner.join("bin"),
+            "cargo.entries",
+            r#"
+            dir="$VERIFICABLE_INCREMENTAL_DIR"
+            test -z "$(ls -A "$dir")"
+            cp "$dir"/../restored/*.json "$dir/""#,
+        );
+        let report = mutation("caught", 0, &["caught"]);
+        job.sample("mutate", 0, &report.to_string(), true, "reused: 0");
+        assert!(!cache.exists());
+        assert!(fs::read(runner.join("outputs")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn retain_rewritten_records_and_check_every_file_before_eviction() {
+        let job = Job::new();
+        let runner = job.runner.path();
+        let cache = runner.join("verificable-incremental-mutate");
+        seed_cache(&cache, 256);
+        let report = mutation("caught", 0, &["caught"]).to_string();
+        let update = |old: usize, replacement: &str| {
+            let new = old + 1;
+            let body = format!(
+                r#"cd "$VERIFICABLE_INCREMENTAL_DIR"
+                echo '{replacement}' > {old:064x}.json
+                echo '{{}}' > {new:064x}.json
+                touch -t 200001010000 *.json"#
+            );
+            tool(&runner.join("bin"), "cargo.entries", &body);
+            job.sample("mutate", 0, &report, true, "reused: 0");
+        };
+        update(255, "{}");
+        for n in [255, 256] {
+            let file = cache.join(format!("{n:064x}.json"));
+            assert_eq!(fs::read(file).unwrap(), b"{}\n");
+        }
+        update(256, "invalid");
+        assert!(!cache.exists());
+        assert!(fs::read(runner.join("outputs")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn never_share_uncontrolled_cache_files_or_follow_links() {
+        let job = Job::new();
+        let runner = job.runner.path();
+        let bin = runner.join("bin");
+        let cache = runner.join("verificable-incremental-mutate");
+        let report = mutation("caught", 0, &["caught"]).to_string();
+        for extra in [
+            r#"echo private > "$dir/output.log""#,
+            r#"mkdir "$dir/nested""#,
+            // Use a different key so the copy also works on case-insensitive filesystems.
+            r#"cp "$entry" "$dir/$(printf '%064X' 43).json""#,
+            r#"ln -s "$entry" "$dir/$(printf '%064x' 43).json""#,
+            r#"ln "$entry" "$0.link""#,
+            r#"mv "$dir" "$dir.moved"; ln -s "$dir.moved" "$dir""#,
+            r#"echo private > "$entry""#,
+            r#"cp "$(dirname "$0")/cargo.report" "$entry""#,
+            r#"printf '%1048575s{}' ' ' > "$entry""#,
+        ] {
+            let body = format!(
+                r#"
+                dir="$VERIFICABLE_INCREMENTAL_DIR"
+                test -z "$(ls -A "$dir")"
+                entry="$dir/$(printf '%064x' 42).json"
+                echo '{{"schema":1}}' > "$entry"
+                {extra}"#
+            );
+            tool(&bin, "cargo.entries", &body);
+            job.sample("mutate", 0, &report, true, "reused: 0");
+            assert!(
+                fs::read(runner.join("outputs")).unwrap().is_empty(),
+                "{extra}"
+            );
+            assert!(!cache.exists());
+        }
+        // Exactly one MiB is eligible. Ignore it inside a linked or dirty restore.
+        tool(
+            &bin,
+            "cargo.entries",
+            r#"
+            test -z "$(ls -A "$VERIFICABLE_INCREMENTAL_DIR")"
+            printf '%1048574s{}' ' ' > "$VERIFICABLE_INCREMENTAL_DIR/$(printf '%064x' 42).json""#,
+        );
+        job.sample("mutate", 0, &report, true, "reused: 0");
+        let outside = runner.join("outside");
+        fs::rename(&cache, &outside).unwrap();
+        std::os::unix::fs::symlink(&outside, &cache).unwrap();
+        job.sample("mutate", 0, &report, true, "reused: 0");
+        fs::write(cache.join("log"), "private").unwrap();
+        job.sample("mutate", 0, &report, true, "reused: 0");
+        assert!(outside.is_dir());
+        assert_eq!(fs::read_dir(&cache).unwrap().count(), 1);
     }
 
     #[test]
@@ -565,7 +831,9 @@ mod script {
         assert!(patch.contains("+++ b/member/src/bin/private.rs"));
         assert!(!patch.contains("tests/other.rs"));
         let calls = fs::read_to_string(runner.join("bin/cargo.calls")).unwrap();
-        assert!(calls.contains("fetch --locked\nverificable mutate --suggest --in-diff"));
+        assert!(
+            calls.contains("fetch --locked\nverificable mutate --suggest --incremental --in-diff")
+        );
         assert!(calls.contains("cargo-mutants"));
         job.sample("mutate", 0, "", false, "No reliable result");
         let good_head = job.head.clone();
@@ -661,6 +929,42 @@ mod script {
         }
     }
 
+    fn check_full_cache_rollover(job: &Job, passing: &Value) {
+        let runner = job.runner.path();
+        let cache = runner.join("verificable-incremental-fault");
+        seed_cache(&cache, 256);
+        // Add the eight actual CLI records to a full restore in the installed script.
+        assert_eq!(fs::read_dir(runner.join("receipts")).unwrap().count(), 8);
+        tool(
+            &runner.join("bin"),
+            "cargo.entries",
+            r#"
+            dir="$VERIFICABLE_INCREMENTAL_DIR"
+            test "$(ls -A "$dir" | wc -l)" -eq 256
+            cp "$(dirname "$0")"/../receipts/*.json "$dir/""#,
+        );
+        let summary = job.sample(
+            "fault",
+            6,
+            &passing.to_string(),
+            true,
+            "All selected fault checks passed",
+        );
+        assert!(summary.contains("attempted: 5") && summary.contains("passed: 5"));
+        assert_eq!(
+            fs::read_to_string(runner.join("outputs")).unwrap(),
+            "save=true\n"
+        );
+        assert_eq!(fs::read_dir(&cache).unwrap().count(), 256);
+        fs::remove_file(runner.join("bin/cargo.entries")).unwrap();
+
+        // Let the CLI check the saved evidence again, including every key and checksum.
+        let warm = job.fault_report(6, &cache);
+        assert_eq!(warm["incremental"]["reused"], 8);
+        assert_eq!(warm["incremental"]["executed"], 0);
+        job.sample("fault", 6, &warm.to_string(), true, "reused: 8");
+    }
+
     #[test]
     fn a_fault_point_can_have_several_attempts_but_no_preview_or_partial_pass() {
         let mut job = Job::new();
@@ -680,14 +984,7 @@ fn retry() {
         assert_eq!(passing["summary"]["held"], 1);
         assert_eq!(passing["attempts"][0]["nth"], 2);
         assert_eq!(passing["attempts"][4]["prefix_bytes"], 1);
-        let summary = job.sample(
-            "fault",
-            6,
-            &passing.to_string(),
-            true,
-            "All selected fault checks passed",
-        );
-        assert!(summary.contains("attempted: 5") && summary.contains("passed: 5"));
+        check_full_cache_rollover(&job, &passing);
         for (key, wrong) in [
             ("/sites/0/reason", Value::Null),
             ("/sites/1/id", passing["sites"][0]["id"].clone()),
@@ -787,7 +1084,7 @@ fn private() { save().unwrap(); }
             assert!(summary.contains("incomplete: 1"), "{summary}");
         }
         let calls = fs::read_to_string(job.runner.path().join("bin/cargo.calls")).unwrap();
-        assert!(calls.contains("fetch --locked\nverificable fault --run --in-diff"));
+        assert!(calls.contains("fetch --locked\nverificable fault --run --incremental --in-diff"));
         assert!(!calls.contains("cargo-mutants"));
         job.sample("fault", 2, "private", false, "Input rejected");
         job.sample("fault", 124, "", false, "Timed out");
@@ -817,6 +1114,16 @@ fn private() { save().unwrap(); }
             ("/scope/lib", json!(true)),
             ("/selection/diff", json!(false)),
             ("/command", json!("private")),
+            ("/incremental", Value::Null),
+            ("/incremental/schema", json!(true)),
+            ("/incremental/mode", json!("refresh")),
+            ("/incremental/reused", json!(1)),
+            ("/incremental/executed", json!(true)),
+            ("/incremental/bypassed", json!(-1)),
+            ("/incremental/units", json!([])),
+            ("/incremental/units/0/method", json!("fault")),
+            ("/incremental/units/0/name", json!("")),
+            ("/incremental/units/0/status", json!("private")),
         ] {
             let mut bad = valid.clone();
             *bad.pointer_mut(key).unwrap() = wrong;
@@ -840,15 +1147,7 @@ fn private() { save().unwrap(); }
         report["summary"].as_object_mut().unwrap().remove("held");
         job.sample("fault", 6, &report.to_string(), false, "inconsistent");
 
-        let id = "a".repeat(64);
-        let valid = json!({
-            "status":"tested", "exit_code":6, "summary":fault_summary([1,1,2,2,2,0,0,0]),
-            "original_tests":1, "sites":[{"id":id,"file":"src/private.rs","function":"private",
-                "line":1,"end_line":1,"reason":null,"write":false}],
-            "observations":[{"id":id,"status":"observed","calls":1,"successful":1}],
-            "attempts":[{"id":id,"nth":1,"action":"fail","status":"passed"},
-                        {"id":id,"nth":1,"action":"lose-response","status":"passed"}]
-        });
+        let valid = passing_fault();
         job.sample(
             "fault",
             6,

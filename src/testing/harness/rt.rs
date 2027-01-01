@@ -1,6 +1,8 @@
 //! Runs inside the generated test program, natively or under Miri. It has no
 //! dependencies. The parent process reads the events and never trusts a
 //! program that exits without a final one.
+pub mod calls;
+
 use super::{
     choices::{self, Candidate, Hints, Object, Source},
     generation::Plan,
@@ -522,6 +524,14 @@ pub struct Failure {
     pub result: Option<String>,
     /// Which call ran at each step, starting at one. Empty for one call.
     pub order: Vec<usize>,
+    pub call: Option<calls::Rejection>,
+}
+
+impl Failure {
+    fn same_failure(&self, other: &Self) -> bool {
+        self.kind == other.kind
+            && self.call.as_ref().map(|c| c.site) == other.call.as_ref().map(|c| c.site)
+    }
 }
 
 /// What a passing run did. Only async functions differ from the default.
@@ -569,6 +579,22 @@ pub fn guard<T>(run: impl FnOnce() -> T) -> Result<T, String> {
     catch_unwind(AssertUnwindSafe(run)).map_err(|_| PANIC.with_borrow_mut(std::mem::take))
 }
 
+/// The checked call path can stop before the helper body. Other unwinds
+/// still mean that executing the function itself panicked.
+pub fn body<T>(run: impl FnOnce() -> T) -> Result<T, Failure> {
+    PANIC.with_borrow_mut(String::clear);
+    catch_unwind(AssertUnwindSafe(run)).map_err(|payload| {
+        if let Ok(failure) = payload.downcast::<Failure>() {
+            return *failure;
+        }
+        Failure {
+            kind: "function_panicked",
+            message: PANIC.with_borrow_mut(std::mem::take),
+            ..Failure::default()
+        }
+    })
+}
+
 /// Lines after `lines` belong to the generated checks, not to the user.
 pub fn remember_panics(lines: u32) {
     std::panic::set_hook(Box::new(move |info| {
@@ -580,7 +606,9 @@ pub fn remember_panics(lines: u32) {
             .unwrap_or_else(|| "panic with a non-text payload".into());
         let line = info
             .location()
-            .filter(|at| at.file().ends_with("subject.rs") && at.line() <= lines)
+            .filter(|at| {
+                at.file().ends_with("subject.rs") && at.line() <= lines && !calls::checking()
+            })
             .map_or(String::new(), |at| format!(" (line {})", at.line()));
         // A panic that cannot unwind ends the program. The parent reads this.
         eprintln!("{}{text}{line}", choices::PANIC);
@@ -862,10 +890,11 @@ impl Program {
         event(&format!(
             "{{\"event\":\"done\",{},\"exhaustive\":{exhaustive},\"orders\":{},\
              \"missed_probes\":{missed_probes},\
-             \"waits\":{waits},\"dropped\":{},\"idle\":{idle},\"local\":{local}}}",
+             \"waits\":{waits},\"dropped\":{},\"idle\":{idle},\"local\":{local}{}}}",
             counts(),
             orders.len(),
             dropped.len(),
+            calls::event(calls::finish(), None),
         ));
     }
 
@@ -876,6 +905,7 @@ impl Program {
         attempts: usize,
         guided: Option<(&Guide, Vec<u64>)>,
     ) {
+        let visits = calls::finish();
         // Every deadlock leaks the stacks of the calls that never end.
         let attempts = match first.kind {
             "deadlock" => attempts.min(2_000),
@@ -885,7 +915,7 @@ impl Program {
         let limit = Instant::now() + SIMPLIFY;
         let late = || Instant::now() > limit;
         let run = |candidate: &[u64]| match self.run(candidate) {
-            (Verdict::Fail(f), source) if f.kind == first.kind => Some(source),
+            (Verdict::Fail(f), source) if f.same_failure(&first) => Some(source),
             _ => None,
         };
         // A shifted choice can stand for another random order, which is not
@@ -943,7 +973,13 @@ impl Program {
             };
             (choices, shrunk) = shrink(next);
         }
-        self.report(&choices, first, source, related && shrunk && !late());
+        self.report(
+            &choices,
+            first,
+            source,
+            related && shrunk && !late(),
+            visits,
+        );
     }
 
     /// The choices without the ones that only decide the order.
@@ -965,13 +1001,20 @@ impl Program {
         (input, choices::encode(&all))
     }
 
-    fn report(&self, choices: &[u64], first: Failure, original: Source, shrunk: bool) {
+    fn report(
+        &self,
+        choices: &[u64],
+        first: Failure,
+        original: Source,
+        shrunk: bool,
+        visits: Option<Vec<u64>>,
+    ) {
         let (failure, used, reproduced) = witness(first, original, self.run(choices));
         let shrunk = shrunk && reproduced;
         let (_, token) = self.input(&used.choices());
         event(&format!(
             "{{\"event\":\"fail\",\"kind\":{},\"message\":{},\"input\":{},\"result\":{},\
-             \"order\":{:?},\"replay\":{},\"shrunk\":{shrunk},\"reproduced\":{reproduced},{}}}",
+             \"order\":{:?},\"replay\":{},\"shrunk\":{shrunk},\"reproduced\":{reproduced},{}{}}}",
             quote(failure.kind),
             quote(&failure.message),
             object(&failure.input),
@@ -979,6 +1022,7 @@ impl Program {
             failure.order,
             quote(&token),
             counts(),
+            calls::event(visits, failure.call.as_ref()),
         ));
     }
 }
@@ -988,7 +1032,7 @@ impl Program {
 // the same way.
 fn witness(first: Failure, original: Source, last: (Verdict, Source)) -> (Failure, Source, bool) {
     match last {
-        (Verdict::Fail(again), used) if again.kind == first.kind => (again, used, true),
+        (Verdict::Fail(again), used) if again.same_failure(&first) => (again, used, true),
         _ => (first, original, false),
     }
 }
@@ -1122,8 +1166,9 @@ pub fn main(targets: &[Target], hints: Hints, lines: u32) {
                 };
             }
             event(&format!(
-                "{{\"event\":\"done\",{},\"exhaustive\":false}}",
-                counts()
+                "{{\"event\":\"done\",{},\"exhaustive\":false{}}}",
+                counts(),
+                calls::event(calls::finish(), None),
             ));
         }
         // Stop at the first candidate that kills the program. The parent

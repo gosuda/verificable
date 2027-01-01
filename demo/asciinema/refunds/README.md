@@ -5,7 +5,7 @@ Check one rule after each step. **Balance + approved refunds = ₩10,000.**
 
 [Watch the 24-second GIF](refunds.gif) or play the [asciicast](refunds.cast)
 locally in a terminal at least 56 columns wide and 13 rows tall.
-Run the commands from the root of the [0.5.0 checkout](https://github.com/gosuda/verificable/tree/v0.5.0)
+Run the commands from the root of the [0.6.0 checkout](https://github.com/gosuda/verificable/tree/v0.6.0)
 with Rust 1.89 or later, Lean 4.36.0 and Lake.
 
 ```sh
@@ -140,7 +140,7 @@ These runs leave OS scheduling, weak memory and real sockets outside their scope
   refunds. CAS and the mutex each approve one. All three leave ₩3,000.
 - **Rust contract.** Check the LLM's [draft](../../seller-balance/policy.rs)
   against the seller's rules. The pure `next_balance` calculation has
-  21 goals and one contract theorem with no precondition. Verificable 0.5.0
+  21 goals and one contract theorem with no precondition. Verificable 0.6.0
   also [checks the translation](../../../README.md#how-lean-checks-the-translation)
   of the body and postcondition against a model of the original Rust.
 - **Property tests.** The [Rust wrappers](../../seller-balance/balance.rs)

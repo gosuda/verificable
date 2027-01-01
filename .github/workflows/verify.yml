@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       registry:
-        description: Verify Verificable 0.5.0 from crates.io after publication
+        description: Verify Verificable 0.6.0 from crates.io after publication
         type: boolean
         default: false
 defaults:
@@ -27,10 +27,12 @@ jobs:
   suites:
     name: ${{ github.event_name == 'pull_request' && 'Rust and external projects' || 'Rust, proofs and external projects' }}
     runs-on: depot-ubuntu-24.04-4
-    timeout-minutes: 75
+    # Push and registry jobs run both toolchains and the full proof matrix
+    # in sequence. PRs split that work between two runners.
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 75 || 100 }}
     outputs:
       rust: ${{ steps.msrv.outcome == 'success' && steps.bootstrap.outcome == 'success' && steps.tokio.outcome == 'success' && steps.registrations.outcome == 'success' }}
-      replay: &replayed ${{ steps.cold.outcome == 'success' && steps.spec.outcome == 'success' && steps.source.outcome == 'success' && steps.translation.outcome == 'success' }}
+      replay: &replayed ${{ steps.cold.outcome == 'success' && steps.diagnostics.outcome == 'success' && steps.spec.outcome == 'success' && steps.source.outcome == 'success' && steps.translation.outcome == 'success' }}
     steps: &verify
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -52,7 +54,7 @@ jobs:
       - name: Test the Cargo installer, cache filters and contract review decision
         if: &rust github.job == 'suites'
         run: |
-          for suite in install_cargo download_cache build_cache lean_objects lean_cache contract_review verify results; do
+          for suite in install_cargo download_cache build_cache lean_objects lean_cache contract_review verify results records schedules repository; do
             python3 -B "ci/test_$suite.py"
           done
       - name: Install the pinned Cargo fork
@@ -89,20 +91,25 @@ jobs:
       - name: Inspect the Cargo archive and install the candidate
         run: |
           cargo +1.100.1 package --locked
-          python3 ci/package.py target/package/verificable-0.5.0.crate "$RUNNER_TEMP/consumer"
+          python3 ci/package.py target/package/verificable-0.6.0.crate "$RUNNER_TEMP/consumer"
           # Releases use the Cargo that ships with Rust. Its archive must match.
           rustup run 1.100.1 cargo --version | grep -Fx 'cargo 1.100.1 (3acc79c0c 2026-11-05)'
           rustup run 1.100.1 cargo package --locked --no-verify --target-dir "$RUNNER_TEMP/official"
-          sha256sum target/package/verificable-0.5.0.crate "$RUNNER_TEMP/official/package/verificable-0.5.0.crate"
-          cmp target/package/verificable-0.5.0.crate "$RUNNER_TEMP/official/package/verificable-0.5.0.crate"
+          sha256sum target/package/verificable-0.6.0.crate "$RUNNER_TEMP/official/package/verificable-0.6.0.crate"
+          cmp target/package/verificable-0.6.0.crate "$RUNNER_TEMP/official/package/verificable-0.6.0.crate"
           # The fork verifies its own copy outside target. Later steps use this one.
-          tar -xzf target/package/verificable-0.5.0.crate -C target/package
+          tar -xzf target/package/verificable-0.6.0.crate -C target/package
           if [[ $REGISTRY == true ]]; then
             source ci/official_cargo.sh
-            cargo +1.100.1 install --locked --version '=0.5.0' verificable --root "$RUNNER_TEMP/install"
+            cargo +1.100.1 install --locked --version '=0.6.0' verificable --root "$RUNNER_TEMP/install"
           else
-            cargo +1.100.1 install --locked --path target/package/verificable-0.5.0 --root "$RUNNER_TEMP/install"
+            cargo +1.100.1 install --locked --path target/package/verificable-0.6.0 --root "$RUNNER_TEMP/install"
           fi
+      - name: Prepare result records for the installed candidate
+        if: ${{ !inputs.registry }}
+        uses: ./.github/actions/incremental
+        with:
+          phase: restore
       - name: Test independent quota expectations against shared mistakes
         if: *rust
         run: PATH="$RUNNER_TEMP/install/bin:$PATH" python3 ci/intent.py
@@ -110,6 +117,7 @@ jobs:
         if: *proof
         id: cold
         env:
+          VERIFICABLE_INCREMENTAL: 'off'
           LEAN_RESTORED: ${{ steps.lean.outputs.restored }}
         run: |
           export PATH="$RUNNER_TEMP/install/bin:$PATH"
@@ -139,18 +147,18 @@ jobs:
           assert result["replayed"] == 2
           assert {t["target"] for t in result["theorems"]} == {"increment", "valid_length"}
           PY
-      - name: Prove the sequential rule used by the refund history checker
+      - name: Check the refund proof and PBT followed by exact result reuse
         if: *proof
+        run: PATH="$RUNNER_TEMP/install/bin:$PATH" python3 -I ci/incremental.py
+      - name: Trace open declarations and inspect a corrected claim
+        if: *proof
+        id: diagnostics
         run: |
           export PATH="$RUNNER_TEMP/install/bin:$PATH"
-          cargo verificable --strict --json cases/refund_history.rs | tee "$RUNNER_TEMP/refund-rule.json"
-          python3 - "$RUNNER_TEMP/refund-rule.json" <<'PY'
-          import json, sys
-          with open(sys.argv[1]) as output:
-              result = json.load(output)
-          assert result["file_verified"] is True and result["replayed"] == 1
-          assert [item["target"] for item in result["theorems"]] == ["refund"]
-          PY
+          source ci/official_cargo.sh
+          python3 -B ci/parallel.py \
+            python3 ci/proof_diagnostics.py -- \
+            python3 ci/proof_diagnostics.py --inventory
       # On a PR the Rust suites have their own private graph. They never warm
       # the proof runner or see the installed CLI during bootstrap.
       - name: Run the full suite and replay the repository contract on Rust 1.89
@@ -185,6 +193,12 @@ jobs:
           test "$(grep -Ec '^test dst::async_scenarios::.* \.\.\. ok$' "$RUNNER_TEMP/tokio.log")" -ge 2
           cargo +1.100.1 test --locked --features tokio --doc -- testing::sim testing::dst testing::fault
           cargo +1.100.1 test --locked --features tokio --test fault_refund --test history --test recovery
+          cargo +1.100.1 test --locked --features tokio --test incremental_dst
+      - name: Check small exhaustive counts and concrete replays
+        if: *rust
+        run: |
+          cargo +1.100.1 test --locked --example schedule_cost
+          RUSTUP_TOOLCHAIN=1.100.1 python3 -I ci/schedules.py --smoke --output "$RUNNER_TEMP/schedules.json"
       - name: Use the installed candidate for the remaining checks
         run: echo "$RUNNER_TEMP/install/bin" >> "$GITHUB_PATH"
       - name: Replay the packaged schedules and reject mismatched refund records
@@ -192,7 +206,7 @@ jobs:
         run: |
           source ci/official_cargo.sh
           export RUSTUP_TOOLCHAIN=1.100.1
-          cd target/package/verificable-0.5.0
+          cd target/package/verificable-0.6.0
           cargo run --locked --example network
           cargo run --locked --example minimal_scenario
           cargo run --locked --features tokio --example tokio_refund | tee "$RUNNER_TEMP/refund.log"
@@ -289,7 +303,7 @@ jobs:
             export PATH="$tools/bin:$PATH"
           fi
           test "$(command -v cargo-hax)" = "$tools/bin/cargo-hax"
-          cargo verificable --version | grep -Fx 'verificable 0.5.0'
+          cargo verificable --version | grep -Fx 'verificable 0.6.0'
           cargo hax --version 2>&1 | tee hax-version.txt
           grep -Fx 'version=0.5.1' hax-version.txt
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
@@ -306,15 +320,15 @@ jobs:
           cat > Cargo.toml <<EOF
           [package]
           name = "consumer"
-          version = "0.5.0"
+          version = "0.6.0"
           edition = "2024"
           [dependencies]
           EOF
           if [[ $REGISTRY == true ]]; then
             source "$GITHUB_WORKSPACE/ci/official_cargo.sh"
-            cargo +1.100.1 add 'verificable@=0.5.0'
+            cargo +1.100.1 add 'verificable@=0.6.0'
           else
-            echo "verificable = { path = \"$GITHUB_WORKSPACE/target/package/verificable-0.5.0\" }" >> Cargo.toml
+            echo "verificable = { path = \"$GITHUB_WORKSPACE/target/package/verificable-0.6.0\" }" >> Cargo.toml
           fi
           cargo +1.100.1 run | tee consumer.out
           cargo +1.100.1 test --locked --test retry --test verificable_dst | tee simulations.out
@@ -325,7 +339,7 @@ jobs:
           if [[ $REGISTRY == true ]]; then
             grep -A3 '^name = "verificable"$' Cargo.lock | tee registry.txt
             grep -q '^source = "registry+' registry.txt
-            archive="$GITHUB_WORKSPACE/target/package/verificable-0.5.0.crate"
+            archive="$GITHUB_WORKSPACE/target/package/verificable-0.6.0.crate"
             checksum=$(sha256sum "$archive" | cut -d' ' -f1)
             grep -Fx "checksum = \"$checksum\"" registry.txt
           fi
@@ -348,6 +362,11 @@ jobs:
         if: *rust
         id: registrations
         run: bash ci/cargo-test.sh "$RUNNER_TEMP/registered"
+      - name: Save successful result records on trusted pushes
+        if: success() && github.event_name == 'push' && !inputs.registry
+        uses: ./.github/actions/incremental
+        with:
+          phase: save
       - name: Save dependency downloads
         if: success() && github.ref == 'refs/heads/main' && github.event_name == 'push' && steps.downloads.outputs.missing-key != ''
         uses: ./.github/actions/download-cache

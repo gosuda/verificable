@@ -284,9 +284,16 @@ fn command_line_reports_the_scan_reason_before_starting_tools() {
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(2));
+        let mut expected = scan(&source, None).unwrap().json();
+        if status == "panics" {
+            assert_eq!(&source[20..25], "x * 2");
+            expected["targets"][0]["precondition"]["panic"] = serde_json::json!({
+                "operation":"mul", "kind":"overflow", "range":{"start":20, "end":25}
+            });
+        }
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap(),
-            scan(&source, None).unwrap().json()
+            expected
         );
         for args in [&[][..], &["--strict"], &["--function", "pick"]] {
             let out = cli(root)

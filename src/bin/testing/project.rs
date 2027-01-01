@@ -150,6 +150,7 @@ pub(super) fn run(
         if per_scenario {
             value["seed_scope"] = json!("default");
         }
+        verificable::incremental::annotate(&mut value);
         println!("{value}");
     } else {
         println!(
