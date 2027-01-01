@@ -192,3 +192,82 @@ fn checkpoints_inherit_tool_selection_and_bypass_without_counting_as_test_runs()
     assert_eq!(summary.stored, 0);
     assert_eq!(summary.reused, 0);
 }
+
+#[test]
+fn checkpoints_cannot_extend_the_probe_deadline() {
+    let deadline = || SESSION.with_borrow(|s| s.as_ref().unwrap().deadline);
+    let early = Instant::now();
+    let late = early + std::time::Duration::from_secs(60);
+    run(Mode::Reuse, || {
+        limit_probes(late);
+        assert_eq!(deadline(), Some(late));
+        limit_probes(early);
+        limit_probes(late);
+        assert_eq!(deadline(), Some(early));
+        checkpoint(|| {
+            assert_eq!(deadline(), Some(early));
+            limit_probes(late);
+            assert_eq!(deadline(), Some(early));
+        });
+        assert_eq!(deadline(), Some(early));
+    });
+    run(Mode::Reuse, || assert_eq!(deadline(), None));
+}
+
+#[test]
+fn compiler_wrapper_changes_block_reuse() {
+    use std::{env, process::Command};
+
+    // Each invocation starts with an empty in-memory tool identity map.
+    const PROBE: &str = "VERIFICABLE_TEST_WRAPPER_PROBE";
+    if env::var_os(PROBE).is_some() {
+        let (_, summary) = run(Mode::Reuse, || {
+            let mut entry = Entry::new(Method::Fault, "wrapper", Some(Key::new()));
+            if entry.lookup(Value::as_bool).is_none() {
+                entry.store(&json!(true));
+            }
+        });
+        println!("probe={}", summary.units[0].status);
+        return;
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    for tool in ["cargo", "rustc"] {
+        fs::write(dir.join(format!("{tool}{}", env::consts::EXE_SUFFIX)), tool).unwrap();
+    }
+    let probe = |wrapper: &Path, expected: &str| {
+        let output = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "incremental::tests::compiler_wrapper_changes_block_reuse",
+                "--nocapture",
+            ])
+            .current_dir(dir)
+            .env_remove("CARGO")
+            .env_remove("RUSTC")
+            .env_remove("RUSTC_WORKSPACE_WRAPPER")
+            .env("PATH", dir)
+            .env("CARGO_HOME", dir)
+            .env("RUSTC_WRAPPER", wrapper)
+            .env("VERIFICABLE_INCREMENTAL_DIR", dir.join("records"))
+            .env(PROBE, "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains(&format!("probe={expected}")),
+            "{output:?}"
+        );
+    };
+    let first = dir.join("first");
+    let other = dir.join("other");
+    fs::write(&first, "v1").unwrap();
+    probe(&first, "executed");
+    probe(&first, "reused");
+    fs::write(&first, "v2").unwrap();
+    probe(&first, "executed");
+    fs::rename(&first, &other).unwrap();
+    probe(&other, "executed");
+    probe(&first, "bypassed");
+}
