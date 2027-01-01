@@ -1,6 +1,8 @@
-//! hax 0.5.1 can pass the Lean proposition `(x < y) = b` to `ok` where
-//! a Bool is required. Normalize only the temporary extraction copy, after
-//! validating the standalone scalar input. Never edit the generated proof.
+//! hax 0.5.1 can pass a Lean proposition such as `(x < y) = b` or
+//! `(r = true) = b` to `ok` where a Bool is required.
+//! Normalize only the temporary extraction copy after validating the
+//! standalone scalar input. Never edit the generated proof.
+use crate::input::simple_name;
 use proc_macro2::Span;
 use std::collections::BTreeMap;
 use syn::spanned::Spanned;
@@ -96,7 +98,83 @@ fn boolean(expr: &Expr, vars: &Bindings) -> bool {
     }
 }
 
-fn collect(expr: &Expr, vars: &Bindings, edits: &mut Vec<(Span, Span)>) {
+struct Equality {
+    expr: Span,
+    op: Span,
+    saved_left: Option<String>,
+}
+
+fn binary(expr: &Expr) -> Option<&syn::ExprBinary> {
+    let Expr::Binary(b) = inner(expr) else {
+        return None;
+    };
+    Some(b)
+}
+
+fn unsigned_literal(expr: &Expr, ty: &str) -> Option<u64> {
+    let Expr::Lit(l) = inner(expr) else {
+        return None;
+    };
+    let Lit::Int(i) = &l.lit else { return None };
+    if !i.suffix().is_empty() && i.suffix() != ty {
+        return None;
+    }
+    match ty {
+        "u8" => i.base10_parse::<u8>().ok().map(u64::from),
+        "u16" => i.base10_parse::<u16>().ok().map(u64::from),
+        "u32" => i.base10_parse::<u32>().ok().map(u64::from),
+        "u64" => i.base10_parse().ok(),
+        _ => None,
+    }
+}
+
+// Only the entire postcondition r == (y == 0 || x % y == k). The guard
+// and the divisor must name the same parameter. Keep k from the contract,
+// independently of the function body.
+fn guarded_remainder(post: &syn::ExprClosure, vars: &Bindings) -> Option<Equality> {
+    let Pat::Ident(result) = post.inputs.first()? else {
+        return None;
+    };
+    let eq = binary(&post.body)?;
+    if !matches!(eq.op, BinOp::Eq(_))
+        || simple_name(inner(&eq.left))? != &result.ident
+        || variable(&eq.left, vars)? != "bool"
+    {
+        return None;
+    }
+    let or = binary(&eq.right)?;
+    let guard = binary(&or.left)?;
+    let ty = variable(&guard.left, vars)?;
+    if !matches!(or.op, BinOp::Or(_))
+        || !matches!(guard.op, BinOp::Eq(_))
+        || unsigned_literal(&guard.right, ty)? != 0
+    {
+        return None;
+    }
+    let test = binary(&or.right)?;
+    let rem = binary(&test.left)?;
+    if !matches!(test.op, BinOp::Eq(_))
+        || !matches!(rem.op, BinOp::Rem(_))
+        || simple_name(inner(&rem.right))? != simple_name(inner(&guard.left))?
+        || variable(&rem.left, vars)? != ty
+        || unsigned_literal(&test.right, ty).is_none()
+    {
+        return None;
+    }
+
+    // All names used in this expression are already in vars.
+    let mut saved = String::from("verificable_lhs");
+    while vars.contains_key(&saved) {
+        saved.push('_');
+    }
+    Some(Equality {
+        expr: eq.span(),
+        op: eq.op.span(),
+        saved_left: Some(saved),
+    })
+}
+
+fn collect(expr: &Expr, vars: &Bindings, edits: &mut Vec<Equality>) {
     let Expr::Binary(b) = inner(expr) else { return };
     match b.op {
         BinOp::And(_) | BinOp::Or(_) => {
@@ -104,7 +182,11 @@ fn collect(expr: &Expr, vars: &Bindings, edits: &mut Vec<(Span, Span)>) {
             collect(&b.right, vars, edits);
         }
         BinOp::Eq(_) if comparison(&b.left, vars) && boolean(&b.right, vars) => {
-            edits.push((b.span(), b.op.span()));
+            edits.push(Equality {
+                expr: b.span(),
+                op: b.op.span(),
+                saved_left: None,
+            });
         }
         _ => {}
     }
@@ -133,7 +215,11 @@ pub(crate) fn normalize(source: &str) -> syn::Result<Option<String>> {
             }
             let post: syn::ExprClosure = attr.parse_args()?;
             if let Some(vars) = bindings(&f.sig, &post) {
-                collect(&post.body, &vars, &mut edits);
+                if let Some(eq) = guarded_remainder(&post, &vars) {
+                    edits.push(eq);
+                } else {
+                    collect(&post.body, &vars, &mut edits);
+                }
             }
         }
     }
@@ -148,15 +234,15 @@ pub(crate) fn normalize(source: &str) -> syn::Result<Option<String>> {
     };
     let mut out = String::with_capacity(source.len());
     let mut pos = 0;
-    for (expr, op) in edits {
-        let span = expr.byte_range();
-        let eq = op.byte_range();
-        let bad_range = || syn::Error::new(expr, "invalid boolean equality source span");
+    for edit in edits {
+        let span = edit.expr.byte_range();
+        let eq = edit.op.byte_range();
+        let bad_range = || syn::Error::new(edit.expr, "invalid boolean equality source span");
         let start = span.start + bom;
         let end = span.end + bom;
         let text = source.get(start..end).ok_or_else(bad_range)?;
         if source.get(eq.start + bom..eq.end + bom) != Some("==")
-            || expr.source_text().as_deref() != Some(text)
+            || edit.expr.source_text().as_deref() != Some(text)
         {
             return Err(bad_range());
         }
@@ -166,11 +252,20 @@ pub(crate) fn normalize(source: &str) -> syn::Result<Option<String>> {
             .ok_or_else(bad_range)?
             .trim_start();
         out.push_str(source.get(pos..start).ok_or_else(bad_range)?);
-        // For bool equality, evaluate L, then R in exactly one arm. Writing
-        // the negative arm as !R would emit Lean's Prop-valued `ok (¬ b)`.
-        out.push_str(&format!(
-            "(if {lhs}{{ {rhs} }} else if {rhs} {{ false }} else {{ true }})"
-        ));
+        // Negating a Bool directly can emit Lean's Prop-valued `ok (¬ b)`.
+        if let Some(saved) = edit.saved_left {
+            // Read L first, then evaluate R once with its checked operation
+            // still inside the original short circuit. Only the saved Bool
+            // is used in the two mutually exclusive arms.
+            out.push_str(&format!(
+                "({{ let {saved} = {lhs}; if {rhs} {{ {saved} }} \
+                 else if {saved} {{ false }} else {{ true }} }})"
+            ));
+        } else {
+            out.push_str(&format!(
+                "(if {lhs}{{ {rhs} }} else if {rhs} {{ false }} else {{ true }})"
+            ));
+        }
         pos = end;
     }
     out.push_str(&source[pos..]);
@@ -268,5 +363,60 @@ mod tests {
             changed.contains("(if (out < n) /* == */ { (!a && n > 1u16) } else if (!a && n > 1u16) { false } else { true })")
         );
         assert!(normalize(&changed).unwrap().is_none());
+    }
+
+    #[test]
+    fn saves_the_result_before_the_single_guarded_remainder_without_capturing_names() {
+        for ty in ["u8", "u16", "u32", "u64"] {
+            let prefix = "\u{feff}// y ≥ 0\r\n#[hax_lib::requires(y < 8)]\r\n\
+                          #[hax_lib::ensures(|verificable_lhs| (";
+            let lhs = "(verificable_lhs) // ==\r\n";
+            let rhs =
+                format!("/* guard */ ((y) == 0x0_{ty} || (verificable_lhs_ % (y)) == 0b1_{ty})");
+            let suffix =
+                format!("))]\r\nfn f(verificable_lhs_: {ty}, y: {ty}) -> bool {{ y == 0 }}\r\n");
+            let source = format!("{prefix}{lhs}== {rhs}{suffix}");
+            let changed = normalize(&source).unwrap().unwrap();
+            assert_eq!(
+                changed,
+                format!(
+                    "{prefix}({{ let verificable_lhs__ = {lhs}; if {rhs} {{ verificable_lhs__ }} \
+                     else if verificable_lhs__ {{ false }} else {{ true }} }}){suffix}"
+                )
+            );
+            assert!(normalize(&changed).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn does_not_guess_at_other_guarded_expressions_or_bindings() {
+        let source = "#[hax_lib::ensures(|r| r == (y == 0 || x % y == 1))] \
+                      fn f(x: u8, y: u8, b: bool) -> bool { b }";
+        for (from, to) in [
+            ("r ==", "b =="),
+            ("r ==", "r !="),
+            ("r ==", "b && r =="),
+            ("|r| r", "|b| b"),
+            ("-> bool { b }", "-> u8 { x }"),
+            ("x: u8", "x: u16"),
+            ("y: u8", "y: bool"),
+            ("y ==", "x =="),
+            ("y == 0", "y != 0"),
+            ("y == 0", "y == 1"),
+            ("y == 0", "y == 0u16"),
+            ("||", "&&"),
+            ("x % y", "x / y"),
+            ("x % y", "x % (y + 1)"),
+            ("x % y", "hidden % y"),
+            ("x % y", "{ let x = y; x % y }"),
+            ("x % y", "f(x) % y"),
+            ("== 1", "== 1i8"),
+            ("== 1", "== 1u16"),
+            ("== 1", "== 256"),
+            ("== 1", "== 256u8"),
+        ] {
+            let other = source.replacen(from, to, 1);
+            assert!(normalize(&other).unwrap().is_none(), "{other}");
+        }
     }
 }
