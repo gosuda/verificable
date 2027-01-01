@@ -3070,11 +3070,15 @@ Verificable supports registry mirrors and local registries. It does not support:
 - crates that exist only in a directory source, such as the output of
   `cargo vendor`, because a directory source has no archives
 - a local registry that an `include`d Cargo file configures
-- a linker other than the `cc` on your `PATH`
+- custom linkers for isolated builds
 
-On macOS, if `cc` resolves to GCC and a panic aborts a standalone test,
-try Apple's `cc` for that command only with
-`PATH="$HOME/.cargo/bin:/usr/bin:/bin:$PATH" cargo verificable test echo.rs`.
+On Apple Silicon and Intel Macs, isolated builds use Apple's `/usr/bin/cc`.
+GNU GCC can omit the unwind information Rust needs to catch a panic.
+`cargo verificable doctor` warns when GCC supplies `cc` on `PATH`. You can
+leave it there for standalone and registered property tests. Your outer
+Cargo build still uses your settings. On supported GNU/Linux hosts the
+isolated builds use `cc` on `PATH`. The linker choice does not add Lean
+proof support for Intel Macs.
 
 Cargo also reads the settings in the directories above a workspace. Verificable
 refuses `.cargo/config`, `.cargo/config.toml`, `rust-toolchain` and
