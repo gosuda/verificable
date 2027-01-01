@@ -145,21 +145,88 @@ def child(command, seconds, memory_mib):
 
 
 def check_witness(job, m):
+    """Independently check the recorded first failure in the four fixed models."""
     f, work = m["first"], job["workload"]
-    workers = work.get("workers", 3)
-    chosen = Counter()
-    for ready, worker in f["decisions"]:
-        if (type(worker) is not int or worker not in ready or ready != sorted(set(ready))
-                or any(type(i) is not int or not 0 <= i < workers for i in ready)):
-            raise ValueError("invalid decision")
-        chosen[worker] += 1
-    if (not 1 <= f["path"] <= m["attempted"] or not 0 < len(f["decisions"]) <= job["steps"]
-            or list(map(len, f["observations"])) != [chosen[i] for i in range(workers)]
-            or f["outcome"] != VIOLATION[work["kind"]]
-            or [f["outcome"], f["values"]] not in m["observations"]
+    kind = work["kind"]
+    n = work.get("workers", 3)
+    path = f["path"]
+    trace = f["decisions"]
+    if (not 1 <= path <= m["attempted"] or not 0 < len(trace) <= job["steps"]
+            or f["outcome"] != VIOLATION[kind] or [f["outcome"], f["values"]] not in m["observations"]
             or not 0 <= f["discovery_ns"] <= m["exploration_ns"]
             or not f["discovery_ns"] <= f["confirmed_ns"] <= m["exploration_ns"] + m["replay_ns"]):
         raise ValueError("invalid replay witness")
+    if job["policy"] == "seeded" and f["path_seed"] != job["seed"] ^ ((path - 1) << 32):
+        raise ValueError("wrong replay seed")
+
+    # Failed traces terminate at the first rejected worker, the second
+    # nonconsecutive charge, a lost wakeup, or the final counter check.
+    log = [[] for _ in range(n)]
+    values = [0] * work.get("keys", n if kind == "retry" else 1)
+    remaining = [work.get("events", 3)] * n
+    if kind == "retry":
+        remaining = [2] + [1] * (n - 1)
+    if kind == "cancel":
+        remaining = [1, 1, 1]
+    violated = False
+    for step, (ready, worker) in enumerate(trace):
+        candidates = [i for i, left in enumerate(remaining) if left]
+        if kind == "retry" and step == 0:
+            candidates = [0]
+        if kind == "cancel" and not values[0]:
+            candidates = [i for i in candidates if i != 2]
+        if (violated or ready != candidates or type(worker) is not int or worker not in candidates
+                or any(type(i) is not int for i in ready)):
+            raise ValueError("decision disagrees with enabled workers")
+        remaining[worker] -= 1
+        if kind == "first":
+            values[0] = values[0] or worker + 1
+            violated = values[0] == n
+            observed = values[0]
+        elif kind == "retry":
+            # A repeated charge requires another arrival between both deliveries of 0.
+            if worker != 0 or step != 1:
+                values[worker] += 1
+            violated = values[worker] == 2
+            observed = values[worker]
+        elif kind == "cancel":
+            # Only cancellation followed by the late reply leaves waiter 2 blocked.
+            if step == 0 and worker == 0:
+                values[0] = 1
+            violated = not values[0] and step == 1
+            observed = values[0]
+        else:
+            key = worker % len(values)
+            if not remaining[worker]:
+                values[key] = log[worker][-1] + 1
+            violated = not any(remaining) and sum(values) < n
+            observed = values[key]
+        log[worker].append(observed)
+    if not violated or log != f["observations"] or values != f["values"]:
+        raise ValueError("observations do not reproduce the failure")
+
+
+def check_totals(work, m):
+    kind, n = work["kind"], work.get("workers", 3)
+    failures, complete = m["failures"], m["completed"] - m["failures"]
+    blocked = m["blocked"]
+    outcomes = Counter(name for name, _ in m["observations"])
+    expected = {name for name, count in [
+        ("complete", complete), (VIOLATION[kind], failures), ("blocked", blocked)
+    ] if count}
+    if (set(outcomes) != expected or (kind != "cancel" and blocked)
+            or (kind == "cancel" and failures) or outcomes["complete"] > complete
+            or outcomes[VIOLATION[kind]] > failures + blocked):
+        raise ValueError("outcomes disagree with completion and failure counts")
+    if m["step_limited"]:
+        return
+    length = {"counter": n * work.get("events", 0), "first": 3 * n,
+              "retry": n + 1, "cancel": 3}[kind]
+    shortest = {"first": 1, "retry": 3}.get(kind, length)
+    longest = 1 if kind == "first" else length
+    known = complete * length + 2 * blocked
+    if not known + failures * shortest <= m["trace_steps"] <= known + failures * longest:
+        raise ValueError("impossible path lengths")
 
 
 def validate(job, data):
@@ -181,8 +248,6 @@ def validate(job, data):
     if (m["replayed"] + m["replay_mismatches"] != m["failures"] + m["blocked"]
             or bool(m["replayed"]) != (m["first"] is not None)):
         raise ValueError("inconsistent replay counts")
-    if m["replayed"]:
-        check_witness(job, m)
     if m["replay_mismatches"]:
         return "replay_mismatch"
     work = job["workload"]
@@ -190,6 +255,9 @@ def validate(job, data):
     can_fail = job["broken"] and not disjoint
     if not can_fail and m["replayed"]:
         return "control_failure"
+    check_totals(work, m)
+    if m["replayed"]:
+        check_witness(job, m)
     status = m["status"]
     policy = job["policy"]
     if m["step_limited"] or (m["blocked"] and policy != "dpor"):

@@ -80,9 +80,29 @@ class Schedules(unittest.TestCase):
         data["job"]["seed"] = 42
         self.assertEqual(result(data)["status"], "invalid")
 
+    def test_counters_and_the_recorded_path_must_agree_with_the_model(self):
+        for field in ("missing_worker", "wrong_log", "wrong_value", "wrong_steps", "false_miss"):
+            with self.subTest(field=field):
+                data = sample()
+                m = data["metrics"]
+                if field == "missing_worker":
+                    m["first"]["decisions"][0][0].pop(0)
+                elif field == "wrong_log":
+                    m["first"]["observations"][2] = [1]
+                elif field == "wrong_value":
+                    m["first"]["values"] = [1]
+                elif field == "wrong_steps":
+                    m.update(steps=585, trace_steps=585)
+                else:
+                    m.update(first=None, replayed=0, failures=0, replay_ns=0)
+                row = result(data)
+                self.assertEqual(row["status"], "invalid")
+                self.assertFalse(row["detected"])
+
     def test_limits_and_zero_detections_stay_in_the_denominator(self):
         missed = sample()
-        missed["metrics"].update(first=None, replayed=0, failures=0, replay_ns=0)
+        missed["metrics"].update(first=None, replayed=0, failures=0, replay_ns=0,
+                                 steps=585, trace_steps=585, observations=[["complete", [1]]])
         rows = [result(sample()), result(missed), result(sample(), 1), result(sample(), -9, True)]
         group, = runner["summary"](rows)
         self.assertEqual((group["runs"], group["detected"], group["no_failure"]), (4, 1, 1))
