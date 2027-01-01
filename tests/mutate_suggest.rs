@@ -101,6 +101,7 @@ esac
         let wrapper = self.dir.path().join("replay-cargo");
         if wrapper.exists() {
             cmd.env("CARGO", wrapper)
+                .env("VERIFICABLE_TEST_ENV", "TEST_CARGO,CONTROL")
                 .env("TEST_CARGO", env!("CARGO"))
                 .env("CONTROL", self.dir.path());
         }

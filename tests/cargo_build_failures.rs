@@ -38,6 +38,58 @@ fn cli(dir: &TempDir, command: &str) -> Command {
 }
 
 #[test]
+fn fault_passes_only_requested_test_inputs_and_keys_even_dynamic_lookups() {
+    let dir = project();
+    let test = r#"
+#[test]
+fn test_input() {
+    for name in ["VERIFICABLE_TEST_ENV", "PRIVATE_CANARY", "CARGO_REGISTRY_TOKEN", "HTTPS_PROXY"] {
+        assert!(std::env::var_os(name).is_none(), "{name}");
+    }
+    let key = ["SAMPLE", "INPUT"].join("_");
+    let result = load();
+    if std::env::var_os(key).is_some() {
+        assert!(result.is_ok());
+    }
+}
+"#;
+    fs::write(
+        dir.path().join("project/src/lib.rs"),
+        format!("pub fn load() -> Result<u8, &'static str> {{ Ok(1) }}\n{test}"),
+    )
+    .unwrap();
+    let run = |pass: &str, input: Option<&str>, code: i32| {
+        let mut command = cli(&dir, "fault");
+        command
+            .env("VERIFICABLE_INCREMENTAL", "on")
+            .env("VERIFICABLE_INCREMENTAL_DIR", dir.path().join("results"))
+            .env("PRIVATE_CANARY", "synthetic")
+            .env("HTTPS_PROXY", "http://127.0.0.1:1")
+            .env("CARGO_REGISTRY_TOKEN", "synthetic")
+            .env("RUSTFLAGS", "--invalid-ambient-flag")
+            .env("RUSTC_WRAPPER", "rustc")
+            .env("VERIFICABLE_TEST_ENV", pass)
+            .env_remove("SAMPLE_INPUT");
+        if let Some(value) = input {
+            command.env("SAMPLE_INPUT", value);
+        }
+        let output = command
+            .args(["--action", "fail", "--json"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(!value.to_string().contains("synthetic"));
+        value
+    };
+    assert_eq!(run("", Some("set"), 6)["summary"]["passed"], 1);
+    assert_eq!(run("SAMPLE_INPUT", None, 6)["incremental"]["reused"], 0);
+    assert_eq!(run("SAMPLE_INPUT", None, 6)["incremental"]["reused"], 3);
+    assert_eq!(run("SAMPLE_INPUT", Some(""), 7)["summary"]["failed"], 1);
+    assert_eq!(run("RUSTFLAGS", None, 3)["summary"]["injected"], 0);
+}
+
+#[test]
 fn a_missing_metadata_command_cannot_publish_a_private_path() {
     let dir = project();
     let secret = "private-cargo-path";
@@ -133,6 +185,7 @@ mod unix {
     fn wrapped_fault(dir: &TempDir, wrapper: &Path) -> Command {
         let mut cmd = cli(dir, "fault");
         cmd.env("CARGO", wrapper)
+            .env("VERIFICABLE_TEST_ENV", "REAL_CARGO")
             .env("REAL_CARGO", toolchain_cargo())
             .env("VERIFICABLE_INCREMENTAL", "on")
             .env("VERIFICABLE_INCREMENTAL_DIR", dir.path().join("results"))
@@ -180,7 +233,7 @@ exec "$REAL_CARGO" "$@"
         executable(
             &cargo,
             r#"#!/bin/sh
-if [ "$1" = --version ] && [ "$DELAY" = yes ]; then sleep 5; fi
+if [ "$1" = --version ] && [ -f "$0.delay" ]; then sleep 5; fi
 exec "$REAL_CARGO" "$@"
 "#,
         );
@@ -193,8 +246,8 @@ exec "$REAL_CARGO" "$@"
         assert_eq!(data["resume"]["checkpointed"], true);
         let saved = dir.path().join("prior.json");
         fs::write(&saved, first.stdout).unwrap();
+        fs::write(dir.path().join("cargo.delay"), "").unwrap();
         let next = wrapped_fault(&dir, &cargo)
-            .env("DELAY", "yes")
             .args(["--timeout", "1", "--resume"])
             .arg(&saved)
             .output()
@@ -299,7 +352,9 @@ fi
 exec "$REAL_CARGO" "$@"
 "#;
         let mut cmd = scripted(&dir, "mutate", script);
-        cmd.env("REAL_CARGO", toolchain_cargo()).arg("--pbt");
+        cmd.env("VERIFICABLE_TEST_ENV", "REAL_CARGO")
+            .env("REAL_CARGO", toolchain_cargo())
+            .arg("--pbt");
         let result = failure(&mut cmd, "offline_dependency", "no matching package named");
         assert_eq!(result["baseline"]["status"], "passed");
         assert_eq!(result["summary"]["attempted"], 0);
@@ -356,7 +411,8 @@ esac
 exec "$REAL_CARGO" "$@"
 "#;
         let mut cmd = scripted(&dir, "fault", script);
-        cmd.env("REAL_CARGO", toolchain_cargo())
+        cmd.env("VERIFICABLE_TEST_ENV", "REAL_CARGO")
+            .env("REAL_CARGO", toolchain_cargo())
             .args(["--action", "fail"]);
         let report = failure(&mut cmd, "disk_full", "No space left on device");
         assert_eq!(report["original_tests"], 1);

@@ -119,6 +119,7 @@ For check, proofs, test, inventory --prove, compare --recheck, mutate and fault 
 --fresh forces a new run and replaces the selected successes. Set VERIFICABLE_INCREMENTAL=off
 to disable both reads and writes. --keep, --no-cache and replays always run fresh.
 Only use VERIFICABLE_INCREMENTAL_DIR outside a checkout with trusted writers.
+Set VERIFICABLE_TEST_ENV to pass comma-separated names to trusted project test runs.
 --print-skill prints the bundled Agent Skill without running verification.
 init registers a cargo test for FILE.rs (default src/lib.rs) in the current package.
 Run cargo add --dev 'verificable@=",

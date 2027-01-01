@@ -208,6 +208,20 @@ manages Charon and Aeneas. No separate backend or SMT solver is required.
 External tools run without a sandbox. Use a disposable isolated environment
 with trusted caches and no credentials for untrusted inputs.
 
+For Verificable 0.8.0, distinguish locked downloads from offline builds.
+Only the Cargo download receives registry credentials from the environment.
+Verificable checks its own Rust dependency archives against pinned hashes.
+If a Cargo setting blocks a proof, report the exact file and setting. A
+separate `CARGO_HOME` with the required archives can avoid the conflict.
+Do not edit global settings. Offline project commands use filtered
+environments but still rely on the checkout's Cargo files, user Cargo
+settings, project dependencies and selected wrappers. Review them first.
+For trusted tests that rely on ordinary environment inputs, explicitly
+list names in `VERIFICABLE_TEST_ENV`, for example
+`VERIFICABLE_TEST_ENV=STRICT STRICT=1 cargo verificable fault --run`.
+This applies to `fault`, `mutate`, generalization tests and the `check`
+baseline. Do not opt in credentials or print secret values.
+
 For user-wide installation with Node.js and Git, use a POSIX shell to run
 `DISABLE_TELEMETRY=1 npx skills add gosuda/verificable --skill verificable --global`.
 In Windows PowerShell, set `$env:DISABLE_TELEMETRY = '1'` and run

@@ -119,7 +119,7 @@ impl Storage {
         fs::create_dir(&target)?;
         let probe = |path: &Path| {
             let mut command = Command::new(path);
-            configure(&mut command, dir.path(), dir.path(), &target);
+            configure(&mut command, dir.path(), dir.path(), &target)?;
             command.arg("--version");
             process::capture(command, remaining(), PROBE_LIMIT, PROBE_LIMIT, Some(self))
         };
@@ -175,6 +175,7 @@ impl Official {
             cmd.args(["--print", "sysroot"]);
             cmd
         };
+        verificable::Workspace::campaign_environment(&mut query)?;
         query
             .env("RUSTUP_AUTO_INSTALL", "0")
             .current_dir(env::current_dir()?);

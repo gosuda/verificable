@@ -137,8 +137,10 @@ fn invalid_requests_never_invoke_cargo_and_exit_zero_is_not_execution_evidence()
         root,
         "mock-cargo",
         r#"#!/bin/sh
-echo "$1" >> "$LOG"
-if [ "$1" = metadata ]; then exec "$REAL_CARGO" "$@"; fi
+test -z "$UNRELATED_INPUT$RUSTFLAGS$HTTPS_PROXY" || exit 19
+test "$CARGO_NET_OFFLINE" = true || exit 20
+echo "$1" >> "${0%/*}/log"
+if [ "$1" = metadata ]; then exec cargo "$@"; fi
 echo 'running 0 tests'
 echo 'test result: ok. 0 passed; 0 failed'
 "#,
@@ -151,8 +153,9 @@ echo 'test result: ok. 0 passed; 0 failed'
                 .arg("generalize")
                 .args(args)
                 .env("CARGO", &mock)
-                .env("REAL_CARGO", env!("CARGO"))
-                .env("LOG", root.join("log"))
+                .env("UNRELATED_INPUT", "omit")
+                .env("HTTPS_PROXY", "http://localhost:1")
+                .env("RUSTFLAGS", "--blocked")
                 .output()
                 .unwrap(),
             status,
@@ -215,6 +218,7 @@ fn edits_made_in_the_original_project_during_validation_survive() {
     let error = result(
         cli(root)
             .args(["generalize", "--all-tests", "--replace"])
+            .env("VERIFICABLE_TEST_ENV", "ORIGINAL_TEST")
             .env("ORIGINAL_TEST", root.join("tests/sibling.rs"))
             .output()
             .unwrap(),

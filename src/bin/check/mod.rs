@@ -18,6 +18,22 @@ use verificable::{
 
 fn baseline(root: &Path, deadline: Instant, json: bool) -> Value {
     let mut command = mutate::baseline(root.join("Cargo.lock").is_file());
+    if let Err(error) = verificable::Workspace::campaign_environment(&mut command) {
+        return json!({"status":"tool_error", "exit_code":3, "reason":error.to_string()});
+    }
+    // The baseline uses the caller's checkout. Copied trials have their own
+    // output directories and always disable nested result reuse.
+    for key in [
+        "CARGO_TARGET_DIR",
+        "CARGO_BUILD_TARGET_DIR",
+        "CARGO_BUILD_BUILD_DIR",
+        "VERIFICABLE_INCREMENTAL_DIR",
+        "VERIFICABLE_CACHE_EPOCH",
+    ] {
+        if let Some(value) = env::var_os(key) {
+            command.env(key, value);
+        }
+    }
     command
         .current_dir(root)
         .env_remove("RUST_TEST_NOCAPTURE")

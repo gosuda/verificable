@@ -7,6 +7,7 @@ use std::{collections::BTreeSet, env, path::Path, process::Command};
 
 pub(super) fn metadata(manifest: &Path) -> Command {
     let mut command = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    crate::Workspace::project_environment(&mut command);
     command
         .args(["metadata", "--no-deps", "--frozen", "--format-version", "1"])
         .arg("--manifest-path")

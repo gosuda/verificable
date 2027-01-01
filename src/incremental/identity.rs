@@ -167,6 +167,7 @@ fn which(proxy: &Path, args: &[&str], deadline: Option<Instant>) -> Option<PathB
     };
     let mut output = tempfile::tempfile().ok()?;
     let mut command = Command::new(proxy);
+    crate::environment::isolate(&mut command, crate::environment::Purpose::Offline);
     command
         .env("RUSTUP_AUTO_INSTALL", "0")
         .arg("which")
@@ -218,6 +219,22 @@ pub(super) fn fingerprint(method: Method, deadline: Option<Instant>) -> Option<[
         .add(serde_json::to_vec(&method).ok()?)
         .add(digest(&env::current_exe().ok()?)?);
     environment(&mut key)?;
+    if matches!(method, Method::Mutate | Method::Fault) {
+        super::trials::fingerprint(&mut key).ok()?;
+        // A shared TMPDIR can select a different private directory. Include
+        // settings inherited by Cargo from that location too.
+        let parent = crate::Workspace::scratch_parent().ok()?;
+        for dir in parent.ancestors() {
+            for file in [
+                ".cargo/config",
+                ".cargo/config.toml",
+                "rust-toolchain",
+                "rust-toolchain.toml",
+            ] {
+                settings(&mut key, &dir.join(file))?;
+            }
+        }
+    }
     let rustup = executable(OsStr::new("rustup"));
     for tool in ["cargo", "rustc"] {
         rust_tool(&mut key, tool, rustup.as_deref(), deadline)?;

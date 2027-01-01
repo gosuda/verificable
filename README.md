@@ -3528,53 +3528,59 @@ during a run. Use a separate account or machine if you do not trust them.
 
 ### What a run takes from your setup
 
-Each command starts with an empty environment. Verificable passes only these
-variables from yours:
+Verificable clears the inherited environment before launching build
+tools. The [allowlists](https://github.com/gosuda/verificable/blob/v0.8.0/src/environment.rs)
+depend on the command. The common list includes `PATH`, `HOME`, `USER`,
+`LOGNAME`, `LANG`, `LC_ALL`, `TMPDIR`, `XDG_CONFIG_HOME`, a checked
+`XDG_CACHE_HOME`, `CI`, `CARGO_BUILD_JOBS`, `RUSTUP_HOME` and
+`RUSTUP_TOOLCHAIN`. Compiler locations include `SDKROOT`, `DEVELOPER_DIR`,
+`LIBRARY_PATH`, `LD_LIBRARY_PATH`, `DYLD_LIBRARY_PATH` and `NIX_*`.
+Windows also needs profile, system and Microsoft compiler paths.
 
-- `PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, `TMPDIR`, `XDG_CACHE_HOME`,
-  `XDG_CONFIG_HOME` and `CI`
-- `RUSTUP_HOME`, `RUSTUP_TOOLCHAIN`, `RUSTUP_DIST_SERVER`, `RUSTUP_UPDATE_ROOT`
-  and `ELAN_HOME`
-- `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY`, also in lower case,
-  `SSL_CERT_FILE`, `SSL_CERT_DIR`, `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO` and
-  `SSH_AUTH_SOCK`
-- `SDKROOT`, `DEVELOPER_DIR`, `LIBRARY_PATH`, `LD_LIBRARY_PATH`,
-  `DYLD_LIBRARY_PATH` and every name that starts with `NIX_`
-- `CARGO_BUILD_JOBS` and `LEAN_NUM_THREADS`
-- `MIRI_SYSROOT`, for Miri only
-- on Windows, also the variables that locate your profile, the system directories
-  and the Microsoft C compiler
+| Command | Additional inputs and restrictions |
+| --- | --- |
+| Rust extraction and standalone test builds | Private Cargo home, locked archives, offline build, checked arithmetic and fixed linker. Compiler wrappers and inherited Rust flags are cleared. Miri can use `MIRI_SYSROOT`. |
+| Proof and Lean tools | `ELAN_HOME` and `LEAN_NUM_THREADS`. Tool installation and Mathlib downloads can also use `RUSTUP_DIST_SERVER`, `RUSTUP_UPDATE_ROOT` and the network settings below. |
+| `cargo fetch --locked` for missing archives | Cargo home, network settings, selected Cargo HTTP, registry and retry settings, including registry indexes and credentials. |
+| Project metadata and builds | Selected `CARGO`, absolute `CARGO_HOME` and `CARGO_REGISTRIES_CRATES_IO_PROTOCOL`. Verificable disables automatic toolchain installation, Cargo fork updates and network access through Cargo. |
 
-Other variables have no effect. This includes `CC`, `CFLAGS`, `LD_PRELOAD`,
-`RUSTC_WRAPPER`, `GIT_CONFIG_*` and `MATHLIB_CACHE_DIR`. If a command fails, the
-message names the variables that it did not receive. It never shows their values.
+Network settings include `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and
+`NO_PROXY` in upper or lower case, `SSL_CERT_FILE`, `SSL_CERT_DIR`,
+`CURL_CA_BUNDLE`, `GIT_SSL_CAINFO` and `SSH_AUTH_SOCK`. Only Cargo's
+archive download receives registry tokens from this environment.
+Verificable redacts recognized credentials in the fetch log. It rejects
+request tracing, external credential providers and configuration that
+can override the isolated build. Keep logs private.
 
-Extraction works offline, with a Cargo home of its own inside the workspace. That
-home has only the crates from the pinned `Cargo.lock`. Verificable reads their
-archives from your Cargo home, compares the SHA-256 of each one with the lock and
-unpacks a fresh copy. If an archive is missing, it runs `cargo fetch --locked`
-first. Only this download uses your Cargo settings, your registry credentials and
-your whole environment, so a private mirror works. Verificable removes registry
-tokens from the output of this command. If an archive does not match, the run
-stops with exit 3 and names the file. Delete that file, so that Cargo downloads it
-again.
+**Pinned dependencies.** Verificable compares the SHA-256 of each Rust
+archive with its own lockfile before unpacking a fresh copy. If an
+archive is missing, it tries a locked download. A mismatch stops the run
+with exit 3 and names the file. Remove that archive and retry. Mirrors
+and local registries can supply archives. Directory-only sources such
+as `cargo vendor` cannot supply the required archive. Included Cargo
+configuration and custom linkers are unsupported for isolated builds.
 
-For individual source files, `cargo verificable test` builds its programs
-in the same way. Only the program for async functions uses crates, and
-they are pinned like those for extraction.
-To find the project files, the command first runs `cargo metadata --no-deps
---frozen --format-version 1` in your environment. This step does not build
-your package, fetch dependencies or update your lockfile.
+**Trusted projects.** Project discovery runs `cargo metadata --no-deps
+--frozen --format-version 1` without building the package. Registered
+simulations, inventory builds, generalization, faults, mutations and the
+initial Cargo tests in `check` can run project code. Cargo still reads
+project settings, including configuration from the checkout and the
+user's Cargo home. Registered simulation builds check the home settings
+and override compiler options. Review the project lockfile, dependencies,
+build scripts and selected wrappers yourself. The pinned archive check
+applies only to Verificable's own dependencies. An offline Cargo command
+does not prevent project code from making network calls.
 
-The [simulation target](#register-deterministic-simulations) builds
-separately with your package's dependencies and lockfile.
-Your Cargo settings have no effect on extraction or standalone file tests.
-Verificable supports registry mirrors and local registries. It does not support:
-
-- crates that exist only in a directory source, such as the output of
-  `cargo vendor`, because a directory source has no archives
-- a local registry that an `include`d Cargo file configures
-- custom linkers for isolated builds
+If trusted tests need additional inputs, name them explicitly. For example,
+`VERIFICABLE_TEST_ENV=STRICT STRICT=1 cargo verificable fault --run`
+passes `STRICT` to the test copies. Use a comma-separated list of names.
+This also applies to mutation trials, generalization checks and the
+Cargo baseline in `check`. These commands keep the Lean installation
+settings for nested proof tests. Fault and mutation reuse keys include
+the selected names and values, even when code constructs a lookup name
+at runtime. Do not opt in secrets. The [input rules](https://github.com/gosuda/verificable/blob/v0.8.0/src/incremental/trials.rs)
+reserve compiler, Cargo, Git, loader and Verificable settings.
+The choice has no effect on proof extraction or standalone PBT.
 
 On Apple Silicon and Intel Macs, isolated builds use Apple's `/usr/bin/cc`.
 GNU GCC can omit the unwind information Rust needs to catch a panic.

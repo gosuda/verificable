@@ -44,6 +44,7 @@ fn run(temp: &TempDir, args: &[&str], strict: [&str; 2], code: i32) -> Value {
         .env("CARGO_HOME", temp.path().join("cargo"))
         .env("VERIFICABLE_INCREMENTAL", "on")
         .env("VERIFICABLE_INCREMENTAL_DIR", temp.path().join("cache"))
+        .env("VERIFICABLE_TEST_ENV", "STRICT,STRICT_OS")
         .env("STRICT", strict[0])
         .env("STRICT_OS", strict[1])
         .args([

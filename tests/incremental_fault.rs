@@ -96,6 +96,7 @@ fn private_test() {{
         fs::write(&log, "").unwrap();
         let result = Command::new(env!("CARGO_BIN_EXE_cargo-verificable"))
             .current_dir(&self.root)
+            .env("VERIFICABLE_TEST_ENV", "STRICT")
             .envs(env.iter().copied())
             .env(
                 "VERIFICABLE_INCREMENTAL_DIR",

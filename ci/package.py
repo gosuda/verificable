@@ -72,6 +72,7 @@ with tarfile.open(archive, "r:gz") as package:
         "src/bin/fault/runner/binaries.rs", "tests/fault_observations.rs",
         "src/bin/init/automation/workflow/check.rs", "src/bin/init/automation/workflow/fault.rs",
         "src/incremental.rs", "src/incremental/lean.rs", "src/incremental/storage.rs",
+        "src/incremental/trials.rs", "src/environment.rs", "src/settings.rs", "src/workspace.rs",
         "src/testing/incremental.rs", "src/testing/project/dst/cache.rs",
         "src/bin/mutate/incremental.rs", "src/bin/fault/incremental.rs",
         "src/testing/schedule/reduction.rs", "src/testing/calls.rs", "examples/schedule_cost.rs",

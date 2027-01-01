@@ -49,6 +49,7 @@ def check(root):
     installer["require_fork"](["cargo", "--version"], env=env, cwd=project)
     expected = subprocess.check_output(
         ["rustup", "which", "cargo"], env=env, cwd=project, text=True).strip()
+    env["VERIFICABLE_TEST_ENV"] = "EXPECTED_CARGO,EXPECTED_TEMP"
     env["EXPECTED_CARGO"] = expected
     (project / "Cargo.toml").write_text(
         '[package]\nname="shop"\nversion="0.1.0"\nedition="2021"\n[workspace]\n',
@@ -97,5 +98,6 @@ fn lookup() {
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as directory:
+    # Keep the parent private too, including on Linux with a shared /tmp.
+    with tempfile.TemporaryDirectory(dir=Path.home()) as directory:
         check(Path(directory).resolve())

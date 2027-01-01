@@ -788,11 +788,13 @@ fn failed_metadata_check_restores_the_manifest_and_only_removes_new_files() {
         fs::write(
             &cargo,
             r#"#!/bin/sh
+test -z "$UNRELATED_INPUT$RUSTFLAGS$HTTPS_PROXY" || exit 19
+test "$CARGO_NET_OFFLINE" = true || exit 20
 if grep -q 'tests/verificable.rs' Cargo.toml && test -f tests/verificable.rs; then
     echo "post-registration failure" >&2
     exit 1
 fi
-exec "$REAL_CARGO" "$@"
+exec cargo "$@"
 "#,
         )
         .unwrap();
@@ -800,7 +802,9 @@ exec "$REAL_CARGO" "$@"
         let out = Command::new(env!("CARGO_BIN_EXE_cargo-verificable"))
             .args(["verificable", "init"])
             .env("CARGO", &cargo)
-            .env("REAL_CARGO", env!("CARGO"))
+            .env("UNRELATED_INPUT", "omit")
+            .env("HTTPS_PROXY", "http://localhost:1")
+            .env("RUSTFLAGS", "--blocked")
             .current_dir(root)
             .output()
             .unwrap();
