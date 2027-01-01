@@ -69,6 +69,7 @@ Register named I/O failures, short writes and lost responses with testing::fault
 test runs contracts as property-based tests on functions that cannot be proved.
 test --pbt --function NAME FILE.rs also samples a proof candidate. It never verifies it.
 Use test --coverage for native line and region counts. --lcov NEW_FILE exports lines.
+Coverage reruns passing native tests and their contracts. External effects can repeat.
 Use test --pbt --check-calls --function NAME FILE.rs to test each reached
 helper precondition. Repeat with --replay TOKEN to check the same input.
 Use test --function 'id::<u8>' id.rs to test one concrete generic function.
@@ -118,6 +119,7 @@ Run cargo add --dev 'verificable@=",
     "' first. init itself does not verify the file.
 init --test registers a test that also runs the property-based tests.
 init --automation previews advisory PR checks for mutations and faults.
+Use init --automation --check for one advisory job that reports all five methods.
 Add --write to install them in a new workflow.
 update-reduced previews changes to the generated test. Only --apply writes them.
 Review contract changes before applying. Run cargo test to verify the result.

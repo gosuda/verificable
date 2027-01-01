@@ -2569,7 +2569,7 @@ fault and mutation runs.
 
 ~~~sh
 cargo verificable check
-git diff --unified=0 origin/main...HEAD > ../changes.diff
+git diff --src-prefix=a/ --dst-prefix=b/ --unified=0 origin/main...HEAD > ../changes.diff
 cargo verificable check --in-diff ../changes.diff --limit 5 --timeout 900 --json
 ~~~
 
@@ -2940,22 +2940,32 @@ Read `reason` and `excluded` before interpreting totals. Missing counts
 are null. `uncovered` gives inclusive `start` and `end` line numbers for
 a target or file, and is null for the project. A physical line counts
 once per file even if safe and unsafe code use separate generated modules.
+Each target reports visits from its own tests. A file total can also
+include hits on a measured helper from another target in that file.
 Regions are compiler regions. Neither number measures branches, schedules,
 or the set of functions selected for proof.
 
-Measurement runs the generated native program with Rust's
-`-C instrument-coverage` and matching `llvm-profdata` and `llvm-cov`.
-Verificable never installs tools automatically. It bypasses result reuse.
-It counts native property, schedule and cancellation runs on selected
-functions. Contracts, generated checks, the harness, proof-only targets,
-Miri, registered scenarios, replay and `--check-calls` are outside this
-measurement. A failing exploration can shrink and recheck inputs in the
-same process. Verificable discards that profile instead of counting the
-extra executions.
+With `--coverage`, Verificable bypasses result reuse and finishes the
+requested checks first. Within the remaining time it builds a second
+native program with Rust's `-C instrument-coverage` and runs passing
+property, schedule and cancellation tests again with the same seed.
+**Your functions and their contracts can repeat external effects.**
+If the input events differ, the measurement is incomplete. Verificable
+uses matching `llvm-profdata` and `llvm-cov` and never installs them
+automatically.
+
+Counts exclude contracts, generated checks, the harness, proof-only
+targets, Miri, registered scenarios, replay and `--check-calls`. If a
+contract can call the measured code, its visits may hide an untested
+branch. Verificable marks that measurement `incomplete` and skips failed
+explorations so shrinking and confirmation runs cannot inflate the counts.
 
 `--lcov NEW_FILE` exports measured source lines without overwriting an
 existing file. Check `lcov.status` for `written` or `not_written` and
-read `lcov.reason` on failure. There is no minimum coverage threshold.
+read `lcov.reason` on failure. A mixed run can export the measured
+subset even when the overall status is `incomplete`. Check the JSON
+before using the LCOV totals. If no lines were measured, no file is
+created. There is no minimum coverage threshold.
 Coverage and export status do not turn a test into a proof or change its
 exit policy. The extra work uses the same timeout.
 

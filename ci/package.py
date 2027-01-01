@@ -54,7 +54,8 @@ with tarfile.open(archive, "r:gz") as package:
     check(not missing, f"missing or empty source correspondence modules: {sorted(missing)}")
     testing = {
         "src/testing/coverage.rs", "src/testing/coverage/llvm.rs",
-        "src/testing/coverage/mapping.rs", "src/bin/testing/coverage.rs",
+        "src/testing/coverage/mapping.rs", "src/testing/coverage/contracts.rs", "src/bin/testing/coverage.rs",
+        "tests/coverage/helper.rs", "tests/fault_resume_inputs.rs",
         "tests/coverage_cli.rs", "tests/coverage/branch.rs", "tests/coverage/mixed.rs",
         "src/testing/behavior.rs", "src/testing/behavior/events.rs", "tests/behavior.rs",
         "src/bin/mutate/sandbox/toolchain.rs", "src/bin/mutate/sandbox/guard.rs",

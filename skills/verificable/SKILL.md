@@ -536,9 +536,15 @@ denominators, `methods` and inclusive original `uncovered` ranges.
 Quote the reason for `incomplete`, `unavailable` or `not_run`. Never
 convert absent counts to zero. Use the active compiler's
 `rustup component add llvm-tools-preview` if the tools are missing.
-Measurements bypass reuse. They exclude contracts, the generated harness,
-Miri, replay, shrinking, call guards and registered scenarios. Use
-`cargo llvm-cov --tests` for ordinary tests and registered simulations.
+Measurements bypass reuse. After the requested checks, passing native
+tests run again with the same seed within the remaining time. Functions
+and contracts can repeat external effects. A mismatch in input events
+makes the measurement incomplete. LCOV can contain just the measured
+subset. Check the JSON status even after a successful export. Counts
+exclude contracts, the generated harness, Miri, replay, shrinking, call
+guards and registered scenarios. If a contract can reach the measured
+code, attribution can be incomplete. Use `cargo llvm-cov --tests` for
+ordinary tests and registered simulations.
 A hit shows execution only. Check assertions independently.
 
 ### Test a concrete generic function

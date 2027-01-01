@@ -89,8 +89,9 @@ def measure(binary, project, single, coverage):
         return row
 
     return (json.loads(cmd.stdout, object_hook=evidence),
-            dict(build=elapsed("coverage-build" if coverage else "test-build"),
-                 run=elapsed("test"), total=total / 1e6))
+            dict(build=elapsed("test-build") + (elapsed("coverage-build") if coverage else 0),
+                 run=elapsed("test") + (elapsed("coverage-test") if coverage else 0),
+                 total=total / 1e6))
 
 
 def benchmark(binary, project, single):
@@ -103,18 +104,28 @@ def benchmark(binary, project, single):
                 raise ValueError("test results changed")
             expected = result
             rows["coverage" if enabled else "plain"].append(timings)
-    return {"runs_ms": rows, "median_ms": {
-        key: {name: median(r[name] for r in runs) for name in ("build", "run", "total")}
-        for key, runs in rows.items()}}
+    stages = ("build", "run", "total")
+    return {
+        "runs_ms": rows,
+        "median_ms": {key: {stage: median(r[stage] for r in runs) for stage in stages}
+                      for key, runs in rows.items()},
+        "median_added_ms": {
+            stage: median(b[stage] - a[stage] for a, b in zip(rows["plain"], rows["coverage"]))
+            for stage in stages
+        },
+    }
 
 
 if __name__ == "__main__":
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    dirty = subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=no"], cwd=ROOT)
     with tempfile.TemporaryDirectory() as temp:
         base = Path(temp).resolve()
         binary = build(base / "cli")
         project = base / "project"
         fixture(project)
-        print(json.dumps(dict(host=platform.platform(),
+        print(json.dumps(dict(host=platform.platform(), revision=revision, dirty=bool(dirty),
+                              cargo=subprocess.check_output(["cargo", "--version"], text=True).strip(),
                               rust=subprocess.check_output(["rustc", "-Vv"], text=True),
                               file=benchmark(binary, project, True),
                               project=benchmark(binary, project, False)), indent=2))
