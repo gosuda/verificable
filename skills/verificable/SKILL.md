@@ -432,7 +432,13 @@ supporting theorems to the number of contracts replayed.
 The extra reader handles single-expression free functions on named
 `bool` and same-width `u8`, `u16`, `u32` or `u64` arguments. It models
 checked arithmetic, comparisons, short-circuit operators, `!` and
-`if` with `else`. A method, local binding, call, reference, loop, mixed
+`if` with `else`. Boolean order is `false < true`. Comparisons evaluate
+both operands. For a Boolean-only signature, explicit integer literals
+can supply one unsigned width across the body and predicates. Without
+a postcondition, report only freedom from panics. A nested comparison
+like `a <= (x + 1 > 0)` can cause a Lean `Prop` and `Bool` mismatch with
+hax 0.5.1. Report a build error and zero replayed theorems in that case.
+A method, local binding, call, reference, loop, mixed
 width or unresolved literal can leave only the ordinary source check.
 The independent rules start from a generated syntax tree. Selection,
 parsing and the construction of that tree remain trusted.

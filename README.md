@@ -3946,9 +3946,20 @@ This additional check covers selected free functions with one or more
 named arguments, a single expression and predicates over `bool` and at
 most one of `u8`, `u16`, `u32`, `u64`. It supports typed literals,
 checked `+ - * / %`, comparisons, `!`, `&&`, `||` and `if` with `else`.
+Boolean comparisons use `false < true` and evaluate both operands.
+When a signature contains only Booleans, explicit unsigned literal
+suffixes can fix one width for the body and contracts. For example,
+`fn bit(x: bool) -> bool { (if x { 1u8 } else { 0u8 }) == 1u8 }`
+gets the extra check. Without a postcondition the contract promises
+only that the body does not panic.
+
 Methods, calls, loops, local bindings, references and expressions with
-ambiguous literal types keep the ordinary correspondence check. Check
-for `semantic_correct` on each target. All readers still rely on Rust
+mixed widths or ambiguous literal types can receive only the ordinary
+correspondence check. Some nested comparisons, such as
+`a <= (x + 1 > 0)` with a Boolean `a` and a byte `x`, can fail to build
+with hax 0.5.1 because the generated Lean mixes `Prop` and `Bool`.
+That exits 3 without replay. Check for `semantic_correct` on each target.
+All readers still rely on Rust
 selection and parsing. The proof starts at the generated syntax tree.
 
 In a [controlled experiment](https://github.com/gosuda/verificable/tree/v0.8.0/benchmarks/translation),
