@@ -194,6 +194,12 @@ jobs:
           cargo +1.100.1 test --locked --features tokio --doc -- testing::sim testing::dst testing::fault
           cargo +1.100.1 test --locked --features tokio --test fault_refund --test history --test recovery
           cargo +1.100.1 test --locked --features tokio --test incremental_dst
+      - name: Compare scheduled messages with TCP and replay the recorded refund
+        if: *rust
+        working-directory: benchmarks/turmoil
+        run: |
+          rustup run 1.100.1 cargo test --locked
+          rustup run 1.100.1 cargo run --locked --quiet -- replay raw/refund.case
       - name: Check small exhaustive counts and concrete replays
         if: *rust
         run: |

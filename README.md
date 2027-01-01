@@ -3593,6 +3593,14 @@ list changes, then reruns the selected checks in disposable copies.
 [Fault injection](#fault-injection) keeps the code under test fixed and
 changes what happens at a call you wrap, such as the first save.
 
+In the [turmoil-net experiment](https://github.com/gosuda/verificable/tree/v0.7.0/benchmarks/turmoil),
+losing the first reply made the broken store refund twice on one of three
+message paths. With delayed TCP retransmission the same bug appeared on
+90 of 114 paths. The default TCP stack recovered the reply before the
+retry on all 30 paths. These counts describe three bounded searches.
+They illustrate why `sim` uses explicit message delivery for this example.
+The experiment runs separately and adds no dependency to Verificable.
+
 Rattle uses [AnTT for contracts and proofs](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/antt/README.md).
 Its [declaration reports](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/antt/docs/tooling.md#L111-L129)
 help you distinguish an unfinished proof from a check that depends on it.
