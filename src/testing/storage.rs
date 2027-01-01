@@ -1,11 +1,16 @@
-//! An in-memory, append-only log for deterministic crash tests.
+//! In-memory storage for deterministic crash tests.
 //!
-//! A single writer stages bytes in order. Only a successful sync moves them
-//! to durable storage, all at once. A crash before sync loses the entire
-//! pending suffix. A crash after sync keeps the new bytes, even if the
-//! caller never received the reply. Nothing persists in the background.
-//! The model performs no filesystem I/O. It excludes torn sectors, write
-//! reordering and transactions with an external service.
+//! A single writer stages bytes in order. A successful sync commits all
+//! pending writes, even if the caller never receives the reply. By default,
+//! [a crash](Log::crash) loses the entire pending suffix.
+//!
+//! With the `tokio` feature, `Log::crash_with(Crash::Blocks(size))` lets
+//! the cooperative `sim` scheduler choose a surviving prefix per write.
+//! A later write can survive alone. Use `Disk` for offsets and directory
+//! changes and `sim::restart::Node` to stop tasks with their disk.
+//! There is no background flushing, sector tearing within a block, OS I/O
+//! or atomicity with an external service. A passing test describes only the
+//! selected model, inputs and schedules, never a particular device.
 //!
 //! Put the [fault plan](super::fault::Plan) in the case input. Use a fresh
 //! log and injector on every path. Keep the injector across restarts so a
@@ -30,17 +35,39 @@
 //! ```
 //!
 //! With the `tokio` feature, `Plan::sim_injector` records the plan and
-//! calls. Use `sim::observe` to record byte contents, crash points and
-//! recovered application state too. See `examples/refund_recovery.rs`.
+//! calls. `crash_with` records the selected prefixes and surviving bytes.
+//! Use `sim::observe` for other application state. See
+//! `examples/refund_recovery.rs` and `examples/storage_crash.rs`.
+
+#[cfg(feature = "tokio")]
+mod crash;
+#[cfg(feature = "tokio")]
+mod disk;
+#[cfg(feature = "tokio")]
+pub use crash::Crash;
+#[cfg(feature = "tokio")]
+pub use disk::Disk;
 
 use super::fault::{Error, Injector};
-use std::io;
+use std::{fmt, io};
 
 /// A fresh log is empty. Use [`Self::restart`] for a known initial image.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Log {
     durable: Vec<u8>,
     pending: Vec<u8>,
+    #[cfg(feature = "tokio")]
+    lengths: Vec<usize>,
+}
+
+// Existing sim recordings include this exact representation.
+impl fmt::Debug for Log {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Log")
+            .field("durable", &self.durable)
+            .field("pending", &self.pending)
+            .finish()
+    }
 }
 
 impl Log {
@@ -48,11 +75,11 @@ impl Log {
     pub fn restart(durable: impl Into<Vec<u8>>) -> Self {
         Self {
             durable: durable.into(),
-            pending: Vec::new(),
+            ..Self::default()
         }
     }
 
-    /// Bytes that would survive a crash now.
+    /// Bytes guaranteed to survive a crash now.
     pub fn durable(&self) -> &[u8] {
         &self.durable
     }
@@ -70,7 +97,12 @@ impl Log {
         point: &str,
         bytes: &[u8],
     ) -> Result<usize, Error<io::Error>> {
-        faults.write(point, &mut self.pending, bytes)
+        let written = faults.write(point, &mut self.pending, bytes)?;
+        #[cfg(feature = "tokio")]
+        if written != 0 {
+            self.lengths.push(written);
+        }
+        Ok(written)
     }
 
     /// Commit the entire pending suffix, including any incomplete records.
@@ -79,6 +111,8 @@ impl Log {
     pub fn sync(&mut self, faults: &mut Injector, point: &str) -> Result<(), Error<io::Error>> {
         faults.call(point, || {
             self.durable.append(&mut self.pending);
+            #[cfg(feature = "tokio")]
+            self.lengths.clear();
             Ok(())
         })
     }

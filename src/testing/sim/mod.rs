@@ -45,6 +45,7 @@
 //! a step budget nor a virtual timeout can interrupt blocking code. Use
 //! native Tokio property tests for OS I/O, external wakes, real time and
 //! operations outside this model. Only the input can be retried there.
+pub mod restart;
 mod runtime;
 mod select;
 pub mod sync;
