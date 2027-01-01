@@ -1,0 +1,78 @@
+{
+  "backend": "cargo-mutants 27.1.0",
+  "baseline": {
+    "failed_tests": [],
+    "reason": "the same Cargo tests passed twice",
+    "status": "passed",
+    "tests": 1
+  },
+  "command": "mutate",
+  "comparison": null,
+  "error": null,
+  "exit_code": 7,
+  "file_verified": false,
+  "mutants": [
+    {
+      "column": 5,
+      "failed_tests": [],
+      "file": "src/lib.rs",
+      "function": "refund",
+      "genre": "FnValue",
+      "id": "00f74591f8bae9a6e06c525049b7615543a54aa824f7e74c4f68ed4d4ffa6e05",
+      "line": 2,
+      "name": "src/lib.rs:2:5: replace refund -> u8 with 1",
+      "package": "refund-demo",
+      "reason": "the same Cargo tests passed with this change twice",
+      "status": "missed",
+      "tests": 1
+    },
+    {
+      "column": 5,
+      "failed_tests": [
+        "one"
+      ],
+      "file": "src/lib.rs",
+      "function": "refund",
+      "genre": "FnValue",
+      "id": "9abf6f0fd706350adab62b461ef00bf2bac192e62bd6976e6ad2c0b51364a097",
+      "line": 2,
+      "name": "src/lib.rs:2:5: replace refund -> u8 with 0",
+      "package": "refund-demo",
+      "reason": "the same Cargo tests failed with this change twice",
+      "status": "caught",
+      "tests": 1
+    }
+  ],
+  "schema": "verificable.mutate.v1",
+  "scope": {
+    "lib": true,
+    "package": null,
+    "test": null,
+    "workspace": false
+  },
+  "selection": {
+    "diff": false,
+    "file": null,
+    "id": null,
+    "limit": 2
+  },
+  "skipped": [],
+  "status": "missed",
+  "summary": {
+    "attempted": 2,
+    "caught": 1,
+    "discovered": 2,
+    "error": 0,
+    "missed": 1,
+    "not_run": 0,
+    "outside_selection": 0,
+    "score": 0.5,
+    "selected": 2,
+    "skipped": 0,
+    "timeout": 0,
+    "unstable": 0,
+    "unviable": 0
+  },
+  "verified": false,
+  "version": "0.7.0"
+}

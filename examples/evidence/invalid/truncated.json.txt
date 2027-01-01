@@ -1,0 +1,37 @@
+{
+  "schema": "verificable.evidence.v1",
+  "producer": {
+    "language": "rust",
+    "name": "verificable",
+    "version": "0.8.0"
+  },
+  "report": {
+    "command": "proof",
+    "sha256": "14cd6035325e949fccdc5234756cae1529a86bba90632953e74009b7fb649c8d",
+    "status": "verified",
+    "exit_code": 0,
+    "record_count": 1,
+    "scope": "function",
+    "file_verified": false,
+    "settings_sha256": "e4adf8fd0a983e7097ad2b792235362e1d48c70151cc78ce8b8588438949cf3e",
+    "incremental": null
+  },
+  "context": {
+    "project": "refund-demo",
+    "revision": "8ba22e10e3b30c829585f93a29449095299ed982",
+    "build_sha256": "2f0dad2465cc96b7faa18226255eb855583afd5d1599f609b2725bc5f9ca500d",
+    "requirement": "REFUND-1",
+    "model": null,
+    "record": "refund.policy",
+    "tools": {
+      "cargo-hax": "0.5.1",
+      "lean": "4.36.0",
+      "rustc": "1.100.1",
+      "verificable": "0.7.0"
+    },
+    "limits": {}
+  },
+  "records": [
+    {
+      "pointer": "/targets/0",
+      "method":

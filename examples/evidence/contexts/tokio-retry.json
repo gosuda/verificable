@@ -1,0 +1,9 @@
+{
+  "report_sha256": "ae8f66673a4dff9fd78a1c123bb4b8f6e10db32ed517d20b58703c4c121bb799",
+  "project": "refund-demo",
+  "requirement": "REFUND-2",
+  "record": "refund.tokio-retry",
+  "tools": {
+    "rustc": "1.100.1"
+  }
+}

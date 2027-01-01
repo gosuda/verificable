@@ -1,0 +1,52 @@
+{
+  "edition": "2024",
+  "error": null,
+  "exit_code": 6,
+  "file_verified": false,
+  "scope": "function",
+  "seed": 0,
+  "status": "tested",
+  "targets": [
+    {
+      "classes": [
+        "other"
+      ],
+      "end": 561,
+      "failure": null,
+      "generation": null,
+      "line": 3,
+      "max_length": null,
+      "methods": [
+        {
+          "attempts": 18,
+          "dropped_waits": null,
+          "duplicates": 2,
+          "exhaustive": false,
+          "filtered": 0,
+          "guided": 0,
+          "inputs": 16,
+          "name": "pbt",
+          "orders": null,
+          "reason": null,
+          "status": "passed",
+          "unchecked": 0,
+          "waits": null
+        }
+      ],
+      "missing": [],
+      "name": "refund",
+      "notes": [
+        "Explicit PBT only. A separate Lean proof is still required for verification."
+      ],
+      "outside_proof": null,
+      "precondition": null,
+      "property": "contracts",
+      "reason": null,
+      "requires": false,
+      "start": 153,
+      "status": "tested"
+    }
+  ],
+  "verified": false,
+  "version": "0.7.0"
+}

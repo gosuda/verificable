@@ -1,0 +1,9 @@
+{
+  "report_sha256": "5d7254512d9aa46244d3d6ab70964ca13da92018e5d217bb61c7dcc45644cfae",
+  "project": "refund-demo",
+  "requirement": "REFUND-1",
+  "record": "refund.history",
+  "tools": {
+    "rustc": "1.100.1"
+  }
+}

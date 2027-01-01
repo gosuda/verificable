@@ -1,0 +1,198 @@
+{
+  "schema": "verificable.evidence.v1",
+  "producer": {
+    "language": "rust",
+    "name": "verificable",
+    "version": "0.8.0"
+  },
+  "report": {
+    "command": "fault",
+    "sha256": "20d8c416462001631b99fcc25bed93ccce34d81244a6a4ccce0966219d612523",
+    "status": "incomplete",
+    "exit_code": 8,
+    "record_count": 5,
+    "scope": null,
+    "file_verified": null,
+    "settings_sha256": "b05700fbe45004a7d69cad43c416804872fa54d2f8142fdce826d9b610e9e007",
+    "incremental": null
+  },
+  "context": {
+    "project": null,
+    "revision": null,
+    "build_sha256": null,
+    "requirement": null,
+    "model": null,
+    "record": null,
+    "tools": {},
+    "limits": {}
+  },
+  "records": [
+    {
+      "pointer": "/observations/0",
+      "method": "fault_observation",
+      "status": "observed",
+      "subject": {
+        "file_id": "b1a35a68f14e696205874893c07fd24fdb88882b47c23cc0e0c80a30c7d53759",
+        "source_sha256": null,
+        "target_id": "3e9c2b0b33edd56159eb01bbe6a1eeba44ab52859ce298fa38cd96a4277af589",
+        "edition": null,
+        "line": 4,
+        "start": null,
+        "end": null,
+        "mode": null,
+        "boundary": "fault_site"
+      },
+      "reasons": [],
+      "assumptions": [],
+      "uncovered": [],
+      "counts": {
+        "calls": 1,
+        "successful": 1
+      },
+      "denominators": {
+        "successful": 1
+      },
+      "fingerprints": {
+        "calls_sha256": "3e57a10847ef10bc819cca56888f19173c0fae311ba8489a0a48471d9ecfacf1"
+      }
+    },
+    {
+      "pointer": "/observations/1",
+      "method": "fault_observation",
+      "status": "not_reached",
+      "subject": {
+        "file_id": "b1a35a68f14e696205874893c07fd24fdb88882b47c23cc0e0c80a30c7d53759",
+        "source_sha256": null,
+        "target_id": "2e821d519ce1a434b06b63993a210909d44f4b83ddea0631d325f367f2f45997",
+        "edition": null,
+        "line": 5,
+        "start": null,
+        "end": null,
+        "mode": null,
+        "boundary": "fault_site"
+      },
+      "reasons": [],
+      "assumptions": [],
+      "uncovered": [
+        "injection"
+      ],
+      "counts": {
+        "calls": 0,
+        "successful": 0
+      },
+      "denominators": {
+        "successful": 0
+      },
+      "fingerprints": {
+        "calls_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      }
+    },
+    {
+      "pointer": "/attempts/0",
+      "method": "fault",
+      "status": "passed",
+      "subject": {
+        "file_id": "b1a35a68f14e696205874893c07fd24fdb88882b47c23cc0e0c80a30c7d53759",
+        "source_sha256": null,
+        "target_id": "3e9c2b0b33edd56159eb01bbe6a1eeba44ab52859ce298fa38cd96a4277af589",
+        "edition": null,
+        "line": 4,
+        "start": null,
+        "end": null,
+        "mode": "fail",
+        "boundary": "fault_site"
+      },
+      "reasons": [],
+      "assumptions": [],
+      "uncovered": [],
+      "counts": {
+        "nth": 1
+      },
+      "denominators": {
+        "nth": 1
+      }
+    },
+    {
+      "pointer": "/attempts/1",
+      "method": "fault",
+      "status": "passed",
+      "subject": {
+        "file_id": "b1a35a68f14e696205874893c07fd24fdb88882b47c23cc0e0c80a30c7d53759",
+        "source_sha256": null,
+        "target_id": "3e9c2b0b33edd56159eb01bbe6a1eeba44ab52859ce298fa38cd96a4277af589",
+        "edition": null,
+        "line": 4,
+        "start": null,
+        "end": null,
+        "mode": "lose-response",
+        "boundary": "fault_site"
+      },
+      "reasons": [],
+      "assumptions": [],
+      "uncovered": [],
+      "counts": {
+        "nth": 1
+      },
+      "denominators": {
+        "nth": 1
+      }
+    },
+    {
+      "pointer": "",
+      "method": "fault",
+      "status": "incomplete",
+      "subject": {
+        "file_id": null,
+        "source_sha256": null,
+        "target_id": null,
+        "edition": null,
+        "line": null,
+        "start": null,
+        "end": null,
+        "mode": null,
+        "boundary": "campaign"
+      },
+      "reasons": [],
+      "assumptions": [],
+      "uncovered": [
+        "proof"
+      ],
+      "counts": {
+        "attempted": 2,
+        "eligible": 2,
+        "failed": 0,
+        "found": 2,
+        "held": 0,
+        "incomplete": 1,
+        "injected": 2,
+        "interrupted": 0,
+        "not_reached": 1,
+        "original_tests": 1,
+        "passed": 2,
+        "planned": 2,
+        "reached": 1,
+        "remaining": 0,
+        "restored_attempts": 0,
+        "selected": 2,
+        "tested": 1,
+        "unobserved": 0
+      },
+      "denominators": {
+        "eligible": 2,
+        "failed": 2,
+        "injected": 2,
+        "passed": 2,
+        "reached": 2,
+        "restored_attempts": 2,
+        "selected": 2,
+        "tested": 2
+      },
+      "fingerprints": {
+        "inventory_sha256": "535746290ff4818fd16ff898d973a56438dbc9a9c09aa424166e1563bebfc003",
+        "scope_sha256": "10752f554baa343790c2abbc985181ab7a0d9865d32bffc058decfe7de0c41b4",
+        "workspace_sha256": "4c858cf9f86e0f61a2d375f4a5d2b1a3c850519f0f51ca31cfa894cb7321fe0c"
+      },
+      "exit_code": 8
+    }
+  ]
+}
