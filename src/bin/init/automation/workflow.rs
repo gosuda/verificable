@@ -130,6 +130,7 @@ jobs:
           trap - ERR
           "${clean[@]}" CARGO_NET_OFFLINE=true VERIFICABLE_INCREMENTAL_DIR="$work/incremental" \
             python3 -I - "$CHECK" "$cache" "$RESTORED" "${sample[@]}" >> "$GITHUB_STEP_SUMMARY" 3>> "$GITHUB_OUTPUT" <<'PY'
+          import hashlib
           import json
           import os
           import re
@@ -143,6 +144,7 @@ jobs:
           # sample. Print constant labels and bounded counts, never report text.
           errors = {2: "Input rejected.", 3: "Tool error.", 124: "Timed out."}
           sample_limit = 5
+          cache_limit = 256
           scope = ("discovered", "selected", "attempted")
           outcomes = ("caught", "missed", "unviable", "unstable", "not_run", "error", "timeout")
           suggestions = ("confirmed", "unavailable", "incomplete")
@@ -180,30 +182,34 @@ jobs:
               require(type(data) is dict and "summary" not in data and "exit_code" not in data)
               return raw
 
-          def transfer(source, dest):
-              # Publish only a complete, flat copy. The CLI validates each
-              # envelope and decision. A bad restore leaves a clean start.
+          def transfer(source, dest, restored=frozenset()):
+              # A restore must fit as-is. On save, only unchanged records
+              # from that restore may give way to newly written results.
               try:
                   with tempfile.TemporaryDirectory(dir=os.path.dirname(dest)) as tmp:
                       ready = os.path.join(tmp, "entries")
                       os.mkdir(ready, 0o700)
                       directory = os.open(source, os.O_DIRECTORY | os.O_NOFOLLOW)
                       try:
-                          count = 0
+                          records = set()
                           with os.scandir(directory) as entries:
                               for entry in entries:
-                                  count += 1
-                                  require(count <= 256)
+                                  require(len(records) < cache_limit + len(restored))
                                   raw = entry_bytes(directory, entry)
+                                  records.add((entry.name, hashlib.sha256(raw).digest()))
                                   with open(os.path.join(ready, entry.name), "xb") as f:
                                       f.write(raw)
                       finally:
                           os.close(directory)
-                      require(count and not os.path.lexists(dest))
+                      remaining = cache_limit - len(records - restored)
+                      require(records and remaining >= 0 and not os.path.lexists(dest))
+                      for old in sorted(records & restored)[remaining:]:
+                          os.unlink(os.path.join(ready, old[0]))
+                          records.remove(old)
                       os.rename(ready, dest)
-                      return True
+                      return records
               except (OSError, ValueError, RecursionError):
-                  return False
+                  return set()
 
           def incremental(data, check, restored):
               info = data["incremental"]
@@ -464,7 +470,7 @@ jobs:
           code = None
           try:
               previous = os.path.join(os.path.dirname(current), "restored")
-              restored = cache and hit == "true" and transfer(previous, current)
+              restored = transfer(previous, current) if cache and hit == "true" else set()
               if not restored:
                   os.mkdir(current, 0o700)
               # An anonymous file cannot reuse a result from the checkout.
@@ -485,7 +491,7 @@ jobs:
           print(" | ".join(k.replace("_", " ") + ": " + str(n) for k, n in totals.items()))
           if code != (0 if check == "mutate" else 6):
               sys.exit(1)
-          if cache and report["incremental"]["executed"] and transfer(current, cache):
+          if cache and report["incremental"]["executed"] and transfer(current, cache, restored):
               # Only the reporter has this output descriptor, never Cargo.
               os.write(3, b"save=true\n")
           PY
