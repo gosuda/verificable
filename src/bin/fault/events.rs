@@ -1,6 +1,6 @@
 //! One private capture per Cargo command, shared by its test binaries and
 //! descendants. Only trusted local projects running serial tests are supported.
-//! Overlap, interruption or more than 1,024 attempts invalidates the capture.
+//! Overlap, interruption or exceeding the journal limit invalidates the capture.
 //! A complete trace describes attempts, including real operation errors. The
 //! caller still has to check that a requested fault actually took effect.
 
@@ -9,10 +9,16 @@ mod wire;
 #[cfg(test)]
 mod tests;
 
-use std::{fs, io, path::Path, process::Command};
+use std::{
+    fs,
+    io::{self, BufRead, BufReader, Read},
+    path::Path,
+    process::Command,
+};
 use tempfile::TempDir;
 use verificable::testing::fault::Action;
-use wire::{DIRECTORY, MAX_CALLS, POLICY, PREFIX, SLOT, bounded, open, reservations};
+pub(super) use wire::MAX_CALLS;
+use wire::{DIRECTORY, POLICY, POLICY_BYTES, PREFIX, SLOT, open, reservations};
 
 /// Rust items for a local module in the instrumented function.
 pub(super) const RUNTIME: &str = concat!(
@@ -29,6 +35,9 @@ pub(super) struct Call {
     /// A short ASCII name or path from a thread under `--test-threads=1`.
     /// This label alone cannot establish the identity of a test.
     pub test: Option<String>,
+    /// Private evidence only. Fold this into the caller digest before reuse.
+    #[serde(skip)]
+    pub binary: Option<String>,
 }
 
 pub(super) struct Capture {
@@ -91,26 +100,19 @@ impl Capture {
     /// Read after the command and its descendants have exited. No matching
     /// calls yields an empty list. An unfinished call is always an error.
     pub fn read(&self) -> Result<Vec<Call>, String> {
-        let text = self
-            .journal()
-            .map_err(|e| format!("incomplete or invalid fault capture: {e}"))?;
-        text.as_bytes()
-            .chunks(SLOT)
-            .enumerate()
-            .map(|(index, slot)| {
-                let nth = index + 1;
-                self.decode(nth, slot)
-                    .ok_or_else(|| format!("invalid fault record for call {nth}"))
-            })
-            .collect()
+        self.journal()
+            .map_err(|e| format!("incomplete or invalid fault capture: {e}"))
     }
 
-    fn journal(&self) -> io::Result<String> {
+    fn journal(&self) -> io::Result<Vec<Call>> {
         let path = self.dir.path();
         wire::capture_name(path).ok_or(io::ErrorKind::InvalidData)?;
         let starts =
             wire::JournalLock::acquire(open(&path.join("starts"))?).map_err(io::Error::from)?;
-        let state = bounded(&open(&path.join("policy"))?, SLOT + MAX_CALLS)?;
+        let mut state = String::new();
+        open(&path.join("policy"))?
+            .take((POLICY_BYTES + MAX_CALLS + 1) as u64)
+            .read_to_string(&mut state)?;
         let count = reservations(&state, &self.policy).ok_or_else(|| {
             let reason = match state.as_str() {
                 wire::BUSY => wire::BUSY.to_owned(),
@@ -120,16 +122,42 @@ impl Capture {
             };
             io::Error::new(io::ErrorKind::InvalidData, reason)
         })?;
-        let text = bounded(starts.file(), count * SLOT)?;
-        if text.len() != count * SLOT
-            || text != bounded(&open(&path.join("finishes"))?, count * SLOT)?
-        {
-            return Err(io::Error::new(
+        let inconsistent = || {
+            io::Error::new(
                 io::ErrorKind::InvalidData,
                 "missing or inconsistent fault records",
-            ));
+            )
+        };
+        let finishes = open(&path.join("finishes"))?;
+        let bytes = (count * SLOT) as u64;
+        if starts.file().metadata()?.len() != bytes || finishes.metadata()?.len() != bytes {
+            return Err(inconsistent());
         }
-        Ok(text)
+        // Compare the journals as a stream. Allocate only for the bounded
+        // number of reservations, never for a length supplied by a file.
+        let mut first = BufReader::new(starts.file());
+        let mut second = BufReader::new(finishes);
+        let mut a = [0; SLOT];
+        let mut b = [0; SLOT];
+        let mut calls = Vec::with_capacity(count);
+        for nth in 1..=count {
+            first.read_exact(&mut a)?;
+            second.read_exact(&mut b)?;
+            if a != b {
+                return Err(inconsistent());
+            }
+            calls.push(self.decode(nth, &a).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("invalid fault record for call {nth}"),
+                )
+            })?);
+        }
+        if !first.fill_buf()?.is_empty() || !second.fill_buf()?.is_empty() {
+            return Err(inconsistent());
+        }
+        starts.release()?;
+        Ok(calls)
     }
 
     fn decode(&self, nth: usize, slot: &[u8]) -> Option<Call> {
@@ -153,6 +181,11 @@ impl Capture {
             name if wire::test_label(name) => Some(name.to_owned()),
             _ => return None,
         };
+        let binary = match fields.next()? {
+            "-" => None,
+            name if test.is_some() && wire::binary_name(name) => Some(name.to_owned()),
+            _ => return None,
+        };
         let outcome = fields.next()?;
         let expected = if nth == self.nth {
             self.action
@@ -167,6 +200,7 @@ impl Capture {
             len,
             outcome: outcome.to_owned(),
             test,
+            binary,
         })
     }
 }
@@ -182,6 +216,9 @@ fn prepare(scratch: &Path, id: &str, nth: usize, kind: &str) -> io::Result<(Temp
     let dir = builder.tempdir_in(std::path::absolute(scratch)?)?;
     let name = wire::capture_name(dir.path()).ok_or(io::ErrorKind::InvalidData)?;
     let policy = format!("{name} {id} {nth} {kind}");
+    if policy.len() >= POLICY_BYTES {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
     fs::write(dir.path().join("policy"), format!("{policy}\n"))?;
     fs::File::create_new(dir.path().join("starts"))?;
     fs::File::create_new(dir.path().join("finishes"))?;
