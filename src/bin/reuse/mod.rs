@@ -47,7 +47,14 @@ fn reserved(arg: &str) -> bool {
     execution(arg)
         || matches!(
             arg,
-            "doctor" | "scan" | "init" | "update-reduced" | "timeline" | "corpus" | "generalize"
+            "doctor"
+                | "scan"
+                | "challenge"
+                | "init"
+                | "update-reduced"
+                | "timeline"
+                | "corpus"
+                | "generalize"
         )
 }
 

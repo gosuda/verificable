@@ -23,7 +23,7 @@ include = [
     "/lean/**/*.lean", "/lean/input.toml", "/lean/input.lock",
     "/lean/lake-manifest.json", "/lean/mathlib-modules",
     "/skills/verificable/SKILL.md",
-    "/demo/quota/quota.rs", "/demo/quota/reproduce.sh",
+    "/demo/challenge/*", "/demo/quota/quota.rs", "/demo/quota/reproduce.sh",
     "/demo/check.sh", "/demo/grid/grid.rs", "/demo/grid/reproduce.sh",
     "/demo/packet/packet.rs", "/demo/packet/reproduce.sh",
     "/demo/refund/refund.rs", "/demo/refund/reproduce.sh",

@@ -299,7 +299,12 @@ jobs:
             bash ci/quota.sh "$RUNNER_TEMP/quota"
       - name: Prove unsigned counter loops and reject wrong results, overshoot and stalled steps
         if: *proof
-        run: bash ci/loops.sh "$RUNNER_TEMP/loops"
+        run: |
+          bash ci/loops.sh "$RUNNER_TEMP/loops"
+          cargo test --locked --test balance -- --ignored --test-threads=1
+      - name: Challenge refund contracts against reviewed examples and replay the stronger rules
+        if: *proof
+        run: python3 -IB demo/challenge/reproduce.py --proofs
       - name: Check the specification audit against the extracted loops
         if: *proof
         id: spec

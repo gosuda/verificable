@@ -308,6 +308,13 @@ argument of the same type. Use `while i < bound { i += 1; }` or a descending
 `>` and `-=` with a literal step, then return the counter. The proof checks
 the invariant and termination. Never execute a stalled loop to test it.
 
+For the [two-variable rule](https://github.com/gosuda/verificable/blob/v0.8.0/tests/balance/count_on.rs),
+start an unsigned index at zero and a same-width balance at the sole input
+`n`. Compare `i < n` or `i + step < n`. Add a literal step and subtract a
+literal amount once each in either order. Return the index or the balance.
+Check conservation, strict descent, machine arithmetic and the exit rule.
+Nested loops and iterators remain outside this proof rule.
+
 External constants or calls, aliases, arbitrary macros, unsafe code, other
 loops and generics fall outside the subset. Use [`cargo verificable test`](#test-code-that-lean-cannot-check)
 for loops, unsafe code, concrete generic calls and async functions.
@@ -1635,6 +1642,17 @@ runs the relevant check again. Real Tokio can repeat the input only.
   matching keys. Keep advisory PR results separate from trusted pushes and
   independent review. `init --automation` previews the advisory workflow
   for mutation and fault checks. Inspect the generated changes before writing.
+
+## Test how much a contract permits
+
+For a closed scalar function with a contract, run
+`cargo verificable challenge --function NAME --examples rules.json --json FILE.rs`.
+Choose allowed inputs, exact results, forbidden answers and rejected
+inputs independently. See the [refund examples](https://github.com/gosuda/verificable/tree/v0.8.0/demo/challenge).
+Check `original.examples` before `mutations[].differences`. Exit 5 calls
+for review. Explain each surviving edit. Exit 8 includes missing examples
+and incomplete analysis. Exit 0 covers only the bounded alternatives and
+examples. Keep this evidence separate from proofs and code mutation scores.
 
 ## Interpret and report
 

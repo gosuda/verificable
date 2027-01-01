@@ -1,3 +1,4 @@
+mod challenge;
 mod check;
 mod compare;
 mod corpus;
@@ -37,6 +38,7 @@ cargo verificable mutate [--json] [--list | --suggest] [--package NAME | --works
 cargo verificable fault [--list | --run] [--file PATH | --in-diff FILE] [--workspace | --package NAME] [--resume FILE] [--lib | --test NAME] [--limit N] [--timeout SECONDS] [--id ID] [--nth N] [--action ACTION] [--json]
 cargo verificable test [--json] [--coverage [--lcov NEW_FILE]] [--prove | --pbt [--check-calls]] [--function NAME] [--cases N] [--miri-cases N] [--seed N] [--edition YEAR] [--replay TOKEN] [--dst-replay TOKEN] [--timeout SECONDS] [--keep NEW_DIR] [--no-cache] [--verbose] [--] [FILE.rs]
 cargo verificable scan [--json] [--function NAME] [--] FILE.rs
+cargo verificable challenge [--function NAME] [--examples FILE.json] [--timeout SECONDS] [--json] [--] FILE.rs
 cargo verificable compare --baseline OLD.rs [--json] [--recheck [--edition 2021|2024]] [--function NAME] [--] NEW.rs
 cargo verificable compare --baseline OLD.rs --behavior [--function NAME] [--json] [--cases N] [--seed N] [--replay TOKEN] [--edition YEAR] [--timeout SECONDS] [--] NEW.rs
 cargo verificable init [--test] [--function NAME] [--] [FILE.rs]
@@ -49,6 +51,7 @@ File proofs and compare --recheck default to Rust 2024. Use --edition 2021 for R
 Rust 2018 is supported for testing only.
 --json returns one result. Only file_verified=true covers the whole file.
 scan inventories targets and exclusions without proof tools or verification.
+challenge compares a scalar contract and its alternatives with reviewed examples.
 generalize and generalize --all-tests preview ordinary Rust tests without writing.
 --test NAME previews one Cargo integration target. Changes require --all-tests.
 generalize --json lists each decision and counts confirmed changes separately.
@@ -153,6 +156,7 @@ fn dispatch(args: Vec<OsString>) -> Result<(), (u8, String)> {
     let usage = || (2, HELP.to_owned());
     type Command = fn(Vec<OsString>) -> Result<(), (u8, String)>;
     let command: Option<Command> = match args.peek().and_then(|arg| arg.to_str()) {
+        Some("challenge") => Some(challenge::run),
         Some("check") => Some(check::run),
         Some("compare") => Some(compare::run),
         Some("fault") => Some(fault::run),

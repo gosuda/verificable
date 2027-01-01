@@ -912,7 +912,7 @@ A passing test is not a proof.
 | Branches | Supported subset | Supported | A proof covers comparisons, short-circuit conditions and `if/else`. [Maximum](https://github.com/gosuda/verificable/blob/main/cases/names.rs). A test also covers `match`. |
 | Preconditions and postconditions | Supported subset | Supported subset | [`requires` and `ensures`](#verify-a-specific-rule) on the original Rust source. Check the restrictions for borrowed inputs below. A test runs them as Rust, so they cannot use `forall` or `exists`. |
 | Function calls | Limited | Supported subset | A proof covers a single direct tail call to a same-file scalar helper. [Both functions and argument order](https://github.com/gosuda/verificable/blob/main/ci/calls.sh) are checked together. A file test can use same-file helpers and supported library operations. |
-| Loops | Limited | Supported | A proof covers [one unsigned counter](https://github.com/gosuda/verificable/blob/main/ci/loops.sh) in a bounded `while`, including termination. A test runs [any loop](#test-code-that-lean-cannot-check). |
+| Loops | Limited | Supported | Lean checks a [counter](https://github.com/gosuda/verificable/blob/main/ci/loops.sh) or a [counter and balance](https://github.com/gosuda/verificable/blob/v0.8.0/tests/balance/count_on.rs) in a bounded `while`, including termination. A test runs [any loop](#test-code-that-lean-cannot-check). |
 | Slices, vectors and strings | Unsupported | Supported | A test uses at most 300 elements or characters. |
 | Mutable state and structs | Limited | Supported subset | [`&mut self` methods](https://github.com/gosuda/verificable/blob/main/cases/account.rs) can check the result, changed fields and preserved fields. A test builds any struct or enum of the same file that has no generic parameters. |
 | References | Limited | Supported subset | A proof covers one leading scalar [`&T` or `&mut T`](https://github.com/gosuda/verificable/blob/main/cases/references.rs), with `future(x)` for the final state. A test accepts several, also to structs and slices. |
@@ -987,6 +987,19 @@ The generated proof checks an interval invariant, a strictly decreasing
 distance to the bound, arithmetic safety and the exit condition. It keeps
 the original loop and any precondition. A recognized loop can still have
 open goals, for example when the step is zero.
+
+[Two changing variables](https://github.com/gosuda/verificable/blob/v0.8.0/tests/balance/count_on.rs)
+can also follow a conservation rule. Start `i` at zero and `remaining`
+at the sole argument `n`, all of the same unsigned type. The loop
+`while i < n { i += 1; remaining -= 1; }` preserves `i + remaining = n`
+in natural numbers and decreases `n - i` on every iteration. Each machine
+operation must be safe. Return either variable. For this example, add
+`#[hax_lib::ensures(|r| r == 0)]` to prove the final balance.
+
+The guard can also use `i + step < n`. Both updates use literals and can
+appear in either order. Recognition alone does not establish termination
+or safety. Zero or unequal steps can leave obligations open. Nested loops
+and iterators remain outside this rule.
 
 ### Prove a Rust 2021 file
 
@@ -3767,6 +3780,32 @@ the independent examples as well as the strengthened contract.
 domain. One witness still leaves open whether the domain excludes valid
 requests or a clause never fires. Preserve reviewed examples outside the
 proposed change and [compare the contract](#what-guards-a-contract-change).
+
+### Challenge a contract with independent examples
+
+Run the [refund challenge](https://github.com/gosuda/verificable/tree/v0.8.0/demo/challenge)
+from a matching checkout. Write the expected answers independently of
+the implementation. Include outcomes the contract must forbid and inputs
+the precondition must reject.
+
+```sh
+cargo verificable challenge --function refund_zero --examples demo/challenge/refund.json demo/challenge/weak.rs
+cargo verificable challenge --json --examples demo/challenge/refund.json demo/challenge/minimum.rs
+```
+
+The first command exits 5. The contract accepts a refund of zero when the
+reviewer expects 100. The second exits 0. The examples distinguish all
+seven changes to the minimum rule. With only `partial.json`, a weaker
+upper bound survives because the example allows underpayment.
+
+The command interprets a bounded scalar subset on in-memory copies.
+It leaves files and implementation mutation scores untouched. Read
+`original.examples` first, then `mutations[].differences`. Exit 0 means
+the examples distinguished every non-equivalent edit with no findings.
+Exit 5 requests review, 8 means incomplete analysis or missing examples,
+2 means invalid input and 124 means timeout. A survivor can point to a
+missing example or an intentional freedom. Neither outcome proves the
+contract matches the intended policy.
 
 ### How the proof runs
 

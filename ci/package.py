@@ -29,7 +29,7 @@ tracked = git("ls-tree", "-r", "--name-only", "HEAD", "--", "src", "tests", "lea
               "examples/storage_crash.rs", "examples/storage_crash_paths.rs",
               "examples/transactions.rs", "examples/transactions", "examples/allocation",
               "skills/verificable",
-              "demo/quota/quota.rs", "demo/quota/reproduce.sh",
+              "demo/challenge", "demo/quota/quota.rs", "demo/quota/reproduce.sh",
               "demo/check.sh", "demo/grid", "demo/packet", "demo/refund", "demo/seller-balance",
               "README.md", "Cargo.lock", "LICENSE", "NOTICE").decode().splitlines()
 tracked = [path for path in tracked if path != "examples/lean_schedule/.gitignore"]
