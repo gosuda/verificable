@@ -13,6 +13,8 @@ use syn::{BinOp, Block, Expr, FnArg, Item, Lit, Pat, ReturnType, Stmt, Type, UnO
 pub(crate) struct Target {
     pub name: String,
     pub arity: usize,
+    /// An additional extracted caller must report all borrowed places.
+    pub borrow_observer: bool,
     pub requires: bool,
     pub precondition: Precondition,
     pub scalar_loop: Option<crate::loops::Plan>,
@@ -266,6 +268,7 @@ pub(crate) fn parse_with_calls(
         .any(|i| matches!(i, Item::Fn(f) if f.sig.ident == "future"));
     let mut targets = Vec::new();
     let mut plain = Vec::new();
+    let mut observers = String::new();
     for item in file.items {
         // Keep this module in the copied source. Rust excludes it from the
         // library build used for extraction and includes it under cargo test.
@@ -279,16 +282,13 @@ pub(crate) fn parse_with_calls(
         let sig = &f.sig;
         let name = sig.ident.to_string();
         let integer_methods = minmax::analyze(&f)?.is_some();
-        let access = if integer_methods {
+        let borrows = if integer_methods {
             // The integer method grammar already checked every by-value binding.
-            Access::default()
-        } else if let Some(access) = Access::inputs(sig) {
-            access
+            borrow::Borrows::default()
         } else {
-            return Err(Error::Input(format!(
-                "{name} uses an unsupported signature or expression"
-            )));
+            borrow::Borrows::inputs(sig).ok_or_else(|| borrow::unsupported(sig))?
         };
+        let access = borrows.access();
         if !access.by_value() && shadows_future {
             return Err(Error::Input(
                 "a function named future conflicts with borrow contracts".into(),
@@ -316,9 +316,7 @@ pub(crate) fn parse_with_calls(
                 && scalar_loop.is_none()
                 && !matches_body(&f, access, &direct_calls))
         {
-            return Err(Error::Input(format!(
-                "{name} uses an unsupported signature or expression"
-            )));
+            return Err(borrow::unsupported(sig));
         }
         if targets.iter().any(|t: &Target| t.name == name) {
             return Err(Error::Input(format!("duplicate function {name}")));
@@ -379,9 +377,14 @@ pub(crate) fn parse_with_calls(
             }
             plain.push((targets.len(), insertion(&f), result_binder(sig)));
         }
+        let observer = borrows.observer(sig);
+        if let Some(code) = &observer {
+            observers.push_str(code);
+        }
         targets.push(Target {
             name,
             arity: sig.inputs.len(),
+            borrow_observer: observer.is_some(),
             requires,
             precondition: crate::preconditions::analyze(&f),
             scalar_loop,
@@ -400,10 +403,15 @@ pub(crate) fn parse_with_calls(
     }
     if plain.is_empty() {
         let normalized = crate::boolean_contracts::normalize(source)?;
+        let normalized_postcondition = normalized.is_some();
+        let mut source = normalized.map_or(Cow::Borrowed(source), Cow::Owned);
+        if !observers.is_empty() {
+            source.to_mut().push_str(&observers);
+        }
         return Ok(Input {
             mode: Mode::Contracts,
-            normalized_postcondition: normalized.is_some(),
-            source: normalized.map_or(Cow::Borrowed(source), Cow::Owned),
+            normalized_postcondition,
+            source,
             targets,
             direct_calls,
         });
@@ -432,6 +440,7 @@ pub(crate) fn parse_with_calls(
         previous = offset;
     }
     annotated.push_str(&source[previous..]);
+    annotated.push_str(&observers);
     Ok(Input {
         mode: Mode::PanicFreedom,
         source: Cow::Owned(annotated),

@@ -240,7 +240,7 @@ fn borrowed(sig: &syn::Signature) -> bool {
 pub(super) fn closed(f: &ItemFn, calls: bool) -> Result<(), String> {
     let mut scope = Locals::default();
     // The grammar has already restricted this marker to *future(x) in the
-    // postcondition of one mutable scalar reference.
+    // postcondition for a mutable scalar reference.
     if borrowed(&f.sig) {
         scope.bound.push("future".to_owned());
     }

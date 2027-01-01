@@ -1,7 +1,7 @@
 //! Check both the declarations and the meaning of the structure projections.
 //! In particular a reordering of two fields of the same type leaves the Lean
 //! constructor type unchanged.
-use super::{Method, enum_name, field_type};
+use super::{Method, Record, enum_name, field_type};
 use std::collections::HashSet;
 
 fn domain(ty: &str) -> String {
@@ -10,17 +10,33 @@ fn domain(ty: &str) -> String {
 
 // A whole-receiver getter can only read scalars, but its input domain
 // includes every variant and payload of the reachable same-file enums.
-fn declarations<'a>(file: &'a syn::File, method: &Method<'a>) -> Result<String, String> {
-    let fields = method
-        .fields
-        .iter()
-        .map(|f| domain(&f.ty))
-        .collect::<Vec<_>>();
-    let mut types = vec![format!(
-        "(owner, #[(owner ++ `mk, #[{}])])",
-        fields.join(", ")
-    )];
-    let mut pending = method
+fn declarations<'a>(
+    file: &'a syn::File,
+    receiver: &Record<'a>,
+) -> Result<(String, String), String> {
+    let mut types = Vec::new();
+    let mut structures = Vec::new();
+    let mut records = vec![receiver];
+    let mut declared = HashSet::new();
+    while let Some(record) = records.pop() {
+        let owner = &record.owner;
+        if !declared.insert(owner) {
+            continue;
+        }
+        let mut names = Vec::new();
+        let mut fields = Vec::new();
+        for field in &record.fields {
+            names.push(format!("`{}", field.name));
+            fields.push(domain(&field.ty));
+            records.extend(field.nested.as_ref());
+        }
+        structures.push(format!("(`subject.{owner}, #[{}])", names.join(", ")));
+        types.push(format!(
+            "(`subject.{owner}, #[(`subject.{owner}.mk, #[{}])])",
+            fields.join(", ")
+        ));
+    }
+    let mut pending = receiver
         .fields
         .iter()
         .filter_map(|f| f.enumeration)
@@ -44,7 +60,37 @@ fn declarations<'a>(file: &'a syn::File, method: &Method<'a>) -> Result<String, 
         }
         types.push(format!("(`subject.{name}, #[{}])", constructors.join(", ")));
     }
-    Ok(types.join(",\n      "))
+    Ok((structures.join(",\n      "), types.join(",\n      ")))
+}
+
+// A fresh variable per scalar *occurrence* makes swapping two equal-typed
+// fields observable, even when both finish with the same projection.
+#[derive(Default)]
+struct Layout {
+    binders: Vec<String>,
+    values: Vec<String>,
+    projections: Vec<String>,
+}
+
+impl Layout {
+    fn construct(&mut self, record: &Record<'_>, base: &str) -> String {
+        let mut args = Vec::new();
+        let owner = &record.owner;
+        for field in &record.fields {
+            let projection = format!("_root_.subject.{owner}.{} {base}", field.name);
+            if let Some(child) = &field.nested {
+                let nested = self.construct(child, &format!("({projection})"));
+                args.push(format!("({nested})"));
+            } else {
+                let arg = format!("s{}", self.values.len());
+                self.binders.push(format!("({arg} : {})", field.ty));
+                self.projections.push(projection);
+                self.values.push(arg.clone());
+                args.push(arg);
+            }
+        }
+        format!("_root_.subject.{owner}.mk {}", args.join(" "))
+    }
 }
 
 pub(super) fn check(
@@ -52,42 +98,26 @@ pub(super) fn check(
     method: &Method<'_>,
     extracted: &str,
 ) -> Result<String, String> {
-    let owner = &method.owner;
-    let fields = &method.fields;
-    let names = fields
-        .iter()
-        .map(|f| format!("`{}", f.name))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let declarations = declarations(file, method)?;
-    let binders = fields
-        .iter()
-        .enumerate()
-        .map(|(i, f)| format!("(s{i} : {})", f.ty))
-        .collect::<Vec<_>>()
-        .join(" ");
-    let args = (0..fields.len())
-        .map(|i| format!("s{i}"))
-        .collect::<Vec<_>>();
-    let constructor = args.join(" ");
-    let values = args.join(", ");
-    let projections = fields
-        .iter()
-        .map(|f| format!("_root_.subject.{owner}.{} s", f.name))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let (structures, declarations) = declarations(file, &method.receiver)?;
+    let mut layout = Layout::default();
+    let constructor = layout.construct(&method.receiver, "s");
+    let binders = layout.binders.join(" ");
+    let values = layout.values.join(", ");
+    let projections = layout.projections.join(", ");
     Ok(format!(
         r#"
 open Lean in
 run_cmd do
   let env ← getEnv
-  let owner := `subject.{owner}
-  let some info := getStructureInfo? env owner
-    | throwError "missing source structure {owner}"
-  let fields := #[{names}]
-  unless info.fieldNames == fields do throwError "wrong field order for {owner}"
-  for fld in fields do
-    unless env.isProjectionFn (owner ++ fld) do throwError "missing projection for {owner}"
+  let structures : Array (Name × Array Name) :=
+    #[{structures}]
+  for (owner, fields) in structures do
+    let label := owner.getString!
+    let some info := getStructureInfo? env owner
+      | throwError "missing source structure {{label}}"
+    unless info.fieldNames == fields do throwError "wrong field order for {{label}}"
+    for fld in fields do
+      unless env.isProjectionFn (owner ++ fld) do throwError "missing projection for {{label}}"
   let types : Array (Name × Array (Name × Array Name)) :=
     #[{declarations}]
   for (ty, cs) in types do
@@ -105,7 +135,7 @@ run_cmd do
       unless sig.isConstOf ty do throwError "wrong constructor for {{ctor}}"
 
 theorem layout_{extracted} {binders} :
-    (let s := _root_.subject.{owner}.mk {constructor}
+    (let s := {constructor}
      ({projections})) = ({values}) := rfl
 "#
     ))
