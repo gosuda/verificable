@@ -64,6 +64,20 @@ fn unit<'a>(v: &'a Value, name: &str) -> &'a Value {
 }
 
 #[test]
+fn github_actions_example_tests_the_named_packet_function_twice() {
+    let p = Project::new();
+    fs::write(p.dir.join("packet.rs"), include_str!("../cases/packet.rs")).unwrap();
+    let args = ["--pbt", "--function", "increment", "packet.rs"];
+    let command = format!("cargo verificable test {} || status=$?", args.join(" "));
+    assert!(include_str!("../README.md").contains(&command));
+    let cold = p.run(&args, 6);
+    let warm = p.run(&args, 6);
+    assert_eq!(unit(&cold, "increment"), "executed");
+    assert_eq!(unit(&warm, "increment"), "reused");
+    assert_eq!(cold["targets"], warm["targets"]);
+}
+
+#[test]
 fn a_same_length_edit_invalidates_the_transitive_callers_only() {
     let p = Project::new();
     let source = r"fn base(x: i8) -> i8 { x.wrapping_add(1) }

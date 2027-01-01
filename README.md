@@ -2916,8 +2916,8 @@ for the split. Rust callers can wrap a check with
 For a trusted Linux or macOS job, put the two steps around your existing
 checks **after installing the pinned tools**. Replace `REVIEWED_SHA` in both
 steps with the same reviewed Verificable commit containing the action.
-Give each matrix configuration its own `scope`. The example runs a proof
-and treats exit 6 as the expected PBT result.
+Give each matrix configuration its own `scope`. The example proves both packet functions, then
+runs a property test for `increment`. Exit 6 means that test passed.
 
 ```yaml
 - uses: gosuda/verificable/.github/actions/incremental@REVIEWED_SHA
@@ -2929,7 +2929,7 @@ and treats exit 6 as the expected PBT result.
   run: |
     cargo verificable packet.rs
     status=0
-    cargo verificable test --pbt packet.rs || status=$?
+    cargo verificable test --pbt --function increment packet.rs || status=$?
     test "$status" -eq 6
 - uses: gosuda/verificable/.github/actions/incremental@REVIEWED_SHA
   with:
