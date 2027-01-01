@@ -398,6 +398,22 @@ actual `.spec` requires a successful body and a true postcondition whenever
 the precondition holds. At 255, both models of `increment` panic. The
 contract promises success only for 0 through 254.
 
+For an extra expression proof, use `--inspect --json`. Look for
+`semantic_correct` for each relevant target in `inspection.declarations`.
+Check `semantic_body`, optional `semantic_pre`, `semantic_post`, their
+`_compile` equalities to the comparison model and their `_iff` equivalences
+to extracted outcomes. These checks include panic paths even outside the
+guard. Only the final contract assumes the guard. Do not add these
+supporting theorems to the number of contracts replayed.
+
+The extra reader handles single-expression free functions on named
+`bool` and same-width `u8`, `u16`, `u32` or `u64` arguments. It models
+checked arithmetic, comparisons, short-circuit operators, `!` and
+`if` with `else`. A method, local binding, call, reference, loop, mixed
+width or unresolved literal can leave only the ordinary source check.
+The independent rules start from a generated syntax tree. Selection,
+parsing and the construction of that tree remain trusted.
+
 Keep these claims separate from sampled tests. Report unsupported forms
 and failed equalities as unproved. An exit 3 at `correspondence` calls for
 checking `correspondence.log`. It cannot by itself diagnose a hax bug.

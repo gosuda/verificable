@@ -136,6 +136,20 @@ from the theorem statement. A missing theorem, unexpected diagnostic,
 tool failure or changed witness fails the experiment. The rejected module
 supplies no proof object for replay.
 
-This tests the specified edits with a fixed AST. Shared errors in parsing
-or modeling, other inputs and arbitrary Rust programs remain outside the
-experiment. The measurements above cover 0.7.0 only.
+## Results with the independent expression check
+
+On macOS arm64 the 0.8.0 candidate accepted the original two contracts
+and replayed all three modules in the unchanged control. Each copy had
+78,345 Rust observations to compare. Changing only the extraction still
+failed in the original source equalities in all seven cases. After making
+the matching changes to the source model, all seven failed in the new
+compilation equalities for exactly the edited parts. Three cases changed
+both a body and its postcondition. The others changed a precondition, a
+postcondition, its evaluation order or an overflow outcome.
+
+The full candidate run took 257.2 seconds, including 94.1 seconds in the
+fresh CLI and 34.6 seconds in the unedited control. Machine load and
+cache waits varied between versions, so these times do not measure the cost
+of adding the check. The experiment fixes the third reading of the Rust
+expressions. It cannot detect a mistake shared by all readers, prove that
+the parser is faithful, or characterize other Rust programs.

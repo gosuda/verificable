@@ -33,7 +33,7 @@ def check_evidence(workspace):
         "increment", "increment.pre", "increment.post", "valid_length", "valid_length.post",
     )), "missing or unexpected source equalities")
     audit = (workspace / "audit.log").read_text().splitlines()
-    for kind in ("SPEC", "CORRESPONDENCE"):
+    for kind in ("SPEC", "CORRESPONDENCE", "SEMANTICS"):
         prefix = f"VERIFICABLE {kind} subject."
         check(sorted(line for line in audit if line.startswith(prefix)) ==
               [prefix + "increment", prefix + "valid_length"], f"missing or unexpected {kind} audit")

@@ -100,3 +100,36 @@ example : Eval (.bin .bne (.bool true) (.not panicTest)) .panic := eval_exec _
 example : Eval (.bin .beq panicTest (.bool false)) .panic := eval_exec _
 
 end Verificable.Semantics.PacketTests
+
+-- The audit must insist on the actual arity and the actual guard.
+/-- error: unexpected expression type Verificable.Semantics.Subjects.increment.body -/
+#guard_msgs in
+run_cmd Verificable.auditSemantics `subject.increment 2 true
+
+/-- error: missing witness for subject.increment -/
+#guard_msgs in
+run_cmd Verificable.auditSemantics `subject.increment 1 false
+
+/-- error: missing expression Verificable.Semantics.Subjects.valid_length.pre -/
+#guard_msgs in
+run_cmd Verificable.auditSemantics `subject.valid_length 1 true
+
+namespace Verificable.Semantics
+
+def wrapped (b : Bool) : Expr .U8 Bool := .bool b
+def Subjects.indirect.body (b : Bool) : Expr .U8 Bool := wrapped b
+
+/-- error: unexpected expression dependency Verificable.Semantics.wrapped in Verificable.Semantics.Subjects.indirect.body -/
+#guard_msgs in
+run_cmd Verificable.auditSemantics `subject.indirect 1 false
+
+def Subjects.special.body (b : Bool) : Expr .U8 Bool := .bool b
+def VerificableSource (b : Bool) := Aeneas.Std.RustM.ok b
+theorem Subjects.special.body_compile :
+    compile (Subjects.special.body false) = VerificableSource false := rfl
+
+/-- error: wrong expression compilation for Verificable.Semantics.Subjects.special.body -/
+#guard_msgs in
+run_cmd Verificable.auditSemantics `subject.special 1 false
+
+end Verificable.Semantics

@@ -393,7 +393,7 @@ fn prepare(
     original: &str,
     input: &Input<'_>,
     selected: &[Selected],
-) -> Result<Modules, Error> {
+) -> Result<(Modules, Vec<String>), Error> {
     let mut lake = fs::read_to_string(lean.join("lakefile.toml"))?;
     if !lake.contains("rev = \"build-cfd79c8\"") || !lake.contains("rev = \"v0.3.46\"") {
         return Err(Error::Evidence(
@@ -419,16 +419,17 @@ fn prepare(
     }
     let extraction = lean.join("Subject/Extraction");
     let template = fs::read_to_string(extraction.join("ProofObligations.lean"))?;
-    let (script, audit) =
+    let (script, mut audit) =
         proof::scripts_for(&input.targets, &template, selected, &input.direct_calls)?;
-    let source = crate::correspondence::script(original, input, selected)?;
+    let generated = crate::correspondence::generate(original, input, selected)?;
+    audit.push_str(&generated.audit);
     let modules = Modules([
-        ("Correspondence", source),
+        ("Correspondence", generated.source),
         ("VerificableProof", script),
         ("Check", audit),
     ]);
     modules.write(lean)?;
-    Ok(modules)
+    Ok((modules, generated.names))
 }
 
 // Release by closing the last descriptor. File::unlock would also revoke
@@ -594,7 +595,7 @@ pub(crate) fn verify(
             tools: tools::official(env::consts::OS, env::consts::ARCH),
         },
     )?;
-    let modules = prepare(&lean, original, input, selected)?;
+    let (modules, semantics) = prepare(&lean, original, input, selected)?;
     let version = runner.run(&lean, "lean", "lean", &["--githash"])?;
     if !version.lines().any(|line| line == LEAN_REV) {
         return Err(Error::Evidence("expected Lean 4.36.0".into()));
@@ -614,7 +615,7 @@ pub(crate) fn verify(
             None => eprintln!("[cache] workspace-local Lake dependencies"),
         }
     }
-    let report = verify_lean(runner, &lean, input, selected, cache.as_deref())?;
+    let report = verify_lean(runner, &lean, input, selected, &semantics, cache.as_deref())?;
     modules.confirm(&lean)?;
     Ok(report)
 }
@@ -625,9 +626,10 @@ fn verify_lean(
     lean: &Path,
     input: &Input<'_>,
     selected: &[Selected],
+    semantics: &[String],
     cache: Option<&Path>,
 ) -> Result<Report, Error> {
-    build_and_prove(runner, lean, input, selected, cache)
+    build_and_prove(runner, lean, input, selected, semantics, cache)
         .map_err(|error| cache_help(cache.is_some(), error))
 }
 
@@ -636,6 +638,7 @@ fn build_and_prove(
     lean: &Path,
     input: &Input<'_>,
     selected: &[Selected],
+    semantics: &[String],
     cache: Option<&Path>,
 ) -> Result<Report, Error> {
     let guard = build_dependencies(runner, lean, cache)?;
@@ -713,6 +716,7 @@ fn build_and_prove(
         ],
         lock,
     )?;
+    crate::correspondence::semantics::audited(semantics, &audit)?;
     let audited = proof::checked_with_calls(
         input.mode,
         &input.targets,
@@ -1080,7 +1084,14 @@ mod tests {
         fs::write(&lock, b"not empty").unwrap();
         let runner = Runner::for_test(workspace.path());
         let input = crate::input::parse("pub fn same(x: u8) -> u8 { x }").unwrap();
-        let result = verify_lean(&runner, workspace.path(), &input, &[], Some(cache.path()));
+        let result = verify_lean(
+            &runner,
+            workspace.path(),
+            &input,
+            &[],
+            &[],
+            Some(cache.path()),
+        );
         let Err(Error::Io(err)) = result else {
             panic!("nonempty cache lock must be refused before running Lake");
         };

@@ -4,6 +4,11 @@ namespace Verificable.Semantics
 open Aeneas.Std
 set_option autoImplicit false
 
+-- Carry the range check in the term itself. The numeral notation can reuse a
+-- proof of the same bound from Source and link the two definitions by name.
+abbrev literal (w : UScalarTy) (n : Nat) (h : decide (n < 2 ^ w.numBits) = true) : UScalar w :=
+  ⟨⟨n, of_decide_eq_true h⟩⟩
+
 /-- Strict binary operators, indexed by operand and result type. -/
 inductive Bin (w : UScalarTy) : Type → Type → Type where
   | add : Bin w (UScalar w) (UScalar w)

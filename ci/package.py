@@ -45,6 +45,9 @@ with tarfile.open(archive, "r:gz") as package:
     # both the commit and the crate. Keep these proof inputs mandatory.
     correspondence = {
         "lean/Source.lean", "lean/SpecAudit.lean", "lean/CorrespondenceAudit.lean", "lean/Inspect.lean",
+        "lean/Semantics.lean", "lean/SemanticsAudit.lean", "lean/SemanticsTests.lean",
+        "src/correspondence/semantics.rs", "src/correspondence/semantics/lower.rs",
+        "src/correspondence/semantics/tests.rs", "tests/semantics.rs",
         "src/inspect.rs", "src/bin/output/claims.rs", "src/bin/output/goals.rs",
         "src/proof/open.rs", "src/preconditions/diagnostics.rs",
         "src/correspondence.rs", "src/correspondence/eval.rs", "src/correspondence/types.rs",

@@ -72,6 +72,11 @@ mod lean {
         let listing = listing.unwrap();
         let correct = decl(&listing, "Verificable.Source.increment.correct");
         assert_eq!(correct.role, "source_correct");
+        let prefix = "Verificable.Semantics.Subjects.increment";
+        let semantic = decl(&listing, &format!("{prefix}.correct"));
+        assert_eq!(semantic.role, "semantic_correct");
+        assert!(semantic.ty.contains("Verificable.Semantics.Eval"));
+        assert!(semantic.value.is_none() && semantic.goals.is_none());
         assert!(correct.value.is_none() && correct.goals.is_none());
         for part in ["pre", "body", "post"] {
             let name = format!("Verificable.Source.increment.{part}");
@@ -88,11 +93,31 @@ mod lean {
             assert_eq!(eq.role, format!("source_{part}_eq"));
             assert!(eq.ty.contains(&name));
             assert!(eq.dependencies.contains(&name));
+            let ast = format!("{prefix}.{part}");
+            let tree = decl(&listing, &ast);
+            assert_eq!(tree.role, format!("semantic_{part}"));
+            assert!(tree.ty.contains("Verificable.Semantics.Expr"));
+            assert!(tree.value.is_some());
+            assert!(semantic.dependencies.contains(&ast));
+            let compile = decl(&listing, &format!("{ast}_compile"));
+            assert_eq!(compile.role, format!("semantic_{part}_compile"));
+            assert!(compile.ty.contains(&name));
+            let iff = decl(&listing, &format!("{ast}_iff"));
+            assert_eq!(iff.role, format!("semantic_{part}_iff"));
+            assert!(iff.ty.contains("Verificable.Semantics.Eval"));
+            assert!(iff.ty.contains("subject.increment"));
+            assert!(
+                iff.dependencies
+                    .iter()
+                    .any(|name| name == "Verificable.Semantics.Outcome.toRustM")
+            );
         }
         assert!(pre(&listing).contains("255"), "{}", pre(&listing));
-        assert!(!listing.declarations.iter().any(|d| {
-            d.name.ends_with("valid_length.pre_eq") || d.name.ends_with(".calls.proof")
-        }));
+        assert!(
+            !listing.declarations.iter().any(|d| {
+                d.name.contains("valid_length.pre") || d.name.ends_with(".calls.proof")
+            })
+        );
         for theorem in &report.theorems {
             let inspected = decl(&listing, &theorem.name);
             assert_eq!(inspected.goals, Some(theorem.conditions));
@@ -108,6 +133,10 @@ mod lean {
         let second = second.unwrap();
         assert!(pre(&second).contains("254"), "{}", pre(&second));
         assert_ne!(pre(&listing), pre(&second));
+        let ast = format!("{prefix}.pre");
+        for (claims, bound) in [(&listing, "255"), (&second, "254")] {
+            assert!(decl(claims, &ast).value.as_ref().unwrap().contains(bound));
+        }
         assert!(second.declarations.iter().all(|d| d.target == "increment"));
         println!("{}", pre(&second));
     }

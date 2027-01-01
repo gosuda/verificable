@@ -3,6 +3,7 @@
 //! theorems, explicit unfolding hints, and the data types checked by state.
 //! The temporary crate is never the input to this interpreter.
 mod eval;
+pub(crate) mod semantics;
 mod state;
 mod types;
 
@@ -256,6 +257,14 @@ pub(crate) fn script(
     input: &Input<'_>,
     selected: &[Selected],
 ) -> Result<String, Error> {
+    Ok(generate(original, input, selected)?.source)
+}
+
+pub(crate) fn generate(
+    original: &str,
+    input: &Input<'_>,
+    selected: &[Selected],
+) -> Result<semantics::Generated, Error> {
     let file = syn::parse_file(original)?;
     if input.targets.is_empty() || (!selected.is_empty() && input.targets.len() != selected.len()) {
         return Err(Error::Evidence(
@@ -302,7 +311,7 @@ set_option linter.unusedSimpArgs false
         )?;
     }
     script.push_str("\nend Verificable.Source\n");
-    Ok(script)
+    Ok(semantics::append(&file, input, selected, script))
 }
 
 pub(crate) fn compiled(targets: &[Target], log: &str) -> Result<(), Error> {

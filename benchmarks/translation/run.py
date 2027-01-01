@@ -139,9 +139,9 @@ def observe(lean, rust, edits):
         print(f"  {witness} (differences={counts[part]})", flush=True)
 
 
-def audit(log):
+def audit(log, semantics):
     lines = log.splitlines()
-    for kind in ("SPEC", "CORRESPONDENCE"):
+    for kind in ("SPEC", "CORRESPONDENCE", "SEMANTICS") if semantics else ("SPEC", "CORRESPONDENCE"):
         prefix = f"VERIFICABLE {kind} "
         check(sorted(s for s in lines if s.startswith(prefix)) ==
               [f"{prefix}subject.{name}" for name in TARGETS], f"missing {kind} audit")
@@ -185,7 +185,7 @@ def verify(root, cli, rust, semantics):
     check((workspace / "prove.log").read_text().endswith("DIAGNOSTICS CLEAN\n"),
           "missing clean CLI proof diagnostics")
     related((workspace / "correspondence.log").read_text().splitlines())
-    audit((workspace / "audit.log").read_text())
+    audit((workspace / "audit.log").read_text(), semantics)
     for module, log in REPLAYS.items():
         check((workspace / f"{log}.log").read_text().splitlines() == [f"replaying {module}"],
               f"missing CLI replay of {module}")
@@ -285,12 +285,12 @@ def reject(lean, edits, semantics):
     related(info, () if semantics else [e.part for e in edits])
 
 
-def replay(lean):
+def replay(lean, semantics):
     related(compile_module(lean, "Correspondence").splitlines())
     proof = compile_module(lean, "VerificableProof").splitlines()
     closed = [s.split()[2] for s in proof if s.startswith("VERIFICABLE CLOSED ")]
     check(tuple(closed) == TARGETS, f"incomplete contract proof {closed}")
-    audit(compile_module(lean, "Check"))
+    audit(compile_module(lean, "Check"), semantics)
     for module in REPLAYS:
         log = run(lean, "lake", "env", "leanchecker", "-v", module)
         check(log.splitlines() == [f"replaying {module}"], f"unexpected kernel replay {log}")
@@ -313,7 +313,7 @@ def trial(original, lean, rust, edits, semantics):
         reject(lean, edits, semantics=True)
         print("  synchronized changes rejected by Semantics", flush=True)
     else:
-        replay(lean)
+        replay(lean, semantics)
         label = "synchronized changes" if edits else "unedited copy"
         print(f"  {label} passed both audits and three kernel replays", flush=True)
 

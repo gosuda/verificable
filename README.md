@@ -3245,7 +3245,7 @@ and `Check.lean` for the audits. The logs are at the kept directory's root.
 | --- | --- |
 | `hax.log`, `extract.log` | Tool version and extraction diagnostics |
 | `correspondence.log` | `VERIFICABLE RELATED` for each body, explicit precondition and postcondition |
-| `prove.log`, `audit.log` | Goals and tactics, then `VERIFICABLE CHECKED`, `VERIFICABLE SPEC` and `VERIFICABLE CORRESPONDENCE` for each target |
+| `prove.log`, `audit.log` | Goals and tactics, then `VERIFICABLE CHECKED`, `VERIFICABLE SPEC` and `VERIFICABLE CORRESPONDENCE` for each target. `VERIFICABLE SEMANTICS` names the targets with an [extra expression proof](#when-two-translations-agree-on-the-wrong-program). |
 | `correspondence-replay.log` | `replaying Correspondence` for the source equalities |
 | `spec-replay.log` | `replaying Check` for the meaning of each extracted `.spec` |
 | `replay.log` | `replaying VerificableProof` for the contract proofs |
@@ -3767,6 +3767,47 @@ edits directly in Lean. Omit it to repeat extraction for every edit.
 The controls cover free functions, methods, scalar borrows and calls.
 
 </details>
+
+### When two translations agree on the wrong program
+
+`increment(0)` should return 1. Suppose both the extracted Lean code and
+the comparison model add 0, and both postconditions accept `r >= x` and
+`r == x + 0`. The models agree and the altered contract holds. The Rust
+source still says `x + 1`.
+
+For supported expressions, a [separate reader](https://github.com/gosuda/verificable/blob/v0.8.0/src/correspondence/semantics/lower.rs)
+builds a typed syntax tree from the original Rust before any contract
+rewrite. The [Lean rules](https://github.com/gosuda/verificable/blob/v0.8.0/lean/Semantics.lean)
+use natural numbers with explicit bounds, overflow, zero divisors and
+short-circuit evaluation. Every tree has one outcome, a value or a panic.
+Lean proves that evaluating the tree and compiling it to `RustM` agree.
+For each body and predicate it also checks that the compiled tree matches
+the comparison model and that its outcome matches the hax extraction.
+
+Run `cargo verificable --inspect --json cases/packet.rs` and look in
+`inspection.declarations`. The `semantic_body`, `semantic_pre` and
+`semantic_post` roles show the trees. Their `_compile` and `_iff` theorems
+cover every input and candidate result, including the overflow at 255.
+`semantic_correct` transfers the contract to the trees for inputs that
+satisfy the guard. A function without `requires` has no precondition tree.
+These supporting theorems do not increase the reported contract count.
+
+This additional check covers selected free functions with one or more
+named arguments, a single expression and predicates over `bool` and at
+most one of `u8`, `u16`, `u32`, `u64`. It supports typed literals,
+checked `+ - * / %`, comparisons, `!`, `&&`, `||` and `if` with `else`.
+Methods, calls, loops, local bindings, references and expressions with
+ambiguous literal types keep the ordinary correspondence check. Check
+for `semantic_correct` on each target. All readers still rely on Rust
+selection and parsing. The proof starts at the generated syntax tree.
+
+In a [controlled experiment](https://github.com/gosuda/verificable/tree/v0.8.0/benchmarks/translation),
+we edited disposable copies of the Lean files while keeping Rust fixed.
+Both versions rejected all seven edits to the extraction alone. With
+matching edits to the comparison model, 0.7.0 replayed all seven and
+0.8.0 rejected all seven. Three changed a body and a postcondition
+together. These are injected errors. A mistake shared by all readers
+can still escape this check.
 
 ### What the proof assumes
 
