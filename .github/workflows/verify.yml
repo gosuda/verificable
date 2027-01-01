@@ -341,7 +341,7 @@ jobs:
             lake env lean -DwarningAsError=true -o .lake/build/lib/lean/SemanticsTests.olean SemanticsTests.lean
             lake env leanchecker -v SemanticsTests
           )
-          cargo +1.100.1 test --locked --test semantics -- --ignored
+          cargo +1.100.1 test --locked --test semantics --test boolean_post -- --ignored --test-threads=1
           cargo +1.100.1 test --locked --test inspect_claims packet_tracks -- --ignored
           sysroot=$(rustup run 1.100.1 rustc --print sysroot)
           PATH="$sysroot/bin:$PATH" RUSTUP_TOOLCHAIN=1.100.1 python3 -IB benchmarks/translation/run.py \

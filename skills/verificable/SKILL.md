@@ -304,6 +304,11 @@ For `&mut self` inspect the returned value and every field after the
 borrow ends. Use `#[hax_lib::attributes]` on a contracted impl.
 `self.field` means input state and `future(self).field` means final state.
 
+When `normalized_postcondition` is true, inspect the original predicate
+and its Lean correspondence. For example, `r == (y == 0 || x % y == 0)`
+compares a Boolean result with a guarded remainder on two unsigned inputs
+of the same width. Only the temporary extraction copy is rewritten.
+
 Verify the original path. Use `cargo verificable --function create_tx_sequence tx.rs`
 or `cargo verificable --function Reading::get src/lib.rs` to check a named
 target in place. Report its source name, extracted wrapper and exclusions.

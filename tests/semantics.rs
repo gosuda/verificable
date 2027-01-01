@@ -18,7 +18,7 @@ pub fn twice(x: u32) -> u32 { x * 2 }
 #[hax_lib::ensures(|r| r == x / y)]
 pub fn quotient(x: u64, y: u64) -> u64 { x / y }
 
-#[hax_lib::ensures(|r| y != 0 || r)]
+#[hax_lib::ensures(|r| r == (y == 0 || x % y == 0))]
 pub fn multiple(x: u8, y: u8) -> bool { y == 0 || x % y == 0 }
 
 #[hax_lib::ensures(|r| r == (!x && x != y))]

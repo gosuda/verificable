@@ -3916,8 +3916,13 @@ proposition where a Boolean is required. For supported free functions,
 `normalized_postcondition=true` records a local rewrite of `L == R` where
 `L` compares unsigned scalars and `R` is a known Boolean expression. The
 temporary Rust copy uses `if L { R } else if R { false } else { true }`.
-It evaluates each side once, in order. Original byte ranges, method bodies
-and generated Lean statements stay intact. See the
+It evaluates each side once, in order. For an entire postcondition
+[`r == (y == 0 || x % y == k)`](https://github.com/gosuda/verificable/blob/v0.8.0/tests/boolean_post.rs),
+the copy saves the Boolean result first, then evaluates the guarded
+expression once. Both inputs must have the same supported unsigned type
+and `k` must fit it. The original source, byte ranges and method bodies
+stay intact. Lean checks the resulting contract against the original
+expression, including short-circuiting at zero. See the
 [translation controls](https://github.com/gosuda/verificable/actions/runs/52285494422).
 
 Each proof starts with one original obligation. `goals=0` requires a
