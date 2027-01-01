@@ -50,6 +50,7 @@ fn reserved(arg: &str) -> bool {
             "doctor"
                 | "scan"
                 | "challenge"
+                | "evidence"
                 | "init"
                 | "update-reduced"
                 | "timeline"

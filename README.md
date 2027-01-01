@@ -966,8 +966,17 @@ proof. The checks also cover how arguments and results flow at each call
 and whether each reached call satisfies the helper's `requires`. For
 [nested and repeated calls](https://github.com/gosuda/verificable/blob/main/cases/call_expressions.rs),
 inspect each call site. The scan lists dependencies before any proof runs.
-Keep calls direct and unqualified. An explicit `if` in `cap` works here.
-Replacing it with `n.min(10)` requires method resolution and blocks this proof.
+Keep calls direct and unqualified. For [this version of cap](https://github.com/gosuda/verificable/blob/v0.8.0/tests/minmax/price.rs),
+`n.min(10)` works too. Try
+`cargo verificable --function quote tests/minmax/price.rs`. Verificable
+checks that the compiler resolved the expected integer `Ord` methods and
+that both operands are evaluated in order. Even an operand that loses the
+comparison must be safe.
+
+This rule covers `min` and `max` in bodies with one primitive type for
+parameters, operands and result. Use `u8`, `u16`, `u32`, `u64` or, without
+a precondition, `i8`. The receiver must have a known type. Mixed widths,
+user implementations, `clamp` and arbitrary methods stay outside the rule.
 Recursive calls, imports, calls in contracts and the strict APIs remain
 outside this form of verification.
 
@@ -3174,6 +3183,26 @@ differences for each column. These costs depend on the machine and
 workload. See the [24 runs](https://github.com/gosuda/verificable/blob/v0.8.0/benchmarks/coverage/macos-arm64.json)
 or repeat them with `python3 -I ci/measure_coverage.py` using the
 official Cargo in a checkout with the locked dependencies available.
+
+### Read a saved report in another tool
+
+```sh
+cargo verificable evidence result.json > evidence.json
+python3 -IB examples/evidence/review.py evidence.json
+```
+
+Use a JSON report from a file proof, `test`, `check`, `inventory`, `mutate`
+or `fault`. The [versioned schema and reader](https://github.com/gosuda/verificable/tree/v0.8.0/examples/evidence)
+keep the method, scope and gaps separate. Conversion and reading can both
+exit 0 for a failing test. Check `report.exit_code` and each record before
+drawing conclusions. Neither command reruns the verifier.
+
+Names and paths are hashed by default. Protect the original and review
+the output before sharing it. `--include-private` can add failing inputs,
+traces and replay tokens. Bind public metadata to the exact report with
+`--context FILE`. The reader's `--join` requires matching target identities.
+A proof of a scalar payment rule and a race in a separate service model
+can both be valid findings about different subjects.
 
 ### Inspect the proof evidence
 

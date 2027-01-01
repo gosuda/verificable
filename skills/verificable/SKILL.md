@@ -298,8 +298,11 @@ run `cargo verificable scan --json --function quote cases/chain.rs`, then
 helper in the review. Check the separate proofs for `quote`, `price` and
 `cap`, the argument and result mapping, and the precondition at each reached
 call. Keep direct calls to scalar free functions by value. Imports, qualified
-paths, method calls like `n.min(10)`, recursion and calls inside contracts
-can block verification. Preserve the original and report the exclusion.
+paths, recursion and calls inside contracts can block verification.
+Verificable can resolve integer `min` and `max` in a body with one primitive
+type throughout. Use `u8`, `u16`, `u32`, `u64` or unconditional `i8`. Verify
+both operands, including overflow in the one that loses. Keep other methods
+such as `clamp` unchanged and report exclusions.
 
 For a [counter loop](https://github.com/gosuda/verificable/blob/main/ci/loops.sh),
 keep the original body and preconditions. One unsigned argument supplies
@@ -1655,6 +1658,15 @@ and incomplete analysis. Exit 0 covers only the bounded alternatives and
 examples. Keep this evidence separate from proofs and code mutation scores.
 
 ## Interpret and report
+
+Use `cargo verificable evidence REPORT.json` to turn one saved file proof,
+test, check, inventory, mutation or fault result into
+`verificable.evidence.v1`. Exit 0 confirms conversion only. Check
+`report.exit_code`, every scope, gaps and each method separately. Use the
+[independent reader](https://github.com/gosuda/verificable/tree/v0.8.0/examples/evidence)
+to compare fully identified targets. Keep original reports private and
+review metadata before sharing. Only use `--include-private` when the
+recipient can receive inputs, traces and replay tokens.
 
 Report each rule and its source separately from what the contract permits,
 what the code did and what Lean proved. Distinguish confirmed counterexamples

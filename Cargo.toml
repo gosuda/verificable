@@ -17,7 +17,7 @@ include = [
     "/examples/refund_schedule/*.rs", "/examples/storage_crash*.rs",
     "/examples/allocation/*.rs", "/examples/transactions.rs", "/examples/transactions/*.rs",
     "/examples/schedule_cost.rs", "/examples/schedule_cost/*.rs",
-    "/examples/lean_schedule/*.rs", "/examples/lean_schedule/*.lean",
+    "/examples/evidence/**", "/examples/lean_schedule/*.rs", "/examples/lean_schedule/*.lean",
     "/examples/lean_schedule/lakefile.toml", "/examples/lean_schedule/lake-manifest.json",
     "/examples/lean_schedule/lean-toolchain", "/examples/lean_schedule/check.sh",
     "/lean/**/*.lean", "/lean/input.toml", "/lean/input.lock",

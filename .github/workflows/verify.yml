@@ -58,6 +58,7 @@ jobs:
             python3 -B "ci/test_$suite.py"
           done
           python3 -IB benchmarks/setup/test_measure.py
+          python3 -IB -m unittest discover -s examples/evidence
       - name: Install the pinned Cargo fork
         run: python3 -B ci/install_cargo.py
       - name: Restore dependency downloads
@@ -301,7 +302,7 @@ jobs:
         if: *proof
         run: |
           bash ci/loops.sh "$RUNNER_TEMP/loops"
-          cargo test --locked --test balance -- --ignored --test-threads=1
+          cargo test --locked --test balance --test minmax -- --ignored --test-threads=1
       - name: Challenge refund contracts against reviewed examples and replay the stronger rules
         if: *proof
         run: python3 -IB demo/challenge/reproduce.py --proofs
