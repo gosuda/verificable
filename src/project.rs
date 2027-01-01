@@ -738,7 +738,12 @@ fn build_and_prove(
         &["env", "leanchecker", "-v", "VerificableProof"],
         lock,
     );
-    related.replayed(replay)
+    let report = related.replayed(replay)?;
+    if crate::inspect::requested() {
+        crate::inspect::Plan::new(input, selected, &report, &log, &audit)?
+            .inspect(runner, lean, lock)?;
+    }
+    Ok(report)
 }
 
 #[cfg(test)]
