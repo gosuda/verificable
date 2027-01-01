@@ -233,6 +233,12 @@ def review(data):
         if row.get("target_status") not in (None, "tested"):
             gaps.append(row["target_status"])
         details = [f"{k}={counts[k]}/{total}" for k, total in row["denominators"].items() if total]
+        limits = row.get("limits", {})
+        multiple = row["method"] == "pbt" and "max_failures" in limits
+        if multiple:
+            details.append(f"max_failures={limits['max_failures']}")
+            details.extend(f"{k}={n}" for k, n in counts.items()
+                           if k == "failures" or n and k.startswith(("example_", "examples_")))
         if "replay" in row:
             replay = row["replay"]
             details.append(replay["mode"])
@@ -245,7 +251,8 @@ def review(data):
         if row["assumptions"]:
             details.append("assumes " + ", ".join(row["assumptions"]))
         if row["reasons"]:
-            details.append(", ".join(row["reasons"]))
+            details.append(", ".join(f"{k}={counts[k]}" if multiple and k in counts else k
+                                     for k in row["reasons"]))
         marker = "  REVIEW " + ", ".join(dict.fromkeys(gaps)) if gaps else ""
         result = " ".join([row["method"], row["status"], *details])
         print(f"  {row['pointer'] or '/'}  {result}{marker}")

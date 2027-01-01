@@ -182,6 +182,57 @@ A missed mutation remains missed even if an extra observer caught it.
 An observed call and a confirmed injection are distinct. A listing,
 preview or inventory with exit 0 may have run no checks at all.
 
+### Direct property tests
+
+With `--max-failures`, `--classify` or `--target`, the Rust adapter keeps
+one `pbt` record at `/targets/0/methods/0`. For example, the following test
+exits 7. Conversion and review each exit 0.
+
+```sh
+cargo verificable test --no-examples --pbt --function classify --max-failures 3 \
+  --json tests/objectives/inputs.rs > failures.json
+cargo verificable evidence failures.json > failures.evidence.json
+python3 -IB examples/evidence/review.py failures.evidence.json
+```
+
+The eight admitted inputs found three confirmed causes. Two sites
+contribute to `counts.function_panicked` and one to `counts.ensures_violated`.
+Each confirmed kind appears once in `reasons`. The other possible kinds
+are `requires_panicked` and `ensures_panicked`. A panic in `requires` uses
+an attempt without admitting an input.
+
+- `limits.max_failures` caps `counts.failures`. Read `counts.unstable`
+  and `counts.unconfirmed` separately. Nonzero values add the corresponding
+  reason and leave `failure_reproduction` uncovered. A timeout can retain
+  earlier confirmations. These totals have no input denominator.
+- On a single direct method, `examples_*` counters preserve the optional
+  native `examples` summary. A cold run can save failures with zero replays.
+  Among the three observation lists, `example_failures`, `example_unstable`
+  and `example_unconfirmed` count the respective subsets supplied by
+  history alone. Only a historical primary adds `failure_from_example` to
+  `reasons`. A saved failure can follow a fresh primary. The same input
+  can be unstable on both a new draw and a saved retry. The two observations
+  count separately. Only the draw contributes to the distribution.
+- A distribution adds `distribution_exhaustive` or `distribution_observed`
+  to `assumptions` and `distribution_passed`, `distribution_unmet` or
+  `distribution_incomplete` to `reasons`. The last two leave `distribution`
+  uncovered. `label_0`, `label_1` and so on follow the native labels array.
+  Each reports hits out of admitted inputs. Labels can overlap. The same
+  denominator applies to `distribution_undefined`, which counts inputs with
+  any undefined label. Read `limits.label_0_min_count` or the pair
+  `label_0_min_numerator` and `label_0_min_denominator` when present.
+  A complete measurement reports `unmet_labels` out of labels with a
+  threshold. For example, 127 hits in 255 inputs miss a minimum of 1/2.
+  An incomplete run leaves that verdict open.
+- `search_proposals` uses all attempts as its denominator. `search_scored`
+  and `search_undefined` divide the passing inputs between defined and
+  undefined scores. A missing or undefined score leaves `search_score`
+  uncovered. The best observed score cannot establish an optimum.
+
+The settings digest includes the failure limit, reported label names,
+thresholds and score expression. Native reports omit label expressions,
+so identical settings alone cannot establish identical predicates.
+
 ### Replay and privacy
 
 `replay.mode` is `controlled_path` for controlled model, thread and
@@ -195,6 +246,17 @@ registered Tokio property uses `pbt` and Turmoil uses `dst`.
 Their schedule is uncontrolled and paths, samples and steps are zero.
 A matching failure on retry confirms only what was observed again.
 A passing retry leaves the original failure unresolved.
+
+For a direct search, `replay`, `private.input`, `private.order` and
+`private.replay` describe the primary confirmed failure only. With
+`--include-private`, nonempty `private.failures`, `private.unstable` and
+`private.unconfirmed` arrays retain native order. Each observation has
+`kind`, `input`, `replay`, `reproduced` and `from_example`. The first
+confirmed entry repeats the primary. An unstable or unconfirmed entry
+never supplies a primary. The optional `private.search_best` contains
+a decimal `score` and the passing input's `replay`. A score can reveal
+the input itself. The adapter checks the reported associations and
+counts but does not execute or authenticate tokens.
 
 By default, the adapter withholds source text, path and target spellings,
 raw diagnostics, raw seeds, generated inputs, traces, observations and

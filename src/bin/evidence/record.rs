@@ -3,9 +3,38 @@
 use super::{INVALID, Result, check, digest, integer, label, list, string};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+    ops::Index,
+};
 
-pub(super) type Counts = BTreeMap<&'static str, u64>;
+// Only fixed keys and positions in the native label array are public.
+#[derive(Clone, Default, Serialize)]
+pub(super) struct Counts(BTreeMap<Cow<'static, str>, u64>);
+
+impl Counts {
+    pub fn insert(&mut self, key: &'static str, value: u64) {
+        self.0.insert(Cow::Borrowed(key), value);
+    }
+
+    pub fn label(&mut self, index: usize, suffix: &'static str, value: u64) {
+        self.0
+            .insert(format!("label_{index}{suffix}").into(), value);
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl Index<&str> for Counts {
+    type Output = u64;
+
+    fn index(&self, key: &str) -> &u64 {
+        &self.0[key]
+    }
+}
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -214,7 +243,7 @@ pub(super) struct Record {
     pub denominators: Counts,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub fingerprints: BTreeMap<&'static str, String>,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(skip_serializing_if = "Counts::is_empty")]
     pub limits: Counts,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<u8>,
@@ -241,10 +270,10 @@ impl Record {
             reasons: BTreeSet::new(),
             assumptions: BTreeSet::new(),
             uncovered: BTreeSet::new(),
-            counts: Counts::new(),
-            denominators: Counts::new(),
+            counts: Counts::default(),
+            denominators: Counts::default(),
             fingerprints: BTreeMap::new(),
-            limits: Counts::new(),
+            limits: Counts::default(),
             exit_code: None,
             target_status: None,
             replay: None,

@@ -46,6 +46,25 @@ class Review(unittest.TestCase):
         with self.assertRaises(review.Invalid):
             review.join([proof, pbt])
 
+    def test_direct_pbt_counts_keep_replays_private(self):
+        doc = fixture("pbt")
+        doc["report"].update(status="failed", exit_code=7)
+        row = doc["records"][0]
+        kinds = ["function_panicked", "function_panicked", "ensures_violated"]
+        failures = [{"kind": kind, "input": {"x": str(i)}, "replay": f"PRIVATE{i}",
+                     "reproduced": True, "from_example": i == 2} for i, kind in enumerate(kinds)]
+        row.update(status="failed", target_status="failed", limits={"max_failures": 3},
+                   reasons=["function_panicked", "ensures_violated", "unstable"],
+                   private={"failures": failures})
+        row["counts"].update(failures=3, function_panicked=2, ensures_violated=1,
+                             unstable=1, unconfirmed=0, examples_replayed=2, example_failures=1)
+        review.validate(doc)
+        result = render(doc)
+        for detail in ("max_failures=3", "failures=3", "function_panicked=2",
+                       "ensures_violated=1", "unstable=1", "example_failures=1"):
+            self.assertIn(detail, result)
+        self.assertNotIn("PRIVATE", result)
+
     def test_retries_do_not_cancel_failures_or_grant_schedule_control(self):
         replay, failed, retry = (fixture(k) for k in ("history-replay", "tokio", "tokio-retry"))
         result = render(replay, failed, retry)
