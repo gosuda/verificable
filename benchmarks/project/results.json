@@ -1,0 +1,811 @@
+{
+  "plan_sha256": "a6a0c57c937dc698abc58624b277d74e6e326bda14c14f27d0d575378f477e9e",
+  "runs": [
+    {
+      "host": "aarch64-apple-darwin",
+      "setup_ms": 2000.394,
+      "rust_files": 36,
+      "rust_lines": 29474,
+      "suites": {
+        "src/lib.rs": {
+          "passed": 362,
+          "failed": 0,
+          "ignored": 0
+        },
+        "tests/bytes/main.rs": {
+          "passed": 51,
+          "failed": 0,
+          "ignored": 0
+        },
+        "tests/captures.rs": {
+          "passed": 57,
+          "failed": 0,
+          "ignored": 0
+        },
+        "tests/finding.rs": {
+          "passed": 93,
+          "failed": 0,
+          "ignored": 0
+        },
+        "tests/leftmost_longest.rs": {
+          "passed": 0,
+          "failed": 0,
+          "ignored": 0
+        },
+        "tests/matching.rs": {
+          "passed": 62,
+          "failed": 0,
+          "ignored": 0
+        },
+        "tests/oniguruma.rs": {
+          "passed": 1,
+          "failed": 0,
+          "ignored": 0
+        },
+        "tests/regex_options.rs": {
+          "passed": 45,
+          "failed": 0,
+          "ignored": 0
+        },
+        "tests/replace.rs": {
+          "passed": 7,
+          "failed": 0,
+          "ignored": 0
+        },
+        "tests/send_sync.rs": {
+          "passed": 9,
+          "failed": 0,
+          "ignored": 0
+        },
+        "tests/splitting.rs": {
+          "passed": 17,
+          "failed": 0,
+          "ignored": 0
+        }
+      },
+      "metrics": {
+        "download": {
+          "exit": 0,
+          "wall_ms": 244.435,
+          "max_rss_bytes": 18907136
+        },
+        "fetch": {
+          "exit": 0,
+          "wall_ms": 1726.207,
+          "max_rss_bytes": 109756416
+        },
+        "cold_build": {
+          "exit": 0,
+          "wall_ms": 15739.813,
+          "max_rss_bytes": 433651712
+        },
+        "warm_build": {
+          "exit": 0,
+          "wall_ms": 195.28,
+          "max_rss_bytes": 52772864
+        },
+        "original": {
+          "exit": 0,
+          "wall_ms": 7358.61,
+          "max_rss_bytes": 631046144
+        },
+        "preview": {
+          "exit": 0,
+          "wall_ms": 94.925,
+          "max_rss_bytes": 49643520
+        },
+        "RegexBuilder::case_insensitive": {
+          "exit": 2,
+          "wall_ms": 37.704,
+          "max_rss_bytes": 15319040
+        },
+        "RegexOptions::compute_flags": {
+          "exit": 2,
+          "wall_ms": 33.718,
+          "max_rss_bytes": 15450112
+        },
+        "RegexOptions::get_flag_value": {
+          "exit": 2,
+          "wall_ms": 34.837,
+          "max_rss_bytes": 15138816
+        },
+        "Regex::is_match": {
+          "exit": 2,
+          "wall_ms": 31.866,
+          "max_rss_bytes": 15908864
+        },
+        "original_examples": {
+          "exit": 0,
+          "wall_ms": 1141.01,
+          "max_rss_bytes": 227983360
+        },
+        "original_cases": {
+          "exit": 0,
+          "wall_ms": 1647.593,
+          "max_rss_bytes": 316604416
+        },
+        "mutant_examples": {
+          "exit": 101,
+          "wall_ms": 1286.954,
+          "max_rss_bytes": 227934208
+        },
+        "mutant_cases": {
+          "exit": 101,
+          "wall_ms": 1621.943,
+          "max_rss_bytes": 316899328
+        },
+        "original_pbt": {
+          "exit": 6,
+          "wall_ms": 1934.152,
+          "max_rss_bytes": 201998336
+        },
+        "original_proof": {
+          "exit": 0,
+          "wall_ms": 157285.643,
+          "max_rss_bytes": 2461925376,
+          "dependency_gap_ms": 90369.673
+        },
+        "mutant_pbt": {
+          "exit": 7,
+          "wall_ms": 2297.763,
+          "max_rss_bytes": 202457088
+        },
+        "replay": {
+          "exit": 7,
+          "wall_ms": 1440.659,
+          "max_rss_bytes": 202784768
+        },
+        "mutant_proof": {
+          "exit": 1,
+          "wall_ms": 215858.812,
+          "max_rss_bytes": 2461057024,
+          "dependency_gap_ms": 172317.644
+        }
+      },
+      "verificable_sha256": "cd35218c4087bc1f988968f9980b54bbb315a35876d6bf8763f4e69467bab40a",
+      "preview": {
+        "summary": {
+          "actions": {
+            "conflict": 0,
+            "convert": 0,
+            "hold": 4,
+            "merge": 0,
+            "suggest": 41,
+            "unchanged": 0
+          },
+          "applied": 0,
+          "discovered": 45,
+          "module_holds": 0,
+          "validated_tests": 0
+        },
+        "selected": {
+          "check_casing_option": {
+            "line": 16,
+            "action": "suggest",
+            "reason": "unsupported or unresolved call. Check the definition, argument types and imports"
+          },
+          "check_override_casing_option": {
+            "line": 24,
+            "action": "suggest",
+            "reason": "unsupported or unresolved call. Check the definition, argument types and imports"
+          },
+          "check_casing_insensitive_option": {
+            "line": 39,
+            "action": "suggest",
+            "reason": "unsupported or unresolved call. Check the definition, argument types and imports"
+          },
+          "check_casing_insensitive_option_hard": {
+            "line": 87,
+            "action": "suggest",
+            "reason": "unsupported or unresolved call. Check the definition, argument types and imports"
+          }
+        }
+      },
+      "in_context": {
+        "RegexBuilder::case_insensitive": {
+          "status": "input_error",
+          "reason": "RegexBuilder::case_insensitive: globs and macro imports make name resolution ambiguous"
+        },
+        "RegexOptions::compute_flags": {
+          "status": "input_error",
+          "reason": "RegexOptions::compute_flags: globs and macro imports make name resolution ambiguous"
+        },
+        "RegexOptions::get_flag_value": {
+          "status": "input_error",
+          "reason": "RegexOptions::get_flag_value: globs and macro imports make name resolution ambiguous"
+        },
+        "Regex::is_match": {
+          "status": "input_error",
+          "reason": "Regex::is_match: globs and macro imports make name resolution ambiguous"
+        }
+      },
+      "original": {
+        "cases": {
+          "check_casing_insensitive_option": {
+            "inputs": 128,
+            "expected": 128,
+            "matched": 128,
+            "mismatches": 0,
+            "example": "ok",
+            "property": "ok"
+          },
+          "check_casing_insensitive_option_hard": {
+            "inputs": 128,
+            "expected": 50,
+            "matched": 50,
+            "mismatches": 0,
+            "example": "ok",
+            "property": "ok"
+          },
+          "check_casing_option": {
+            "inputs": 128,
+            "expected": 1,
+            "matched": 1,
+            "mismatches": 0,
+            "example": "ok",
+            "property": "ok"
+          },
+          "check_override_casing_option": {
+            "inputs": 2048,
+            "expected": 136,
+            "matched": 136,
+            "mismatches": 0,
+            "example": "ok",
+            "property": "ok"
+          }
+        },
+        "link_comparisons": 20,
+        "flag_inputs": 256,
+        "flag_mismatches": 0,
+        "flag_test": "ok",
+        "item_sha256": "d4f9273a9c62c813c0bf38505b9b1e941a9566702f63c899068c91c3b9f1e4ac",
+        "pbt": {
+          "status": "passed",
+          "inputs": 512,
+          "attempts": 2443,
+          "duplicates": 1931,
+          "filtered": 0,
+          "exhaustive": false
+        },
+        "proof": {
+          "source_sha256": "1166d5128d790fcc6bb293c30d4ee66fcdbda88aca1bcf65c8effa3e920f482d",
+          "funs_sha256": "a2fd8509f51d3169e2b166212d6164b15276fd4026bc53ea4aa3076683f13eb0",
+          "specs_sha256": "b55150834d918a530a99a5df6c740ba383b26a963c5819b70cfddec0afd4c2a9",
+          "obligations_sha256": "4381bb008fa7435bba9ff95f64a90a5a628235c5f7e1f823e0e813da140efcce",
+          "contract_obligations": 1,
+          "goals": 0,
+          "kernel_replays": [
+            "Correspondence",
+            "Check",
+            "VerificableProof"
+          ],
+          "status": "verified",
+          "verified": true,
+          "file_verified": true,
+          "theorems": [
+            {
+              "axioms": [
+                "propext",
+                "Classical.choice",
+                "Quot.sound"
+              ],
+              "closed_by": "hax_mvcgen",
+              "correspondence": {
+                "body": "Verificable.Source.get_flag_value.body_eq",
+                "layout": null,
+                "post": "Verificable.Source.get_flag_value.post_eq",
+                "pre": null,
+                "spec": "subject.get_flag_value.spec.correspondence"
+              },
+              "goals": 0,
+              "mode": "contracts",
+              "name": "subject.get_flag_value.spec.proof",
+              "precondition": {
+                "status": "absent"
+              },
+              "target": "get_flag_value"
+            }
+          ],
+          "replayed": 1,
+          "rungs": []
+        }
+      },
+      "mutant": {
+        "cases": {
+          "check_casing_insensitive_option": {
+            "inputs": 128,
+            "expected": 128,
+            "matched": 128,
+            "mismatches": 0,
+            "example": "ok",
+            "property": "ok"
+          },
+          "check_casing_insensitive_option_hard": {
+            "inputs": 128,
+            "expected": 50,
+            "matched": 50,
+            "mismatches": 0,
+            "example": "ok",
+            "property": "ok"
+          },
+          "check_casing_option": {
+            "inputs": 128,
+            "expected": 1,
+            "matched": 128,
+            "mismatches": 127,
+            "example": "FAILED",
+            "property": "FAILED"
+          },
+          "check_override_casing_option": {
+            "inputs": 2048,
+            "expected": 136,
+            "matched": 1152,
+            "mismatches": 1016,
+            "example": "FAILED",
+            "property": "FAILED"
+          }
+        },
+        "link_comparisons": 20,
+        "flag_inputs": 256,
+        "flag_mismatches": 128,
+        "flag_test": "FAILED",
+        "item_sha256": "3c3bf7c1c135fbdc6c4523fe273615be903a19cfddddd1cdce6876e95285b9bb",
+        "pbt": {
+          "status": "failed",
+          "inputs": 1,
+          "attempts": 1,
+          "duplicates": 0,
+          "filtered": 0,
+          "exhaustive": false,
+          "failure": {
+            "kind": "ensures_violated",
+            "input": {
+              "enum_value": "0",
+              "flag_value": "false"
+            },
+            "result": "1",
+            "replay": "v1-0000"
+          },
+          "replay_status": "failed"
+        },
+        "proof": {
+          "source_sha256": "7ea0d3dab3978c59c5248d3d81000a6be9e4e49abacc93ed89ed63b833e10f72",
+          "funs_sha256": "afdb49df76ee3ca315eef418e17eeac2112a7892dd6fa5c4e8212d389739f3b4",
+          "specs_sha256": "b55150834d918a530a99a5df6c740ba383b26a963c5819b70cfddec0afd4c2a9",
+          "obligations_sha256": "4381bb008fa7435bba9ff95f64a90a5a628235c5f7e1f823e0e813da140efcce",
+          "contract_obligations": 1,
+          "goals": 1,
+          "kernel_replays": [],
+          "status": "open_goals",
+          "verified": false,
+          "file_verified": false,
+          "theorems": [],
+          "replayed": 0,
+          "rungs": [],
+          "open_goals": {
+            "obligations": [
+              {
+                "declaration": "subject.get_flag_value.spec.proof",
+                "kind": "spec",
+                "path": [
+                  "get_flag_value"
+                ],
+                "precondition_sites": [],
+                "range": {
+                  "end": 258,
+                  "start": 0
+                },
+                "target": "get_flag_value",
+                "via": []
+              }
+            ],
+            "origin": "local"
+          }
+        }
+      }
+    },
+    {
+      "host": "aarch64-apple-darwin",
+      "setup_ms": 2458.174,
+      "rust_files": 36,
+      "rust_lines": 29474,
+      "suites": {
+        "src/lib.rs": {
+          "passed": 362,
+          "failed": 0,
+          "ignored": 0
+        },
+        "tests/bytes/main.rs": {
+          "passed": 51,
+          "failed": 0,
+          "ignored": 0
+        },
+        "tests/captures.rs": {
+          "passed": 57,
+          "failed": 0,
+          "ignored": 0
+        },
+        "tests/finding.rs": {
+          "passed": 93,
+          "failed": 0,
+          "ignored": 0
+        },
+        "tests/leftmost_longest.rs": {
+          "passed": 0,
+          "failed": 0,
+          "ignored": 0
+        },
+        "tests/matching.rs": {
+          "passed": 62,
+          "failed": 0,
+          "ignored": 0
+        },
+        "tests/oniguruma.rs": {
+          "passed": 1,
+          "failed": 0,
+          "ignored": 0
+        },
+        "tests/regex_options.rs": {
+          "passed": 45,
+          "failed": 0,
+          "ignored": 0
+        },
+        "tests/replace.rs": {
+          "passed": 7,
+          "failed": 0,
+          "ignored": 0
+        },
+        "tests/send_sync.rs": {
+          "passed": 9,
+          "failed": 0,
+          "ignored": 0
+        },
+        "tests/splitting.rs": {
+          "passed": 17,
+          "failed": 0,
+          "ignored": 0
+        }
+      },
+      "metrics": {
+        "download": {
+          "exit": 0,
+          "wall_ms": 465.951,
+          "max_rss_bytes": 18939904
+        },
+        "fetch": {
+          "exit": 0,
+          "wall_ms": 1958.439,
+          "max_rss_bytes": 110477312
+        },
+        "cold_build": {
+          "exit": 0,
+          "wall_ms": 37156.338,
+          "max_rss_bytes": 433897472
+        },
+        "warm_build": {
+          "exit": 0,
+          "wall_ms": 116.096,
+          "max_rss_bytes": 52707328
+        },
+        "original": {
+          "exit": 0,
+          "wall_ms": 37721.598,
+          "max_rss_bytes": 629325824
+        },
+        "preview": {
+          "exit": 0,
+          "wall_ms": 98.224,
+          "max_rss_bytes": 48922624
+        },
+        "RegexBuilder::case_insensitive": {
+          "exit": 2,
+          "wall_ms": 34.967,
+          "max_rss_bytes": 15269888
+        },
+        "RegexOptions::compute_flags": {
+          "exit": 2,
+          "wall_ms": 33.288,
+          "max_rss_bytes": 16482304
+        },
+        "RegexOptions::get_flag_value": {
+          "exit": 2,
+          "wall_ms": 33.127,
+          "max_rss_bytes": 15056896
+        },
+        "Regex::is_match": {
+          "exit": 2,
+          "wall_ms": 43.323,
+          "max_rss_bytes": 15335424
+        },
+        "original_examples": {
+          "exit": 0,
+          "wall_ms": 4505.862,
+          "max_rss_bytes": 227442688
+        },
+        "original_cases": {
+          "exit": 0,
+          "wall_ms": 4289.039,
+          "max_rss_bytes": 316768256
+        },
+        "mutant_examples": {
+          "exit": 101,
+          "wall_ms": 3639.458,
+          "max_rss_bytes": 227901440
+        },
+        "mutant_cases": {
+          "exit": 101,
+          "wall_ms": 4402.533,
+          "max_rss_bytes": 305070080
+        },
+        "original_pbt": {
+          "exit": 6,
+          "wall_ms": 4420.642,
+          "max_rss_bytes": 202227712
+        },
+        "original_proof": {
+          "exit": 0,
+          "wall_ms": 92764.405,
+          "max_rss_bytes": 2463023104,
+          "dependency_gap_ms": 9173.633
+        },
+        "mutant_pbt": {
+          "exit": 7,
+          "wall_ms": 3472.683,
+          "max_rss_bytes": 202342400
+        },
+        "replay": {
+          "exit": 7,
+          "wall_ms": 2472.093,
+          "max_rss_bytes": 202047488
+        },
+        "mutant_proof": {
+          "exit": 1,
+          "wall_ms": 104409.471,
+          "max_rss_bytes": 2459795456,
+          "dependency_gap_ms": 46096.197
+        }
+      },
+      "verificable_sha256": "cd35218c4087bc1f988968f9980b54bbb315a35876d6bf8763f4e69467bab40a",
+      "preview": {
+        "summary": {
+          "actions": {
+            "conflict": 0,
+            "convert": 0,
+            "hold": 4,
+            "merge": 0,
+            "suggest": 41,
+            "unchanged": 0
+          },
+          "applied": 0,
+          "discovered": 45,
+          "module_holds": 0,
+          "validated_tests": 0
+        },
+        "selected": {
+          "check_casing_option": {
+            "line": 16,
+            "action": "suggest",
+            "reason": "unsupported or unresolved call. Check the definition, argument types and imports"
+          },
+          "check_override_casing_option": {
+            "line": 24,
+            "action": "suggest",
+            "reason": "unsupported or unresolved call. Check the definition, argument types and imports"
+          },
+          "check_casing_insensitive_option": {
+            "line": 39,
+            "action": "suggest",
+            "reason": "unsupported or unresolved call. Check the definition, argument types and imports"
+          },
+          "check_casing_insensitive_option_hard": {
+            "line": 87,
+            "action": "suggest",
+            "reason": "unsupported or unresolved call. Check the definition, argument types and imports"
+          }
+        }
+      },
+      "in_context": {
+        "RegexBuilder::case_insensitive": {
+          "status": "input_error",
+          "reason": "RegexBuilder::case_insensitive: globs and macro imports make name resolution ambiguous"
+        },
+        "RegexOptions::compute_flags": {
+          "status": "input_error",
+          "reason": "RegexOptions::compute_flags: globs and macro imports make name resolution ambiguous"
+        },
+        "RegexOptions::get_flag_value": {
+          "status": "input_error",
+          "reason": "RegexOptions::get_flag_value: globs and macro imports make name resolution ambiguous"
+        },
+        "Regex::is_match": {
+          "status": "input_error",
+          "reason": "Regex::is_match: globs and macro imports make name resolution ambiguous"
+        }
+      },
+      "original": {
+        "cases": {
+          "check_casing_insensitive_option": {
+            "inputs": 128,
+            "expected": 128,
+            "matched": 128,
+            "mismatches": 0,
+            "example": "ok",
+            "property": "ok"
+          },
+          "check_casing_insensitive_option_hard": {
+            "inputs": 128,
+            "expected": 50,
+            "matched": 50,
+            "mismatches": 0,
+            "example": "ok",
+            "property": "ok"
+          },
+          "check_casing_option": {
+            "inputs": 128,
+            "expected": 1,
+            "matched": 1,
+            "mismatches": 0,
+            "example": "ok",
+            "property": "ok"
+          },
+          "check_override_casing_option": {
+            "inputs": 2048,
+            "expected": 136,
+            "matched": 136,
+            "mismatches": 0,
+            "example": "ok",
+            "property": "ok"
+          }
+        },
+        "link_comparisons": 20,
+        "flag_inputs": 256,
+        "flag_mismatches": 0,
+        "flag_test": "ok",
+        "item_sha256": "d4f9273a9c62c813c0bf38505b9b1e941a9566702f63c899068c91c3b9f1e4ac",
+        "pbt": {
+          "status": "passed",
+          "inputs": 512,
+          "attempts": 2443,
+          "duplicates": 1931,
+          "filtered": 0,
+          "exhaustive": false
+        },
+        "proof": {
+          "source_sha256": "1166d5128d790fcc6bb293c30d4ee66fcdbda88aca1bcf65c8effa3e920f482d",
+          "funs_sha256": "a2fd8509f51d3169e2b166212d6164b15276fd4026bc53ea4aa3076683f13eb0",
+          "specs_sha256": "b55150834d918a530a99a5df6c740ba383b26a963c5819b70cfddec0afd4c2a9",
+          "obligations_sha256": "4381bb008fa7435bba9ff95f64a90a5a628235c5f7e1f823e0e813da140efcce",
+          "contract_obligations": 1,
+          "goals": 0,
+          "kernel_replays": [
+            "Correspondence",
+            "Check",
+            "VerificableProof"
+          ],
+          "status": "verified",
+          "verified": true,
+          "file_verified": true,
+          "theorems": [
+            {
+              "axioms": [
+                "propext",
+                "Classical.choice",
+                "Quot.sound"
+              ],
+              "closed_by": "hax_mvcgen",
+              "correspondence": {
+                "body": "Verificable.Source.get_flag_value.body_eq",
+                "layout": null,
+                "post": "Verificable.Source.get_flag_value.post_eq",
+                "pre": null,
+                "spec": "subject.get_flag_value.spec.correspondence"
+              },
+              "goals": 0,
+              "mode": "contracts",
+              "name": "subject.get_flag_value.spec.proof",
+              "precondition": {
+                "status": "absent"
+              },
+              "target": "get_flag_value"
+            }
+          ],
+          "replayed": 1,
+          "rungs": []
+        }
+      },
+      "mutant": {
+        "cases": {
+          "check_casing_insensitive_option": {
+            "inputs": 128,
+            "expected": 128,
+            "matched": 128,
+            "mismatches": 0,
+            "example": "ok",
+            "property": "ok"
+          },
+          "check_casing_insensitive_option_hard": {
+            "inputs": 128,
+            "expected": 50,
+            "matched": 50,
+            "mismatches": 0,
+            "example": "ok",
+            "property": "ok"
+          },
+          "check_casing_option": {
+            "inputs": 128,
+            "expected": 1,
+            "matched": 128,
+            "mismatches": 127,
+            "example": "FAILED",
+            "property": "FAILED"
+          },
+          "check_override_casing_option": {
+            "inputs": 2048,
+            "expected": 136,
+            "matched": 1152,
+            "mismatches": 1016,
+            "example": "FAILED",
+            "property": "FAILED"
+          }
+        },
+        "link_comparisons": 20,
+        "flag_inputs": 256,
+        "flag_mismatches": 128,
+        "flag_test": "FAILED",
+        "item_sha256": "3c3bf7c1c135fbdc6c4523fe273615be903a19cfddddd1cdce6876e95285b9bb",
+        "pbt": {
+          "status": "failed",
+          "inputs": 1,
+          "attempts": 1,
+          "duplicates": 0,
+          "filtered": 0,
+          "exhaustive": false,
+          "failure": {
+            "kind": "ensures_violated",
+            "input": {
+              "enum_value": "0",
+              "flag_value": "false"
+            },
+            "result": "1",
+            "replay": "v1-0000"
+          },
+          "replay_status": "failed"
+        },
+        "proof": {
+          "source_sha256": "7ea0d3dab3978c59c5248d3d81000a6be9e4e49abacc93ed89ed63b833e10f72",
+          "funs_sha256": "afdb49df76ee3ca315eef418e17eeac2112a7892dd6fa5c4e8212d389739f3b4",
+          "specs_sha256": "b55150834d918a530a99a5df6c740ba383b26a963c5819b70cfddec0afd4c2a9",
+          "obligations_sha256": "4381bb008fa7435bba9ff95f64a90a5a628235c5f7e1f823e0e813da140efcce",
+          "contract_obligations": 1,
+          "goals": 1,
+          "kernel_replays": [],
+          "status": "open_goals",
+          "verified": false,
+          "file_verified": false,
+          "theorems": [],
+          "replayed": 0,
+          "rungs": [],
+          "open_goals": {
+            "obligations": [
+              {
+                "declaration": "subject.get_flag_value.spec.proof",
+                "kind": "spec",
+                "path": [
+                  "get_flag_value"
+                ],
+                "precondition_sites": [],
+                "range": {
+                  "end": 258,
+                  "start": 0
+                },
+                "target": "get_flag_value",
+                "via": []
+              }
+            ],
+            "origin": "local"
+          }
+        }
+      }
+    }
+  ]
+}
