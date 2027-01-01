@@ -10,7 +10,7 @@ cd "$root"
 cargo verificable src/lib.rs | tee reading.txt
 grep -F 'target Reading::get ' reading.txt
 grep -E '^verified subject\..+ goals=0 .*closed_by=hax_mvcgen mode=panic-freedom$' reading.txt
-grep -Fx 'replayed 1 theorem(s) vrml=unused' reading.txt
+grep -Ex '(replayed|replay evidence for) 1 theorem\(s\) vrml=unused' reading.txt
 cmp src/lib.rs "$GITHUB_WORKSPACE/cases/reading.rs"
 
 # Two owners with a get method and a receiver-free associated function.

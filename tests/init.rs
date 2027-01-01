@@ -252,6 +252,42 @@ fn registers_once_without_replacing_user_edits() {
 }
 
 #[test]
+fn modern_proof_registrations_account_separately_for_fresh_and_reused_theorems() {
+    let modern = DEV.replace("0.1.2", "0.6.0");
+    for edition in ["2024", "2021"] {
+        let dir = package(&modern);
+        let root = dir.path();
+        fs::write(
+            root.join("Cargo.toml"),
+            format!("{}{modern}", PACKAGE.replace("2024", edition)),
+        )
+        .unwrap();
+        assert!(init(root, &[]).status.success());
+        let original = fs::read_to_string(root.join(TEST)).unwrap();
+        assert!(original.contains("counts.replayed_now, counts.reused_theorems"));
+        assert!(original.contains("reused {reused} theorem(s)"));
+        assert!(init(root, &[]).status.success());
+        assert!(update(root, true).status.success());
+        assert_eq!(fs::read_to_string(root.join(TEST)).unwrap(), original);
+        fs::write(
+            root.join(TEST),
+            original.replace("counts.replayed_now", "0"),
+        )
+        .unwrap();
+        assert!(!update(root, true).status.success());
+    }
+    // A dependency upgrade alone never rewrites a reviewed test.
+    let dir = package(DEV);
+    let root = dir.path();
+    assert!(init(root, &[]).status.success());
+    let original = fs::read(root.join(TEST)).unwrap();
+    fs::write(root.join("Cargo.toml"), format!("{PACKAGE}{modern}")).unwrap();
+    assert!(init(root, &[]).status.success());
+    assert!(update(root, true).status.success());
+    assert_eq!(fs::read(root.join(TEST)).unwrap(), original);
+}
+
+#[test]
 fn proof_registration_uses_the_inherited_member_edition_and_keeps_it_on_update() {
     let dir = package("");
     let root = dir.path();

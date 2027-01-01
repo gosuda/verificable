@@ -135,7 +135,9 @@ pub fn run<T>(mode: Mode, check: impl FnOnce() -> T) -> (T, Summary) {
     )
 }
 
-#[doc(hidden)]
+/// Read the default policy for a registered check. An absent variable or
+/// `on` requests reuse, `fresh` refreshes records, and other explicit values
+/// (including `off`) disable result caching.
 pub fn default_mode() -> Option<Mode> {
     match std::env::var_os("VERIFICABLE_INCREMENTAL")
         .as_deref()
@@ -155,10 +157,15 @@ pub(crate) fn automatic<T>(enabled: bool, check: impl FnOnce() -> T) -> T {
         return check();
     };
     let (result, summary) = run(mode, check);
-    if summary.reused > 0 {
+    if summary.reused > 0 || summary.replayed_now > 0 {
         eprintln!(
-            "verificable: incremental executed={} reused={} bypassed={} stored={}",
-            summary.executed, summary.reused, summary.bypassed, summary.stored
+            "verificable: incremental executed={} reused={} bypassed={} stored={} replayed_now={} reused_theorems={}",
+            summary.executed,
+            summary.reused,
+            summary.bypassed,
+            summary.stored,
+            summary.replayed_now,
+            summary.reused_theorems
         );
     }
     result
@@ -196,6 +203,28 @@ pub fn bind(bytes: &[u8]) {
             session.context.add(bytes);
         }
     });
+}
+
+/// Force independent retries after an inconclusive batch while keeping the
+/// entire attempt in the same accounting scope.
+#[doc(hidden)]
+pub fn recheck<T>(check: impl FnOnce() -> T) -> T {
+    struct RestoreMode(Mode);
+    impl Drop for RestoreMode {
+        fn drop(&mut self) {
+            SESSION.with_borrow_mut(|session| {
+                if let Some(s) = session {
+                    s.summary.mode = self.0;
+                }
+            });
+        }
+    }
+    let _restore = SESSION.with_borrow_mut(|session| {
+        session
+            .as_mut()
+            .map(|s| RestoreMode(std::mem::replace(&mut s.summary.mode, Mode::Refresh)))
+    });
+    check()
 }
 
 #[doc(hidden)]

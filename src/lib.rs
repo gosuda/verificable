@@ -191,7 +191,7 @@ pub struct Verifier {
     /// Print the stage and command to standard error.
     pub verbose: bool,
     /// Share pinned Lake packages and Vermilion build outputs between runs.
-    /// Defaults to true. The subject, proofs, audit and replay always run afresh.
+    /// Defaults to true. Setting this to false also disables result reuse.
     pub reuse_dependencies: bool,
 }
 
@@ -219,7 +219,7 @@ pub fn verify_contracts(source: &str) -> Result<Report, Error> {
 }
 
 impl Verifier {
-    /// Check a fresh Rust 2024 extraction using the pinned Lean toolchain and tactic modules.
+    /// Check Rust 2024 with the pinned Lean tools or reuse matching audited evidence.
     pub fn verify(&self, source: &str) -> Result<Report, Error> {
         self.verify_in_edition(source, Edition::default())
     }

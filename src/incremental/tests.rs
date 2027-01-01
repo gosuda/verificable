@@ -128,3 +128,18 @@ fn concurrent_successes_leave_one_whole_record() {
     let value = storage::read(&path).unwrap();
     assert_eq!(value[0], value[1]);
 }
+#[test]
+fn a_named_retry_after_an_open_batch_cannot_hide_behind_a_prior_success() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, stats) = scope(dir.path(), Mode::Reuse, || {
+        entry("retry", "x").store(&json!(true));
+        entry("other", "x").store(&json!(true));
+        recheck(|| {
+            assert!(entry("retry", "x").lookup(Value::as_bool).is_none());
+        });
+        assert!(entry("retry", "x").lookup(Value::as_bool).is_none());
+        assert_eq!(entry("other", "x").lookup(Value::as_bool), Some(true));
+    });
+    assert_eq!(stats.mode, Mode::Reuse);
+    assert_eq!(stats.reused, 1);
+}

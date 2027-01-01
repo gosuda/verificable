@@ -8,7 +8,7 @@ cargo verificable --function forward original.rs | tee selected.txt
 for target in choose forward; do
   grep -F "verified subject.$target.spec.proof " selected.txt
 done
-grep -F 'replayed 2 theorem(s)' selected.txt
+grep -E '^(replayed|replay evidence for) 2 theorem\(s\) vrml=' selected.txt
 
 cargo verificable --keep good original.rs | tee report.txt
 cmp original.rs good/src/lib.rs

@@ -88,7 +88,7 @@ cargo test --test verificable -- --nocapture 2>&1 | tee packet.txt
 grep -Fq 'Contracts' packet.txt
 grep -Fq 'subject.increment.spec.proof' packet.txt
 grep -Fq 'subject.valid_length.spec.proof' packet.txt
-grep -Fq 'replayed 2 theorem(s)' packet.txt
+python3 -I "$GITHUB_WORKSPACE/ci/repository.py" --theorems 2 packet.txt
 grep -Fq 'test result: ok. 1 passed' packet.txt
 sed -i 's/length < 4097/length < 4096/' packet.rs
 expect_failed_test 'OpenGoals'
@@ -123,7 +123,7 @@ cmp tests/existing.rs "$root/existing.rs"
 listed
 cargo test --locked -- --nocapture 2>&1 | tee approved.txt
 grep -F 'verify_source ... ok' approved.txt
-grep -Fx 'replayed 2 theorem(s)' approved.txt
+python3 -I "$GITHUB_WORKSPACE/ci/repository.py" --theorems 2 approved.txt
 df -h .
 
 # A package that manages test targets manually still runs the pinned projection
@@ -153,7 +153,7 @@ cmp "$root/mixed.rs" src/lib.rs
 cargo test -- --nocapture 2>&1 | tee selected.txt
 grep -Fq 'existing ... ok' selected.txt
 grep -Fq 'subject.pick.spec.proof' selected.txt
-grep -Fq 'replayed 1 theorem(s)' selected.txt
+python3 -I "$GITHUB_WORKSPACE/ci/repository.py" --theorems 1 selected.txt
 sed -i 's/if x < 255 { x + 1 } else { x }/x + 1/' src/lib.rs
 expect_failed_test 'OpenGoals'
 sed -i 's/fn pick(/fn gone(/' src/lib.rs
@@ -193,7 +193,7 @@ cmp Cargo.toml before.toml
 listed
 grep -Fq '("Reading::get", Mode::PanicFreedom)' tests/verificable.rs
 cargo test -- --nocapture 2>&1 | tee getter.txt
-grep -Fq 'replayed 1 theorem(s)' getter.txt
+python3 -I "$GITHUB_WORKSPACE/ci/repository.py" --theorems 1 getter.txt
 grep -Fq 'goals=0 closed_by=hax_mvcgen' getter.txt
 sed -i 's/Reading/Sensor/g' src/lib.rs
 expect_failed_test 'no supported target named Reading::get'
