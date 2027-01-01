@@ -114,6 +114,17 @@ impl Directory {
         }
         let directory = Self { path, cache };
         directory.check(false)?;
+        // Check the supplied components before resolving an existing directory.
+        // A verbatim prefix or short name can hide an ancestor on Windows.
+        #[cfg(windows)]
+        if directory.path.try_exists()? {
+            let resolved = workspace::canonical(&directory.path)?;
+            if file.starts_with(&resolved)
+                || workspace::canonical(&env::current_dir()?)? == resolved
+            {
+                return Err(refused());
+            }
+        }
         Ok(directory)
     }
 

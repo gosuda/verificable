@@ -250,6 +250,10 @@ fn require_a_separate_absolute_directory_outside_a_checkout() {
     let refused = |dir: &Path| Database::open(&source, Edition::Rust2024, Some(dir)).is_err();
     assert!(refused(Path::new("relative")));
     assert!(refused(root.path()));
+    assert!(refused(&root.path().canonicalize().unwrap()));
+    let sibling = root.path().canonicalize().unwrap().join("new-examples");
+    assert!(!refused(&sibling));
+    assert!(!sibling.exists());
     assert!(refused(&root.path().join("other/../data")));
     assert!(refused(&source));
     for marker in ["Cargo.toml", ".git"] {

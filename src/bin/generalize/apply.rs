@@ -193,7 +193,9 @@ pub(super) fn install(project: &Project, plan: &Plan<'_>) -> Result<(), String> 
     let io_error = |error| format!("generalize: {error}");
     let scratch = verificable::Workspace::project_copy(&project.root)
         .map_err(|e| format!("generalize: {e}"))?;
-    let dir = scratch.dir();
+    // Keep the same path form as unchanged() for the whole validation.
+    // Workspace omits the Windows verbatim prefix when invoking tools.
+    let dir = scratch.dir().canonicalize().map_err(io_error)?;
     let lock = project.root.join("Cargo.lock");
     let locked = lock.try_exists().map_err(io_error)?;
     let mut controls = project.manifests.clone();
@@ -204,9 +206,9 @@ pub(super) fn install(project: &Project, plan: &Plan<'_>) -> Result<(), String> 
     if locked {
         controls.insert(lock.clone(), fs::read_to_string(&lock).map_err(io_error)?);
     }
-    snapshot(project, plan, dir).map_err(io_error)?;
+    snapshot(project, plan, &dir).map_err(io_error)?;
     for check in &plan.checks {
-        verify(dir, check)?;
+        verify(scratch.dir(), check)?;
     }
     if !locked && lock.try_exists().map_err(io_error)? {
         return Err("Cargo.lock appeared during validation. Check it and retry".into());

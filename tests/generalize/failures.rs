@@ -199,6 +199,19 @@ fn changed_build_inputs_in_the_validation_copy_prevent_installation() {
     assert_eq!(read(root, "Cargo.toml"), manifest);
     assert_eq!(read(root, "tests/cap.rs"), GOOD);
     assert!(!root.join("Cargo.lock").exists());
+
+    // The unchanged validation copy must pass the same path and byte checks.
+    fs::remove_file(root.join("build.rs")).unwrap();
+    generalize(root, &["--all-tests", "--write"], 0);
+    let installed = read(root, "tests/cap.rs");
+    assert!(installed.contains(GOOD.trim()));
+    assert_eq!(
+        installed
+            .matches("fn verificable_generalized_upper_bound")
+            .count(),
+        1
+    );
+    assert_eq!(read(root, "Cargo.toml"), manifest);
 }
 
 #[test]
