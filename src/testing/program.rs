@@ -799,6 +799,10 @@ impl Program {
                 include_str!("harness/rt/calls.rs").into(),
             ),
             (
+                "verificable-runtime/src/rt/many.rs",
+                include_str!("harness/rt/many.rs").into(),
+            ),
+            (
                 "verificable-runtime/Cargo.toml",
                 manifest(LOCAL[1], own_edition, &[dependency]),
             ),
