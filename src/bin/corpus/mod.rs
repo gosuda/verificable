@@ -2,14 +2,14 @@
 //! report is parsed, printed or executed.
 use super::output;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, ffi::OsString, fs, io::Read};
+use std::{collections::BTreeMap, ffi::OsString};
 use verificable::{
     Error,
-    testing::{Edition, TestReport, corpus},
+    testing::{Edition, TestReport, corpus, multiple::MAX_FAILURES},
 };
 
 const USAGE: &str = "\
-cargo verificable corpus save --from REPORT.json --dir DIR TARGET [--json]
+cargo verificable corpus save --from REPORT.json --dir DIR TARGET [--failure N] [--json]
 cargo verificable corpus run --dir DIR TARGET [--json]
 
 Choose one target form
@@ -18,6 +18,9 @@ Choose one target form
 
 Save one complete failure from cargo verificable test --json. Give the
 package-relative file explicitly, even for a report with no source path.
+For a multiple failure report, --failure N selects confirmed failure N
+(1 through 16) in discovery order. Omit it to save the first failure.
+Only a single function report with a failures list accepts --failure.
 Use the same edition as the report (default 2024). Registered dst_test!
 scenarios use Cargo's package edition. Use a dedicated directory per test.
 Only run trusted code and inputs. Review private replay data before committing.
@@ -31,6 +34,7 @@ struct Request<'a> {
     target: corpus::Target<'a>,
     directory: &'a str,
     from: Option<&'a str>,
+    failure: Option<usize>,
 }
 
 fn parse(args: &[OsString]) -> Option<Request<'_>> {
@@ -59,7 +63,17 @@ fn parse(args: &[OsString]) -> Option<Request<'_>> {
         "run" => None,
         _ => return None,
     };
+    let mut failure = None;
     let target = if let Some(file) = options.remove("--file") {
+        if from.is_some()
+            && let Some(number) = options.remove("--failure")
+        {
+            let n = number.parse().ok()?;
+            if !number.bytes().all(|b| b.is_ascii_digit()) || !(1..=MAX_FAILURES).contains(&n) {
+                return None;
+            }
+            failure = Some(n);
+        }
         let edition = Edition::named(options.remove("--edition").unwrap_or("2024"))?;
         corpus::file(file, options.remove("--function")?, edition)
     } else {
@@ -69,25 +83,8 @@ fn parse(args: &[OsString]) -> Option<Request<'_>> {
         target,
         directory,
         from,
+        failure,
     })
-}
-
-fn read(path: &str) -> Result<String, Error> {
-    const MAX: u64 = 16 * 1024 * 1024;
-    let invalid = || Error::Input("expected a regular UTF-8 test report of at most 16 MiB".into());
-    if !fs::symlink_metadata(path).map_err(|_| invalid())?.is_file() {
-        return Err(invalid());
-    }
-    let mut text = String::new();
-    fs::File::open(path)
-        .map_err(|_| invalid())?
-        .take(MAX + 1)
-        .read_to_string(&mut text)
-        .map_err(|_| invalid())?;
-    if text.len() as u64 > MAX {
-        return Err(invalid());
-    }
-    Ok(text)
 }
 
 fn execute(request: Request<'_>, json: bool) -> Result<(u8, &'static str, Value), Error> {
@@ -95,9 +92,10 @@ fn execute(request: Request<'_>, json: bool) -> Result<(u8, &'static str, Value)
         target,
         directory,
         from,
+        failure,
     } = request;
     if let Some(path) = from {
-        let saved = target.save(directory, &read(path)?)?;
+        let saved = target.save_report(directory, path, failure)?;
         let status = if saved.created { "saved" } else { "duplicate" };
         if !json {
             println!(
