@@ -1,0 +1,13 @@
+{
+  "parameters": ["paid", "requested"],
+  "allowed": [
+    {"inputs": [10000, 100], "expected": 100, "forbidden": [0, 10000]},
+    {"inputs": [100, 10000], "expected": 100, "forbidden": [0, 10000]},
+    {"inputs": [1, 1], "expected": 1, "forbidden": [0]},
+    {"inputs": [1, 0], "expected": 0, "forbidden": [1]},
+    {"inputs": [0, 1], "expected": 0, "forbidden": [1]},
+    {"inputs": [18446744073709551615, 18446744073709551615],
+     "expected": 18446744073709551615, "forbidden": [0]}
+  ],
+  "rejected": []
+}

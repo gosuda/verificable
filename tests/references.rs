@@ -58,7 +58,7 @@ fn scalar_borrows_work_without_user_annotations() {
 #[test]
 fn reject_other_places_escapes_and_unchecked_borrow_assumptions() {
     for source in [
-        "fn f(x: &mut u8, y: &u8) -> u8 { *x = *y; *x }",
+        "fn f(x: &mut u8, y: &u8) -> u8 { *y = *x; *x }",
         "fn f(y: u8, x: &mut u8) -> u8 { *x = y; y }",
         "fn f(x: &u8) -> &u8 { x }",
         "fn f(x: &&u8) -> u8 { **x }",

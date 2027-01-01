@@ -1,0 +1,156 @@
+{
+  "schema": "verificable.evidence.v1",
+  "producer": {
+    "language": "rust",
+    "name": "verificable",
+    "version": "0.8.0"
+  },
+  "report": {
+    "command": "mutate",
+    "sha256": "e7ee09fde9add5933f08d5e72002162eae19b0f24facff4542f697d634465d34",
+    "status": "missed",
+    "exit_code": 7,
+    "record_count": 4,
+    "scope": "cargo",
+    "file_verified": false,
+    "settings_sha256": "47ffc64fd4efe6dd9975712b9a745d9288d817936e8bbbdd5dde08633d96ec6c",
+    "incremental": null
+  },
+  "context": {
+    "project": null,
+    "revision": null,
+    "build_sha256": null,
+    "requirement": null,
+    "model": null,
+    "record": null,
+    "tools": {
+      "cargo-mutants": "27.1.0",
+      "verificable": "0.7.0"
+    },
+    "limits": {
+      "limit": 2
+    }
+  },
+  "records": [
+    {
+      "pointer": "/baseline",
+      "method": "baseline",
+      "status": "passed",
+      "subject": {
+        "file_id": null,
+        "source_sha256": null,
+        "target_id": null,
+        "edition": null,
+        "line": null,
+        "start": null,
+        "end": null,
+        "mode": null,
+        "boundary": "cargo"
+      },
+      "reasons": [],
+      "assumptions": [],
+      "uncovered": [],
+      "counts": {
+        "failed_tests": 0,
+        "tests": 1
+      },
+      "denominators": {
+        "failed_tests": 1
+      }
+    },
+    {
+      "pointer": "/mutants/0",
+      "method": "mutation",
+      "status": "missed",
+      "subject": {
+        "file_id": "b1a35a68f14e696205874893c07fd24fdb88882b47c23cc0e0c80a30c7d53759",
+        "source_sha256": null,
+        "target_id": "00f74591f8bae9a6e06c525049b7615543a54aa824f7e74c4f68ed4d4ffa6e05",
+        "edition": null,
+        "line": 2,
+        "start": null,
+        "end": null,
+        "mode": null,
+        "boundary": "edit"
+      },
+      "reasons": [],
+      "assumptions": [],
+      "uncovered": [],
+      "counts": {
+        "failed_tests": 0,
+        "tests": 1
+      },
+      "denominators": {
+        "failed_tests": 1
+      }
+    },
+    {
+      "pointer": "/mutants/1",
+      "method": "mutation",
+      "status": "caught",
+      "subject": {
+        "file_id": "b1a35a68f14e696205874893c07fd24fdb88882b47c23cc0e0c80a30c7d53759",
+        "source_sha256": null,
+        "target_id": "9abf6f0fd706350adab62b461ef00bf2bac192e62bd6976e6ad2c0b51364a097",
+        "edition": null,
+        "line": 2,
+        "start": null,
+        "end": null,
+        "mode": null,
+        "boundary": "edit"
+      },
+      "reasons": [],
+      "assumptions": [],
+      "uncovered": [],
+      "counts": {
+        "failed_tests": 1,
+        "tests": 1
+      },
+      "denominators": {
+        "failed_tests": 1
+      }
+    },
+    {
+      "pointer": "",
+      "method": "mutation",
+      "status": "missed",
+      "subject": {
+        "file_id": null,
+        "source_sha256": null,
+        "target_id": null,
+        "edition": null,
+        "line": null,
+        "start": null,
+        "end": null,
+        "mode": null,
+        "boundary": "campaign"
+      },
+      "reasons": [],
+      "assumptions": [],
+      "uncovered": [
+        "proof"
+      ],
+      "counts": {
+        "attempted": 2,
+        "caught": 1,
+        "discovered": 2,
+        "error": 0,
+        "missed": 1,
+        "not_run": 0,
+        "outside_selection": 0,
+        "selected": 2,
+        "skipped": 0,
+        "timeout": 0,
+        "unstable": 0,
+        "unviable": 0
+      },
+      "denominators": {
+        "attempted": 2,
+        "caught": 2,
+        "missed": 2,
+        "selected": 2
+      },
+      "exit_code": 7
+    }
+  ]
+}

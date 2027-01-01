@@ -2,6 +2,8 @@
 //! failure stops evaluation before any later computation or output. The
 //! environment maps source places to immutable Lean values, never textual
 //! Rust substitutions or identifiers from Funs.lean.
+mod balance;
+
 use super::{
     Model, Signatures, state,
     types::{Ty, Types},
@@ -189,6 +191,7 @@ impl<'a> Eval<'a> {
     fn expr(&mut self, frame: &mut Frame, e: &Expr) -> Result<Value> {
         match e {
             Expr::Call(c) => self.call(frame, c),
+            Expr::MethodCall(c) => self.minmax(frame, c),
             Expr::Path(p) => frame.get(
                 &p.path
                     .get_ident()
@@ -198,7 +201,7 @@ impl<'a> Eval<'a> {
             Expr::Lit(l) => match &l.lit {
                 Lit::Bool(b) => Ok(Value::new(Ty::Bool, b.value.to_string())),
                 Lit::Int(n) => {
-                    let (ty, term) = self.types.literal(n)?;
+                    let (ty, term) = self.types.literal(n, false)?;
                     Ok(Value::new(ty, term))
                 }
                 _ => Err("unsupported source literal".into()),
@@ -206,6 +209,16 @@ impl<'a> Eval<'a> {
             Expr::Tuple(t) if t.elems.is_empty() => Ok(Value::unit()),
             Expr::Paren(p) => self.expr(frame, &p.expr),
             Expr::Block(b) => self.block(frame, &b.block),
+            Expr::Unary(u) if matches!(u.op, UnOp::Neg(_)) => {
+                let Expr::Lit(l) = &*u.expr else {
+                    return Err("expected a negated integer literal".into());
+                };
+                let Lit::Int(n) = &l.lit else {
+                    return Err("expected an integer literal".into());
+                };
+                let (ty, term) = self.types.literal(n, true)?;
+                Ok(Value::new(ty, term))
+            }
             Expr::Unary(u) if matches!(u.op, UnOp::Not(_)) => {
                 let value = self.expr(frame, &u.expr)?;
                 let op = if value.ty == Ty::Bool {
@@ -261,6 +274,22 @@ impl<'a> Eval<'a> {
             }
             _ => Err("unsupported source expression".into()),
         }
+    }
+
+    // Each checked expression contributes its own bind before the comparison.
+    // Only immutable values remain at the point where we choose a result.
+    fn minmax(&mut self, frame: &mut Frame, call: &syn::ExprMethodCall) -> Result<Value> {
+        let method = crate::input::minmax::method(call).ok_or("unsupported source method")?;
+        let receiver = self.expr(frame, &call.receiver)?;
+        let ty @ Ty::Integer(_) = self.types.resolve(receiver.ty) else {
+            return Err("expected a typed integer receiver".into());
+        };
+        let argument = self.expr(frame, &call.args[0])?;
+        self.types.unify(ty, argument.ty)?;
+        let (x, y) = (receiver.term, argument.term);
+        let (less, other) = if method == "min" { (&y, &x) } else { (&x, &y) };
+        let rhs = format!("if {y} < {x} then RustM.ok {less} else RustM.ok {other}");
+        Ok(Value::new(ty, self.effect(frame, rhs)))
     }
 
     // Use the original scalar signature and the current lexical bindings.
@@ -390,6 +419,15 @@ impl<'a> Eval<'a> {
     // contract proof. In particular, the expected guard, direction, start
     // and checked step do not come from that plan or the extracted iterator.
     fn counter(&mut self, frame: &mut Frame, block: &Block) -> Result<Value> {
+        if let [
+            Stmt::Local(index),
+            Stmt::Local(balance),
+            Stmt::Expr(Expr::While(w), _),
+            Stmt::Expr(result, None),
+        ] = block.stmts.as_slice()
+        {
+            return self.balance(frame, index, balance, w, result);
+        }
         let [
             Stmt::Local(init),
             Stmt::Expr(Expr::While(w), _),

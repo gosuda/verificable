@@ -17,12 +17,16 @@ use std::{
 };
 
 #[cfg(all(test, unix))]
+mod closure;
+#[cfg(all(test, unix))]
 mod isolation;
+mod minmax;
 #[cfg(unix)]
 mod tactics;
 
 const LOCK: &str = include_str!("../lean/input.lock");
 const MANIFEST: &str = include_str!("../lean/lake-manifest.json");
+const MATHLIB_MODULES: &str = include_str!("../lean/mathlib-modules");
 const HAX_REV: &str = "commit=c11a456ec29ac39154cd5e98bc5a9dab26496b39";
 const LEAN_REV: &str = "611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9";
 // The toolchain and Cargo that hax 0.5.1 always uses to compile the subject.
@@ -189,7 +193,7 @@ pub(crate) fn check_dependencies(
     Ok(metadata)
 }
 
-fn check_llbc(bytes: &[u8]) -> Result<(), Error> {
+fn check_llbc(bytes: &[u8]) -> Result<Value, Error> {
     let llbc: Value = serde_json::from_slice(bytes)
         .map_err(|_| Error::Evidence("invalid hax LLBC extraction".into()))?;
     let krate = &llbc["translated"];
@@ -221,7 +225,7 @@ fn check_llbc(bytes: &[u8]) -> Result<(), Error> {
             extracted_name(item)
         )));
     }
-    Ok(())
+    Ok(llbc)
 }
 
 /// Change only the subject's edition. Preserve the pinned dependencies and
@@ -319,6 +323,8 @@ fn extract(
         args.push("--charon-args=--exclude 'crate::{impl core::fmt::Debug for _}'");
     }
     tools::check(runner, root, tools)?;
+    let methods = minmax::Inventory::read(source)?;
+    methods.seed(&root.join("proofs/lean"))?;
     runner.run(root, "extract", "cargo-hax", &args)?;
     // Ask the same Cargo, from the same directory with the same settings,
     // where it found each package. An unconfirmed answer is a failure.
@@ -348,7 +354,9 @@ fn extract(
     {
         return Err(Error::Evidence("inconsistent hax extraction".into()));
     }
-    check_llbc(&fs::read(lean.join("llbc/subject.llbc"))?)?;
+    let llbc = check_llbc(&fs::read(lean.join("llbc/subject.llbc"))?)?;
+    methods.confirm(&lean)?;
+    methods.check(&llbc["translated"])?;
     Ok(lean)
 }
 
@@ -385,7 +393,7 @@ fn prepare(
     original: &str,
     input: &Input<'_>,
     selected: &[Selected],
-) -> Result<Modules, Error> {
+) -> Result<(Modules, Vec<String>), Error> {
     let mut lake = fs::read_to_string(lean.join("lakefile.toml"))?;
     if !lake.contains("rev = \"build-cfd79c8\"") || !lake.contains("rev = \"v0.3.46\"") {
         return Err(Error::Evidence(
@@ -411,16 +419,17 @@ fn prepare(
     }
     let extraction = lean.join("Subject/Extraction");
     let template = fs::read_to_string(extraction.join("ProofObligations.lean"))?;
-    let (script, audit) =
+    let (script, mut audit) =
         proof::scripts_for(&input.targets, &template, selected, &input.direct_calls)?;
-    let source = crate::correspondence::script(original, input, selected)?;
+    let generated = crate::correspondence::generate(original, input, selected)?;
+    audit.push_str(&generated.audit);
     let modules = Modules([
-        ("Correspondence", source),
+        ("Correspondence", generated.source),
         ("VerificableProof", script),
         ("Check", audit),
     ]);
     modules.write(lean)?;
-    Ok(modules)
+    Ok((modules, generated.names))
 }
 
 // Release by closing the last descriptor. File::unlock would also revoke
@@ -533,7 +542,7 @@ fn build_dependencies(
         .map(|path| link_packages(runner, lean, path))
         .transpose()?;
     let mut args = vec!["exe", "cache", "get"];
-    args.extend(include_str!("../lean/mathlib-modules").split_whitespace());
+    args.extend(MATHLIB_MODULES.split_whitespace());
     let writer_lock = lock.as_ref().map(|guard| &guard.file);
     runner.run_with_lock(lean, "mathlib", "lake", &args, writer_lock)?;
     #[cfg(unix)]
@@ -586,7 +595,7 @@ pub(crate) fn verify(
             tools: tools::official(env::consts::OS, env::consts::ARCH),
         },
     )?;
-    let modules = prepare(&lean, original, input, selected)?;
+    let (modules, semantics) = prepare(&lean, original, input, selected)?;
     let version = runner.run(&lean, "lean", "lean", &["--githash"])?;
     if !version.lines().any(|line| line == LEAN_REV) {
         return Err(Error::Evidence("expected Lean 4.36.0".into()));
@@ -606,7 +615,7 @@ pub(crate) fn verify(
             None => eprintln!("[cache] workspace-local Lake dependencies"),
         }
     }
-    let report = verify_lean(runner, &lean, input, selected, cache.as_deref())?;
+    let report = verify_lean(runner, &lean, input, selected, &semantics, cache.as_deref())?;
     modules.confirm(&lean)?;
     Ok(report)
 }
@@ -617,9 +626,10 @@ fn verify_lean(
     lean: &Path,
     input: &Input<'_>,
     selected: &[Selected],
+    semantics: &[String],
     cache: Option<&Path>,
 ) -> Result<Report, Error> {
-    build_and_prove(runner, lean, input, selected, cache)
+    build_and_prove(runner, lean, input, selected, semantics, cache)
         .map_err(|error| cache_help(cache.is_some(), error))
 }
 
@@ -628,6 +638,7 @@ fn build_and_prove(
     lean: &Path,
     input: &Input<'_>,
     selected: &[Selected],
+    semantics: &[String],
     cache: Option<&Path>,
 ) -> Result<Report, Error> {
     let guard = build_dependencies(runner, lean, cache)?;
@@ -705,6 +716,7 @@ fn build_and_prove(
         ],
         lock,
     )?;
+    crate::correspondence::semantics::audited(semantics, &audit)?;
     let audited = proof::checked_with_calls(
         input.mode,
         &input.targets,
@@ -713,6 +725,7 @@ fn build_and_prove(
         &log,
         &audit,
     )?;
+    minmax::Inventory::read(&input.source)?.replay(lean, runner, lock)?;
     let replayed = runner.run_with_lock(
         lean,
         "correspondence-replay",
@@ -1071,7 +1084,14 @@ mod tests {
         fs::write(&lock, b"not empty").unwrap();
         let runner = Runner::for_test(workspace.path());
         let input = crate::input::parse("pub fn same(x: u8) -> u8 { x }").unwrap();
-        let result = verify_lean(&runner, workspace.path(), &input, &[], Some(cache.path()));
+        let result = verify_lean(
+            &runner,
+            workspace.path(),
+            &input,
+            &[],
+            &[],
+            Some(cache.path()),
+        );
         let Err(Error::Io(err)) = result else {
             panic!("nonempty cache lock must be refused before running Lake");
         };

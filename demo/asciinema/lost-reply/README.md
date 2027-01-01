@@ -13,7 +13,7 @@ asciinema play demo/asciinema/lost-reply/lost-reply.cast
 
 ## Reproduce both runs
 
-From the root of the [0.7.0 checkout](https://github.com/gosuda/verificable/tree/v0.7.0),
+From the root of the [0.8.0 checkout](https://github.com/gosuda/verificable/tree/v0.8.0),
 use Python 3.9 or later and Rust 1.89 or later. This check needs no renderer,
 installed Verificable CLI or proof tools.
 
@@ -40,7 +40,7 @@ It gives no guarantee about other failures, concurrent calls or crashes.
 ## Try the fix
 
 From the checkout root, make a disposable Cargo library. These shell
-commands use the 0.7.0 CLI on your path. If you work directly from source,
+commands use the 0.8.0 CLI on your path. If you work directly from source,
 use the `cargo run` command below in place of `cargo verificable`.
 Run fault injection only on trusted code with disposable resources.
 It runs tests repeatedly in temporary copies.

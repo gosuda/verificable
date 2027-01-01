@@ -1,0 +1,2 @@
+# Context and evidence digests cover the exact UTF-8 report bytes.
+native/*.json text eol=lf

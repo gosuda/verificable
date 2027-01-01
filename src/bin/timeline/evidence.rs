@@ -101,7 +101,7 @@ pub(super) fn load(bytes: &[u8], selector: Option<&str>) -> Result<Vec<View>, &'
         if target.dst.is_none()
             && !matches!(
                 target.property.as_str(),
-                "sim" | "threads" | "model" | "tokio"
+                "sim" | "threads" | "model" | "tokio" | "turmoil"
             )
         {
             continue;
@@ -150,7 +150,7 @@ pub(super) fn load(bytes: &[u8], selector: Option<&str>) -> Result<Vec<View>, &'
 
 impl Receipt {
     fn describe(&self, target: &Target, view: &mut View) -> Result<(), &'static str> {
-        let real = self.engine == "tokio";
+        let real = matches!(self.engine.as_str(), "tokio" | "turmoil");
         let mode = if real {
             "input_only"
         } else {
@@ -161,7 +161,10 @@ impl Receipt {
         if self.protocol != 1
             || self.name != target.name
             || self.engine != target.property
-            || !matches!(self.engine.as_str(), "model" | "threads" | "sim" | "tokio")
+            || !matches!(
+                self.engine.as_str(),
+                "model" | "threads" | "sim" | "tokio" | "turmoil"
+            )
             || (explicit || self.replay_mode.is_some()) && self.replay_mode.as_deref() != Some(mode)
             || (explicit || self.schedule_controlled.is_some())
                 && self.schedule_controlled != Some(!real)
@@ -198,7 +201,11 @@ impl Receipt {
         if target.status != result || self.failures > 0 && !matches!(status, "failed" | "error") {
             return Err(INVALID);
         }
-        let engine = if real { "real Tokio" } else { &self.engine };
+        let engine = match self.engine.as_str() {
+            "tokio" => "real Tokio",
+            "turmoil" => "Turmoil hosts",
+            other => other,
+        };
         view.add(None, "Scenario", format!("{engine} ({mode})"));
         if result == status {
             view.add(None, "Result", result);
@@ -225,7 +232,11 @@ impl Receipt {
             view.add(None, "INCOMPLETE", "Input generation exhausted");
         }
         if real {
-            view.gap("No schedule, actors, choices or observations recorded on real Tokio.");
+            view.gap(if self.engine == "turmoil" {
+                "Turmoil simulates host I/O. No task schedule or packet trace was recorded."
+            } else {
+                "No schedule, actors, choices or observations recorded on real Tokio."
+            });
         }
         if let Some(failure) = &self.failure {
             failure.describe(view, &self.engine, (self.paths, self.steps))?;
@@ -305,7 +316,7 @@ impl Failure {
         {
             return Err("timeline preview exceeds 16 KiB");
         }
-        if engine == "tokio" {
+        if matches!(engine, "tokio" | "turmoil") {
             if self.trace.is_some()
                 || self.states.is_some()
                 || self.schedule_seed.is_some()
@@ -325,7 +336,14 @@ impl Failure {
             view.add(
                 None,
                 "FAILURE",
-                format!("Tokio property {kind}. Failure step unavailable."),
+                format!(
+                    "{} {kind}. Failure step unavailable.",
+                    if engine == "turmoil" {
+                        "Turmoil simulation"
+                    } else {
+                        "Tokio property"
+                    }
+                ),
             );
         } else {
             trace::describe(

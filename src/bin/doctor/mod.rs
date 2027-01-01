@@ -52,6 +52,7 @@ fn probe(dir: &Path, path: &OsStr, deadline: Instant, program: &str, args: &[&st
         .env("PATH", path)
         .env("RUSTUP_AUTO_INSTALL", "0")
         .env("RUSTUP_NO_UPDATE_CHECK", "1")
+        .env("CARGO_FORK_AUTO_UPDATE", "0")
         .env("CARGO_NET_OFFLINE", "true")
         .env("CARGO_TERM_COLOR", "never")
         .env("GIT_TERMINAL_PROMPT", "0")

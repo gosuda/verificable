@@ -76,6 +76,10 @@ impl Project {
             .env("CARGO_HOME", self.root.join("home"))
             .env("RUSTUP_TOOLCHAIN", "selected")
             .env("TMPDIR", self.root.join("tmp"))
+            .env(
+                "VERIFICABLE_TEST_ENV",
+                "CONTROL,OFFICIAL,SYSROOT,REAL_CARGO",
+            )
             .env("CONTROL", &self.root)
             .env("VERIFICABLE_INCREMENTAL", "off")
             .arg("verificable")

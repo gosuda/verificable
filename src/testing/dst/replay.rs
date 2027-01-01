@@ -80,7 +80,7 @@ impl Replay {
     }
 
     fn input_only(&self) -> bool {
-        self.engine == "tokio"
+        super::input_only(&self.engine)
             && self.schedule_seed == 0
             && self.path_seed.is_none()
             && self.choices.is_empty()
@@ -91,6 +91,7 @@ impl Replay {
     pub(in crate::testing) fn different_failure(&self, old: &Self) -> bool {
         self.input_only()
             && old.input_only()
+            && self.engine == old.engine
             && self.package == old.package
             && self.name == old.name
             && self.seed == old.seed
@@ -100,7 +101,7 @@ impl Replay {
 
     /// Cross-check the human-readable result against the concrete replay.
     pub(in crate::testing) fn matches(&self, failure: &Value) -> bool {
-        let real = self.engine == "tokio";
+        let real = super::input_only(&self.engine);
         let schedule = if real {
             self.input_only()
         } else {
@@ -173,11 +174,12 @@ impl Replay {
         bad: &Value,
         retry: Option<&str>,
     ) -> bool {
-        let real = engine == "tokio";
+        let real = super::input_only(engine);
         if let Some(saved) = retry
             && !(real
                 && Self::decode(saved).is_ok_and(|old| {
                     old.input_only()
+                        && old.engine == engine
                         && old.package == package
                         && old.name == name
                         && old.seed == seed
@@ -323,7 +325,7 @@ impl Failure {
             "trace": trace, "states": states, "reason": reason,
             "replay": token, "replay_available": token.is_some(), "reproduced": reproduced,
         });
-        if ctx.engine == "tokio" {
+        if super::input_only(ctx.engine) {
             for key in ["schedule_seed", "trace", "states"] {
                 failure[key] = Value::Null;
             }

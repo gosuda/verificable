@@ -1,7 +1,10 @@
-//! One monotone unsigned counter, with the original Rust and hax statements
-//! kept intact. A plan proposes an invariant and a measure, never a result.
+//! One unsigned counter, optionally paired with a decreasing balance.
+//! A plan proposes an invariant and a measure, never a result. The
+//! interpreter reads the original Rust again for source correspondence.
+mod balance;
+
 use crate::input::{scalar, simple_name};
-use syn::{BinOp, Expr, FnArg, Ident, ItemFn, Lit, Pat, ReturnType, Stmt};
+use syn::{BinOp, Expr, FnArg, Ident, ItemFn, Lit, Local, Pat, ReturnType, Stmt};
 
 #[derive(Debug, PartialEq, Eq)]
 struct Parameter {
@@ -18,10 +21,18 @@ enum Start {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Plan {
     width: String,
-    start: Start,
     bound: Parameter,
-    ascending: bool,
-    step: u64,
+    updates: Updates,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Updates {
+    Counter {
+        start: Start,
+        ascending: bool,
+        step: u64,
+    },
+    Balance(balance::Steps),
 }
 
 fn literal(expr: &Expr, ty: &Ident) -> Option<u64> {
@@ -39,11 +50,32 @@ fn literal(expr: &Expr, ty: &Ident) -> Option<u64> {
     }
 }
 
+fn mutable<'a>(local: &'a Local, ty: &Ident) -> Option<(&'a Ident, &'a Expr)> {
+    let pat = match &local.pat {
+        Pat::Type(p) if p.attrs.is_empty() && scalar(&p.ty)? == ty => &*p.pat,
+        pat => pat,
+    };
+    let Pat::Ident(id) = pat else { return None };
+    let init = local.init.as_ref()?;
+    if !local.attrs.is_empty()
+        || local.modifiers.require_empty().is_err()
+        || !id.attrs.is_empty()
+        || id.by_ref.is_some()
+        || id.mutability.is_none()
+        || id.subpat.is_some()
+        || init.diverge.is_some()
+    {
+        return None;
+    }
+    Some((&id.ident, &init.expr))
+}
+
 /// The ordinary input checks still validate attributes, signature and
 /// contracts. Do not extend their expression grammar to allow mutation.
 pub(crate) fn analyze(f: &ItemFn) -> Option<Plan> {
     let [
         Stmt::Local(local),
+        rest @ ..,
         Stmt::Expr(Expr::While(w), _),
         Stmt::Expr(result, None),
     ] = f.block.stmts.as_slice()
@@ -54,41 +86,14 @@ pub(crate) fn analyze(f: &ItemFn) -> Option<Plan> {
         return None;
     };
     let ty = scalar(out)?;
-    let pat = match &local.pat {
-        Pat::Type(p) if p.attrs.is_empty() && scalar(&p.ty)? == ty => &*p.pat,
-        pat => pat,
-    };
-    let Pat::Ident(id) = pat else { return None };
-    let init = local.init.as_ref()?;
+    let (index, init) = mutable(local, ty)?;
     let Expr::Binary(test) = &*w.cond else {
         return None;
     };
-    let [Stmt::Expr(Expr::Binary(update), _)] = w.body.stmts.as_slice() else {
-        return None;
-    };
-    let ascending = match (&test.op, &update.op) {
-        (BinOp::Lt(_), BinOp::AddAssign(_)) => true,
-        (BinOp::Gt(_), BinOp::SubAssign(_)) => false,
-        _ => return None,
-    };
-    if ty == "bool"
-        || !local.attrs.is_empty()
-        || local.modifiers.require_empty().is_err()
-        || !id.attrs.is_empty()
-        || id.by_ref.is_some()
-        || id.mutability.is_none()
-        || id.subpat.is_some()
-        || init.diverge.is_some()
-        || w.label.is_some()
-        || !w.attrs.is_empty()
-        || !test.attrs.is_empty()
-        || !update.attrs.is_empty()
-        || simple_name(&test.left)? != &id.ident
-        || simple_name(&update.left)? != &id.ident
-        || simple_name(result)? != &id.ident
-    {
+    if ty == "bool" || w.label.is_some() || !w.attrs.is_empty() || !test.attrs.is_empty() {
         return None;
     }
+    let result = simple_name(result)?;
     // Exactly the bound and (optionally) starting value, both by value.
     // Looking up the identifiers also records the original parameter order.
     if !(1..=2).contains(&f.sig.inputs.len()) {
@@ -100,7 +105,7 @@ pub(crate) fn analyze(f: &ItemFn) -> Option<Plan> {
         let Pat::Ident(p) = &*arg.pat else {
             return None;
         };
-        if scalar(&arg.ty)? != ty || p.ident == id.ident || args.contains(&p.ident) {
+        if scalar(&arg.ty)? != ty || p.ident == *index || args.contains(&p.ident) {
             return None;
         }
         args.push(p.ident.clone());
@@ -113,21 +118,51 @@ pub(crate) fn analyze(f: &ItemFn) -> Option<Plan> {
         })
     };
     let bound = parameter(&test.right)?;
+    let width = ty.to_string().to_ascii_uppercase();
+    if let [Stmt::Local(other)] = rest {
+        if args.len() != 1 || literal(init, ty)? != 0 {
+            return None;
+        }
+        let steps = balance::analyze(ty, index, other, test, &w.body, result)?;
+        return Some(Plan {
+            width,
+            bound,
+            updates: Updates::Balance(steps),
+        });
+    }
+    let [Stmt::Expr(Expr::Binary(update), _)] = w.body.stmts.as_slice() else {
+        return None;
+    };
+    let ascending = match (&test.op, &update.op) {
+        (BinOp::Lt(_), BinOp::AddAssign(_)) => true,
+        (BinOp::Gt(_), BinOp::SubAssign(_)) => false,
+        _ => return None,
+    };
+    if !rest.is_empty()
+        || !update.attrs.is_empty()
+        || simple_name(&test.left)? != index
+        || simple_name(&update.left)? != index
+        || result != index
+    {
+        return None;
+    }
     let start = if args.len() == 1 {
-        Start::Literal(literal(&init.expr, ty)?)
+        Start::Literal(literal(init, ty)?)
     } else {
-        let start = parameter(&init.expr)?;
+        let start = parameter(init)?;
         if start == bound {
             return None;
         }
         Start::Argument(start)
     };
     Some(Plan {
-        width: ty.to_string().to_ascii_uppercase(),
-        start,
+        width,
         bound,
-        ascending,
-        step: literal(&update.right, ty)?,
+        updates: Updates::Counter {
+            start,
+            ascending,
+            step: literal(&update.right, ty)?,
+        },
     })
 }
 
@@ -138,12 +173,18 @@ impl Plan {
     /// the done branch, and an overflowing update is still a failure.
     pub fn proof(&self, name: &str, requires: bool) -> String {
         let pre = if requires { "\n  intro loopPre" } else { "" };
-        let start = match &self.start {
+        let bound = format!("«{}».val", self.bound.name);
+        let (start, ascending) = match &self.updates {
+            Updates::Balance(steps) => return steps.proof(name, pre, &bound),
+            Updates::Counter {
+                start, ascending, ..
+            } => (start, ascending),
+        };
+        let start = match start {
             Start::Argument(p) => format!("«{}».val", p.name),
             Start::Literal(n) => n.to_string(),
         };
-        let bound = format!("«{}».val", self.bound.name);
-        let (invariant, distance, initial) = if self.ascending {
+        let (invariant, distance, initial) = if *ascending {
             (
                 format!("{start} ≤ loopIndex.val ∧ loopIndex.val ≤ _root_.Nat.max {start} {bound}"),
                 format!("{bound} - loopIndex.val"),
@@ -170,13 +211,21 @@ impl Plan {
     }
 
     pub fn audit(&self, name: &str) -> String {
-        let (argument, start) = match &self.start {
+        let (start, ascending, step) = match &self.updates {
+            Updates::Balance(steps) => return steps.audit(name, &self.width),
+            Updates::Counter {
+                start,
+                ascending,
+                step,
+            } => (start, ascending, step),
+        };
+        let (argument, start) = match start {
             Start::Argument(p) => (true, p.position as u64),
             Start::Literal(n) => (false, *n),
         };
         format!(
-            "run_cmd Verificable.auditLoop `subject.{name} \"{}\" {} {argument} {start} {} {}",
-            self.width, self.bound.position, self.ascending, self.step
+            "run_cmd Verificable.auditLoop `subject.{name} \"{}\" {} {argument} {start} {ascending} {step}",
+            self.width, self.bound.position
         )
     }
 }

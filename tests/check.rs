@@ -70,6 +70,7 @@ esac
         let tools = env::split_paths(&path).filter(|p| !p.join("cargo-hax").exists());
         let mut cmd = self.command(verb);
         cmd.env("CARGO_HOME", dir.join("home"))
+            .env("VERIFICABLE_TEST_ENV", "LOG")
             .env("LOG", dir.join("list.txt"))
             .env(
                 "PATH",

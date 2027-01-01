@@ -493,6 +493,88 @@ fn only_selected_packages_and_unconditional_cargo_targets_qualify() {
 
 #[cfg(unix)]
 #[test]
+fn a_custom_cargo_keeps_its_dst_build_and_cannot_bypass_home_checks() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let app = Consumer::new();
+    fs::write(app.root.join("src/lib.rs"), "").unwrap();
+    let home = app.dir.path().join("cache");
+    fs::create_dir(&home).unwrap();
+    let wrapper = app.dir.path().join("project-cargo");
+    let log = wrapper.with_extension("log");
+    fs::write(
+        &wrapper,
+        r#"#!/bin/sh
+set -eu
+test -z "${CARGO_REGISTRY_TOKEN+x}${PRIVATE_VALUE+x}${HTTPS_PROXY+x}"
+case "$1" in
+    metadata) exec cargo "$@" ;;
+    --version)
+        case "$0" in */cargo) exit 97 ;; esac
+        echo "cargo 1.102.0 (huacnlee/cargo 0.103.0-6)" ;;
+    test)
+        test "$CARGO_NET_OFFLINE" = true
+        test "$RUSTC_WRAPPER" = ""
+        test "$RUSTFLAGS" = "-Coverflow-checks=yes"
+        echo "$1" >> "$0.log"
+        exit 101 ;;
+    *) exit 97 ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+    let run = |selected: &std::path::Path, args: &[&str]| {
+        let result = command(args)
+            .current_dir(&app.root)
+            .env("CARGO", selected)
+            .env("CARGO_HOME", "../cache")
+            .env("CARGO_REGISTRY_TOKEN", "private-value")
+            .env("HTTPS_PROXY", "https://proxy.invalid")
+            .env("PRIVATE_VALUE", "private-value")
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(3), "{result:?}");
+        for stream in [&result.stdout, &result.stderr] {
+            assert!(!String::from_utf8_lossy(stream).contains("private-value"));
+        }
+        result
+    };
+    for file in ["config", "config.toml"] {
+        let config = home.join(file);
+        fs::write(&config, "[env]\nMODEL = 'private-value'").unwrap();
+        let reason = String::from_utf8(run(&wrapper, &["--fresh"]).stderr).unwrap();
+        assert!(
+            reason.contains(&format!("$CARGO_HOME/{file} sets `env`")),
+            "{reason}"
+        );
+        assert!(reason.contains("CARGO_HOME"), "{reason}");
+        assert!(!log.exists());
+        fs::remove_file(config).unwrap();
+    }
+    fs::write(
+        home.join("config.toml"),
+        "[build]\nrustc-wrapper='/nonexistent'",
+    )
+    .unwrap();
+    // A failed --version probe is not a build diagnostic.
+    let named = app.dir.path().join("cargo");
+    fs::copy(&wrapper, &named).unwrap();
+    let relative = PathBuf::from("../project-cargo");
+    for selected in [&wrapper, &named, &relative] {
+        let output = run(selected, &["--fresh", "--json"]);
+        let report = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(dst(&report)["error"]["stage"], "dst-build");
+        let log = app.root.join(selected).with_extension("log");
+        assert_eq!(fs::read_to_string(&log).unwrap(), "test\n");
+        fs::remove_file(log).unwrap();
+    }
+    assert!(!app.root.join("Cargo.lock").exists());
+    assert!(!app.root.join("target").exists());
+}
+
+#[cfg(unix)]
+#[test]
 fn read_only_workspace_respects_lockfile_edition_and_pending_proofs() {
     use std::os::unix::fs::PermissionsExt;
 
@@ -511,7 +593,15 @@ fn read_only_workspace_respects_lockfile_edition_and_pending_proofs() {
     fs::write(
         root.join("build.rs"),
         r#"
-fn main() { assert!(std::env::var_os("NOT_FOR_THE_MODEL").is_none()); }
+fn main() {
+    for key in ["NOT_FOR_THE_MODEL", "CARGO_REGISTRY_TOKEN", "CARGO_HTTP_PROXY", "HTTPS_PROXY",
+                "SSH_AUTH_SOCK"] {
+        assert!(std::env::var_os(key).is_none(), "{key}");
+    }
+    let flags = std::env::var("CARGO_ENCODED_RUSTFLAGS").unwrap();
+    assert!(flags.contains("-Coverflow-checks=yes"), "{flags}");
+    assert_eq!(std::env::var("CARGO_NET_OFFLINE").unwrap(), "true");
+}
 "#,
     )
     .unwrap();
@@ -545,12 +635,12 @@ v::dst_test!(bob, threads, rejected().seed(3), include_str!("fixtures/withdraw.r
 
     // Simulate the shared Cargo even on hosts using stock Cargo. It can
     // discover the project, but must never build inside this workspace.
-    let shared = workspace.join("shared-cargo");
+    let shared = workspace.join("cargo");
     fs::write(
         &shared,
         r#"#!/bin/sh
 case "$1" in
-    metadata) exec "$DISCOVERY_CARGO" "$@" ;;
+    metadata) exec cargo "$@" ;;
     --version) echo 'cargo 1.102.0 (huacnlee/cargo 0.103.0-6, https://huacnlee.github.io/cargo/)' ;;
     *) exit 97 ;;
 esac
@@ -583,7 +673,11 @@ esac
     let output = command(&["--json"])
         .current_dir(workspace)
         .env("CARGO", &shared)
-        .env("DISCOVERY_CARGO", env!("CARGO"))
+        .env("CARGO_REGISTRY_TOKEN", "private-value")
+        .env("CARGO_HTTP_PROXY", "https://proxy.invalid")
+        .env("HTTPS_PROXY", "https://proxy.invalid")
+        .env("SSH_AUTH_SOCK", "private-value")
+        .env("CARGO_ENCODED_RUSTFLAGS", "--invalid-test-flag")
         .env("NOT_FOR_THE_MODEL", "secret")
         .output();
     for (path, original) in paths.iter().zip(permissions) {

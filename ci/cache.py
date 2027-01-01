@@ -33,7 +33,7 @@ def check_evidence(workspace):
         "increment", "increment.pre", "increment.post", "valid_length", "valid_length.post",
     )), "missing or unexpected source equalities")
     audit = (workspace / "audit.log").read_text().splitlines()
-    for kind in ("SPEC", "CORRESPONDENCE"):
+    for kind in ("SPEC", "CORRESPONDENCE", "SEMANTICS"):
         prefix = f"VERIFICABLE {kind} subject."
         check(sorted(line for line in audit if line.startswith(prefix)) ==
               [prefix + "increment", prefix + "valid_length"], f"missing or unexpected {kind} audit")
@@ -56,8 +56,8 @@ def check_private(workspace):
         check(path.is_file() and path.stat().st_nlink == 1, f"shared subject data in {relative}")
 
 
-def run(label, cache_home=None):
-    workspace = Path(sys.argv[1]) / label
+def run(label, cache_home=None, *, parent=None):
+    workspace = (parent or Path(sys.argv[1])) / label
     command = ["cargo", "verificable", "--verbose", "--keep", str(workspace), "cases/packet.rs"]
     external = workspace.parent / "unrelated-lake-store"
     env = os.environ.copy()

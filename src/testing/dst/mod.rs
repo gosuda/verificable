@@ -18,7 +18,7 @@
 //! failures and the first two round robins on each input. `dst.seeded_samples`
 //! counts only those drawn from the seed. `dst.seeded_starts` also includes
 //! a seeded path interrupted before finishing. Exact replay draws no samples.
-//! Real Tokio properties have no controlled sampling counts.
+//! Real Tokio and Turmoil have no controlled sampling counts.
 //! JSON summaries with `seed_scope` set to `default` retain the project seed.
 //! Read `targets[].dst.seed` for each scenario. A single replay reports its
 //! original seed at every level.
@@ -63,7 +63,7 @@ pub use ::tokio;
 pub use model::model;
 pub(super) use replay::{Replay, digest};
 #[cfg(feature = "tokio")]
-pub use runtime::{sim, tokio};
+pub use runtime::{sim, tokio, turmoil};
 pub use thread::threads;
 
 use super::{
@@ -74,6 +74,10 @@ use crate::Error;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{env, fs::File, path::Path};
+
+pub(super) fn input_only(engine: &str) -> bool {
+    matches!(engine, "tokio" | "turmoil")
+}
 
 /// Register a scenario as an ordinary Cargo integration test. No generated
 /// registry, additional `init` or hand-written test wrapper is needed.
@@ -159,7 +163,11 @@ use std::{env, fs::File, path::Path};
 /// admission rules. The `sim` engine also checks the declared seed and
 /// restores the effective seed, including an original CLI override.
 ///
-/// Real Tokio retries only the input. It cannot reproduce scheduling,
+/// Use `turmoil` with the same feature for multiple simulated hosts. A
+/// synchronous setup closure registers hosts and at least one client on
+/// `testing::turmoil::World`. Each input starts a new world.
+///
+/// Real Tokio and Turmoil retry only the input. They cannot reproduce scheduling,
 /// I/O or clock decisions. A retry compares the observed failure kind and
 /// message. Non-text panic payloads share one marker. The JSON field
 /// `dst.replay_outcome` is `same_failure` or `different_failure` when the
@@ -346,7 +354,7 @@ pub fn run(
     } else {
         println!("verificable dst {event}");
         if let Some(token) = event["failure"]["replay"].as_str() {
-            let action = if engine == "tokio" {
+            let action = if input_only(engine) {
                 "retry input only"
             } else {
                 "replay"

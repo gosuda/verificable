@@ -1,0 +1,68 @@
+{
+  "blockers": [],
+  "edition": "2024",
+  "error": null,
+  "excluded": [],
+  "excludes_debug": false,
+  "exit_code": 0,
+  "file_verified": false,
+  "replayed": 1,
+  "rungs": [
+    "grind",
+    "grind",
+    "grind",
+    "grind",
+    "grind",
+    "grind",
+    "grind",
+    "grind",
+    "grind",
+    "grind"
+  ],
+  "scope": "function",
+  "status": "verified",
+  "strict": false,
+  "targets": [
+    {
+      "end": 561,
+      "extracted": "refund",
+      "line": 3,
+      "method": null,
+      "mode": "contracts",
+      "name": "refund",
+      "normalized_postcondition": false,
+      "precondition": {
+        "status": "absent"
+      },
+      "requires": false,
+      "start": 153,
+      "types": []
+    }
+  ],
+  "theorems": [
+    {
+      "axioms": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "closed_by": "vrml",
+      "correspondence": {
+        "body": "Verificable.Source.refund.body_eq",
+        "layout": null,
+        "post": "Verificable.Source.refund.post_eq",
+        "pre": null,
+        "spec": "subject.refund.spec.correspondence"
+      },
+      "goals": 10,
+      "mode": "contracts",
+      "name": "subject.refund.spec.proof",
+      "precondition": {
+        "status": "absent"
+      },
+      "target": "refund"
+    }
+  ],
+  "verified": true,
+  "version": "0.7.0"
+}

@@ -1,0 +1,222 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Verificable evidence v1",
+  "description": "One saved report. Claims are local to a method, subject and producer.",
+  "type": "object",
+  "required": ["schema", "producer", "report", "context", "records"],
+  "properties": {
+    "schema": {"const": "verificable.evidence.v1"},
+    "producer": {
+      "type": "object",
+      "required": ["name", "version", "language"],
+      "properties": {
+        "name": {"$ref": "#/$defs/tag"},
+        "version": {"$ref": "#/$defs/tag"},
+        "language": {"$ref": "#/$defs/tag"}
+      }
+    },
+    "report": {
+      "type": "object",
+      "required": ["command", "sha256", "status", "exit_code", "record_count", "scope", "file_verified", "settings_sha256", "incremental"],
+      "properties": {
+        "command": {"$ref": "#/$defs/tag"},
+        "sha256": {"$ref": "#/$defs/hash"},
+        "status": {"$ref": "#/$defs/tag"},
+        "exit_code": {"$ref": "#/$defs/exit"},
+        "record_count": {"$ref": "#/$defs/count", "minimum": 1},
+        "scope": {"$ref": "#/$defs/optionalTag"},
+        "file_verified": {"type": ["boolean", "null"]},
+        "settings_sha256": {"$ref": "#/$defs/optionalHash"},
+        "incremental": {
+          "type": ["object", "null"],
+          "required": ["mode", "truncated", "executed", "reused", "bypassed", "stored", "replayed_now", "reused_theorems"],
+          "properties": {
+            "mode": {"$ref": "#/$defs/tag"},
+            "truncated": {"type": "boolean"},
+            "executed": {"$ref": "#/$defs/count"},
+            "reused": {"$ref": "#/$defs/count"},
+            "bypassed": {"$ref": "#/$defs/count"},
+            "stored": {"$ref": "#/$defs/count"},
+            "replayed_now": {"$ref": "#/$defs/count"},
+            "reused_theorems": {"$ref": "#/$defs/count"}
+          }
+        }
+      }
+    },
+    "context": {
+      "type": "object",
+      "required": ["project", "revision", "build_sha256", "requirement", "model", "record", "tools", "limits"],
+      "properties": {
+        "project": {"$ref": "#/$defs/optionalTag"},
+        "revision": {"$ref": "#/$defs/optionalTag"},
+        "build_sha256": {"$ref": "#/$defs/optionalHash"},
+        "requirement": {"$ref": "#/$defs/optionalTag"},
+        "model": {"$ref": "#/$defs/optionalTag"},
+        "record": {"$ref": "#/$defs/optionalTag"},
+        "tools": {
+          "type": "object",
+          "propertyNames": {"$ref": "#/$defs/tag"},
+          "additionalProperties": {"$ref": "#/$defs/tag"}
+        },
+        "limits": {"$ref": "#/$defs/numbers"}
+      }
+    },
+    "records": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/record"}}
+  },
+  "$defs": {
+    "tag": {"type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9][A-Za-z0-9_.+-]*$"},
+    "hash": {"type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$"},
+    "exit": {"type": "integer", "minimum": 0, "maximum": 255},
+    "count": {"type": "integer", "minimum": 0, "maximum": 18446744073709551615},
+    "optionalHash": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/hash"}]},
+    "optionalTag": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/tag"}]},
+    "optionalCount": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/count"}]},
+    "tags": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/tag"}},
+    "numbers": {
+      "type": "object",
+      "propertyNames": {"$ref": "#/$defs/tag"},
+      "additionalProperties": {"$ref": "#/$defs/count"}
+    },
+    "pbtObservation": {
+      "type": "object",
+      "required": ["kind", "input", "replay", "reproduced", "from_example"],
+      "properties": {
+        "kind": {"$ref": "#/$defs/tag"},
+        "input": {"type": "object", "additionalProperties": {"type": "string"}},
+        "replay": {"type": "string", "minLength": 1},
+        "reproduced": {"type": "boolean"},
+        "from_example": {"type": "boolean"}
+      }
+    },
+    "pbtCandidates": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/pbtObservation",
+        "properties": {"reproduced": {"const": false}}
+      }
+    },
+    "record": {
+      "type": "object",
+      "required": ["pointer", "method", "status", "subject", "reasons", "assumptions", "uncovered", "counts", "denominators"],
+      "if": {
+        "required": ["replay"],
+        "properties": {"replay": {"properties": {"mode": {"const": "input_only"}}}}
+      },
+      "then": {
+        "properties": {
+          "counts": {
+            "properties": {
+              "paths": {"const": 0},
+              "samples": {"const": 0},
+              "steps": {"const": 0}
+            }
+          }
+        }
+      },
+      "properties": {
+        "pointer": {"type": "string", "pattern": "^(/[a-zA-Z0-9_]+)*$"},
+        "method": {"$ref": "#/$defs/tag"},
+        "status": {"$ref": "#/$defs/tag"},
+        "target_status": {"$ref": "#/$defs/tag"},
+        "exit_code": {"$ref": "#/$defs/exit"},
+        "subject": {"$ref": "#/$defs/subject"},
+        "reasons": {"$ref": "#/$defs/tags"},
+        "assumptions": {"$ref": "#/$defs/tags"},
+        "uncovered": {"$ref": "#/$defs/tags"},
+        "counts": {"$ref": "#/$defs/numbers"},
+        "denominators": {"$ref": "#/$defs/numbers"},
+        "fingerprints": {
+          "type": "object",
+          "propertyNames": {"$ref": "#/$defs/tag"},
+          "additionalProperties": {"$ref": "#/$defs/hash"}
+        },
+        "limits": {"$ref": "#/$defs/numbers"},
+        "replay": {"$ref": "#/$defs/replay"},
+        "private": {
+          "type": "object",
+          "description": "Opt-in. Treat all members as confidential data.",
+          "properties": {
+            "input": {},
+            "order": {"type": ["array", "null"]},
+            "input_encoding": {"$ref": "#/$defs/optionalTag"},
+            "replay": {"type": ["string", "null"]},
+            "failures": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 16,
+              "items": {
+                "$ref": "#/$defs/pbtObservation",
+                "properties": {"reproduced": {"const": true}}
+              }
+            },
+            "unstable": {"$ref": "#/$defs/pbtCandidates"},
+            "unconfirmed": {"$ref": "#/$defs/pbtCandidates"},
+            "search_best": {
+              "type": "object",
+              "required": ["score", "replay"],
+              "properties": {
+                "score": {"type": "string", "pattern": "^(0|-?[1-9][0-9]*)$"},
+                "replay": {"type": "string", "minLength": 1}
+              }
+            },
+            "trace": {"type": ["string", "null"]},
+            "states": {"type": ["string", "null"]}
+          }
+        }
+      }
+    },
+    "subject": {
+      "type": "object",
+      "required": ["file_id", "source_sha256", "target_id", "edition", "line", "start", "end", "mode", "boundary"],
+      "properties": {
+        "file_id": {"$ref": "#/$defs/optionalHash"},
+        "source_sha256": {"$ref": "#/$defs/optionalHash"},
+        "target_id": {"$ref": "#/$defs/optionalHash"},
+        "edition": {"$ref": "#/$defs/optionalTag"},
+        "line": {"$ref": "#/$defs/optionalCount", "minimum": 1},
+        "start": {"$ref": "#/$defs/optionalCount"},
+        "end": {"$ref": "#/$defs/optionalCount"},
+        "mode": {"$ref": "#/$defs/optionalTag"},
+        "boundary": {"$ref": "#/$defs/tag"}
+      }
+    },
+    "replay": {
+      "type": "object",
+      "required": ["mode", "schedule_controlled", "decisions", "observations", "available", "reproduced", "outcome"],
+      "properties": {
+        "mode": {"enum": ["controlled_path", "input_only"]},
+        "schedule_controlled": {"type": "boolean"},
+        "decisions": {"type": "boolean"},
+        "observations": {"type": "boolean"},
+        "available": {"type": "boolean"},
+        "reproduced": {"type": ["boolean", "null"]},
+        "outcome": {"enum": [null, "same_failure", "different_failure", "passed"]}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"outcome": {"const": "same_failure"}}},
+          "then": {"properties": {"reproduced": {"const": true}}}
+        },
+        {
+          "if": {"properties": {"outcome": {"enum": ["different_failure", "passed"]}}},
+          "then": {
+            "properties": {
+              "mode": {"const": "input_only"},
+              "reproduced": {"enum": [false, null]}
+            }
+          }
+        }
+      ],
+      "if": {"properties": {"mode": {"const": "input_only"}}},
+      "then": {
+        "properties": {
+          "schedule_controlled": {"const": false},
+          "decisions": {"const": false},
+          "observations": {"const": false}
+        }
+      },
+      "else": {"properties": {"schedule_controlled": {"const": true}}}
+    }
+  }
+}

@@ -1,7 +1,9 @@
+mod challenge;
 mod check;
 mod compare;
 mod corpus;
 mod doctor;
+mod evidence;
 mod fault;
 mod generalize;
 mod init;
@@ -30,13 +32,15 @@ cargo verificable doctor
 cargo verificable check [--workspace] [--in-diff FILE] [--limit N] [--timeout SECONDS] [--cases N] [--seed N] [--json]
 cargo verificable inventory --trusted [--package NAME] [--lib | --bin NAME] [--target TRIPLE] [--features LIST] [--no-default-features] [--all-features] [--release] [--prove [--timeout SECONDS]] [--required FILE] [--json]
 cargo verificable timeline [--scenario [PACKAGE::]NAME] [--format text|html] [--] FILE
-cargo verificable corpus save --from REPORT.json --dir DIR TARGET [--json]
+cargo verificable corpus save --from REPORT.json --dir DIR TARGET [--failure N] [--json]
 cargo verificable corpus run --dir DIR TARGET [--json]
 cargo verificable generalize [--json] [--test NAME | --all-tests [--write | --replace]]
 cargo verificable mutate [--json] [--list | --suggest] [--package NAME | --workspace] [--file GLOB] [--in-diff FILE] [--lib | --test NAME] [--limit N] [--timeout SECONDS] [--pbt] [--lean] [--compare BEFORE.json] [--id ID]
 cargo verificable fault [--list | --run] [--file PATH | --in-diff FILE] [--workspace | --package NAME] [--resume FILE] [--lib | --test NAME] [--limit N] [--timeout SECONDS] [--id ID] [--nth N] [--action ACTION] [--json]
-cargo verificable test [--json] [--coverage [--lcov NEW_FILE]] [--prove | --pbt [--check-calls]] [--function NAME] [--cases N] [--miri-cases N] [--seed N] [--edition YEAR] [--replay TOKEN] [--dst-replay TOKEN] [--timeout SECONDS] [--keep NEW_DIR] [--no-cache] [--verbose] [--] [FILE.rs]
+cargo verificable test [--json] [--examples DIR | --no-examples] [--coverage [--lcov NEW_FILE]] [--prove | --pbt [--check-calls]] [--function NAME] [--cases N] [--miri-cases N] [--seed N] [--edition YEAR] [--replay TOKEN] [--dst-replay TOKEN] [--timeout SECONDS] [--keep NEW_DIR] [--no-cache] [--verbose] [--] [FILE.rs]
 cargo verificable scan [--json] [--function NAME] [--] FILE.rs
+cargo verificable evidence [--json] [--context FILE] [--include-private] [--] REPORT
+cargo verificable challenge [--function NAME] [--examples FILE.json] [--timeout SECONDS] [--json] [--] FILE.rs
 cargo verificable compare --baseline OLD.rs [--json] [--recheck [--edition 2021|2024]] [--function NAME] [--] NEW.rs
 cargo verificable compare --baseline OLD.rs --behavior [--function NAME] [--json] [--cases N] [--seed N] [--replay TOKEN] [--edition YEAR] [--timeout SECONDS] [--] NEW.rs
 cargo verificable init [--test] [--function NAME] [--] [FILE.rs]
@@ -49,6 +53,8 @@ File proofs and compare --recheck default to Rust 2024. Use --edition 2021 for R
 Rust 2018 is supported for testing only.
 --json returns one result. Only file_verified=true covers the whole file.
 scan inventories targets and exclusions without proof tools or verification.
+challenge compares a scalar contract and its alternatives with reviewed examples.
+evidence converts one saved report to JSON without running a check.
 generalize and generalize --all-tests preview ordinary Rust tests without writing.
 --test NAME previews one Cargo integration target. Changes require --all-tests.
 generalize --json lists each decision and counts confirmed changes separately.
@@ -68,6 +74,11 @@ inventory runs Cargo for one trusted target. Use --help for build and proof scop
 Register named I/O failures, short writes and lost responses with testing::fault.
 test runs contracts as property-based tests on functions that cannot be proved.
 test --pbt --function NAME FILE.rs also samples a proof candidate. It never verifies it.
+File tests retry private counterexamples before sampling locally. Use --no-examples
+to skip history or --examples DIR for an absolute private directory outside a checkout.
+For one synchronous sample, --max-failures N confirms up to 16 distinct failures.
+Use --classify LABEL=EXPR and --cover LABEL:COUNT or LABEL:N/D on scalar inputs.
+Use --target EXPR to maximize an observed integer score on passing inputs.
 Use test --coverage for native line and region counts. --lcov NEW_FILE exports lines.
 Coverage reruns passing native tests and their contracts. External effects can repeat.
 Use test --pbt --check-calls --function NAME FILE.rs to test each reached
@@ -81,7 +92,7 @@ Project mode also runs direct dst_test! scenarios in tests/verificable_dst.rs.
 Enable the tokio feature for dst_test! with tokio (inputs) or sim (controlled paths).
 Only use trusted projects and dependencies. Cargo builds this test with --frozen.
 When a token is available, use --dst-replay TOKEN without a file or --prove.
-It replays a controlled path or retries only the input on real Tokio.
+It replays a controlled path or retries the input on real Tokio or Turmoil.
 For test, --function, --replay, --keep and --edition require a file.
 Async tests check overlapping calls and cancellation when the model applies.
 The first run may download pinned crates.
@@ -97,9 +108,10 @@ Use native Linux GNU x86-64/arm64 or macOS arm64 for proofs. On Windows use WSL.
 Proofs with --function select one root and all its same-file scalar dependencies.
 Calls in scalar expressions take and return bool, u8, u16, u32 or u64 by value.
 Each helper needs its own proof. Calls in contracts, recursion and imports are unsupported.
-For a same-file caller, --replay checks one recorded test. Run --prove separately.
+For a proof target, --replay checks one recorded test. Run --prove separately.
 --inspect runs a fresh proof and shows checked Lean declarations, types, definitions
-and axioms for local review. The listing may contain private code and contracts.
+and axioms. Look for semantic_correct on supported unsigned and Boolean expressions.
+The listing may contain private code and contracts.
 --strict requires a standalone file without helper calls.
 Automatic partial verification reports its exclusions and exits 4.
 Use - for stdin. Mixed and incomplete contracts are rejected.
@@ -112,6 +124,7 @@ For check, proofs, test, inventory --prove, compare --recheck, mutate and fault 
 --fresh forces a new run and replaces the selected successes. Set VERIFICABLE_INCREMENTAL=off
 to disable both reads and writes. --keep, --no-cache and replays always run fresh.
 Only use VERIFICABLE_INCREMENTAL_DIR outside a checkout with trusted writers.
+Set VERIFICABLE_TEST_ENV to pass comma-separated names to trusted project test runs.
 --print-skill prints the bundled Agent Skill without running verification.
 init registers a cargo test for FILE.rs (default src/lib.rs) in the current package.
 Run cargo add --dev 'verificable@=",
@@ -153,6 +166,8 @@ fn dispatch(args: Vec<OsString>) -> Result<(), (u8, String)> {
     let usage = || (2, HELP.to_owned());
     type Command = fn(Vec<OsString>) -> Result<(), (u8, String)>;
     let command: Option<Command> = match args.peek().and_then(|arg| arg.to_str()) {
+        Some("challenge") => Some(challenge::run),
+        Some("evidence") => Some(evidence::run),
         Some("check") => Some(check::run),
         Some("compare") => Some(compare::run),
         Some("fault") => Some(fault::run),

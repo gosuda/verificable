@@ -260,7 +260,7 @@ pub struct Failure {
 }
 
 impl Failure {
-    fn json(&self) -> Value {
+    pub(super) fn json(&self) -> Value {
         let input: serde_json::Map<_, _> = self
             .input
             .iter()
@@ -389,10 +389,10 @@ impl fmt::Display for TestTarget {
         }
         if let Some(dst) = &self.dst {
             let engine = dst["engine"].as_str().unwrap_or_default();
-            if engine == "tokio" {
+            if super::dst::input_only(engine) {
                 write!(
                     f,
-                    " runtime=tokio seed={} probes={} schedule_controlled=false",
+                    " runtime={engine} seed={} probes={} schedule_controlled=false",
                     dst["seed"], dst["probes"]
                 )?;
             } else if dst["seed"].is_u64() {
@@ -627,6 +627,16 @@ impl TestReport {
         explicit: bool,
         calls: Option<&CallTestReport>,
     ) -> String {
+        self.render_with_failures(file, explicit, calls, &[])
+    }
+
+    pub(super) fn render_with_failures(
+        &self,
+        file: &str,
+        explicit: bool,
+        calls: Option<&CallTestReport>,
+        additional: &[Failure],
+    ) -> String {
         let mut out = String::new();
         let file = replay_path(file);
         let edition = match explicit {
@@ -638,11 +648,11 @@ impl TestReport {
             if let Some(calls) = calls {
                 calls.write_details(&mut out);
             }
-            if let Some(failure) = &target.failure {
+            for failure in target.failure.iter().chain(additional) {
                 if target.dst.is_some() {
                     failure.write_details(&mut out).unwrap();
                     out.push('\n');
-                    let action = if target.property == "tokio" {
+                    let action = if super::dst::input_only(target.property) {
                         "retry input only"
                     } else {
                         "replay"

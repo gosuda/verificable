@@ -17,7 +17,7 @@ pub struct Generator {
 }
 
 impl Generator {
-    pub(super) fn new(attempt: usize, seed: u64) -> Self {
+    pub(in crate::testing) fn new(attempt: usize, seed: u64) -> Self {
         Self {
             source: Source::random(seed, Hints::default()),
             edge: (attempt < 6).then_some(attempt),
@@ -26,7 +26,7 @@ impl Generator {
         }
     }
 
-    pub(super) fn replay(choices: &[u64]) -> Self {
+    pub(in crate::testing) fn replay(choices: &[u64]) -> Self {
         Self {
             source: Source::replay(choices.to_vec()),
             edge: None,
@@ -35,7 +35,7 @@ impl Generator {
         }
     }
 
-    pub(super) fn choices(&self) -> Vec<u64> {
+    pub(in crate::testing) fn choices(&self) -> Vec<u64> {
         self.source.choices()
     }
 

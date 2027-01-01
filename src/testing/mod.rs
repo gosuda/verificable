@@ -34,6 +34,7 @@ pub mod cases;
 mod contract;
 pub mod corpus;
 mod coverage;
+pub mod distribution;
 pub mod dst;
 mod edition;
 mod execute;
@@ -44,6 +45,7 @@ pub mod history;
 mod incremental;
 mod listing;
 mod mentions;
+pub mod multiple;
 mod names;
 pub mod network;
 mod objects;
@@ -54,10 +56,16 @@ mod report;
 mod run;
 pub mod scenario;
 pub mod schedule;
+pub mod search;
 #[cfg(feature = "tokio")]
 pub mod sim;
+pub mod stateful;
 pub mod storage;
 pub mod threads;
+#[cfg(feature = "tokio")]
+pub mod transaction;
+#[cfg(feature = "tokio")]
+pub mod turmoil;
 mod types;
 
 #[cfg(test)]
@@ -68,7 +76,7 @@ mod harness {
     #[allow(dead_code)]
     pub mod choices;
     #[cfg(test)]
-    use super::generation::plan as generation;
+    use super::{generation::plan as generation, search::guide as score};
     #[cfg(test)]
     pub mod guidance;
     #[cfg(test)]
@@ -165,16 +173,16 @@ impl Tester {
         function: Option<&str>,
         sample: bool,
     ) -> Result<(TestReport, Vec<&'a analyze::Function>), Error> {
-        // A caller that now qualifies for proof may have an earlier failure
-        // recorded without --pbt. Replay that exact input as a test.
-        let replay_call = self.replay.is_some()
-            && function.is_some_and(|name| file.scan.calls.contains_key(name));
-        if replay_call && self.prove {
+        // A saved counterexample may predate proof support for this function
+        // or method. A replay must still test exactly one recorded input.
+        let replay_target = self.replay.is_some()
+            && function.is_some_and(|name| file.scan.targets.iter().any(|t| t.name == name));
+        if replay_target && self.prove {
             return Err(Error::Input(
-                "choose either replay or proof for a same-file caller".into(),
+                "choose either replay or proof for a proof target".into(),
             ));
         }
-        let sample = sample || replay_call;
+        let sample = sample || replay_target;
         // Pin and report the same definitions the proof actually needs.
         // An explicit sample or recording still runs one function.
         let dependencies = function

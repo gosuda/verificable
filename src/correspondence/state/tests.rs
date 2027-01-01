@@ -215,8 +215,95 @@ fn scalar_borrow_separates_the_initial_value_result_and_final_value() {
 }
 
 #[test]
+fn mutable_borrows_keep_source_order_across_shared_inputs() {
+    let f = syn::parse_str(
+        "fn copy(a: &mut u16, b: &u16, c: &mut u32, d: &mut bool, n: u32) -> u16 {
+            let old = *a; *a = *b; *c = n; old
+        }",
+    )
+    .unwrap();
+    let model = reference(&f).unwrap();
+    assert_eq!(
+        model.bindings,
+        [
+            binding("*a", U16, "v0"),
+            binding("*b", U16, "v1"),
+            binding("*c", U32, "v2"),
+            binding("*d", "Bool", "v3"),
+            binding("n", U32, "v4"),
+        ]
+    );
+    assert_eq!(model.writes, ["*a", "*c", "*d"]);
+    assert_eq!(model.post_result, "p0.1");
+    assert_eq!(
+        model.post_bindings,
+        [
+            binding("*future(a)", U16, "p0.2.1"),
+            binding("*future(c)", U32, "p0.2.2.1"),
+            binding("*future(d)", "Bool", "p0.2.2.2"),
+        ]
+    );
+    let body = super::super::Eval::body(&model, false, None).unwrap();
+    assert!(body.contains("RustM.ok (t0, v1, v4, v3)"), "{body}");
+}
+
+#[test]
+fn repeated_nested_fields_have_distinct_projections_and_post_state() {
+    let source = "struct Batch { slot: Slot, marker: u16, other: Slot }
+        struct Slot { value: Cell, enabled: bool }
+        struct Cell { count: u32 }
+        impl Batch { fn set(&mut self, n: u32) { self.slot.value.count = n; } }";
+    let file = syn::parse_file(source).unwrap();
+    let selected = target(source, "Batch::set");
+    let model = method(&file, &selected).unwrap();
+    assert_eq!(model.inputs, [U32, "Bool", U16, U32, "Bool", U32]);
+    assert_eq!(
+        model.writes,
+        [
+            "self.slot.value.count",
+            "self.slot.enabled",
+            "self.marker",
+            "self.other.value.count",
+            "self.other.enabled"
+        ]
+    );
+    assert_eq!(
+        model.post_bindings[3],
+        binding("future(self).other.value.count", U32, "p0.2.2.2.2.1")
+    );
+    let body = super::super::Eval::body(&model, false, None).unwrap();
+    assert!(body.contains("RustM.ok ((), v5, v1, v2, v3, v4)"), "{body}");
+    let check = layout(&file, &selected).unwrap();
+    assert_eq!(
+        check
+            .matches("(`subject.Slot, #[`value, `enabled])")
+            .count(),
+        1
+    );
+    for (name, ctor) in [("slot", "s0) s1"), ("other", "s3) s4")] {
+        assert!(check.contains(&format!(
+            "_root_.subject.Cell.count (_root_.subject.Slot.value (_root_.subject.Batch.{name} s))"
+        )));
+        assert!(check.contains(&format!(
+            "_root_.subject.Slot.mk (_root_.subject.Cell.mk {ctor}"
+        )));
+    }
+    for extra in ["struct Slot { other: u8 }", "struct Cell { count: u8 }"] {
+        let ambiguous = syn::parse_file(&format!("{source} {extra}")).unwrap();
+        assert!(layout(&ambiguous, &selected).is_err());
+    }
+}
+
+#[test]
 fn only_direct_unqualified_places_can_match_the_state_bindings() {
-    for key in ["self.n", "future(self).n", "*x", "*future(x)"] {
+    for key in [
+        "self.n",
+        "self.n.m",
+        "future(self).n",
+        "future(self).n.m",
+        "*x",
+        "*future(x)",
+    ] {
         let expr = syn::parse_str(key).unwrap();
         assert_eq!(place(&expr).as_deref(), Some(key));
     }
@@ -227,7 +314,7 @@ fn only_direct_unqualified_places_can_match_the_state_bindings() {
         "*self",
         "self.0",
         "other.n",
-        "self.n.m",
+        "self.n.0",
         "future(x).n",
         "crate::future(self).n",
         "future(self, x).n",
@@ -273,7 +360,7 @@ fn by_value_inputs_have_no_state_and_borrows_cannot_capture_a_parameter() {
     assert_eq!(value.post_inputs, ["Bool"]);
     assert_eq!(value.post_result, "p0");
     for invalid in [
-        "fn f(x: &u8, y: &u8) -> u8 { *x }",
+        "fn f(x: &u8, x: &u8) -> u8 { *x }",
         "fn f(x: &mut u8, x: u8) -> u8 { *x }",
         "fn f(x: &mut u8, x_future: u8) -> u8 { *x }",
         "fn f(x: &mut u8, future: u8) -> u8 { *x }",

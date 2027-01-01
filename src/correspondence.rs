@@ -2,7 +2,9 @@
 //! module. The only links to the extraction are the left sides of the
 //! theorems, explicit unfolding hints, and the data types checked by state.
 //! The temporary crate is never the input to this interpreter.
+mod borrow;
 mod eval;
+pub(crate) mod semantics;
 mod state;
 mod types;
 
@@ -60,7 +62,17 @@ fn model<'a>(
     {
         state::reference(f)
     } else {
-        state::scalar_function(f)
+        let mut model = state::scalar_function(f)?;
+        if let Some(plan) = crate::input::minmax::analyze(f).map_err(|e| e.to_string())? {
+            let width = plan.lean_width();
+            for method in plan.methods() {
+                let hint = format!("_root_.Verificable.MinMax.{width}_{method}_eq");
+                if !model.unfold.contains(&hint) {
+                    model.unfold.push(hint);
+                }
+            }
+        }
+        Ok(model)
     }
 }
 
@@ -238,6 +250,9 @@ fn target_script(
         equation(script, name, &model, "pre", &pre, &[]);
     }
     equation(script, name, &model, "post", &post, &[]);
+    if borrow::observe(script, name, &model) != target.borrow_observer {
+        return Err("inconsistent post-call borrow observations".into());
+    }
     Ok(())
 }
 
@@ -246,6 +261,14 @@ pub(crate) fn script(
     input: &Input<'_>,
     selected: &[Selected],
 ) -> Result<String, Error> {
+    Ok(generate(original, input, selected)?.source)
+}
+
+pub(crate) fn generate(
+    original: &str,
+    input: &Input<'_>,
+    selected: &[Selected],
+) -> Result<semantics::Generated, Error> {
     let file = syn::parse_file(original)?;
     if input.targets.is_empty() || (!selected.is_empty() && input.targets.len() != selected.len()) {
         return Err(Error::Evidence(
@@ -292,7 +315,7 @@ set_option linter.unusedSimpArgs false
         )?;
     }
     script.push_str("\nend Verificable.Source\n");
-    Ok(script)
+    Ok(semantics::append(&file, input, selected, script))
 }
 
 pub(crate) fn compiled(targets: &[Target], log: &str) -> Result<(), Error> {
@@ -317,16 +340,17 @@ pub(crate) fn compiled(targets: &[Target], log: &str) -> Result<(), Error> {
 }
 
 pub(crate) fn audited(targets: &[Target], log: &str) -> Result<(), Error> {
-    for kind in ["SPEC", "CORRESPONDENCE"] {
+    for kind in ["SPEC", "CORRESPONDENCE", "OBSERVED"] {
         let prefix = format!("VERIFICABLE {kind} ");
         let mut seen: Vec<_> = log.lines().filter(|s| s.starts_with(&prefix)).collect();
         let mut expected: Vec<_> = targets
             .iter()
+            .filter(|t| kind != "OBSERVED" || t.borrow_observer)
             .map(|t| format!("{prefix}subject.{}", t.name))
             .collect();
         seen.sort_unstable();
         expected.sort_unstable();
-        if expected.is_empty() || seen != expected {
+        if targets.is_empty() || seen != expected {
             return Err(Error::Evidence(format!(
                 "missing or unexpected {kind} audit records"
             )));

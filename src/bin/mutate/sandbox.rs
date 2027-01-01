@@ -60,7 +60,8 @@ pub(crate) struct Run {
 
 impl Sandbox {
     pub fn new(root: &Path) -> Result<Self, String> {
-        let (storage, pristine) = copy::snapshot(root, &std::env::temp_dir())
+        let parent = verificable::Workspace::scratch_parent().map_err(|e| e.to_string())?;
+        let (storage, pristine) = copy::snapshot(root, &parent)
             .map_err(|e| format!("cannot snapshot Cargo project {}: {e}", root.display()))?;
         Ok(Self {
             pristine,
@@ -129,7 +130,7 @@ impl Work {
             .storage
             .select_cargo(command, remaining)
             .and_then(|mut command| {
-                configure(&mut command, self.root(), self.scratch(), &target);
+                configure(&mut command, self.root(), self.scratch(), &target)?;
                 process::in_copy(command, remaining(), &self.storage)
             });
         if let Some(mut end) = shared {
@@ -149,7 +150,8 @@ impl Work {
     }
 }
 
-fn configure(command: &mut Command, root: &Path, scratch: &Path, target: &Path) {
+fn configure(command: &mut Command, root: &Path, scratch: &Path, target: &Path) -> io::Result<()> {
+    verificable::Workspace::campaign_environment(command)?;
     command
         .current_dir(root)
         .env("PWD", root)
@@ -173,4 +175,5 @@ fn configure(command: &mut Command, root: &Path, scratch: &Path, target: &Path) 
     for key in ["TMPDIR", "TMP", "TEMP"] {
         command.env(key, scratch);
     }
+    Ok(())
 }

@@ -223,6 +223,27 @@ fn input_budgets_distinguish_filtered_enumerations_miri_and_registered_tokio() {
         true,
         "Simulation | tested | 1",
     );
+    let mut hosts = data.clone();
+    let scenario = &mut hosts["methods"]["simulation"]["evidence"][0]["targets"][0];
+    scenario["property"] = json!("turmoil");
+    scenario["methods"][0]["name"] = json!("dst");
+    scenario["dst"]["engine"] = json!("turmoil");
+    job.sample(
+        "check",
+        6,
+        &hosts.to_string(),
+        true,
+        "Simulation | tested | 1",
+    );
+    for (field, bad) in [
+        ("steps", json!(1)),
+        ("paths", json!(1)),
+        ("schedule_controlled", json!(true)),
+    ] {
+        let mut edited = hosts.clone();
+        edited["methods"]["simulation"]["evidence"][0]["targets"][0]["dst"][field] = bad;
+        job.sample("check", 6, &edited.to_string(), false, "inconsistent");
+    }
     for (path, wrong) in [
         ("/requires", json!(false)),
         ("/methods/0/exhaustive", json!(false)),

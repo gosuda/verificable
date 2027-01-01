@@ -418,6 +418,11 @@ fn a_failed_download_leaves_the_methods_missing() {
 #[cfg(unix)]
 #[test]
 fn a_paths_override_does_not_replace_shuttle() {
+    // Populate the registry before adding a setting that disallows a fetch.
+    // Neither run may satisfy this test by reusing a previous test result.
+    let args = ["--fresh", "--cases", "10", "--function", "Bank::transfer"];
+    let original = run(&mut command(&args), SOURCE);
+    assert_eq!(original.status.code(), Some(6), "{original:?}");
     let copy = tempfile::tempdir().unwrap();
     fs::create_dir(copy.path().join("src")).unwrap();
     fs::write(copy.path().join("src/lib.rs"), "").unwrap();
@@ -436,7 +441,7 @@ fn a_paths_override_does_not_replace_shuttle() {
         )
         .unwrap();
     }
-    let mut command = command(&["--cases", "10", "--function", "Bank::transfer"]);
+    let mut command = command(&args);
     let output = run(command.env("CARGO_HOME", home.path()), SOURCE);
     // The program does not compile with the empty copy.
     assert_eq!(output.status.code(), Some(6), "{output:?}");

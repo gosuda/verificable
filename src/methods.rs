@@ -1,12 +1,16 @@
 //! Project a single inherent method to a free function over its entire input
 //! state. The method body is copied verbatim. Only the wrapper has a spec.
+mod fields;
+
 use crate::{Mode, input::Target};
+pub(crate) use fields::{MAX_NESTING, MAX_PLACES};
+use fields::{Record, State};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use syn::{
     Attribute, BinOp, Block, Expr, Fields, FnArg, Generics, Ident, ImplItem, ImplItemFn, Item,
-    ItemEnum, ItemImpl, ItemStruct, Lit, Member, Meta, Pat, ReceiverKind, ReturnType, Stmt, Type,
-    UnOp, UseTree,
+    ItemEnum, ItemImpl, ItemStruct, Lit, Meta, Pat, ReceiverKind, ReturnType, Stmt, Type, UnOp,
+    UseTree,
 };
 use syn::{punctuated::Punctuated, spanned::Spanned};
 
@@ -21,7 +25,7 @@ pub(crate) struct Method {
 pub(crate) struct Projection {
     pub owner: String,
     pub definition: String,
-    /// Same-file enum definitions in dependency order, each included once.
+    /// Same-file type definitions in dependency order, each included once.
     pub dependencies: Vec<(String, String)>,
     pub implementation: String,
     pub wrapper: String,
@@ -317,8 +321,10 @@ fn project(
     let State {
         scalars,
         dependencies,
-    } = fields(s, definitions, code)?;
-    let call = Call::parse(scalars, f, !dependencies.is_empty())?;
+        record,
+    } = fields::resolve(s, definitions, code)?;
+    let shadows_future = definitions.names.contains_key("future") || taken.contains("future");
+    let call = Call::parse(scalars, f, record, shadows_future)?;
     Check::new(&call, Context::Body)
         .block(&f.block)?
         .expect(kind(call.output))?;
@@ -369,6 +375,7 @@ fn project(
         wrapper,
         target: Target {
             name,
+            borrow_observer: false,
             arity: if call.receiver == Receiver::WholeGetter {
                 1
             } else {
@@ -428,40 +435,6 @@ fn validate_fields(fields: &Fields) -> Result<(), String> {
     Ok(())
 }
 
-struct State {
-    // An enum in the state forces the entire original struct into the wrapper.
-    // Only scalar fields are accessible in the supported expression language.
-    scalars: Vec<Binding>,
-    dependencies: Vec<(String, String)>,
-}
-
-fn fields(s: &ItemStruct, defs: &Definitions<'_>, code: &str) -> Result<State, String> {
-    if !simple(&s.generics) {
-        return Err("expected a non-generic struct".into());
-    }
-    defs.data_attributes(&s.attrs)?;
-    if !matches!(&s.fields, Fields::Named(f) if !f.named.is_empty()) {
-        return Err("expected at least one named field".into());
-    }
-    validate_fields(&s.fields)?;
-    let mut scalars = Vec::new();
-    let mut enums = Vec::new();
-    for f in &s.fields {
-        if let Ok(ty) = scalar(&f.ty) {
-            scalars.push(Binding {
-                name: f.ident.as_ref().unwrap().to_string(),
-                ty,
-            });
-        } else {
-            enums.push(defs.enumeration(&f.ty)?);
-        }
-    }
-    Ok(State {
-        scalars,
-        dependencies: defs.dependencies(code, enums)?,
-    })
-}
-
 #[derive(Clone, Copy, PartialEq)]
 enum Receiver {
     Shared,
@@ -472,6 +445,8 @@ enum Receiver {
 
 struct Call {
     receiver: Receiver,
+    record: Option<Record>,
+    shadows_future: bool,
     fields: Vec<Binding>,
     args: Vec<Binding>,
     output: &'static str,
@@ -479,7 +454,12 @@ struct Call {
 }
 
 impl Call {
-    fn parse(mut fields: Vec<Binding>, f: &ImplItemFn, whole: bool) -> Result<Self, String> {
+    fn parse(
+        mut fields: Vec<Binding>,
+        f: &ImplItemFn,
+        record: Option<Record>,
+        shadows_future: bool,
+    ) -> Result<Self, String> {
         let sig = &f.sig;
         if !plain(&sig.ident.to_string())
             || f.modifiers.require_empty().is_err()
@@ -515,7 +495,7 @@ impl Call {
                 _ => return Err("unsupported method parameter or attribute".into()),
             }
         }
-        if whole || sig.constness.is_some() {
+        if record.is_none() || sig.constness.is_some() {
             if receiver != Receiver::Shared
                 || !args.is_empty()
                 || !matches!(f.block.stmts.as_slice(), [Stmt::Expr(Expr::Field(_), None)])
@@ -524,7 +504,7 @@ impl Call {
                     "enum state or const fn requires a direct scalar getter on &self".into(),
                 );
             }
-            if whole {
+            if record.is_none() {
                 receiver = Receiver::WholeGetter;
             }
         }
@@ -550,6 +530,8 @@ impl Call {
         }
         Ok(Self {
             receiver,
+            record,
+            shadows_future,
             fields,
             args,
             output,
@@ -622,13 +604,11 @@ impl Call {
         let owner = &s.ident;
         let p = &self.prefix;
         let mut params = Vec::new();
-        let mut fields = Vec::new();
         if self.receiver == Receiver::WholeGetter {
             params.push(format!("{p}self: {owner}"));
         } else {
             for (i, field) in self.fields.iter().enumerate() {
                 params.push(format!("{p}field{i}: {}", field.ty));
-                fields.push(format!("{}: {p}field{i}", field.name));
             }
         }
         for arg in &self.args {
@@ -644,14 +624,12 @@ impl Call {
         let mut body = String::new();
         if self.receiver == Receiver::Associated {
             body.push_str(&format!("{owner}::{method}({args})"));
-        } else if self.receiver == Receiver::WholeGetter {
-            body.push_str(&format!("{p}self.{method}()"));
-        } else {
+        } else if let Some(record) = &self.record {
             let mutable = self.receiver == Receiver::Mutable;
             let qualifier = if mutable { "mut " } else { "" };
             body.push_str(&format!(
-                "let {qualifier}{p}self = {owner} {{ {} }};\n    ",
-                fields.join(", ")
+                "let {qualifier}{p}self = {};\n    ",
+                record.initializer(p)
             ));
             let call = format!("{p}self.{method}({args})");
             if mutable {
@@ -671,6 +649,8 @@ impl Call {
             } else {
                 body.push_str(&call);
             }
+        } else {
+            body.push_str(&format!("{p}self.{method}()"));
         }
         let pre = pre.map_or_else(String::new, |s| format!("#[hax_lib::requires({s})]\n"));
         let post = post.unwrap_or("true");
@@ -833,22 +813,20 @@ impl<'a> Check<'a> {
     }
 
     fn field(&mut self, field: &syn::ExprField) -> Result<Kind, String> {
-        let Member::Named(name) = &field.member else {
-            return Err("expected a named scalar field".into());
-        };
+        let (base, name) = fields::path(field)?;
         let (index, binding) = self
             .call
             .fields
             .iter()
             .enumerate()
-            .find(|(_, f)| name == &f.name)
+            .find(|(_, f)| name == f.name)
             .ok_or_else(|| format!("unknown receiver field {name}"))?;
         let p = &self.call.prefix;
-        let value = if path_is(&field.base, "self") && self.call.receiver == Receiver::WholeGetter {
+        let value = if path_is(base, "self") && self.call.receiver == Receiver::WholeGetter {
             format!("{p}self.{name}")
-        } else if path_is(&field.base, "self") {
+        } else if path_is(base, "self") {
             format!("{p}field{index}")
-        } else if let Expr::Call(c) = &*field.base
+        } else if let Expr::Call(c) = base
             && c.attrs.is_empty()
             && path_is(&c.func, "future")
             && c.args.len() == 1
@@ -857,6 +835,9 @@ impl<'a> Check<'a> {
             if !matches!(self.context, Context::Post(_)) || self.call.receiver != Receiver::Mutable
             {
                 return Err("future(self) is only valid in an &mut self postcondition".into());
+            }
+            if self.call.shadows_future {
+                return Err("a module declaration shadows future(self)".into());
             }
             if self.call.args.iter().any(|a| a.name == "future")
                 || self.context == Context::Post(Some("future"))
@@ -876,7 +857,7 @@ impl<'a> Check<'a> {
     fn write(&mut self, lhs: &Expr, rhs: &Expr, compound: bool) -> Result<Kind, String> {
         if self.context != Context::Body
             || self.call.receiver != Receiver::Mutable
-            || !matches!(lhs, Expr::Field(f) if path_is(&f.base, "self"))
+            || !matches!(lhs, Expr::Field(_))
         {
             return Err("writes require a direct field of &mut self in the method body".into());
         }

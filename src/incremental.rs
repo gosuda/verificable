@@ -24,6 +24,7 @@ mod snapshot;
 mod storage;
 #[cfg(test)]
 mod tests;
+mod trials;
 
 use serde::Serialize;
 use serde_json::Value;

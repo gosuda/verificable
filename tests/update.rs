@@ -365,7 +365,7 @@ if grep -q 'x < 101' tests/verificable.rs; then
     echo "confirmation failed" >&2
     exit 1
 fi
-exec "$REAL_CARGO" "$@"
+exec cargo "$@"
 "#,
     )
     .unwrap();
@@ -373,7 +373,6 @@ exec "$REAL_CARGO" "$@"
     let out = cli(root)
         .args(["update-reduced", "--apply"])
         .env("CARGO", &cargo)
-        .env("REAL_CARGO", env!("CARGO"))
         .output()
         .unwrap();
     assert!(!out.status.success());
@@ -401,7 +400,7 @@ fn an_edit_during_confirmation_survives_and_the_original_is_backed_up() {
 if grep -q 'x < 110' tests/verificable.rs; then
     printf 'manual edit' > tests/verificable.rs
 fi
-exec "$REAL_CARGO" "$@"
+exec cargo "$@"
 "#,
     )
     .unwrap();
@@ -409,7 +408,6 @@ exec "$REAL_CARGO" "$@"
     let out = cli(root)
         .args(["update-reduced", "--apply"])
         .env("CARGO", &cargo)
-        .env("REAL_CARGO", env!("CARGO"))
         .output()
         .unwrap();
     assert!(!out.status.success());

@@ -28,7 +28,7 @@ Project reports retain only the first failing path. Totals cover the whole
 scenario. The viewer reads protocol 1 Debug previews for sim, model and
 threads. Unknown formats or clipped data can leave gaps. Point and value
 numbers are local aliases. A registration line identifies the declaration.
-On real Tokio a retry runs only the input. No schedule is available.
+Real Tokio and Turmoil retry the input. No schedule is available.
 For call order on a successful retry, save serde_json::to_writer(file,
 injector.trace()) in your own test and use that JSON array as FILE.
 A call trace alone does not establish the result of the enclosing test.

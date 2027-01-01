@@ -112,6 +112,12 @@ impl<'a> Plan<'a> {
             calls: records(audit, "VERIFICABLE DOMAIN ")?,
         };
         let mut rows = Vec::new();
+        // The proof path has compared this list with the eligibility plan
+        // derived from the original Rust, before all three kernel replays.
+        let mut semantic = audit
+            .lines()
+            .filter_map(|line| line.strip_prefix("VERIFICABLE SEMANTICS subject."))
+            .peekable();
         let conditional: HashSet<_> = input
             .targets
             .iter()
@@ -143,8 +149,12 @@ impl<'a> Plan<'a> {
 
             let method = selected.get(i).and_then(|s| s.method.as_deref());
             declarations(&mut rows, t, sites, method, guards);
+            if semantic.next_if_eq(&target).is_some() {
+                expressions(&mut rows, t);
+            }
         }
-        if !transcripts.counts.is_empty()
+        if semantic.next().is_some()
+            || !transcripts.counts.is_empty()
             || !transcripts.specs.is_empty()
             || !transcripts.calls.is_empty()
         {
@@ -280,6 +290,21 @@ fn declarations<'a>(
         add(Definition, "extracted_calls", lhs, vec![]);
         add(Definition, "source_calls", rhs, vec![]);
     }
+    if t.borrow_observer {
+        let observer = format!("subject._verificable_after_{target}");
+        add(
+            Theorem,
+            "source_borrows_eq",
+            format!("{source}.after_eq"),
+            vec![observer.clone(), format!("{source}.body")],
+        );
+        add(
+            Definition,
+            "extracted_borrow_observer",
+            observer,
+            vec![subject.clone()],
+        );
+    }
     if let Some(method) = method {
         add(
             Theorem,
@@ -304,6 +329,82 @@ fn declarations<'a>(
         );
         add(Definition, "extracted_loop_body", body, vec![]);
     }
+}
+
+// Inspect both the syntax tree and its two unconditional bridges. An
+// additional proof about a body does not increase the user's theorem count.
+fn expressions<'a>(rows: &mut Vec<Expected<'a>>, t: &'a Target) {
+    let target = t.name.as_str();
+    let prefix = format!("Verificable.Semantics.Subjects.{target}");
+    let mut required = vec!["Verificable.Semantics.Eval".to_owned()];
+    for (part, tree, compile, iff) in [
+        (
+            "body",
+            "semantic_body",
+            "semantic_body_compile",
+            "semantic_body_iff",
+        ),
+        (
+            "pre",
+            "semantic_pre",
+            "semantic_pre_compile",
+            "semantic_pre_iff",
+        ),
+        (
+            "post",
+            "semantic_post",
+            "semantic_post_compile",
+            "semantic_post_iff",
+        ),
+    ] {
+        if part == "pre" && !t.requires {
+            continue;
+        }
+        let name = format!("{prefix}.{part}");
+        let mut actual = format!("subject.{target}");
+        if part != "body" {
+            actual.push('.');
+            actual.push_str(part);
+        }
+        required.push(name.clone());
+        rows.push(Expected {
+            target,
+            name: name.clone(),
+            role: tree,
+            kind: Kind::Definition,
+            required: vec!["Verificable.Semantics.Expr".to_owned()],
+        });
+        rows.push(Expected {
+            target,
+            name: format!("{name}_compile"),
+            role: compile,
+            kind: Kind::Theorem,
+            required: vec![
+                name.clone(),
+                "Verificable.Semantics.compile".to_owned(),
+                format!("Verificable.Source.{target}.{part}"),
+            ],
+        });
+        rows.push(Expected {
+            target,
+            name: format!("{name}_iff"),
+            role: iff,
+            kind: Kind::Theorem,
+            required: vec![
+                name,
+                actual,
+                "Verificable.Semantics.Eval".to_owned(),
+                "Verificable.Semantics.Outcome.toRustM".to_owned(),
+            ],
+        });
+    }
+    rows.push(Expected {
+        target,
+        name: format!("{prefix}.correct"),
+        role: "semantic_correct",
+        kind: Kind::Theorem,
+        required,
+    });
 }
 
 fn ordered_names(names: &[String]) -> bool {

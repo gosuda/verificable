@@ -144,6 +144,8 @@ fn stop(child: &mut Child, _command: &Command) {
         && let Some(dir) = _command.get_current_dir()
     {
         let _ = Command::new(std::path::Path::new(&system).join("System32/taskkill.exe"))
+            .env_clear()
+            .env("SystemRoot", system)
             .args(["/F", "/T", "/PID", &child.id().to_string()])
             .current_dir(dir)
             .stdin(Stdio::null())

@@ -85,6 +85,7 @@ esac
             .current_dir(&self.root)
             .env("PATH", env::join_paths(search).unwrap())
             .env("VERIFICABLE_INCREMENTAL_DIR", dir.join("cache"))
+            .env("VERIFICABLE_TEST_ENV", "CONTROL,STRICT,RUNS")
             .env("CONTROL", dir)
             .env("STRICT", strict)
             .env("RUNS", dir.join("runs"))

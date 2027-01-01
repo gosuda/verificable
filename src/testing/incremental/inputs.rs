@@ -3,6 +3,7 @@
 use super::super::{
     Generation, Method, MethodRun, MethodStatus, TestTarget, Tester,
     analyze::{File, Function, Plan},
+    corpus::examples::Binding,
     generation::{Kind, plan::probes},
     mentions::Mentions,
     program::Hints,
@@ -32,10 +33,11 @@ pub(super) struct Domain {
     cases: u64,
     bits: Option<u32>,
     probes: u64,
+    examples: Binding,
 }
 
 impl Domain {
-    fn new(plan: &Plan, cases: u64, types: &Types) -> Self {
+    fn new(plan: &Plan, cases: u64, types: &Types, examples: Binding) -> Self {
         let bits = plan.params.iter().try_fold(0u32, |bits, p| {
             if p.pass != Pass::Value {
                 return None;
@@ -52,6 +54,7 @@ impl Domain {
             cases,
             bits,
             probes: probes as u64,
+            examples,
         }
     }
 
@@ -60,6 +63,9 @@ impl Domain {
     }
 
     pub fn accepts(self, run: &MethodRun) -> bool {
+        if !self.examples.valid() {
+            return false;
+        }
         if run.exhaustive {
             return run.guided == 0
                 && run.attempts <= 65536
@@ -193,7 +199,8 @@ impl<'a> Inputs<'a> {
             .add(format!("{:?}", target.classes))
             .add(run.method.as_str());
 
-        let domain = Domain::new(plan, self.cases, self.types);
+        let examples = Binding::attach(&target.name, &mut key)?;
+        let domain = Domain::new(plan, self.cases, self.types, examples);
         // Enumeration never consults the sampler. Integer and boolean
         // arguments cannot draw from the text table.
         if !domain.enumerates() {

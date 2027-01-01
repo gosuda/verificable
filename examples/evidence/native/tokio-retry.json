@@ -1,0 +1,88 @@
+{
+  "error": null,
+  "exit_code": 8,
+  "files": [
+    {
+      "edition": "2024",
+      "error": null,
+      "exit_code": 8,
+      "file_verified": false,
+      "path": "tests/verificable_dst.rs",
+      "scope": "file",
+      "seed": 42,
+      "status": "incomplete",
+      "targets": [
+        {
+          "classes": [],
+          "dst": {
+            "attempts": 1,
+            "duplicates": 0,
+            "engine": "tokio",
+            "error": null,
+            "exhausted": false,
+            "failure": null,
+            "failures": 0,
+            "generation": null,
+            "inputs": 1,
+            "interrupted": false,
+            "interruption": null,
+            "name": "refund_real",
+            "package": "refund",
+            "paths": 0,
+            "probes": 0,
+            "protocol": 1,
+            "rejected": 0,
+            "replay_mode": "input_only",
+            "replay_outcome": "passed",
+            "samples": 0,
+            "schedule_controlled": false,
+            "seed": 42,
+            "status": "not_reproduced",
+            "steps": 0
+          },
+          "end": 140,
+          "failure": null,
+          "generation": null,
+          "line": 3,
+          "max_length": null,
+          "methods": [
+            {
+              "attempts": 0,
+              "dropped_waits": null,
+              "duplicates": 0,
+              "exhaustive": false,
+              "filtered": 0,
+              "guided": 0,
+              "inputs": 1,
+              "name": "pbt",
+              "orders": null,
+              "reason": "Tokio input passed on retry, recorded failure was not reproduced",
+              "status": "missing",
+              "unchecked": 0,
+              "waits": null
+            }
+          ],
+          "missing": [
+            "pbt"
+          ],
+          "name": "refund_real",
+          "notes": [],
+          "outside_proof": "async property on a real Tokio runtime",
+          "precondition": null,
+          "property": "tokio",
+          "reason": "Tokio input passed on retry, recorded failure was not reproduced",
+          "requires": false,
+          "start": 79,
+          "status": "incomplete"
+        }
+      ],
+      "verified": false,
+      "version": "0.7.0"
+    }
+  ],
+  "scope": "project",
+  "seed": 42,
+  "status": "incomplete",
+  "verified": false,
+  "version": "0.7.0"
+}

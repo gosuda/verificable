@@ -45,7 +45,10 @@ fn same_file(target: &Value, path: &Path) -> bool {
 // --no-deps still resolves workspace inheritance and Cargo's own target paths.
 // --frozen forbids both network access and lockfile updates.
 fn metadata(manifest: &Path, slot: &Slot) -> Result<(Value, PathBuf), String> {
-    let output = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+    verificable::Workspace::check_metadata_home().map_err(|e| e.to_string())?;
+    let mut command = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    verificable::Workspace::project_environment(&mut command);
+    let output = command
         .args(["metadata", "--no-deps", "--frozen", "--format-version", "1"])
         .arg("--manifest-path")
         .arg(manifest)

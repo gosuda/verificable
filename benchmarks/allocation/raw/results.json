@@ -1,0 +1,420 @@
+{
+  "system": "Darwin",
+  "kernel": "25.5.0",
+  "machine": "arm64",
+  "python": "3.15.2",
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+  "build": [
+    "cargo",
+    "build",
+    "--locked",
+    "--offline",
+    "--features",
+    "tokio",
+    "--example",
+    "allocation",
+    "--quiet",
+    "--message-format=json-render-diagnostics"
+  ],
+  "env": {
+    "CARGO_PROFILE_DEV_DEBUG": "0",
+    "CARGO_PROFILE_DEV_STRIP": "none",
+    "CARGO_INCREMENTAL": "0",
+    "CARGO_BUILD_JOBS": "2"
+  },
+  "build_ns": 24545316334,
+  "trial_timeout_seconds": 15,
+  "address_space_limit_mib": null,
+  "sources": {
+    "connections.rs": {
+      "lines": 138,
+      "sha256": "dd537cd8ae5c10590d627850eb462e57b4a6caee9c8189f03f6256f16c26bf93"
+    },
+    "controller.rs": {
+      "lines": 102,
+      "sha256": "e6e050fec194bce13113e14206dc8abfe94010c124dd7871761f84a0313aa545"
+    },
+    "experiment.rs": {
+      "lines": 191,
+      "sha256": "9182f50f1ab20d836f0862f7fc6e3f39ae43cc9a1bfe8900636974a5bc90d2ec"
+    },
+    "main.rs": {
+      "lines": 100,
+      "sha256": "13e029500973b48f6186550b40937cd8f5d0b090f8ac57e2fb6de635e2cf90b6"
+    },
+    "service.rs": {
+      "lines": 169,
+      "sha256": "180e5e073a3d11bdd9c9468f581f7c3f17331ec95d0f549ce99742daf40d41e0"
+    },
+    "spec.rs": {
+      "lines": 178,
+      "sha256": "20a7805c0ccaa40e9e9bb82d1f04dfecb37a5a4e081ea266378a6190c0856484"
+    },
+    "wire.rs": {
+      "lines": 70,
+      "sha256": "c25e48384538979ccce05ecba8211e19ee83ec5974621102e0feed7b19de06cb"
+    },
+    "stream.rs": {
+      "lines": 306,
+      "sha256": "a97d7ae39215012bb20da97e0f503dc9b92c31c51a5972e221cac2fd66eefc4a"
+    },
+    "direct.rs": {
+      "lines": 80,
+      "sha256": "fdabb9e8ca8ff965ddf214a57bbe605d0c6aab6da1152135bc479fe0d1543d23"
+    },
+    "port.diff": {
+      "lines": 36,
+      "sha256": "d28acdeafd33407bcac84eba97e32e0f572c023b6b6d99abd155c30bb620a7e2"
+    }
+  },
+  "direct": {
+    "changes": {
+      "controller.rs": {
+        "added": 17,
+        "removed": 3,
+        "direct": {
+          "lines": 88,
+          "sha256": "05d48408760d5596becb1a00bbd95c0ebed850b0e3f86cc38a810691e7403b6b"
+        }
+      },
+      "wire.rs": {
+        "added": 3,
+        "removed": 3,
+        "direct": {
+          "lines": 70,
+          "sha256": "ac34197f59669863a6cb11e8177f2a3770c7c7cb9088c08302e1682480aa9b25"
+        }
+      }
+    },
+    "compile_ns": 323952375,
+    "run_ns": 165906000,
+    "tokio": "1.55.1"
+  },
+  "trials": [
+    {
+      "seed": 0,
+      "wall_ns": 1065204292
+    },
+    {
+      "seed": 1,
+      "wall_ns": 676491417
+    },
+    {
+      "seed": 7,
+      "wall_ns": 671792667
+    },
+    {
+      "seed": 42,
+      "wall_ns": 680009166
+    },
+    {
+      "seed": 2026,
+      "wall_ns": 678422208
+    }
+  ],
+  "result": {
+    "comparisons": [
+      {
+        "input": {
+          "lose": false,
+          "workers": [
+            7,
+            9
+          ]
+        },
+        "messages": {
+          "failure_lengths": {},
+          "failures": 0,
+          "first_failure_path": null,
+          "paths": 4,
+          "samples": 0,
+          "seeded_samples": 0,
+          "steps": 34
+        },
+        "streams": [
+          {
+            "counts": {
+              "failure_lengths": {},
+              "failures": 0,
+              "first_failure_path": null,
+              "paths": 6,
+              "samples": 0,
+              "seeded_samples": 0,
+              "steps": 89
+            },
+            "cuts_per_operation": 0
+          },
+          {
+            "counts": {
+              "failure_lengths": {},
+              "failures": 0,
+              "first_failure_path": null,
+              "paths": 24,
+              "samples": 0,
+              "seeded_samples": 0,
+              "steps": 356
+            },
+            "cuts_per_operation": 1
+          },
+          {
+            "counts": {
+              "failure_lengths": {},
+              "failures": 0,
+              "first_failure_path": null,
+              "paths": 96,
+              "samples": 0,
+              "seeded_samples": 0,
+              "steps": 1424
+            },
+            "cuts_per_operation": 3
+          }
+        ],
+        "tokio_and_sim": {
+          "attempts": [
+            2,
+            2,
+            2,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "conflicts": 1,
+          "lost": false,
+          "owners": [
+            "winner",
+            null,
+            "challenger",
+            null,
+            "winner"
+          ],
+          "replies": [
+            "Granted(1)",
+            "Busy",
+            "Released",
+            "Granted(3)",
+            "Stale",
+            "Stale",
+            "Granted(1)",
+            "Released",
+            "Released",
+            "Granted(5)",
+            "Stale"
+          ],
+          "versions": [
+            1,
+            2,
+            3,
+            4,
+            5
+          ]
+        }
+      },
+      {
+        "input": {
+          "lose": true,
+          "workers": [
+            7,
+            9
+          ]
+        },
+        "messages": {
+          "failure_lengths": {},
+          "failures": 0,
+          "first_failure_path": null,
+          "paths": 36,
+          "samples": 0,
+          "seeded_samples": 0,
+          "steps": 378
+        },
+        "streams": [
+          {
+            "counts": {
+              "failure_lengths": {},
+              "failures": 0,
+              "first_failure_path": null,
+              "paths": 216,
+              "samples": 0,
+              "seeded_samples": 0,
+              "steps": 4068
+            },
+            "cuts_per_operation": 0
+          },
+          {
+            "counts": {
+              "failure_lengths": {},
+              "failures": 0,
+              "first_failure_path": null,
+              "paths": 864,
+              "samples": 0,
+              "seeded_samples": 0,
+              "steps": 16272
+            },
+            "cuts_per_operation": 1
+          },
+          {
+            "counts": {
+              "failure_lengths": {},
+              "failures": 0,
+              "first_failure_path": null,
+              "paths": 3456,
+              "samples": 0,
+              "seeded_samples": 0,
+              "steps": 65088
+            },
+            "cuts_per_operation": 3
+          }
+        ],
+        "tokio_and_sim": {
+          "attempts": [
+            3,
+            2,
+            2,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "conflicts": 1,
+          "lost": true,
+          "owners": [
+            "winner",
+            null,
+            "challenger",
+            null,
+            "winner"
+          ],
+          "replies": [
+            "Granted(1)",
+            "Busy",
+            "Released",
+            "Granted(3)",
+            "Stale",
+            "Stale",
+            "Granted(1)",
+            "Released",
+            "Released",
+            "Granted(5)",
+            "Stale"
+          ],
+          "versions": [
+            1,
+            2,
+            3,
+            4,
+            5
+          ]
+        }
+      }
+    ],
+    "exhaustive": true,
+    "limits": {
+      "paths": 4096,
+      "samples": 128,
+      "steps": 256
+    },
+    "negative_controls": {
+      "input": {
+        "lose": true,
+        "workers": [
+          7,
+          9
+        ]
+      },
+      "overwrite": {
+        "failure_lengths": {
+          "7": 2,
+          "9": 3
+        },
+        "failures": 5,
+        "first_failure_path": 1,
+        "paths": 5,
+        "samples": 0,
+        "seeded_samples": 0,
+        "steps": 41
+      },
+      "short": {
+        "failure_lengths": {
+          "16": 72,
+          "17": 72,
+          "19": 72,
+          "20": 72
+        },
+        "failures": 288,
+        "first_failure_path": 4,
+        "paths": 720,
+        "samples": 0,
+        "seeded_samples": 0,
+        "steps": 13320
+      }
+    },
+    "timeout_ms": 2000
+  },
+  "witnesses": {
+    "overwrite": {
+      "record_ns": 91264333,
+      "replay": {
+        "decisions": 7,
+        "failure": "two grants without a release",
+        "replay_mode": "controlled_path",
+        "states": 9
+      },
+      "replay_ns": [
+        3465042,
+        3394583,
+        3754208,
+        3891125,
+        28915291
+      ],
+      "tokio_input_only": [
+        "passed",
+        "passed",
+        "passed",
+        "passed",
+        "passed"
+      ],
+      "retry_ns": [
+        76351500,
+        5675416,
+        7747542,
+        6507666,
+        6463292
+      ]
+    },
+    "short": {
+      "record_ns": 118715958,
+      "replay": {
+        "decisions": 16,
+        "failure": "one read returned an incomplete request",
+        "replay_mode": "controlled_path",
+        "states": 18
+      },
+      "replay_ns": [
+        3681500,
+        3416875,
+        3442833,
+        3430083,
+        3015333
+      ],
+      "tokio_input_only": [
+        "passed",
+        "passed",
+        "passed",
+        "passed",
+        "passed"
+      ],
+      "retry_ns": [
+        7491917,
+        6718833,
+        7281334,
+        7232000,
+        7331084
+      ]
+    }
+  }
+}

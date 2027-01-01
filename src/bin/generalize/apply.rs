@@ -44,6 +44,8 @@ fn snapshot(project: &Project, plan: &Plan<'_>, scratch: &Path) -> io::Result<()
 
 fn verify(dir: &Path, check: &Check<'_>) -> Result<(), String> {
     let mut command = cargo();
+    verificable::Workspace::campaign_environment(&mut command)
+        .map_err(|e| format!("cannot prepare cargo test: {e}"))?;
     let target = check.target;
     let flag = format!("--{}", target.kind);
     command
@@ -189,21 +191,11 @@ fn commit(pending: Vec<Pending<'_>>) -> io::Result<()> {
 
 pub(super) fn install(project: &Project, plan: &Plan<'_>) -> Result<(), String> {
     let io_error = |error| format!("generalize: {error}");
-    // A sibling keeps relative dependencies outside the workspace resolvable.
-    let mut builder = tempfile::Builder::new();
-    builder.prefix("verificable-generalize-");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        builder.permissions(fs::Permissions::from_mode(0o700));
-    }
-    let scratch = project
-        .root
-        .parent()
-        .and_then(|dir| builder.tempdir_in(dir).ok())
-        .map_or_else(|| builder.tempdir(), Ok)
-        .map_err(io_error)?;
-    let dir = scratch.path().canonicalize().map_err(io_error)?;
+    let scratch = verificable::Workspace::project_copy(&project.root)
+        .map_err(|e| format!("generalize: {e}"))?;
+    // Keep the same path form as unchanged() for the whole validation.
+    // Workspace omits the Windows verbatim prefix when invoking tools.
+    let dir = scratch.dir().canonicalize().map_err(io_error)?;
     let lock = project.root.join("Cargo.lock");
     let locked = lock.try_exists().map_err(io_error)?;
     let mut controls = project.manifests.clone();
@@ -216,7 +208,7 @@ pub(super) fn install(project: &Project, plan: &Plan<'_>) -> Result<(), String> 
     }
     snapshot(project, plan, &dir).map_err(io_error)?;
     for check in &plan.checks {
-        verify(&dir, check)?;
+        verify(scratch.dir(), check)?;
     }
     if !locked && lock.try_exists().map_err(io_error)? {
         return Err("Cargo.lock appeared during validation. Check it and retry".into());

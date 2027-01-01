@@ -47,6 +47,9 @@ pub(super) fn resolve<'a>(
     });
     for (f, candidate) in functions.zip(items.iter_mut().filter(|item| item.kind == "function")) {
         if candidate.input.is_ok() {
+            if !supported && input::minmax::uses(f) {
+                candidate.input = Err("integer min and max require standalone free functions without imports, traits or ambiguous names".into());
+            }
             continue;
         }
         let sites = match calls::sites(f) {
@@ -228,10 +231,23 @@ impl CallGraph {
 /// are by-value `bool`, `u8`, `u16`, `u32` or `u64`. Calls may be nested in
 /// scalar body expressions. Imports, qualified paths, recursion, calls in
 /// contracts and calls involving loop or reference functions are excluded.
+///
+/// A standalone leaf may instead use integer `x.min(y)` and `x.max(y)`.
+/// Its parameters and result must all have one type, `u8`, `u16`, `u32`,
+/// `u64` or `i8`. Operands can use parameters, integer literals, parentheses,
+/// checked `+`, `-`, `*`, `/`, `%` and nested min or max calls. A receiver
+/// must have a known type before method lookup. An immutable `let` without
+/// a type annotation is allowed if its initializer determines the type.
+/// Unsuffixed literals can take their type from the receiver. The leaf
+/// cannot call a free function.
+/// Signed bytes support unconditional checks only. Contracts still use
+/// the ordinary scalar grammar. Imports, traits and custom types exclude
+/// these methods even when selecting a single function.
+///
 /// Check [`Scan::blockers`] before using the plan.
 ///
 /// ```
-/// let source = "fn cap(n:u8)->u8{n} fn price(n:u8)->u8{cap(n)} fn quote(n:u8)->u8{price(n)}";
+/// let source = "fn cap(n:u8)->u8{n.min(10)} fn price(n:u8)->u8{cap(n)} fn quote(n:u8)->u8{price(n)}";
 /// let graph = verificable::scan_with_calls(source, Some("quote"))?;
 /// assert!(graph.blockers.is_empty());
 /// assert_eq!(graph.targets.len(), 3);

@@ -3,7 +3,7 @@ name: verificable
 description: Turn requirements and Rust examples into tests and contracts. Check panic freedom and hax_lib contracts with Lean, generate property tests from preconditions, test concrete generics and Tokio code, and replay controlled async, thread and network simulations with Cargo.
 ---
 
-# Check Rust with Verificable 0.7.0
+# Check Rust with Verificable 0.8.0
 
 For a Rust project or file, scan individual source files and select supported
 functions and methods in place. Report exclusions and avoid claiming whole-project
@@ -148,7 +148,7 @@ and the rest of the verifier outside the proof.
 
 ## Start with a scan
 
-Check `cargo verificable --version`. Expect `verificable 0.7.0` for this guide.
+Check `cargo verificable --version`. Expect `verificable 0.8.0` for this guide.
 The 0.3.0 verifier audited and replayed extracted contracts without the
 [source equalities](#check-source-correspondence). Use the project's pinned
 tools when compatible. Install missing tools only within the user's authorization.
@@ -176,14 +176,14 @@ On Windows x86-64 MSVC, scan and init work natively. Use the same version
 in Linux under WSL for proofs. Rerun the command or Cargo tests inside WSL.
 Never silently install WSL or forward code elsewhere.
 
-If 0.7.0 is not yet on crates.io, run the Verificable install command
+If 0.8.0 is not yet on crates.io, run the Verificable install command
 from this version's checkout with `--path .` in place of
-`--version '=0.7.0' verificable`.
+`--version '=0.8.0' verificable`.
 
 ```sh
 rustup toolchain install 1.100.1 --profile minimal
 cli=$(mktemp -d)
-cargo +1.100.1 install --locked --root "$cli" --version '=0.7.0' verificable
+cargo +1.100.1 install --locked --root "$cli" --version '=0.8.0' verificable
 export PATH="$cli/bin:$PATH"
 rustup toolchain install nightly-2026-11-25 --profile minimal --component rustc-dev,rust-src,llvm-tools,miri
 elan toolchain install leanprover/lean4:v4.36.0
@@ -208,13 +208,32 @@ manages Charon and Aeneas. No separate backend or SMT solver is required.
 External tools run without a sandbox. Use a disposable isolated environment
 with trusted caches and no credentials for untrusted inputs.
 
+For Verificable 0.8.0, distinguish locked downloads from offline builds.
+Only the Cargo download receives registry credentials from the environment.
+Verificable checks its own Rust dependency archives against pinned hashes.
+If a Cargo setting blocks a proof, report the exact file and setting. A
+separate `CARGO_HOME` with the required archives can avoid the conflict.
+Do not edit global settings. Project discovery checks both Cargo home
+configuration files for `env`, `include`, `build.target-dir` and
+`build.build-dir`. Inventory and test builds also constrain compiler
+settings such as wrappers, flags, targets and profiles. Use a separate
+`CARGO_HOME` with the project's cached dependencies if a setting conflicts.
+Review the checkout's Cargo files, selected executables, build scripts,
+mirrors and dependency patches. An external patch can prevent reuse.
+The pinned archive checks cover Verificable's own dependencies.
+For trusted tests that rely on ordinary environment inputs, explicitly
+list names in `VERIFICABLE_TEST_ENV`, for example
+`VERIFICABLE_TEST_ENV=STRICT STRICT=1 cargo verificable fault --run`.
+This applies to `fault`, `mutate`, generalization tests and the `check`
+baseline. Do not opt in credentials or print secret values.
+
 For user-wide installation with Node.js and Git, use a POSIX shell to run
 `DISABLE_TELEMETRY=1 npx skills add gosuda/verificable --skill verificable --global`.
 In Windows PowerShell, set `$env:DISABLE_TELEMETRY = '1'` and run
 `npx.cmd skills add gosuda/verificable --skill verificable --global`.
 Choose compatible agents. Alternatively, save [the skill from GitHub](https://raw.githubusercontent.com/gosuda/verificable/main/skills/verificable/SKILL.md)
 or the output of `cargo verificable --print-skill` as `verificable/SKILL.md`
-in a supported skills directory. The 0.7.0 CLI bundles this guidance.
+in a supported skills directory. The 0.8.0 CLI bundles this guidance.
 Older CLIs export their own snapshots. Use GitHub for the latest
 skill. Preserve existing files. Each Cargo package opts into tests separately.
 
@@ -274,17 +293,26 @@ a hand-written model needs a separate check against production behavior.
 
 Use lowercase ASCII function names and scalar `u8`, `u16`,
 `u32`, `u64` or `bool` values. Free functions need at least one parameter
-and a scalar return. Parameters pass by value except for an optional first
-[`&T` or `&mut T`](https://github.com/gosuda/verificable/blob/main/cases/references.rs).
-For a mutable borrow, check both the return value and `*future(x)` after
-the borrow ends. In the postcondition `*x` is the input value. This form
-excludes lifetimes, reborrowing, explicit `requires` and helper calls.
-Keep expressions simple. Supported
-inherent methods can read or update named scalar fields, or act as
+and a scalar return. Put up to 128 scalar references before any by-value
+inputs. Mutable borrows must be exclusive. Shared inputs may coincide.
+Check the result and each `*future(x)` after the borrow ends. In the
+postcondition `*x` is the input value. Access each place directly.
+Exclude explicit lifetimes, reborrows, local aliases, escaping references,
+explicit `requires` and helper calls. Replay earlier failures with
+`test --function NAME --replay TOKEN FILE.rs` even after a function
+becomes eligible for proof. Run the proof separately.
+For [nested receivers](https://github.com/gosuda/verificable/blob/v0.8.0/tests/borrow/amount.rs),
+use same-file named structs up to 16 levels with at most 128 scalar leaves.
+Inherent methods can read or update named scalar fields, or act as
 associated functions. Some getters also support same-file enum fields.
 For `&mut self` inspect the returned value and every field after the
 borrow ends. Use `#[hax_lib::attributes]` on a contracted impl.
 `self.field` means input state and `future(self).field` means final state.
+
+When `normalized_postcondition` is true, inspect the original predicate
+and its Lean correspondence. For example, `r == (y == 0 || x % y == 0)`
+compares a Boolean result with a guarded remainder on two unsigned inputs
+of the same width. Only the temporary extraction copy is rewritten.
 
 Verify the original path. Use `cargo verificable --function create_tx_sequence tx.rs`
 or `cargo verificable --function Reading::get src/lib.rs` to check a named
@@ -298,8 +326,11 @@ run `cargo verificable scan --json --function quote cases/chain.rs`, then
 helper in the review. Check the separate proofs for `quote`, `price` and
 `cap`, the argument and result mapping, and the precondition at each reached
 call. Keep direct calls to scalar free functions by value. Imports, qualified
-paths, method calls like `n.min(10)`, recursion and calls inside contracts
-can block verification. Preserve the original and report the exclusion.
+paths, recursion and calls inside contracts can block verification.
+Verificable can resolve integer `min` and `max` in a body with one primitive
+type throughout. Use `u8`, `u16`, `u32`, `u64` or unconditional `i8`. Verify
+both operands, including overflow in the one that loses. Keep other methods
+such as `clamp` unchanged and report exclusions.
 
 For a [counter loop](https://github.com/gosuda/verificable/blob/main/ci/loops.sh),
 keep the original body and preconditions. One unsigned argument supplies
@@ -307,6 +338,13 @@ the bound. Start the single mutable counter at a literal or a second
 argument of the same type. Use `while i < bound { i += 1; }` or a descending
 `>` and `-=` with a literal step, then return the counter. The proof checks
 the invariant and termination. Never execute a stalled loop to test it.
+
+For the [two-variable rule](https://github.com/gosuda/verificable/blob/v0.8.0/tests/balance/count_on.rs),
+start an unsigned index at zero and a same-width balance at the sole input
+`n`. Compare `i < n` or `i + step < n`. Add a literal step and subtract a
+literal amount once each in either order. Return the index or the balance.
+Check conservation, strict descent, machine arithmetic and the exit rule.
+Nested loops and iterators remain outside this proof rule.
 
 External constants or calls, aliases, arbitrary macros, unsafe code, other
 loops and generics fall outside the subset. Use [`cargo verificable test`](#test-code-that-lean-cannot-check)
@@ -387,6 +425,28 @@ The audit checks structure and argument order. Lean also proves that the
 actual `.spec` requires a successful body and a true postcondition whenever
 the precondition holds. At 255, both models of `increment` panic. The
 contract promises success only for 0 through 254.
+
+For an extra expression proof, use `--inspect --json`. Look for
+`semantic_correct` for each relevant target in `inspection.declarations`.
+Check `semantic_body`, optional `semantic_pre`, `semantic_post`, their
+`_compile` equalities to the comparison model and their `_iff` equivalences
+to extracted outcomes. These checks include panic paths even outside the
+guard. Only the final contract assumes the guard. Do not add these
+supporting theorems to the number of contracts replayed.
+
+The extra reader handles single-expression free functions on named
+`bool` and same-width `u8`, `u16`, `u32` or `u64` arguments. It models
+checked arithmetic, comparisons, short-circuit operators, `!` and
+`if` with `else`. Boolean order is `false < true`. Comparisons evaluate
+both operands. For a Boolean-only signature, explicit integer literals
+can supply one unsigned width across the body and predicates. Without
+a postcondition, report only freedom from panics. A nested comparison
+like `a <= (x + 1 > 0)` can cause a Lean `Prop` and `Bool` mismatch with
+hax 0.5.1. Report a build error and zero replayed theorems in that case.
+A method, local binding, call, reference, loop, mixed
+width or unresolved literal can leave only the ordinary source check.
+The independent rules start from a generated syntax tree. Selection,
+parsing and the construction of that tree remain trusted.
 
 Keep these claims separate from sampled tests. Report unsupported forms
 and failed equalities as unproved. An exit 3 at `correspondence` calls for
@@ -610,6 +670,34 @@ the file has any. It fails if a header changes, or a function, type, constant, m
 or import that a contract uses. Review that change as a change of the contract, then
 delete the file and register again.
 
+### Check input coverage and distinct failures
+
+For a synchronous file sample, add `--classify 'large=x>=100'` and
+`--cover large:1/10` to `test --pbt --function NAME FILE.rs`.
+Use `--cover large:3` for a minimum count. Each input can match multiple
+labels. Read `distribution` on the selected target. Exclude duplicates,
+rejections, replays and reductions. An unmet requirement gives exit 8.
+Keep this separate from LLVM source coverage.
+
+`--target 'x+y'` steers draws toward higher scores after mandatory probes.
+Read `search.best.score` as decimal and keep its replay token. Use by-value
+Boolean or integer inputs up to 64 bits with unshadowed primitive names,
+comparisons and checked i128 arithmetic. Undefined scores or labels make
+a pass incomplete. Never
+infer an optimum or an unbiased probability from this search.
+
+Use `--max-failures N` (1 to 16) for separate failure kinds and panic
+sites. Inspect `failures`, `unstable` and `unconfirmed`. Replay every
+confirmed token on its own. These options share one budget and exclude
+Miri, async, explicit replay, `--coverage` and `--check-calls`.
+
+Run the `distribution`, `stateful_refunds` and `targeted` examples with
+`cargo run --locked --example NAME`. Separate input and path frequencies.
+Only use `Mode::Iid` for a predeclared number of independent draws from
+one distribution with replacement. In a state machine, carry real
+outputs to later commands in `stateful::Bundle`, replay the shortened
+commands and decisions, then run the same case on the fix.
+
 ### Test an async function
 
 For self-contained code, run `cargo verificable test --json FILE.rs`
@@ -691,7 +779,7 @@ runtime with one thread, a switch between two `.await`s cannot happen there.
 ## Explore schedules with the Rust library
 
 Shuttle file tests sample overlapping async calls. They reject `std::thread` and
-sockets. To model concurrency, use the 0.7.0 library in a Rust test or
+sockets. To model concurrency, use the 0.8.0 library in a Rust test or
 register a scenario below. The CLI never intercepts arbitrary threads
 or network traffic. Define the expected result independently and check
 both the return values and state after each step.
@@ -756,7 +844,7 @@ Keep real Tokio input retries separate.
 
 ### Reproduce a failure in a consumer project
 
-In a new Rust package, run `cargo add --dev 'verificable@=0.7.0'`. Save
+In a new Rust package, run `cargo add --dev 'verificable@=0.8.0'`. Save
 this test as `tests/retry.rs` and run `cargo test --test retry`. The first
 debit has already happened. If the timeout wins the race with the reply,
 this deliberately broken model pays again. The test passes when it
@@ -844,7 +932,7 @@ and states yourself. A matching interruption remains incomplete.
 
 ### Register simulations with Cargo
 
-In a trusted package with a direct Verificable 0.7.0 dev-dependency, put
+In a trusted package with a direct Verificable 0.8.0 dev-dependency, put
 one unconditional, top-level `verificable::dst_test!` per scenario in
 `tests/verificable_dst.rs`. Give each a unique simple name. Keep the
 standard Cargo test harness. If automatic test discovery is off, declare
@@ -860,7 +948,7 @@ toolchain's official Cargo for this build only. The fork can ignore
 private target directory.
 
 For a standalone example, start with an empty `src/lib.rs`. Copy
-[`mutex.rs`](https://github.com/gosuda/verificable/blob/v0.7.0/examples/refund_schedule/mutex.rs)
+[`mutex.rs`](https://github.com/gosuda/verificable/blob/v0.8.0/examples/refund_schedule/mutex.rs)
 from the checkout or unpacked crate to `tests/fixtures/withdraw.rs`.
 Save the following as `tests/verificable_dst.rs`. The network may lose a
 request but cannot charge it twice. Both threads ask for the same amount.
@@ -984,11 +1072,11 @@ original test, input and seed.
 
 ### Register Tokio scenarios
 
-Enable the `tokio` feature on the package's direct Verificable 0.7.0
+Enable the `tokio` feature on the package's direct Verificable 0.8.0
 dev-dependency for these additional `dst_test!` engines. Use the same
-`tests/verificable_dst.rs` registration rules. The property takes an
-owned input and returns `()` or `Result<(), String>`. See the
-[two replies example](https://github.com/gosuda/verificable/blob/v0.7.0/README.md#register-tokio-scenarios).
+`tests/verificable_dst.rs` registration rules. The `tokio` and `sim` properties take an
+owned input and return `()` or `Result<(), String>`. See the
+[two replies example](https://github.com/gosuda/verificable/blob/v0.8.0/README.md#register-tokio-scenarios).
 
 - With `tokio`, use `verificable::testing::dst::tokio` or the project's
   compatible Tokio 1.x dependency. Tokio time starts paused. Call
@@ -1006,12 +1094,35 @@ owned input and returns `()` or `Result<(), String>`. See the
   Report `dst`, `controlled_path`, `dst.schedule_controlled=true` and the
   paths, samples and interruptions.
 
-For both engines run `cargo test --test verificable_dst -- --show-output`
+- With `turmoil`, register a synchronous `|world, input|` closure. Call
+  `world.host` and `world.client` with `testing::turmoil::hosts::net`
+  sockets. Use `world.restart` to crash a server and rerun its factory.
+  Ordinary `tokio::net` still uses the OS. Report `dst`, `input_only`,
+  `schedule_controlled=false` and zero controlled paths. Never count
+  these samples as exhaustive or reuse their success.
+- For explicit packet choices under `sim`, use a fresh `turmoil::net::Net`
+  with `turmoil::network::Network` on each path. Use that network's
+  `net::shim::tokio::net` sockets. On Unix, scope simulated storage and
+  ring operations to a separate `turmoil::disk::Disk` per host. Crash it
+  explicitly after closing open files. See the
+  [refund scenario](https://github.com/gosuda/verificable/blob/v0.8.0/examples/turmoil/refund.rs).
+
+For framing and retry tests, run
+`cargo run --locked --features tokio --example allocation`. Share the
+controller, codec and expected outcomes across Tokio and `sim`. Use
+`sim::stream::listen` for bounded byte streams. Offer short reads,
+short writes, half-closes, reset, stall and resume at a few explicit
+`Stream::choose` sites. Check queued bytes and the full commit history.
+Use the [reference recordings](https://github.com/gosuda/verificable/tree/v0.8.0/benchmarks/allocation)
+for exact simulation replay and input-only Tokio retries. Keep application
+recordings private.
+
+For each engine run `cargo test --test verificable_dst -- --show-output`
 and `cargo verificable test --json`. With a token, run
 `cargo verificable test --dst-replay TOKEN --json`.
 A `sim` replay must match the input, decisions, events,
-observations and failure. A mismatch is an input error (2). A `tokio`
-retry runs just the input. Read `dst.replay_outcome`. Both `same_failure`
+observations and failure. A mismatch is an input error (2). A `tokio` or `turmoil`
+retry runs the input with its seed. Read `dst.replay_outcome`. Both `same_failure`
 and `different_failure` exit 7. Only the former matches the failure kind
 and message. Non-text panics share a single marker.
 `passed` means `not_reproduced` and leaves the check incomplete (8).
@@ -1019,9 +1130,33 @@ Never infer a Tokio schedule from a seed or from the failure recurring.
 
 ### Keep regression inputs
 
+Local Unix file checks retry private examples before reusing successful
+results for eligible safe, synchronous PBT targets. Inspect `examples`
+for stale inputs, changed failures and unsaved cases. A historical failure
+can override a passing new sample. Check `failure_from_example` on a
+multi-failure or measured search. Only fresh draws contribute to labels.
+Use `targets[].example_replays` to identify observations contributed by
+history alone. Save confirmed cases from either source by their position
+in `failures`. Leave unstable and unconfirmed observations out.
+
+The canonical path, concrete function and edition identify up to 16 recent
+inputs per target. A run selects at most 128 and shares one timeout.
+Keep tapes private. They can reveal values and replays repeat side effects.
+Automatic history lives under `$XDG_CACHE_HOME/verificable/examples/v1`
+or `~/.cache/verificable/examples/v1` when trusted. CI, nested checks and
+Windows skip it by default. Use `--examples DIR` only with an absolute
+private directory outside a checkout. Use `--no-examples` for a clean
+sample. Both `--fresh` and `VERIFICABLE_INCREMENTAL=off` retain history.
+Project tests, stdin, explicit replay, retained workspaces, `--coverage`,
+`--check-calls` and `--no-cache` bypass it.
+
 Inspect a complete failure from `cargo verificable test --json` before
 saving it. Keep reports and cases private until you have checked their
 arguments, tokens and messages. Use a separate directory for each target.
+For `--max-failures`, select one confirmed entry with `corpus save --failure N`.
+Use its one-based position in `targets[0].failures`. The default is the
+first. Never promote an unstable or unconfirmed observation. Run the
+saved case against the current source before relying on it.
 
 ```sh
 cargo verificable corpus save --from failure.json --dir tests/fees --file src/lib.rs --function fee --edition 2021
@@ -1063,6 +1198,22 @@ of ten. With proof tools, run
 The theorem covers the sequential refund function. State the simulation
 inputs and scheduling bounds separately.
 
+### Check overlapping transactions
+
+Run `cargo run --locked --features tokio --example transactions`.
+Create a fresh `testing::transaction::Store` for each `sim` path.
+Check the payout cap separately from `check_snapshot()` and
+`check_serializable(budget)`. The latter respects real-time order
+and treats each transaction as one operation. Use `commit_with` to
+explore a disconnect before commit and a lost response after commit.
+Check the retry with and without a request ID stored in the same transaction.
+
+Use `History::unknown(id)` for an explicit unknown outcome. Show the
+witness choices from `resolutions`. Keep missing outcomes pending.
+Wrap custom database errors with a `fault::Plan` injector and check
+`finish()` and the final state. Describe the SQLite comparison on
+macOS as an input-only retry on real Tokio.
+
 ### Inspect a timeline offline
 
 For a registered scenario named `refund`, save `cargo verificable test
@@ -1102,7 +1253,7 @@ a delete and a second write.
 ### Run the packaged simulations
 
 `cargo install` provides the CLI. Run these examples from a Verificable
-0.7.0 Git checkout or an unpacked source crate. The network example needs
+0.8.0 Git checkout or an unpacked source crate. The network example needs
 Rust. The Lean and combined examples also need Lean 4.36.0 and Lake.
 Choose a new file for each recording. Only the Git checkout includes
 the double-refund GIF and asciicast.
@@ -1176,7 +1327,7 @@ instances and Tokio properties need version 0.3.1 or later. Confirm
 the CLI and resolved library with `cargo verificable --version` and
 `cargo tree --locked -i verificable`. When authorized, update an older
 pin in its existing dependency section and run
-`cargo update -p verificable --precise 0.7.0` if needed. Keep proof
+`cargo update -p verificable --precise 0.8.0` if needed. Keep proof
 registrations from 0.1.2 and property-based tests from 0.2.0. Both pin
 contract headers. Older generated tests still compile. Version 0.1.0
 checks the original file and 0.1.1 also pins
@@ -1185,7 +1336,7 @@ scope. Both need a one-time, reviewed re-registration to pin headers.
 Register one supported file once. Use bare `init` for `src/lib.rs`.
 
 ```sh
-cargo add --dev 'verificable@=0.7.0'
+cargo add --dev 'verificable@=0.8.0'
 cargo verificable init packet.rs
 cargo test --test verificable -- --list
 cargo test
@@ -1510,6 +1661,20 @@ requests. The example replays a duplicate payment in five decisions.
 Limit claims to this memory model. It excludes write reordering, torn
 sectors and external service transactions.
 
+To explore surviving prefixes, run the `storage_crash` and
+`storage_crash_paths` examples with the same flags. Use
+`Log::crash_with(Crash::Blocks(size)).await` in `sim`. Each pending
+write can keep a different number of blocks. Compare the bytes and
+payout count after replay. Use `Crash::LoseAll` to lose every pending
+write. See the [path counts](https://github.com/gosuda/verificable/blob/v0.8.0/benchmarks/storage/paths.csv)
+and keep sampled runs distinct from complete searches.
+
+With `storage::Disk`, sync file data and directory names separately.
+Start each boot with `sim::restart::Node::restart`. Spawn volatile tasks
+through `Process::spawn` and peers with `sim::spawn`. A crash discards
+unread requests. Test peer retries with a new mailbox and a recovered
+disk. Keep recordings private because they contain the surviving bytes.
+
 ## Compare a proposed change
 
 Get `OLD.rs` from a protected, independently reviewed revision. Record its
@@ -1583,7 +1748,27 @@ runs the relevant check again. Real Tokio can repeat the input only.
   independent review. `init --automation` previews the advisory workflow
   for mutation and fault checks. Inspect the generated changes before writing.
 
+## Test how much a contract permits
+
+For a closed scalar function with a contract, run
+`cargo verificable challenge --function NAME --examples rules.json --json FILE.rs`.
+Choose allowed inputs, exact results, forbidden answers and rejected
+inputs independently. See the [refund examples](https://github.com/gosuda/verificable/tree/v0.8.0/demo/challenge).
+Check `original.examples` before `mutations[].differences`. Exit 5 calls
+for review. Explain each surviving edit. Exit 8 includes missing examples
+and incomplete analysis. Exit 0 covers only the bounded alternatives and
+examples. Keep this evidence separate from proofs and code mutation scores.
+
 ## Interpret and report
+
+Use `cargo verificable evidence REPORT.json` to turn one saved file proof,
+test, check, inventory, mutation or fault result into
+`verificable.evidence.v1`. Exit 0 confirms conversion only. Check
+`report.exit_code`, every scope, gaps and each method separately. Use the
+[independent reader](https://github.com/gosuda/verificable/tree/v0.8.0/examples/evidence)
+to compare fully identified targets. Keep original reports private and
+review metadata before sharing. Only use `--include-private` when the
+recipient can receive inputs, traces and replay tokens.
 
 Report each rule and its source separately from what the contract permits,
 what the code did and what Lean proved. Distinguish confirmed counterexamples
@@ -1635,8 +1820,10 @@ whose parents only the user can write to.
 Never change permissions to get past this check without the user's approval.
 Commands receive only [listed variables](https://github.com/gosuda/verificable#what-a-run-takes-from-your-setup)
 and none of the user's Cargo settings. A failed command names the variables it
-did not receive. If exit 3 names a Cargo setting, prefer a `TMPDIR` outside the
-home directory over editing the user's file. If it names a crate archive or an
+did not receive. A private `TMPDIR` outside the project avoids its parent
+settings. For a blocked fetch or registered simulation, use a separate
+`CARGO_HOME` with the required archives. Missing Tokio or Shuttle methods
+can give an incomplete result (exit 8). If exit 3 names a crate archive or an
 extraction tool that differs from the official one, report it. With approval,
 delete exactly what the message names and rerun.
 The Lake dependency cache is separate from incremental results. On a

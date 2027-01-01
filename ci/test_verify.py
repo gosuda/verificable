@@ -96,7 +96,7 @@ class Verify(unittest.TestCase):
                 "increment", "increment.pre", "increment.post", "valid_length", "valid_length.post")],
             "audit": [f"{kind} subject.{name}{suffix}" for name in ("increment", "valid_length")
                       for kind, suffix in (("CHECKED", ".spec.proof propext"), ("SPEC", ""),
-                                           ("CORRESPONDENCE", ""))],
+                                           ("CORRESPONDENCE", ""), ("SEMANTICS", ""))],
         }
         for log, records in logs.items():
             (self.root / f"{log}.log").write_text("".join(f"VERIFICABLE {s}\n" for s in records))
@@ -107,7 +107,11 @@ class Verify(unittest.TestCase):
         for path in self.root.glob("*.log"):
             original = path.read_text()
             with self.subTest(log=path.name):
-                for bad in ("", original + original, "replaying Other\n"):
+                invalid = ["", original + original, "replaying Other\n"]
+                if path.name == "audit.log":
+                    invalid.extend((original.replace("SEMANTICS subject.increment", "SEMANTICS subject.x"),
+                                    original.replace("VERIFICABLE SEMANTICS subject.increment\n", "")))
+                for bad in invalid:
                     path.write_text(bad)
                     with self.assertRaises(SystemExit):
                         check_evidence(self.root)

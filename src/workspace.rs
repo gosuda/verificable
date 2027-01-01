@@ -49,9 +49,28 @@ impl Workspace {
         })
     }
 
+    /// Parent shared by generated proof workspaces and disposable Cargo copies.
+    #[doc(hidden)]
+    pub fn scratch_parent() -> Result<PathBuf, Error> {
+        Self::parent(&env::temp_dir(), &caches())
+    }
+
+    /// Try a sibling first for Cargo projects with relative path dependencies.
+    /// Fall back to the regular private workspace when the parent is shared
+    /// or cannot be written.
+    #[doc(hidden)]
+    pub fn project_copy(root: &Path) -> Result<Self, Error> {
+        if let Some(parent) = root.parent()
+            && let Ok(workspace) = Self::scratch(parent, &[])
+        {
+            return Ok(workspace);
+        }
+        Self::create(None)
+    }
+
     // Linux shares /tmp between all users by default. Fall back to a directory
     // of our own next to the dependency cache instead of refusing to run.
-    fn scratch(temp: &Path, caches: &[Option<PathBuf>]) -> Result<Self, Error> {
+    fn parent(temp: &Path, caches: &[Option<PathBuf>]) -> Result<PathBuf, Error> {
         let mut parent = canonical(temp)?;
         if let Some(reason) = exposed(&parent)? {
             let mut others = String::new();
@@ -71,6 +90,11 @@ impl Workspace {
                 ))
             })?;
         }
+        Ok(parent)
+    }
+
+    fn scratch(temp: &Path, caches: &[Option<PathBuf>]) -> Result<Self, Error> {
+        let parent = Self::parent(temp, caches)?;
         let mut builder = tempfile::Builder::new();
         builder.prefix("verificable-");
         #[cfg(unix)]
@@ -305,6 +329,22 @@ mod tests {
         ] {
             assert_eq!(ordinary(path.into()), Path::new(expected));
         }
+    }
+
+    #[test]
+    fn cargo_copies_only_use_private_siblings() {
+        let base = Workspace::create(None).unwrap();
+        let root = folder(base.dir().join("project"), 0o700);
+        let copy = Workspace::project_copy(&root).unwrap();
+        assert_eq!(copy.dir().parent(), Some(base.dir()));
+        assert_eq!(mode(copy.dir()), 0o700);
+
+        let shared = folder(base.dir().join("shared"), 0o1777);
+        let root = folder(shared.join("project"), 0o700);
+        let copy = Workspace::project_copy(&root).unwrap();
+        assert!(!copy.dir().starts_with(&shared));
+        assert_eq!(mode(copy.dir()), 0o700);
+        assert!(exposed(copy.dir()).unwrap().is_none());
     }
 
     #[test]

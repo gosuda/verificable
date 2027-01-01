@@ -1,6 +1,6 @@
 [package]
 name = "verificable"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 rust-version = "1.89"
 description = "Verify Rust contracts with Lean 4. Find bugs with property-based testing, deterministic simulation, mutation testing, and fault injection. Replay failing cases."
@@ -12,17 +12,19 @@ categories = ["development-tools", "command-line-utilities"]
 include = [
     "/src/**/*.rs", "/src/testing/harness/shuttle.lock", "/src/testing/harness/tokio.lock",
     "/tests/**/*.rs", "/cases/*.rs",
-    "/examples/network.rs", "/examples/tokio_refund.rs", "/examples/fault_refund.rs",
+    "/examples/turmoil/*.rs", "/examples/network.rs", "/examples/tokio_refund.rs", "/examples/fault_refund.rs",
     "/examples/minimal_scenario.rs", "/examples/refund_history.rs", "/examples/refund_recovery.rs",
-    "/examples/refund_schedule/*.rs",
+    "/examples/refund_schedule/*.rs", "/examples/storage_crash*.rs",
+    "/examples/allocation/*.rs", "/examples/transactions.rs", "/examples/transactions/*.rs",
     "/examples/schedule_cost.rs", "/examples/schedule_cost/*.rs",
-    "/examples/lean_schedule/*.rs", "/examples/lean_schedule/*.lean",
+    "/examples/distribution.rs", "/examples/stateful_refunds.rs", "/examples/targeted.rs",
+    "/examples/evidence/**", "/examples/lean_schedule/*.rs", "/examples/lean_schedule/*.lean",
     "/examples/lean_schedule/lakefile.toml", "/examples/lean_schedule/lake-manifest.json",
     "/examples/lean_schedule/lean-toolchain", "/examples/lean_schedule/check.sh",
     "/lean/**/*.lean", "/lean/input.toml", "/lean/input.lock",
     "/lean/lake-manifest.json", "/lean/mathlib-modules",
     "/skills/verificable/SKILL.md",
-    "/demo/quota/quota.rs", "/demo/quota/reproduce.sh",
+    "/demo/challenge/*", "/demo/quota/quota.rs", "/demo/quota/reproduce.sh",
     "/demo/check.sh", "/demo/grid/grid.rs", "/demo/grid/reproduce.sh",
     "/demo/packet/packet.rs", "/demo/packet/reproduce.sh",
     "/demo/refund/refund.rs", "/demo/refund/reproduce.sh",
@@ -32,7 +34,7 @@ include = [
 ]
 
 [features]
-tokio = ["dep:tokio"]
+tokio = ["dep:tokio", "dep:turmoil", "dep:turmoil-net", "dep:turmoil-fs", "dep:turmoil-io-uring"]
 
 [[example]]
 name = "tokio_refund"
@@ -54,6 +56,26 @@ name = "refund_recovery"
 path = "examples/refund_recovery.rs"
 required-features = ["tokio"]
 
+[[example]]
+name = "storage_crash"
+path = "examples/storage_crash.rs"
+required-features = ["tokio"]
+
+[[example]]
+name = "storage_crash_paths"
+path = "examples/storage_crash_paths.rs"
+required-features = ["tokio"]
+
+[[example]]
+name = "transactions"
+path = "examples/transactions.rs"
+required-features = ["tokio"]
+
+[[example]]
+name = "allocation"
+path = "examples/allocation/main.rs"
+required-features = ["tokio"]
+
 [dependencies]
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 hax-lib = "=0.5.1"
@@ -66,12 +88,16 @@ syn = { version = "3", features = ["full", "visit"] }
 tar = { version = "0.4", default-features = false }
 tempfile = "3.27"
 thiserror = "2"
-tokio = { version = "1.26", optional = true, features = ["rt", "sync", "time", "macros", "test-util", "fs"] }
+tokio = { version = "1.26", optional = true, features = ["rt", "sync", "time", "macros", "test-util", "fs", "io-util", "net"] }
 toml = { version = "1", default-features = false, features = ["parse", "serde"] }
+turmoil = { version = "=0.7.2", optional = true, default-features = false }
+turmoil-net = { version = "=0.1.0", optional = true }
 unicode-normalization = "0.1"
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1", features = ["process"] }
+turmoil-fs = { version = "=0.1.0", optional = true }
+turmoil-io-uring = { version = "=0.1.0", optional = true, features = ["fs"] }
 
 [dev-dependencies]
 proptest = { version = "=1.12.0", default-features = false, features = ["std"] }

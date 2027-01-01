@@ -96,6 +96,7 @@ fn private_test() {{
         fs::write(&log, "").unwrap();
         let result = Command::new(env!("CARGO_BIN_EXE_cargo-verificable"))
             .current_dir(&self.root)
+            .env("VERIFICABLE_TEST_ENV", "STRICT")
             .envs(env.iter().copied())
             .env(
                 "VERIFICABLE_INCREMENTAL_DIR",
@@ -169,6 +170,32 @@ fn cargo_home_override_cannot_hide_a_changed_dependency() {
     assert_eq!(first["incremental"]["stored"], 0);
     fs::write(dep.join("src/lib.rs"), "pub const N: usize = 7;").unwrap();
     p.run_with("", FAIL, 7, 6, &vars);
+}
+
+#[test]
+fn a_home_setting_cannot_override_a_test_input_or_reuse_a_warm_campaign() {
+    let p = Project::new(r#"let r = write(b"input"); if env!("STRICT") == "1" { r.unwrap(); }"#);
+    let home = p.temp.path().join("home");
+    fs::create_dir(&home).unwrap();
+    fs::write(home.join("config"), "[build]\njobs=1\n").unwrap();
+    let vars = [
+        ("CARGO_HOME", home.as_os_str()),
+        ("STRICT", std::ffi::OsStr::new("0")),
+    ];
+    let run = |code, runs| p.run_with("", FAIL, code, runs, &vars);
+    assert_eq!(run(6, 6)["incremental"]["stored"], 3);
+    assert_eq!(run(6, 0)["incremental"]["reused"], 3);
+
+    // Even a second file masked by the legacy name must be checked.
+    let config = home.join("config.toml");
+    let settings = "[env]\nSTRICT={value='1',force=true}\n";
+    fs::write(&config, settings).unwrap();
+    let denied = run(3, 0);
+    assert_eq!(denied["incremental"]["stored"], 0);
+    assert_eq!(denied["summary"]["injected"], 0);
+    assert_eq!(fs::read_to_string(&config).unwrap(), settings);
+    fs::remove_file(config).unwrap();
+    assert_eq!(run(6, 0)["incremental"]["reused"], 3);
 }
 
 #[test]

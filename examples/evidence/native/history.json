@@ -1,0 +1,131 @@
+{
+  "error": null,
+  "exit_code": 7,
+  "files": [
+    {
+      "edition": "2024",
+      "error": null,
+      "exit_code": null,
+      "file_verified": false,
+      "path": "src/lib.rs",
+      "scope": "file",
+      "seed": 0,
+      "status": "empty",
+      "targets": [],
+      "verified": false,
+      "version": "0.7.0"
+    },
+    {
+      "edition": "2024",
+      "error": null,
+      "exit_code": 7,
+      "file_verified": false,
+      "path": "tests/verificable_dst.rs",
+      "scope": "file",
+      "seed": 0,
+      "status": "failed",
+      "targets": [
+        {
+          "classes": [],
+          "dst": {
+            "attempts": 1,
+            "duplicates": 0,
+            "engine": "sim",
+            "error": null,
+            "exhausted": false,
+            "failure": {
+              "input": [
+                10000,
+                [
+                  7000,
+                  7000
+                ]
+              ],
+              "path_seed": null,
+              "reason": "Root(\"balance=3000, after [1], call 2 expected false, observed true\")",
+              "replay": "dst1-2e43537502a5b41cd500038e740d3cc3782b67edc40b7f9b7fb829442f831810-5b22726566756e64222c22726566756e6473222c2273696d222c302c302c6e756c6c2c225b31303030302c5b373030302c373030305d5d222c2276312d3030303030313030303030303030222c2265633632356233653263323165356563333038366633376530633231393133306266646635656432366561363238386530613461313134646461303264396635225d",
+              "replay_available": true,
+              "reproduced": false,
+              "schedule_seed": 0,
+              "states": "[(Some(0), State { now: Instant(0ns), events: [] }), (Some(0), State { now: Instant(0ns), events: [] }), (Some(0), State { now: Instant(0ns), events: [Spawn(Id(1)), Spawn(Id(2))] }), (Some(0), State { now: Instant(0ns), events: [Observed(\"history 0 Invoke { id: 1, input: 7000 }\"), Yield(Id(1)), Wake(Id(1))] }), (Some(0), State { now: Instant(0ns), events: [Observed(\"history 1 Invoke { id: 2, input: 7000 }\"), Yield(Id(2)), Wake(Id(2))] }), (Some(0), State { now: Instant(0ns), events: [Observed(\"history 2 Respond { id: 1, response: true }\"), Completed(Id(1)), Wake(Id(0))] }), (Some(0), State { now: Instant(0ns), events: [Joined(Id(1))] }), (Some(0), State { now: Instant(0ns), events: [Observed(\"history 3 Respond { id: 2, response: true }\"), Completed(Id(2)), Wake(Id(0))] }), (Some(0), State { now: Instant(0ns), events: [Joined(Id(2)), Observed(\"balance 10000 -> 3000\")] })]",
+              "trace": "[Decision { runnable: [Poll(Id(0))], chosen: Poll(Id(0)) }, Decision { runnable: [Poll(Id(1)), Poll(Id(2))], chosen: Poll(Id(1)) }, Decision { runnable: [Poll(Id(1)), Poll(Id(2))], chosen: Poll(Id(2)) }, Decision { runnable: [Poll(Id(1)), Poll(Id(2))], chosen: Poll(Id(1)) }, Decision { runnable: [Poll(Id(0)), Poll(Id(2))], chosen: Poll(Id(0)) }, Decision { runnable: [Poll(Id(2))], chosen: Poll(Id(2)) }, Decision { runnable: [Poll(Id(0))], chosen: Poll(Id(0)) }]"
+            },
+            "failures": 6,
+            "generation": null,
+            "inputs": 1,
+            "interrupted": false,
+            "interruption": null,
+            "name": "refunds",
+            "package": "refund",
+            "paths": 10,
+            "probes": 0,
+            "protocol": 1,
+            "rejected": 0,
+            "replay_mode": "controlled_path",
+            "replay_outcome": null,
+            "samples": 0,
+            "schedule_controlled": true,
+            "seed": 0,
+            "seeded_samples": 0,
+            "seeded_starts": 0,
+            "status": "failed",
+            "steps": 64
+          },
+          "end": 124,
+          "failure": {
+            "input": {
+              "case": "[10000,[7000,7000]]"
+            },
+            "kind": "invariant_violated",
+            "message": "Root(\"balance=3000, after [1], call 2 expected false, observed true\")",
+            "method": "dst",
+            "order": [],
+            "replay": "dst1-2e43537502a5b41cd500038e740d3cc3782b67edc40b7f9b7fb829442f831810-5b22726566756e64222c22726566756e6473222c2273696d222c302c302c6e756c6c2c225b31303030302c5b373030302c373030305d5d222c2276312d3030303030313030303030303030222c2265633632356233653263323165356563333038366633376530633231393133306266646635656432366561363238386530613461313134646461303264396635225d",
+            "replay_available": true,
+            "reproduced": false,
+            "result": null,
+            "shrunk": false
+          },
+          "generation": null,
+          "line": 2,
+          "max_length": null,
+          "methods": [
+            {
+              "attempts": 1,
+              "dropped_waits": null,
+              "duplicates": 0,
+              "exhaustive": false,
+              "filtered": 0,
+              "guided": 0,
+              "inputs": 1,
+              "name": "dst",
+              "orders": null,
+              "reason": null,
+              "status": "failed",
+              "unchecked": 0,
+              "waits": null
+            }
+          ],
+          "missing": [],
+          "name": "refunds",
+          "notes": [],
+          "outside_proof": "explicit deterministic simulation",
+          "precondition": null,
+          "property": "sim",
+          "reason": null,
+          "requires": false,
+          "start": 43,
+          "status": "failed"
+        }
+      ],
+      "verified": false,
+      "version": "0.7.0"
+    }
+  ],
+  "scope": "project",
+  "seed": 0,
+  "seed_scope": "default",
+  "status": "failed",
+  "verified": false,
+  "version": "0.7.0"
+}

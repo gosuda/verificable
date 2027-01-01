@@ -136,7 +136,7 @@ fn project(targets: Vec<Value>, status: &str, code: u8) -> Value {
 }
 
 fn target(name: &str, engine: &str, status: &str, steps: usize) -> Value {
-    let real = engine == "tokio";
+    let real = matches!(engine, "tokio" | "turmoil");
     let failed = status == "failed";
     let result = match status {
         "sampled" | "passed" => "tested",
@@ -244,6 +244,35 @@ fn duplicate_refund_locates_the_first_failed_path_in_a_larger_search() {
             assert!(!rendered.contains(hidden));
         }
         assert_eq!(rendered, render(&report, &["--format", mode]));
+    }
+}
+
+#[test]
+fn multi_host_input_retries_cannot_supply_a_task_or_packet_trace() {
+    let mut live = target("receipt", "turmoil", "failed", 0);
+    live["dst"]["replay_outcome"] = json!("same_failure");
+    live["dst"]["failure"]["reproduced"] = json!(true);
+    let report = project(vec![live], "failed", 7);
+    let text = render(&report, &[]);
+    in_order(
+        &text,
+        &[
+            "Turmoil hosts",
+            "input_only",
+            "same_failure",
+            "No task schedule",
+            "Turmoil simulation failed",
+        ],
+    );
+    assert!(!text.contains("PRIVATE"));
+    for (key, value) in [
+        ("paths", json!(1)),
+        ("schedule_controlled", json!(true)),
+        ("replay_mode", json!("controlled_path")),
+    ] {
+        let mut wrong = report.clone();
+        wrong["files"][1]["targets"][0]["dst"][key] = value;
+        rejected(stdin(&[], &serde_json::to_vec(&wrong).unwrap()));
     }
 }
 

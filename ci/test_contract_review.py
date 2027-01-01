@@ -9,6 +9,7 @@ import re
 import runpy
 import subprocess
 import sys
+import tempfile
 from textwrap import dedent
 import unittest
 from unittest.mock import Mock, patch
@@ -65,7 +66,7 @@ class ReviewCLI(unittest.TestCase):
                 self.assertIn(value, log.getvalue())
         return [call.args[1] for call in api.request.call_args_list]
 
-    def decision(self, setting=None, **overrides):
+    def decision(self, setting=None, *, code=0, **overrides):
         # Run the two decision scripts with the runner's Bash options. Capture
         # the command so the real CLI can use the offline GitHub replies above.
         job = WORKFLOW.read_text().split("\n  decision:\n", 1)[1]
@@ -84,7 +85,26 @@ class ReviewCLI(unittest.TestCase):
         result = run(dedent(guard))
         if result.returncode:
             return result
-        return run('python3() { printf "%s\\n" "$@" >&2; }\n' + dedent(review))
+        return run(f'python3() {{ printf "%s\\n" "$@" >&2; return {code}; }}\n' + dedent(review))
+
+    def test_summary_distinguishes_revision_checks_from_approval(self):
+        for review, policy, code, expected in (
+            ("false", "true", 0, "No review flagged"),
+            ("true", "false", 0, "Independent approval was not checked"),
+            ("true", "true", 0, "Independent approval confirmed"),
+            ("true", "true", 5, "Approval requirement was not met"),
+            ("true", "false", 2, "Could not validate"),
+            ("true", "true", 2, "Could not validate"),
+        ):
+            with self.subTest(review=review, policy=policy, code=code), tempfile.TemporaryDirectory() as d:
+                summary = Path(d) / "review.md"
+                run = self.decision(policy, code=code, REVIEW=review, GITHUB_STEP_SUMMARY=str(summary))
+                self.assertEqual(run.returncode, code, run.stderr)
+                text = summary.read_text()
+                self.assertIn(BASE, text)
+                self.assertIn(HEAD, text)
+                self.assertIn(expected, text)
+                self.assertEqual("approval confirmed" in text, policy == review == "true" and code == 0)
 
     def test_only_the_actions_variable_controls_the_approval_setting(self):
         job = WORKFLOW.read_text().split("\n  decision:\n", 1)[1]

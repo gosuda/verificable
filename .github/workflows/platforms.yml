@@ -7,7 +7,11 @@ on:
   workflow_dispatch:
     inputs:
       registry:
-        description: Verify Verificable 0.7.0 from crates.io after publication
+        description: Verify Verificable 0.8.0 from crates.io after publication
+        type: boolean
+        default: false
+      measure_setup:
+        description: Run two isolated proof setup trials per native proof host
         type: boolean
         default: false
 permissions:
@@ -16,7 +20,25 @@ defaults:
   run:
     shell: bash
 jobs:
+  setup:
+    if: ${{ inputs.measure_setup && !inputs.registry }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [depot-ubuntu-24.04-4, depot-ubuntu-24.04-arm-4, depot-macos-15]
+        trial: [1, 2]
+    name: Proof setup on ${{ matrix.runner }} trial ${{ matrix.trial }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Measure fresh tools and two independent packet proofs
+        run: python3 -IB benchmarks/setup/measure.py "$RUNNER_TEMP/trial" "${{ matrix.trial }}"
+
   arm:
+    if: ${{ !inputs.measure_setup || inputs.registry }}
     name: ${{ matrix.host }}
     strategy:
       fail-fast: false
@@ -27,7 +49,7 @@ jobs:
           - host: aarch64-apple-darwin
             runner: depot-macos-15
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 75
+    timeout-minutes: 90
     env:
       GIT_TERMINAL_PROMPT: "0"
       CARGO_TERM_COLOR: never
@@ -71,6 +93,18 @@ jobs:
         run: |
           bash ci/bootstrap.sh | tee "$RUNNER_TEMP/stable.log"
           python3 ci/repository.py "$RUNNER_TEMP/stable.log"
+      - name: Repeat isolation checks with the toolchain's official Cargo
+        run: |
+          sysroot=$(rustup run 1.100.1 rustc --print sysroot)
+          export PATH="$sysroot/bin:$PATH"
+          cargo --version | grep -Fx 'cargo 1.100.1 (3acc79c0c 2026-11-05)'
+          cargo test --locked --lib --target-dir "$RUNNER_TEMP/official-isolation" -- \
+            project::isolation:: environment::tests:: settings::tests:: workspace::tests:: \
+            process::tests::settings_above_the_workspace_have_no_effect \
+            | tee "$RUNNER_TEMP/isolation.log"
+          grep -F 'test process::tests::settings_above_the_workspace_have_no_effect ... ok' "$RUNNER_TEMP/isolation.log"
+          grep -F 'test project::isolation::only_the_official_extraction_tools_run ... ok' "$RUNNER_TEMP/isolation.log"
+          grep -F 'test project::isolation::an_archive_that_differs_from_the_lock_never_reaches_a_compiler ... ok' "$RUNNER_TEMP/isolation.log"
       - name: Catch Rust panics when cc on PATH is GNU GCC
         if: runner.os == 'macOS'
         env:
@@ -83,8 +117,12 @@ jobs:
           bash ci/macos_linker.sh
       - name: Test Tokio properties and replay the refund simulation
         run: |
-          cargo test --locked --features tokio --lib -- testing::sim:: testing::dst:: testing::fault::
-          cargo test --locked --features tokio --test fault_refund --test history --test recovery
+          python3 -IB ci/tokio_tree.py
+          cargo test --locked --features tokio --lib -- testing::sim:: testing::dst:: testing::fault:: testing::transaction::
+          cargo test --locked --features tokio --test fault_refund --test history --test recovery \
+            --test sim_stream --test sim_stream_allocation \
+            --test transactions --test transactions_history --test transactions_refunds --test transactions_sqlite \
+            --test storage_crash --test storage_crash_disk --test storage_crash_node --test storage_crash_refund --test turmoil_disk --test turmoil_network
           cargo run --locked --features tokio --example tokio_refund
           cargo run --locked --features tokio --example fault_refund
       - name: Inspect the archive and install the CLI and library outside the checkout

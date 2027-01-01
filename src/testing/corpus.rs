@@ -39,7 +39,11 @@
 //! File failures match by kind, message and reported return value.
 //! Registered scenarios match by failure reason after replay checks.
 //! A successful run covers only the saved cases and never proves the code.
+//!
+//! For private, automatically retried file inputs, see [examples]. That
+//! database is independent of these reviewed regressions and their format.
 
+pub mod examples;
 mod file;
 mod import;
 mod registered;

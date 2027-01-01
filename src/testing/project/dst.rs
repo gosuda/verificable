@@ -131,13 +131,17 @@ fn declarations(
             "model" => "model",
             "threads" => "threads",
             "tokio" => "tokio",
+            "turmoil" => "turmoil",
             "sim" => "sim",
-            _ => return Err(input("expected model, threads, tokio or sim")),
+            _ => return Err(input("expected model, threads, tokio, turmoil or sim")),
         };
-        let (method, scope) = if property == "tokio" {
-            (Method::Pbt, "async property on a real Tokio runtime")
-        } else {
-            (Method::Dst, "explicit deterministic simulation")
+        let (method, scope) = match property {
+            "tokio" => (Method::Pbt, "async property on a real Tokio runtime"),
+            "turmoil" => (
+                Method::Dst,
+                "seeded Tokio hosts with simulated I/O and input-only retries",
+            ),
+            _ => (Method::Dst, "explicit deterministic simulation"),
         };
         if comma.as_char() != ','
             || name.starts_with("r#")
@@ -150,7 +154,7 @@ fn declarations(
         }
         let offset = source.len() - source.trim_start_matches('\u{feff}').len();
         let span = item.span();
-        if property != "tokio"
+        if !crate::testing::dst::input_only(property)
             && let Some(inputs) = inputs
         {
             inputs.register(&name, tokens.collect());

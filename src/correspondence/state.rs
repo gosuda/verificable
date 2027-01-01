@@ -34,16 +34,26 @@ fn base(expr: &Expr) -> Option<(&syn::Ident, bool)> {
 /// while checking the postcondition, and only the original places can be written.
 pub(super) fn place(expr: &Expr) -> Option<String> {
     match expr {
-        Expr::Field(field) if field.attrs.is_empty() => {
-            let Member::Named(name) = &field.member else {
-                return None;
-            };
-            let (receiver, future) = base(&field.base)?;
+        Expr::Field(_) => {
+            let mut path = Vec::new();
+            let mut root = expr;
+            while let Expr::Field(field) = root {
+                let Member::Named(name) = &field.member else {
+                    return None;
+                };
+                if !field.attrs.is_empty() {
+                    return None;
+                }
+                path.push(name.to_string());
+                root = &field.base;
+            }
+            let (receiver, future) = base(root)?;
             if receiver != "self" {
                 return None;
             }
-            let prefix = if future { "future(self)" } else { "self" };
-            Some(format!("{prefix}.{name}"))
+            path.push(if future { "future(self)" } else { "self" }.into());
+            path.reverse();
+            Some(path.join("."))
         }
         Expr::Unary(u) if u.attrs.is_empty() && matches!(u.op, UnOp::Deref(_)) => {
             let (name, future) = base(&u.expr)?;
@@ -72,7 +82,8 @@ fn scalar(ty: &Type) -> Result<&'static str, String> {
         Some("u16") => Ok("Aeneas.Std.U16"),
         Some("u32") => Ok("Aeneas.Std.U32"),
         Some("u64") => Ok("Aeneas.Std.U64"),
-        _ => Err("expected an unsigned scalar or bool in source state".into()),
+        Some("i8") => Ok("Aeneas.Std.I8"),
+        _ => Err("expected a supported scalar in source state".into()),
     }
 }
 
@@ -188,28 +199,36 @@ pub(super) fn scalar_function(f: &ItemFn) -> Result<Model<'_>, String> {
 }
 
 pub(super) fn reference(f: &ItemFn) -> Result<Model<'_>, String> {
-    let mut args = f.sig.inputs.iter();
-    let (name, ty) = parameter(args.next().ok_or("missing source borrow")?)?;
-    let Type::Reference(r) = ty else {
-        return Err("expected a leading scalar borrow".into());
-    };
-    if r.lifetime.is_some() || name == "future" {
-        return Err("unsupported source borrow".into());
-    }
     let mut inputs = Inputs::default();
-    inputs.push(
-        format!("*{name}"),
-        scalar(&r.elem)?,
-        r.mutability.map(|_| format!("*future({name})")),
-    );
-    inputs.arguments(args)?;
-    for (key, _, _) in &inputs.bindings[1..] {
-        if key == &name
-            || key == "future"
-            || (r.mutability.is_some() && key == &format!("{name}_future"))
-        {
-            return Err(format!("ambiguous source borrow binding {key}"));
+    let mut names = HashSet::new();
+    let mut by_value = false;
+    for arg in &f.sig.inputs {
+        let (name, ty) = parameter(arg)?;
+        if name == "future" || !names.insert(name.clone()) {
+            return Err(format!("ambiguous source borrow binding {name}"));
         }
+        if let Type::Reference(r) = ty {
+            if by_value || r.lifetime.is_some() {
+                return Err("expected leading scalar borrows without explicit lifetimes".into());
+            }
+            if r.mutability.is_some() && !names.insert(format!("{name}_future")) {
+                return Err(format!("ambiguous source borrow binding {name}_future"));
+            }
+            inputs.push(
+                format!("*{name}"),
+                scalar(&r.elem)?,
+                r.mutability.map(|_| format!("*future({name})")),
+            );
+        } else {
+            if inputs.types.is_empty() {
+                return Err("expected a leading scalar borrow".into());
+            }
+            by_value = true;
+            inputs.push(name, scalar(ty)?, None);
+        }
+    }
+    if inputs.types.is_empty() {
+        return Err("missing source borrow".into());
     }
     inputs.model(&f.attrs, &f.block, result(&f.sig, false)?, vec![])
 }
@@ -218,11 +237,33 @@ struct Field<'a> {
     name: String,
     ty: String,
     enumeration: Option<&'a syn::ItemEnum>,
+    nested: Option<Record<'a>>,
+}
+
+struct Record<'a> {
+    owner: String,
+    fields: Vec<Field<'a>>,
+}
+
+impl Record<'_> {
+    fn bind(&self, inputs: &mut Inputs, prefix: &str, mutable: bool) {
+        for field in &self.fields {
+            let path = format!("{prefix}.{}", field.name);
+            if let Some(inner) = &field.nested {
+                inner.bind(inputs, &path, mutable);
+            } else {
+                inputs.push(
+                    format!("self{path}"),
+                    &field.ty,
+                    mutable.then(|| format!("future(self){path}")),
+                );
+            }
+        }
+    }
 }
 
 struct Method<'a> {
-    owner: String,
-    fields: Vec<Field<'a>>,
+    receiver: Record<'a>,
     path: String,
     function: &'a ImplItemFn,
 }
@@ -279,7 +320,17 @@ fn field_type<'a>(
     Ok((format!("_root_.subject.{}", enum_name(&e.ident)), Some(e)))
 }
 
-fn fields<'a>(file: &'a syn::File, owner: &str) -> Result<Vec<Field<'a>>, String> {
+// Read the actual declarations again. Neither the order of the generated
+// inputs nor the wrapper's struct literal is evidence for the source layout.
+fn record<'a>(
+    file: &'a syn::File,
+    owner: &str,
+    active: &mut HashSet<String>,
+    places: &mut usize,
+) -> Result<Record<'a>, String> {
+    if !active.insert(owner.to_owned()) || active.len() > crate::methods::MAX_NESTING {
+        return Err(format!("cyclic or too deeply nested source struct {owner}"));
+    }
     let data = unique(
         file.items.iter().filter_map(|item| match item {
             Item::Struct(s) if s.ident.unraw() == owner => Some(s),
@@ -302,14 +353,42 @@ fn fields<'a>(file: &'a syn::File, owner: &str) -> Result<Vec<Field<'a>>, String
         if !seen.insert(name.clone()) {
             return Err(format!("duplicate source field {owner}.{name}"));
         }
-        let (ty, enumeration) = field_type(file, &field.ty)?;
+        let (ty, enumeration, nested) = if let Ok(ty) = scalar(&field.ty) {
+            *places += 1;
+            (ty.into(), None, None)
+        } else if let Some(id) = type_id(&field.ty)
+            && file
+                .items
+                .iter()
+                .any(|item| matches!(item, Item::Struct(s) if s.ident.unraw() == id.unraw()))
+        {
+            let child = id.unraw().to_string();
+            component(&child)?;
+            let inner = record(file, &child, active, places)?;
+            (format!("_root_.subject.{child}"), None, Some(inner))
+        } else {
+            let (ty, enumeration) = field_type(file, &field.ty)?;
+            *places += 1;
+            (ty, enumeration, None)
+        };
         fields.push(Field {
             name,
             ty,
             enumeration,
+            nested,
         });
     }
-    Ok(fields)
+    active.remove(owner);
+    let nested = !active.is_empty() || fields.iter().any(|f| f.nested.is_some());
+    if nested
+        && (*places > crate::methods::MAX_PLACES || fields.iter().any(|f| f.enumeration.is_some()))
+    {
+        return Err(format!("unsupported nested source layout for {owner}"));
+    }
+    Ok(Record {
+        owner: owner.to_owned(),
+        fields,
+    })
 }
 
 fn resolve<'a>(file: &'a syn::File, selected: &Selected) -> Result<Method<'a>, String> {
@@ -319,7 +398,7 @@ fn resolve<'a>(file: &'a syn::File, selected: &Selected) -> Result<Method<'a>, S
         .ok_or("missing source method owner")?;
     component(owner)?;
     component(name)?;
-    let fields = fields(file, owner)?;
+    let receiver = record(file, owner, &mut HashSet::new(), &mut 0)?;
     let methods = file
         .items
         .iter()
@@ -339,7 +418,7 @@ fn resolve<'a>(file: &'a syn::File, selected: &Selected) -> Result<Method<'a>, S
         });
     let function = unique(methods, &selected.name)?;
     // Aeneas disambiguates a method that shares its name with a projection.
-    let path = if fields.iter().any(|field| field.name == name) {
+    let path = if receiver.fields.iter().any(|field| field.name == name) {
         format!("{owner}.impl.{name}")
     } else {
         format!("{owner}.{name}")
@@ -348,8 +427,7 @@ fn resolve<'a>(file: &'a syn::File, selected: &Selected) -> Result<Method<'a>, S
         return Err(format!("wrong Lean method path for {}", selected.name));
     }
     Ok(Method {
-        owner: owner.into(),
-        fields,
+        receiver,
         path,
         function,
     })
@@ -357,8 +435,7 @@ fn resolve<'a>(file: &'a syn::File, selected: &Selected) -> Result<Method<'a>, S
 
 pub(super) fn method<'a>(file: &'a syn::File, selected: &Selected) -> Result<Model<'a>, String> {
     let Method {
-        owner,
-        fields,
+        receiver,
         path,
         function,
     } = resolve(file, selected)?;
@@ -372,12 +449,17 @@ pub(super) fn method<'a>(file: &'a syn::File, selected: &Selected) -> Result<Mod
             _ => return Err("expected &self or &mut self".into()),
         };
         args.next();
-        if fields.iter().any(|f| f.enumeration.is_some()) {
+        if receiver.fields.iter().any(|f| f.enumeration.is_some()) {
             if mutable || args.peek().is_some() {
                 return Err("enum state requires a shared getter".into());
             }
+            let owner = receiver.owner;
             inputs.types.push(format!("_root_.subject.{owner}"));
-            for field in fields.into_iter().filter(|f| f.enumeration.is_none()) {
+            for field in receiver
+                .fields
+                .into_iter()
+                .filter(|f| f.enumeration.is_none())
+            {
                 inputs.bindings.push((
                     format!("self.{}", field.name),
                     field.ty,
@@ -385,13 +467,7 @@ pub(super) fn method<'a>(file: &'a syn::File, selected: &Selected) -> Result<Mod
                 ));
             }
         } else {
-            for field in fields {
-                inputs.push(
-                    format!("self.{}", field.name),
-                    &field.ty,
-                    mutable.then(|| format!("future(self).{}", field.name)),
-                );
-            }
+            receiver.bind(&mut inputs, "", mutable);
         }
     }
     inputs.arguments(args)?;

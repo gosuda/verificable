@@ -2,6 +2,8 @@
 //! dependencies. The parent process reads the events and never trusts a
 //! program that exits without a final one.
 pub mod calls;
+mod many;
+pub use many::Observer;
 
 use super::{
     choices::{self, Candidate, Hints, Object, Source},
@@ -528,9 +530,10 @@ pub struct Failure {
 }
 
 impl Failure {
-    fn same_failure(&self, other: &Self) -> bool {
+    fn same_failure(&self, other: &Self, site: Option<&str>) -> bool {
         self.kind == other.kind
             && self.call.as_ref().map(|c| c.site) == other.call.as_ref().map(|c| c.site)
+            && site.is_none_or(|site| PANIC.with_borrow(|p| p.site.as_deref() == Some(site)))
     }
 }
 
@@ -569,34 +572,50 @@ pub struct Target {
     pub shared: &'static [usize],
 }
 
+struct Panic {
+    message: String,
+    site: Option<String>,
+}
+
+impl Panic {
+    fn clear(&mut self) {
+        self.message.clear();
+        self.site = None;
+    }
+
+    fn take(&mut self) -> String {
+        std::mem::take(&mut self.message)
+    }
+}
+
 thread_local! {
-    static PANIC: RefCell<String> = const { RefCell::new(String::new()) };
+    static PANIC: RefCell<Panic> = const { RefCell::new(Panic { message: String::new(), site: None }) };
 }
 
 /// Run user code and turn its panic into the message and source line.
 pub fn guard<T>(run: impl FnOnce() -> T) -> Result<T, String> {
-    PANIC.with_borrow_mut(String::clear);
-    catch_unwind(AssertUnwindSafe(run)).map_err(|_| PANIC.with_borrow_mut(std::mem::take))
+    PANIC.with_borrow_mut(Panic::clear);
+    catch_unwind(AssertUnwindSafe(run)).map_err(|_| PANIC.with_borrow_mut(Panic::take))
 }
 
 /// The checked call path can stop before the helper body. Other unwinds
 /// still mean that executing the function itself panicked.
 pub fn body<T>(run: impl FnOnce() -> T) -> Result<T, Failure> {
-    PANIC.with_borrow_mut(String::clear);
+    PANIC.with_borrow_mut(Panic::clear);
     catch_unwind(AssertUnwindSafe(run)).map_err(|payload| {
         if let Ok(failure) = payload.downcast::<Failure>() {
             return *failure;
         }
         Failure {
             kind: "function_panicked",
-            message: PANIC.with_borrow_mut(std::mem::take),
+            message: PANIC.with_borrow_mut(Panic::take),
             ..Failure::default()
         }
     })
 }
 
 /// Lines after `lines` belong to the generated checks, not to the user.
-pub fn remember_panics(lines: u32) {
+fn remember_panics(lines: u32, locate: bool) {
     std::panic::set_hook(Box::new(move |info| {
         let payload = info.payload();
         let text = payload
@@ -613,10 +632,16 @@ pub fn remember_panics(lines: u32) {
         // A panic that cannot unwind ends the program. The parent reads this.
         eprintln!("{}{text}{line}", choices::PANIC);
         let _ = PANIC.try_with(|slot| {
-            if let Ok(mut slot) = slot.try_borrow_mut()
-                && slot.is_empty()
-            {
-                *slot = format!("{text}{line}");
+            if let Ok(mut slot) = slot.try_borrow_mut() {
+                // Keep the first message, as expected by v1 and the corpus.
+                if slot.message.is_empty() {
+                    slot.message = format!("{text}{line}");
+                }
+                if locate {
+                    // A subject can catch an earlier panic. Use the last
+                    // hook location, including its column, only internally.
+                    slot.site = info.location().map(ToString::to_string);
+                }
             }
         });
     }));
@@ -761,11 +786,18 @@ fn drops(
 
 /// How long to look for a simpler input. The printed one always fails.
 const SIMPLIFY: Duration = Duration::from_secs(20);
+const SHRINK_ATTEMPTS: usize = 20_000;
 
 struct Program {
     target: Target,
     hints: Hints,
     seed: u64,
+}
+
+enum Exploration {
+    First,
+    Measure,
+    Many(many::Search),
 }
 
 impl Program {
@@ -780,12 +812,20 @@ impl Program {
 
     /// `fixed` starts every input. With `scheduled`, one choice after the
     /// arguments decides which call runs next.
-    fn explore(&self, cases: usize, limit: usize, fixed: &[u64], scheduled: bool, measure: bool) {
+    fn explore(
+        &self,
+        cases: usize,
+        limit: usize,
+        fixed: &[u64],
+        scheduled: bool,
+        mut mode: Exploration,
+    ) {
         let all = choices::enumerate(fixed, limit, |s| drop((self.target.input)(s)));
         let finite = all.is_some();
         let complete = all.as_ref().is_some_and(|all| all.complete);
         let guide = Guide::new(&self.target, scheduled, self.hints);
         let probes = guide.as_ref().map_or(0, Guide::probes);
+        let mut stopped = false;
         let mut deck = choices::Deck::default();
         let mut rng = choices::Rng::new(self.seed);
         // Start the offset seeds half a SplitMix64 period away. Sharing
@@ -810,8 +850,21 @@ impl Program {
                     {
                         break;
                     }
-                    let mut source = Source::resume(fixed.to_vec(), rng.next(), self.hints);
-                    if let Some(guide) = &guide {
+                    let mut prefix = fixed.to_vec();
+                    let proposal = if let Exploration::Many(search) = &mut mode
+                        && !scheduled
+                        && attempt >= probes
+                    {
+                        search.propose()
+                    } else {
+                        None
+                    };
+                    let targeted = proposal.is_some();
+                    if let Some(words) = proposal {
+                        prefix.extend(words);
+                    }
+                    let mut source = Source::resume(prefix, rng.next(), self.hints);
+                    if !targeted && let Some(guide) = &guide {
                         // Keep ordinary draws for independent checks, also
                         // when a tiny constructed domain keeps repeating.
                         let ordinary = repeated || attempt % 128 == 127;
@@ -873,23 +926,42 @@ impl Program {
                     } else {
                         dropped.extend(run.dropped);
                         INPUTS.fetch_add(1, Ordering::Relaxed);
+                        if let Exploration::Many(search) = &mut mode {
+                            search.record(&source, fixed.len(), true);
+                        }
                     }
                 }
                 (Verdict::Filtered, _) => drop(FILTERED.fetch_add(1, Ordering::Relaxed)),
                 // Measurement only follows a successful run. A failure now
                 // makes its events differ. Never shrink or confirm it here.
-                (Verdict::Fail(_), _) if measure => return,
+                (Verdict::Fail(_), _) if matches!(mode, Exploration::Measure) => return,
                 (Verdict::Fail(first), source) => {
                     if first.kind != "requires_panicked" {
                         INPUTS.fetch_add(1, Ordering::Relaxed);
                     }
-                    self.simplify(source, first, 20_000, guide.as_ref().zip(offsets));
-                    return;
+                    let guided = guide.as_ref().zip(offsets);
+                    let Exploration::Many(search) = &mut mode else {
+                        event(&self.simplify(source, first, SHRINK_ATTEMPTS, guided));
+                        return;
+                    };
+                    if first.kind != "requires_panicked" {
+                        search.record(&source, fixed.len(), false);
+                    }
+                    if search.observe(self, source, first, guided) {
+                        stopped = true;
+                        break;
+                    }
                 }
             }
         }
-        let exhaustive = complete && UNCHECKED.load(Ordering::Relaxed) == 0;
-        let missed_probes = !finite && ATTEMPTS.load(Ordering::Relaxed) < probes as u64;
+        let exhaustive = complete
+            && pending.as_ref().is_some_and(|inputs| inputs.len() == 0)
+            && UNCHECKED.load(Ordering::Relaxed) == 0;
+        let missed_probes = !stopped && !finite && ATTEMPTS.load(Ordering::Relaxed) < probes as u64;
+        let extra = match mode {
+            Exploration::Many(search) => search.counts(),
+            _ => calls::event(calls::finish(), None),
+        };
         event(&format!(
             "{{\"event\":\"done\",{},\"exhaustive\":{exhaustive},\"orders\":{},\
              \"missed_probes\":{missed_probes},\
@@ -897,7 +969,7 @@ impl Program {
             counts(),
             orders.len(),
             dropped.len(),
-            calls::event(calls::finish(), None),
+            extra,
         ));
     }
 
@@ -907,8 +979,9 @@ impl Program {
         first: Failure,
         attempts: usize,
         guided: Option<(&Guide, Vec<u64>)>,
-    ) {
+    ) -> String {
         let visits = calls::finish();
+        let site = many::site(first.kind);
         // Every deadlock leaks the stacks of the calls that never end.
         let attempts = match first.kind {
             "deadlock" => attempts.min(2_000),
@@ -918,7 +991,7 @@ impl Program {
         let limit = Instant::now() + SIMPLIFY;
         let late = || Instant::now() > limit;
         let run = |candidate: &[u64]| match self.run(candidate) {
-            (Verdict::Fail(f), source) if f.same_failure(&first) => Some(source),
+            (Verdict::Fail(f), source) if f.same_failure(&first, site.as_deref()) => Some(source),
             _ => None,
         };
         // A shifted choice can stand for another random order, which is not
@@ -976,13 +1049,12 @@ impl Program {
             };
             (choices, shrunk) = shrink(next);
         }
-        self.report(
-            &choices,
-            first,
-            source,
-            related && shrunk && !late(),
-            visits,
-        );
+        let shrunk = related && shrunk && !late();
+        let (failure, used, reproduced) =
+            witness(first, source, self.run(&choices), site.as_deref());
+        let (_, token) = self.input(&used.choices());
+        let extra = calls::event(visits, failure.call.as_ref()) + &many::location(site.as_deref());
+        failure.report(&token, shrunk && reproduced, reproduced, &extra)
     }
 
     /// The choices without the ones that only decide the order.
@@ -1003,39 +1075,35 @@ impl Program {
         choices::trim(&mut all, used);
         (input, choices::encode(&all))
     }
+}
 
-    fn report(
-        &self,
-        choices: &[u64],
-        first: Failure,
-        original: Source,
-        shrunk: bool,
-        visits: Option<Vec<u64>>,
-    ) {
-        let (failure, used, reproduced) = witness(first, original, self.run(choices));
-        let shrunk = shrunk && reproduced;
-        let (_, token) = self.input(&used.choices());
-        event(&format!(
+impl Failure {
+    fn report(&self, token: &str, shrunk: bool, reproduced: bool, extra: &str) -> String {
+        format!(
             "{{\"event\":\"fail\",\"kind\":{},\"message\":{},\"input\":{},\"result\":{},\
-             \"order\":{:?},\"replay\":{},\"shrunk\":{shrunk},\"reproduced\":{reproduced},{}{}}}",
-            quote(failure.kind),
-            quote(&failure.message),
-            object(&failure.input),
-            failure.result.as_deref().map_or("null".into(), quote),
-            failure.order,
-            quote(&token),
+             \"order\":{:?},\"replay\":{},\"shrunk\":{shrunk},\"reproduced\":{reproduced},{}{extra}}}",
+            quote(self.kind),
+            quote(&self.message),
+            object(&self.input),
+            self.result.as_deref().map_or("null".into(), quote),
+            self.order,
+            quote(token),
             counts(),
-            calls::event(visits, failure.call.as_ref()),
-        ));
+        )
     }
 }
 
 // A timer or a task can behave differently on the last run. Keep the
 // original evidence and its own token if the candidate no longer fails in
 // the same way.
-fn witness(first: Failure, original: Source, last: (Verdict, Source)) -> (Failure, Source, bool) {
+fn witness(
+    first: Failure,
+    original: Source,
+    last: (Verdict, Source),
+    site: Option<&str>,
+) -> (Failure, Source, bool) {
     match last {
-        (Verdict::Fail(again), used) if again.same_failure(&first) => (again, used, true),
+        (Verdict::Fail(again), used) if again.same_failure(&first, site) => (again, used, true),
         _ => (first, original, false),
     }
 }
@@ -1059,7 +1127,7 @@ fn an_unconfirmed_reduction_keeps_the_original_input_and_choices_together() {
         (Verdict::Fail(failure("ensures_violated", 2)), 2),
     ] {
         let first = failure("ensures_violated", 8);
-        let (kept, source, confirmed) = witness(first, recorded(8), (verdict, recorded(2)));
+        let (kept, source, confirmed) = witness(first, recorded(8), (verdict, recorded(2)), None);
         assert_eq!(kept, failure("ensures_violated", expected));
         assert_eq!(source.choices(), vec![expected]);
         assert_eq!(confirmed, expected == 2);
@@ -1075,7 +1143,7 @@ fn object(input: &Input) -> String {
 }
 
 /// `INDEX SINK SEED COMMAND ...`, written only by the parent process.
-pub fn main(targets: &[Target], hints: Hints, lines: u32) {
+pub fn main(targets: &[Target], hints: Hints, lines: u32, observer: Option<Observer>) {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [index, sink, seed, command, rest @ ..] = args.as_slice() else {
         panic!("this program is started by cargo verificable test");
@@ -1107,22 +1175,26 @@ pub fn main(targets: &[Target], hints: Hints, lines: u32) {
         event("{\"event\":\"unchecked\"}");
         return;
     }
-    remember_panics(lines);
+    remember_panics(lines, matches!(command.as_str(), "many" | "confirm"));
     let decode = |text: &String| choices::decode(text).expect("a replay token");
     match (command.as_str(), rest) {
-        ("explore" | "measure", [cases, limit, fixed, scheduled]) => {
+        ("explore" | "measure" | "many", [cases, limit, fixed, scheduled]) => {
             let (cases, limit) = (number(cases) as usize, number(limit) as usize);
             program.explore(
                 cases,
                 limit,
                 &decode(fixed),
                 scheduled == "scheduled",
-                command == "measure",
+                match command.as_str() {
+                    "many" => Exploration::Many(many::Search::new(observer)),
+                    "measure" => Exploration::Measure,
+                    _ => Exploration::First,
+                },
             );
         }
         // A permanent case needs positive evidence that all arguments
         // survived decoding, even on a passing run. Do not shrink or retry.
-        ("corpus", [token]) => {
+        ("corpus" | "confirm", [token]) => {
             let choices = decode(token);
             let mut source = Source::replay(choices.clone());
             let input = (program.target.input)(&mut source);
@@ -1133,20 +1205,24 @@ pub fn main(targets: &[Target], hints: Hints, lines: u32) {
             let (verdict, used) = program.run(&choices);
             let mut actual = used.choices();
             choices::trim(&mut actual, choices.len());
+            let mut location = String::new();
             let result = match verdict {
                 _ if actual != choices || used.expanded => None,
                 Verdict::Pass(run) if !run.idle && !run.unchecked => Some("null".into()),
-                Verdict::Fail(bad) if bad.input == input && bad.order.is_empty() => Some(format!(
-                    "[{},{},{}]",
-                    quote(bad.kind),
-                    quote(&bad.message),
-                    bad.result.as_deref().map_or("null".into(), quote)
-                )),
+                Verdict::Fail(bad) if bad.input == input && bad.order.is_empty() => {
+                    location = many::location(many::site(bad.kind).as_deref());
+                    Some(format!(
+                        "[{},{},{}]",
+                        quote(bad.kind),
+                        quote(&bad.message),
+                        bad.result.as_deref().map_or("null".into(), quote)
+                    ))
+                }
                 _ => None,
             };
             if let Some(failure) = result {
                 event(&format!(
-                    "{{\"event\":\"corpus\",\"replay\":{},\"input\":{},\"failure\":{failure}}}",
+                    "{{\"event\":\"corpus\",\"replay\":{},\"input\":{},\"failure\":{failure}{location}}}",
                     quote(token),
                     object(&input)
                 ));
@@ -1169,7 +1245,7 @@ pub fn main(targets: &[Target], hints: Hints, lines: u32) {
                         if first.kind != "requires_panicked" {
                             INPUTS.fetch_add(1, Ordering::Relaxed);
                         }
-                        program.simplify(source, first, number(attempts) as usize, None);
+                        event(&program.simplify(source, first, number(attempts) as usize, None));
                         return;
                     }
                 };

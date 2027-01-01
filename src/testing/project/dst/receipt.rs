@@ -6,7 +6,7 @@ use super::{
 };
 use crate::testing::{
     Failure, Generation, Kind,
-    dst::{CONTROLS, RECEIPT, digest, thread_stage},
+    dst::{CONTROLS, RECEIPT, digest, input_only, thread_stage},
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -99,7 +99,7 @@ fn legacy_receipts_remain_valid_but_inconsistent_seeded_counts_do_not() {
 // New engines must identify both what was controlled and what a retry
 // observed. The original model and threads receipts predate these fields.
 fn async_receipt(engine: &str, event: &Value, counts: &Counts, retry: bool) -> bool {
-    let real = engine == "tokio";
+    let real = input_only(engine);
     if !real && engine != "sim" {
         return true;
     }
@@ -343,8 +343,10 @@ impl Suite {
         event: Value,
     ) -> Result<(), Error> {
         let status = event["status"].as_str().ok_or_else(missing)?;
-        let real = target.property == "tokio";
-        let run_error = if real {
+        let real = input_only(target.property);
+        let run_error = if target.property == "turmoil" {
+            "Turmoil simulation failed to run"
+        } else if real {
             "Tokio property test failed to run"
         } else {
             "DST simulation failed to run"
@@ -473,13 +475,23 @@ impl Suite {
                 run.status = MethodStatus::Failed;
             }
             "not_reproduced" if real && retry => {
-                target.reason =
-                    Some("Tokio input passed on retry, recorded failure was not reproduced".into());
+                target.reason = Some(format!(
+                    "{} input passed on retry, recorded failure was not reproduced",
+                    if target.property == "turmoil" {
+                        "Turmoil"
+                    } else {
+                        "Tokio"
+                    }
+                ));
                 run.reason = target.reason.clone();
             }
             "empty" | "exhausted" | "interrupted" => {
                 let cause = interruption.as_str().unwrap_or(status);
-                let test = if real { "Tokio property test" } else { "DST" };
+                let test = match target.property {
+                    "turmoil" => "Turmoil simulation",
+                    "tokio" => "Tokio property test",
+                    _ => "DST",
+                };
                 target.reason = Some(format!("{test} {cause}"));
                 run.reason = target.reason.clone();
             }
@@ -543,7 +555,7 @@ impl Suite {
         };
         let message = bad["reason"].as_str().ok_or_else(missing)?;
         Ok(Failure {
-            kind: if target.property == "tokio" && message.starts_with("panic: ") {
+            kind: if input_only(target.property) && message.starts_with("panic: ") {
                 Kind::FunctionPanicked
             } else {
                 Kind::InvariantViolated

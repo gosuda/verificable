@@ -1,0 +1,16 @@
+{
+  "report_sha256": "14cd6035325e949fccdc5234756cae1529a86bba90632953e74009b7fb649c8d",
+  "project": "refund-demo",
+  "revision": "8ba22e10e3b30c829585f93a29449095299ed982",
+  "file": "cases/refund_history.rs",
+  "source_sha256": "dd1f4880e4c305640e9db9600315f2e817241bea3f7bcd9e9b0b5aca14293a4f",
+  "build_sha256": "2f0dad2465cc96b7faa18226255eb855583afd5d1599f609b2725bc5f9ca500d",
+  "requirement": "REFUND-1",
+  "record": "refund.model",
+  "tools": {
+    "rustc": "1.100.1",
+    "cargo-hax": "0.5.1",
+    "lean": "4.36.0"
+  },
+  "model": "sequential-v1"
+}

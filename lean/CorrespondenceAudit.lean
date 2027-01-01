@@ -48,6 +48,23 @@ def auditCorrespondence (fn : Name) (hasPre layout : Bool) : CommandElabM Unit :
   let src := Name.str `Verificable.Source label
   if layout then
     let _ ← sourceTheorem (Name.str `Verificable.Source ("layout_" ++ label))
+  -- A shared scalar does not have a separate output in the hax signature.
+  -- In a group of borrows the additional Rust caller reads all places after
+  -- the original call. Check that it calls exactly this target in order.
+  let observer := Name.str ns ("_verificable_after_" ++ label)
+  if let some (.defnInfo caller) := kernel.find? observer then
+    let thm ← sourceTheorem (src ++ `after_eq)
+    let args := (Array.range caller.type.getForallArity).reverse.map mkBVar
+    let body := caller.value.getLambdaBody
+    unless thm.type.isAppOfArity ``Eq 3 && thm.type.getArg! 1 == mkConst observer do
+      throwError "wrong post-call observation theorem for {fn}"
+    let rhs := thm.type.appArg!.getLambdaBody
+    unless body.isAppOfArity `Aeneas.Std.bind 4 &&
+        body.getArg! 2 == mkAppN (mkConst fn) args &&
+        rhs.isAppOfArity `Aeneas.Std.bind 4 &&
+        rhs.getArg! 2 == mkAppN (mkConst (src ++ `body)) args do
+      throwError "wrong post-call observation for {fn}"
+    IO.println s!"VERIFICABLE OBSERVED {fn}"
   let mut parts := #[(fn, "body"), (fn ++ `post, "post")]
   if hasPre then parts := parts.push (fn ++ `pre, "pre")
   for (actual, part) in parts do

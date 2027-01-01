@@ -19,15 +19,18 @@ def check(condition, reason):
 
 
 archive = Path(sys.argv[1])
-release = "0.7.0"
+release = "0.8.0"
 prefix = f"verificable-{release}/"
 tracked = git("ls-tree", "-r", "--name-only", "HEAD", "--", "src", "tests", "lean",
-              "cases", "examples/network.rs", "examples/lean_schedule",
+              "cases", "examples/network.rs", "examples/turmoil", "examples/lean_schedule",
               "examples/refund_schedule", "examples/tokio_refund.rs", "examples/fault_refund.rs",
               "examples/minimal_scenario.rs", "examples/refund_history.rs",
               "examples/refund_recovery.rs", "examples/schedule_cost.rs", "examples/schedule_cost",
+              "examples/storage_crash.rs", "examples/storage_crash_paths.rs",
+              "examples/transactions.rs", "examples/transactions", "examples/allocation", "examples/evidence",
+              "examples/distribution.rs", "examples/stateful_refunds.rs", "examples/targeted.rs",
               "skills/verificable",
-              "demo/quota/quota.rs", "demo/quota/reproduce.sh",
+              "demo/challenge", "demo/quota/quota.rs", "demo/quota/reproduce.sh",
               "demo/check.sh", "demo/grid", "demo/packet", "demo/refund", "demo/seller-balance",
               "README.md", "Cargo.lock", "LICENSE", "NOTICE").decode().splitlines()
 tracked = [path for path in tracked if path != "examples/lean_schedule/.gitignore"]
@@ -43,16 +46,37 @@ with tarfile.open(archive, "r:gz") as package:
     # both the commit and the crate. Keep these proof inputs mandatory.
     correspondence = {
         "lean/Source.lean", "lean/SpecAudit.lean", "lean/CorrespondenceAudit.lean", "lean/Inspect.lean",
+        "lean/Semantics.lean", "lean/SemanticsAudit.lean", "lean/SemanticsTests.lean",
+        "src/correspondence/semantics.rs", "src/correspondence/semantics/lower.rs",
+        "src/correspondence/semantics/tests.rs", "tests/semantics.rs",
+        "src/boolean_contracts.rs", "tests/boolean_post.rs",
         "src/inspect.rs", "src/bin/output/claims.rs", "src/bin/output/goals.rs",
         "src/proof/open.rs", "src/preconditions/diagnostics.rs",
         "src/correspondence.rs", "src/correspondence/eval.rs", "src/correspondence/types.rs",
         "src/correspondence/state.rs", "src/correspondence/state/layout.rs",
         "src/correspondence/state/tests.rs", "src/selection/semantics.rs",
+        "src/correspondence/borrow.rs", "src/input/borrow.rs", "src/methods/fields.rs",
+        "tests/borrow.rs", "tests/borrow/amount.rs",
+        "src/input/minmax.rs", "src/project/minmax.rs", "lean/MinMax.lean",
+        "src/loops/balance.rs", "src/correspondence/eval/balance.rs", "tests/balance.rs",
     }
     nonempty = {m.name[len(prefix):] for m in members if m.size}
     missing = correspondence - nonempty
     check(not missing, f"missing or empty source correspondence modules: {sorted(missing)}")
     testing = {
+        "src/testing/distribution.rs", "src/testing/distribution/report.rs", "tests/distribution.rs",
+        "src/testing/search.rs", "src/testing/search/guide.rs", "tests/search.rs",
+        "src/testing/multiple.rs", "src/testing/harness/rt/many.rs", "tests/multiple.rs",
+        "src/testing/harness/rt/many/feedback.rs", "src/testing/multiple/expressions.rs",
+        "src/testing/multiple/objectives.rs", "src/bin/testing/search.rs",
+        "tests/objectives.rs", "tests/objectives/inputs.rs",
+        "src/bin/testing/examples.rs", "src/testing/corpus/examples.rs",
+        "src/testing/corpus/examples/directory.rs", "src/testing/corpus/examples/replay.rs",
+        "src/testing/corpus/examples/snapshot.rs", "src/testing/corpus/examples/storage.rs",
+        "tests/example_database.rs", "tests/example_database_incremental.rs",
+        "tests/example_database_storage.rs", "tests/examples_cli.rs",
+        "tests/corpus_choice.rs", "src/bin/evidence/input.rs", "src/testing/corpus/import.rs",
+        "src/testing/stateful.rs", "src/testing/stateful/reduce.rs", "tests/stateful.rs",
         "src/testing/coverage.rs", "src/testing/coverage/llvm.rs",
         "src/testing/coverage/mapping.rs", "src/testing/coverage/contracts.rs", "src/bin/testing/coverage.rs",
         "tests/coverage/helper.rs", "tests/fault_resume_inputs.rs",
@@ -67,6 +91,7 @@ with tarfile.open(archive, "r:gz") as package:
         "src/bin/fault/runner/binaries.rs", "tests/fault_observations.rs",
         "src/bin/init/automation/workflow/check.rs", "src/bin/init/automation/workflow/fault.rs",
         "src/incremental.rs", "src/incremental/lean.rs", "src/incremental/storage.rs",
+        "src/incremental/trials.rs", "src/environment.rs", "src/settings.rs", "src/workspace.rs",
         "src/testing/incremental.rs", "src/testing/project/dst/cache.rs",
         "src/bin/mutate/incremental.rs", "src/bin/fault/incremental.rs",
         "src/testing/schedule/reduction.rs", "src/testing/calls.rs", "examples/schedule_cost.rs",
@@ -117,17 +142,31 @@ with tarfile.open(archive, "r:gz") as package:
           and all(path in names for path in examples.values()),
           "missing network, Lean or refund example or packaged example source")
     check("cases/refund_history.rs" in names, "missing sequential refund contract")
-    for name in ("tokio_refund", "fault_refund", "refund_history", "refund_recovery"):
+    for name in ("tokio_refund", "fault_refund", "refund_history", "refund_recovery",
+                 "storage_crash", "storage_crash_paths", "transactions"):
         check(any(e["name"] == name and e["path"] == f"examples/{name}.rs"
                   and e.get("required-features") == ["tokio"] for e in manifest["example"]),
               f"expected {name} behind the tokio feature")
+    check(any(e["name"] == "allocation" and e["path"] == "examples/allocation/main.rs"
+              and e.get("required-features") == ["tokio"] for e in manifest["example"]),
+          "expected the allocation service behind the tokio feature")
     check(manifest["dependencies"]["hax-lib"]["version"] == "=0.5.1",
           "the evidence contracts require the pinned hax-lib dependency")
     features = manifest.get("features", {})
     tokio = manifest["dependencies"].get("tokio", {})
-    check(features.get("tokio") == ["dep:tokio"] and "tokio" not in features.get("default", [])
+    adapters = ("turmoil", "turmoil-net", "turmoil-fs", "turmoil-io-uring")
+    check(set(features.get("tokio", [])) == {f"dep:{name}" for name in ("tokio", *adapters)}
+          and "tokio" not in features.get("default", [])
+          and {"net", "io-util"}.issubset(tokio.get("features", []))
           and tokio.get("optional") is True and tokio.get("version") == "1.26",
           "expected Tokio 1.26 or compatible as an opt-in dependency")
+    unix = manifest["target"]["cfg(unix)"]["dependencies"]
+    for name in adapters:
+        unix_only = name in ("turmoil-fs", "turmoil-io-uring")
+        dep = (unix if unix_only else manifest["dependencies"])[name]
+        check(dep.get("optional") is True and (not unix_only or name not in manifest["dependencies"]),
+              f"unexpected scope for {name}")
+    check("fs" in unix["turmoil-io-uring"]["features"], "ring runtime needs the fs feature")
     check("proptest" not in manifest["dependencies"]
           and manifest["dev-dependencies"]["proptest"]["default-features"] is False
           and manifest["dev-dependencies"]["proptest"]["features"] == ["std"],
@@ -338,6 +377,7 @@ with tarfile.open(archive, "r:gz") as package:
         (dest / "echo.rs").write_text(echo)
         (dest / "id.rs").write_text(identity)
         (dest / "tokio.rs").write_text(replies)
+        (dest / "turmoil.rs").write_bytes(read("examples/turmoil/refund.rs"))
         (dest / "src/main.rs").write_text(consumer)
 print("verified", len(names), "files at", vcs["git"]["sha1"])
 print("archive sha256", hashlib.sha256(archive.read_bytes()).hexdigest())

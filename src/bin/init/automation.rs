@@ -89,10 +89,9 @@ fn project() -> Result<(), Failure> {
     }
     // A linked worktree may have a regular .git file. Ask Git to confirm
     // that the current directory has an empty prefix in that working tree.
-    let git = Command::new("git")
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_COMMON_DIR")
+    let mut git = Command::new("git");
+    verificable::Workspace::project_environment(&mut git);
+    let git = git
         .args(["rev-parse", "--is-inside-work-tree", "--show-prefix"])
         .output()
         .map_err(|e| (3, format!("cannot run git rev-parse: {e}")))?;
@@ -103,7 +102,10 @@ fn project() -> Result<(), Failure> {
     if !inspect("Cargo.toml")?.is_some_and(|m| m.is_file()) {
         return Err(input(cargo_root));
     }
-    let cargo = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+    verificable::Workspace::check_metadata_home().map_err(|e| (3, e.to_string()))?;
+    let mut cargo = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    verificable::Workspace::project_environment(&mut cargo);
+    let cargo = cargo
         .args([
             "metadata",
             "--no-deps",

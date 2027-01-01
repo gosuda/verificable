@@ -14,6 +14,10 @@ fn takes_value(flag: &str) -> bool {
             | "--keep"
             | "--cases"
             | "--miri-cases"
+            | "--max-failures"
+            | "--examples"
+            | "--classify"
+            | "--cover"
             | "--seed"
             | "--replay"
             | "--dst-replay"
@@ -47,7 +51,15 @@ fn reserved(arg: &str) -> bool {
     execution(arg)
         || matches!(
             arg,
-            "doctor" | "scan" | "init" | "update-reduced" | "timeline" | "corpus" | "generalize"
+            "doctor"
+                | "scan"
+                | "challenge"
+                | "evidence"
+                | "init"
+                | "update-reduced"
+                | "timeline"
+                | "corpus"
+                | "generalize"
         )
 }
 
