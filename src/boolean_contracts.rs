@@ -392,6 +392,10 @@ mod tests {
     fn does_not_guess_at_other_guarded_expressions_or_bindings() {
         let source = "#[hax_lib::ensures(|r| r == (y == 0 || x % y == 1))] \
                       fn f(x: u8, y: u8, b: bool) -> bool { b }";
+        // Both literals get their width from the operands. The negative
+        // cases below must each change a contract we would otherwise accept.
+        let normalized = normalize(source).unwrap().unwrap();
+        assert!(normalized.contains("if (y == 0 || x % y == 1)"));
         for (from, to) in [
             ("r ==", "b =="),
             ("r ==", "r !="),
