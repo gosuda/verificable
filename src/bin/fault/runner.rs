@@ -98,7 +98,7 @@ impl Session<'_> {
         let capture = if let Some(probe) = probe {
             fs::write(work.root().join(&probe.site.file), &probe.body)
                 .map_err(|e| tool(e.to_string()))?;
-            let capture = Capture::new(&probe.site.id, plan).map_err(tool)?;
+            let capture = Capture::new_in(work.scratch(), &probe.site.id, plan).map_err(tool)?;
             capture.configure(&mut cmd);
             Some(capture)
         } else {
@@ -385,6 +385,16 @@ pub(super) fn campaign(
         deadline,
         cache,
     };
+    // A cached original must also refer to the selected toolchain's Cargo.
+    if session.cache.key.is_some() {
+        sandbox.prepare_cargo(session.check()?).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::TimedOut {
+                timeout()
+            } else {
+                tool(error.to_string())
+            }
+        })?;
+    }
     session.check()?;
     let Some(original) = original(&mut session, report)? else {
         return Ok(());

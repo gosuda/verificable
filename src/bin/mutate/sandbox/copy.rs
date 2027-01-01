@@ -1,10 +1,10 @@
+use super::Storage;
 use std::{
     ffi::OsStr,
     fs::{self, File},
     io,
     path::{Component, Path, PathBuf},
 };
-use tempfile::TempDir;
 
 fn invalid(path: &Path, reason: &str) -> io::Error {
     io::Error::new(
@@ -13,7 +13,7 @@ fn invalid(path: &Path, reason: &str) -> io::Error {
     )
 }
 
-fn ordinary(path: &Path) -> io::Result<fs::Metadata> {
+pub(super) fn ordinary(path: &Path) -> io::Result<fs::Metadata> {
     let meta = fs::symlink_metadata(path)?;
     #[cfg(windows)]
     {
@@ -38,7 +38,7 @@ fn portable(name: &OsStr) -> Option<&str> {
     })
 }
 
-pub(super) fn snapshot(root: &Path, temp: &Path) -> io::Result<(TempDir, PathBuf)> {
+pub(super) fn snapshot(root: &Path, temp: &Path) -> io::Result<(Storage, PathBuf)> {
     if root.as_os_str().is_empty()
         || root.components().any(|part| match part {
             Component::ParentDir => true,
@@ -90,11 +90,12 @@ pub(super) fn snapshot(root: &Path, temp: &Path) -> io::Result<(TempDir, PathBuf
     let temp = std::path::absolute(temp)?;
     #[cfg(not(windows))]
     let temp = canonical;
-    let dir = builder.tempdir_in(temp)?;
-    let pristine = dir.path().join("pristine");
+    // Start the interruption guard before copying potentially large trees.
+    let storage = Storage::new(builder.tempdir_in(temp)?)?;
+    let pristine = storage.dir.path().join("pristine");
     tree(&root, &pristine)?;
-    fs::create_dir(dir.path().join("target"))?;
-    Ok((dir, pristine))
+    fs::create_dir(storage.dir.path().join("target"))?;
+    Ok((storage, pristine))
 }
 
 fn skip(name: &str) -> bool {

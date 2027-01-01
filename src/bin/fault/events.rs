@@ -9,7 +9,7 @@ mod wire;
 #[cfg(test)]
 mod tests;
 
-use std::{fs, io, process::Command};
+use std::{fs, io, path::Path, process::Command};
 use tempfile::TempDir;
 use verificable::testing::fault::Action;
 use wire::{DIRECTORY, MAX_CALLS, POLICY, PREFIX, SLOT, bounded, open, reservations};
@@ -39,7 +39,16 @@ pub(super) struct Capture {
 }
 
 impl Capture {
+    #[cfg(test)]
     pub fn new(id: &str, injection: Option<(usize, Action)>) -> Result<Self, String> {
+        Self::new_in(&std::env::temp_dir(), id, injection)
+    }
+
+    pub fn new_in(
+        scratch: &Path,
+        id: &str,
+        injection: Option<(usize, Action)>,
+    ) -> Result<Self, String> {
         if id.len() != 64
             || !id
                 .bytes()
@@ -61,8 +70,8 @@ impl Capture {
                 (n, wire::Action::PartialWrite(size), size.to_string())
             }
         };
-        let (dir, policy) =
-            prepare(id, nth, &kind).map_err(|e| format!("cannot create fault capture: {e}"))?;
+        let (dir, policy) = prepare(scratch, id, nth, &kind)
+            .map_err(|e| format!("cannot create fault capture: {e}"))?;
         Ok(Self {
             dir,
             policy,
@@ -162,7 +171,7 @@ impl Capture {
     }
 }
 
-fn prepare(id: &str, nth: usize, kind: &str) -> io::Result<(TempDir, String)> {
+fn prepare(scratch: &Path, id: &str, nth: usize, kind: &str) -> io::Result<(TempDir, String)> {
     let mut builder = tempfile::Builder::new();
     builder.prefix(PREFIX);
     #[cfg(unix)]
@@ -170,7 +179,7 @@ fn prepare(id: &str, nth: usize, kind: &str) -> io::Result<(TempDir, String)> {
         use std::os::unix::fs::PermissionsExt;
         builder.permissions(fs::Permissions::from_mode(0o700));
     }
-    let dir = builder.tempdir_in(std::path::absolute(std::env::temp_dir())?)?;
+    let dir = builder.tempdir_in(std::path::absolute(scratch)?)?;
     let name = wire::capture_name(dir.path()).ok_or(io::ErrorKind::InvalidData)?;
     let policy = format!("{name} {id} {nth} {kind}");
     fs::write(dir.path().join("policy"), format!("{policy}\n"))?;

@@ -1,15 +1,18 @@
 //! Disposable copies for trusted local projects. Build scripts, tools and
 //! tests still run with the user's permissions.
 mod copy;
-mod process;
+#[cfg(unix)]
+mod guard;
+pub(crate) mod process;
 #[cfg(test)]
 mod tests;
+mod toolchain;
 
 use std::{
-    fs,
+    fs, io,
     path::{Path, PathBuf},
     process::Command,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant, SystemTime},
 };
 use tempfile::TempDir;
@@ -21,7 +24,22 @@ pub(crate) struct Sandbox {
 
 struct Storage {
     dir: TempDir,
+    #[cfg(unix)]
+    guard: guard::Scratch,
     last_run: Mutex<Option<SystemTime>>,
+    cargo: OnceLock<Option<toolchain::Official>>,
+}
+
+impl Storage {
+    fn new(dir: TempDir) -> io::Result<Self> {
+        Ok(Self {
+            #[cfg(unix)]
+            guard: guard::Scratch::start(dir.path())?,
+            dir,
+            last_run: Mutex::new(None),
+            cargo: OnceLock::new(),
+        })
+    }
 }
 
 pub(crate) struct Work {
@@ -42,14 +60,11 @@ pub(crate) struct Run {
 
 impl Sandbox {
     pub fn new(root: &Path) -> Result<Self, String> {
-        let (dir, pristine) = copy::snapshot(root, &std::env::temp_dir())
+        let (storage, pristine) = copy::snapshot(root, &std::env::temp_dir())
             .map_err(|e| format!("cannot snapshot Cargo project {}: {e}", root.display()))?;
         Ok(Self {
             pristine,
-            storage: Arc::new(Storage {
-                dir,
-                last_run: Mutex::new(None),
-            }),
+            storage: Arc::new(storage),
         })
     }
 
@@ -80,55 +95,82 @@ impl Work {
         &self.root
     }
 
-    pub fn run(&self, mut command: Command, timeout: Duration) -> Result<Run, String> {
+    pub fn scratch(&self) -> &Path {
+        self.dir.path()
+    }
+
+    pub fn run(&self, command: Command, timeout: Duration) -> Result<Run, String> {
         let start = Instant::now();
+        let remaining = || timeout.saturating_sub(start.elapsed());
         // Cargo can reuse a workspace binary even across different source
         // directories. Only share a cache when every copied input is newer
         // than the previous build. Equal mtimes are ambiguous on coarse clocks.
+        let shared_target = self.storage.dir.path().join("target");
         let shared = self.storage.last_run.try_lock().ok().filter(|last| {
-            last.is_none_or(|end| {
-                self.inputs.iter().all(|file| {
-                    fs::symlink_metadata(file)
-                        .is_ok_and(|m| m.is_file() && m.modified().is_ok_and(|t| t > end))
+            // Never reuse a target redirected by an earlier test.
+            copy::ordinary(&shared_target).is_ok_and(|meta| meta.is_dir())
+                && last.is_none_or(|end| {
+                    self.inputs.iter().all(|file| {
+                        fs::symlink_metadata(file)
+                            .is_ok_and(|m| m.is_file() && m.modified().is_ok_and(|t| t > end))
+                    })
                 })
-            })
         });
         let private;
         let target = if shared.is_some() {
-            self.storage.dir.path().join("target")
+            shared_target
         } else {
             private = tempfile::tempdir_in(self.dir.path())
                 .map_err(|e| format!("cannot create a fresh Cargo target directory: {e}"))?;
             private.path().to_owned()
         };
-        command
-            .current_dir(self.root())
-            .env("PWD", self.root())
-            .env("CARGO_TARGET_DIR", &target)
-            .env("CARGO_BUILD_TARGET_DIR", &target)
-            .env("CARGO_BUILD_BUILD_DIR", &target)
-            // The original and altered trials each need independent evidence.
-            .env("VERIFICABLE_INCREMENTAL", "off")
-            .env_remove("VERIFICABLE_INCREMENTAL_DIR")
-            .env("CARGO_NET_OFFLINE", "true")
-            .env("CARGO_INCREMENTAL", "0")
-            .env("CARGO_TERM_COLOR", "never")
-            .env("CARGO_FORK_AUTO_UPDATE", "0")
-            .env("CARGO_SHARED_DEPS", "0")
-            .env("CARGO_SHARE_WORKSPACE_UNITS", "0")
-            .env("RUSTUP_AUTO_INSTALL", "0")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE");
-        for key in ["TMPDIR", "TMP", "TEMP"] {
-            command.env(key, self.dir.path());
-        }
         let program = command.get_program().to_owned();
-        let result = process::run(command, timeout.saturating_sub(start.elapsed()))
-            .map_err(|e| format!("cannot run {} in the test copy: {e}", program.display()));
+        let result = self
+            .storage
+            .select_cargo(command, remaining)
+            .and_then(|mut command| {
+                configure(&mut command, self.root(), self.scratch(), &target);
+                process::in_copy(command, remaining(), &self.storage)
+            });
         if let Some(mut end) = shared {
             *end = Some(SystemTime::now());
         }
-        result
+        match result {
+            Err(e) if e.kind() == io::ErrorKind::TimedOut => Ok(Run {
+                timed_out: true,
+                ..Run::default()
+            }),
+            Err(e) => Err(format!(
+                "cannot run {} in the test copy: {e}",
+                program.display()
+            )),
+            Ok(run) => Ok(run),
+        }
+    }
+}
+
+fn configure(command: &mut Command, root: &Path, scratch: &Path, target: &Path) {
+    command
+        .current_dir(root)
+        .env("PWD", root)
+        .env("CARGO_TARGET_DIR", target)
+        .env("CARGO_BUILD_TARGET_DIR", target)
+        .env("CARGO_BUILD_BUILD_DIR", target)
+        // The original and altered trials each need independent evidence.
+        .env("VERIFICABLE_INCREMENTAL", "off")
+        .env("VERIFICABLE_CHECK_ACTIVE", "1")
+        .env_remove("VERIFICABLE_INCREMENTAL_DIR")
+        .env("CARGO_NET_OFFLINE", "true")
+        .env("CARGO_INCREMENTAL", "0")
+        .env("CARGO_TERM_COLOR", "never")
+        .env("CARGO_FORK_AUTO_UPDATE", "0")
+        .env("CARGO_SHARED_DEPS", "0")
+        .env("CARGO_SHARE_WORKSPACE_UNITS", "0")
+        .env("RUSTUP_AUTO_INSTALL", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE");
+    for key in ["TMPDIR", "TMP", "TEMP"] {
+        command.env(key, scratch);
     }
 }
