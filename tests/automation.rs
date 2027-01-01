@@ -111,12 +111,48 @@ fn preview_and_write_agree_without_changing_registrations() {
 }
 
 #[test]
+fn check_is_opt_in_and_never_replaces_an_existing_workflow() {
+    let dir = project();
+    let root = dir.path();
+    let preview = run(root, &["--check"], 0).stdout;
+    let plan = json(root, &["--json", "--check"], 0);
+    assert_eq!(plan["status"], "preview");
+    assert_eq!(plan["workflow"].as_str().unwrap().as_bytes(), preview);
+    assert!(!root.join(".github").exists());
+    let install = json(root, &["--check", "--write", "--json"], 0);
+    assert_eq!(install["status"], "installed");
+    assert_eq!(install["workflow"], plan["workflow"]);
+    assert_eq!(
+        json(root, &["--write", "--json", "--check"], 0)["status"],
+        "unchanged"
+    );
+    json(root, &["--write", "--json"], 2);
+    assert_eq!(fs::read(root.join(WORKFLOW)).unwrap(), preview);
+    fs::write(root.join(WORKFLOW), "# user edit\n").unwrap();
+    json(root, &["--check", "--write", "--json"], 2);
+    assert_eq!(fs::read(root.join(WORKFLOW)).unwrap(), b"# user edit\n");
+
+    let other = project();
+    let root = other.path();
+    run(root, &["--write"], 0);
+    let original = fs::read(root.join(WORKFLOW)).unwrap();
+    assert_ne!(original, preview);
+    json(root, &["--check", "--json"], 2);
+    json(root, &["--check", "--write", "--json"], 2);
+    assert_eq!(fs::read(root.join(WORKFLOW)).unwrap(), original);
+}
+
+#[test]
 fn only_the_fixed_destination_and_explicit_write_are_supported() {
     let dir = project();
     let root = dir.path();
     for args in [
         &["--json", "--write", "--write"][..],
         &["--json", "--json", "--write"],
+        &["--check", "--json", "--write", "--check"],
+        &["--check", "--json", "--timeout", "9"],
+        &["--check", "--json", "--limit", "1"],
+        &["--check", "--write", "--json", "--force"],
         &["--write", "--json", "../other.yml"],
         &["--test", "--json"],
         &["--function", "value", "--json"],
@@ -130,6 +166,7 @@ fn only_the_fixed_destination_and_explicit_write_are_supported() {
     let help = String::from_utf8(run(root, &["--help"], 0).stdout).unwrap();
     for marker in [
         WORKFLOW,
+        "--check",
         "--incremental",
         "same-repository PRs",
         "Forks run",
@@ -267,17 +304,34 @@ fn refuse_links_including_dangling_or_identical_files() {
     }
 }
 
-#[test]
-fn pull_request_jobs_are_separate_advisory_and_pinned() {
-    let dir = project();
-    let workflow = String::from_utf8(run(dir.path(), &[], 0).stdout).unwrap();
+fn block(yaml: &str, key: &str, indent: &str) -> String {
+    yaml.split_once(key)
+        .unwrap()
+        .1
+        .lines()
+        .take_while(|line| line.is_empty() || line.starts_with(indent))
+        .map(|line| line.strip_prefix(indent).unwrap_or(line))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn assert_advisory(workflow: &str) {
+    let script = block(workflow, "        run: |\n", "          ");
+    assert!(script.len() < 21_000);
+    // The report contains the CLI's diagnostic for a failed Cargo baseline.
+    // Only check itself should invoke the baseline.
+    assert!(!script.contains("cargo test"));
+    let reporter = block(workflow, "          REPORTER: |\n", "            ");
+    assert!(!reporter.contains("${{"));
     for marker in [
         "on:\n  pull_request:\n\npermissions:\n  contents: read\n",
         "runs-on: ubuntu-latest",
         "continue-on-error: true",
         "timeout-minutes: 40",
         "fail-fast: false",
-        "check: [mutate, fault]",
+        "python3 -I -c \"$REPORTER\"",
+        "limit = 32 * 1024 * 1024",
+        "cache_limit = 256",
         "ref: ${{ github.event.pull_request.head.sha }}",
         "persist-credentials: false",
         "fetch-depth: 0",
@@ -334,19 +388,43 @@ fn pull_request_jobs_are_separate_advisory_and_pinned() {
         "github.token",
         ": write",
         "--lib",
-        "cargo test",
         "cargo verificable test",
         "actions/cache@",
         "upload-artifact",
+        "cargo install cargo-hax",
+        "@VERSION@",
+        "@SAMPLE@",
+        "@REPORTER@",
     ] {
         assert!(!workflow.contains(forbidden), "{forbidden}");
     }
 }
 
+#[test]
+fn pull_request_jobs_are_separate_advisory_and_pinned() {
+    let dir = project();
+    let default = String::from_utf8(run(dir.path(), &[], 0).stdout).unwrap();
+    let combined = String::from_utf8(run(dir.path(), &["--check"], 0).stdout).unwrap();
+    assert_advisory(&default);
+    assert_advisory(&combined);
+    assert!(default.contains("check: [mutate, fault]"));
+    assert!(!default.contains("cargo verificable check "));
+    assert!(combined.contains("check: [check]"));
+    assert!(!combined.contains("cargo verificable mutate "));
+    assert!(!combined.contains("cargo verificable fault "));
+    assert_eq!(combined.matches("cargo install ").count(), 2);
+    let command =
+        "cargo verificable check --in-diff \"$patch\" --limit 5 --timeout 900 --incremental --json";
+    assert_eq!(combined.matches(command).count(), 1);
+}
+
 // Run the actual Bash and Python from the YAML. Only the toolchain installer,
 // wall-clock wrapper and Cargo are stand-ins. Git computes a real PR diff.
 #[cfg(unix)]
+#[path = "automation"]
 mod script {
+    mod check;
+
     use super::*;
     use serde_json::json;
     use std::os::unix::fs::PermissionsExt;
@@ -355,6 +433,7 @@ mod script {
         repo: TempDir,
         runner: TempDir,
         script: String,
+        reporter: String,
         base: String,
         head: String,
         cache_allowed: bool,
@@ -374,6 +453,10 @@ mod script {
 
     impl Job {
         fn new() -> Self {
+            Self::with_args(&[])
+        }
+
+        fn with_args(args: &[&str]) -> Self {
             let repo = project();
             let root = repo.path();
             let base = commit(root);
@@ -384,16 +467,9 @@ mod script {
             fs::write(root.join("tests/other.rs"), "fn other() {}\n").unwrap();
             let head = commit(root);
 
-            let yaml = String::from_utf8(run(root, &[], 0).stdout).unwrap();
-            let script = yaml
-                .split_once("        run: |\n")
-                .unwrap()
-                .1
-                .lines()
-                .take_while(|line| line.is_empty() || line.starts_with("          "))
-                .map(|line| line.strip_prefix("          ").unwrap_or(line))
-                .collect::<Vec<_>>()
-                .join("\n");
+            let yaml = String::from_utf8(run(root, args, 0).stdout).unwrap();
+            let script = block(&yaml, "        run: |\n", "          ");
+            let reporter = block(&yaml, "          REPORTER: |\n", "            ");
             let runner = tempfile::tempdir().unwrap();
             let bin = runner.path().join("bin");
             fs::create_dir(&bin).unwrap();
@@ -416,7 +492,7 @@ mod script {
                 "cargo",
                 r#"
                 test -z "${GITHUB_TOKEN-}${GITHUB_ENV-}${GITHUB_STEP_SUMMARY-}${GITHUB_OUTPUT-}${RUNNER_TEMP-}"
-                test -z "${ACTIONS_RUNTIME_TOKEN-}${CACHE_ALLOWED-}${RESTORED-}"
+                test -z "${ACTIONS_RUNTIME_TOKEN-}${CACHE_ALLOWED-}${RESTORED-}${REPORTER-}"
                 test "$CARGO_HOME" = "$(dirname "$HOME")/cargo"
                 test "$RUSTUP_HOME" = "$(dirname "$HOME")/rustup"
                 echo "$*" >> "$0.calls"
@@ -424,6 +500,7 @@ mod script {
                 case "$1" in
                   install)
                     test -d ./home
+                    if [ "$6" = cargo-mutants ] && [ -e "$0.no-mutants" ]; then exit 1; fi
                     test "$CARGO_TARGET_DIR" = "$(dirname "$HOME")/build"
                     test -z "${VERIFICABLE_INCREMENTAL_DIR-}" ;;
                   fetch)
@@ -436,9 +513,16 @@ mod script {
                     test "$VERIFICABLE_INCREMENTAL_DIR" = "$work/incremental"
                     test -d "$VERIFICABLE_INCREMENTAL_DIR"
                     test "$CARGO_NET_OFFLINE" = true
-                    test "$4 $5" = "--incremental --in-diff"
-                    test "$7 $8 $9 ${10} ${11}" = "--limit 5 --timeout 180 --json"
-                    cp "$6" "$0.patch"
+                    if [ "$2" = check ]; then
+                      test "$#" = 10
+                      test "$3" = "--in-diff"
+                      test "$5 $6 $7 $8 $9 ${10}" = "--limit 5 --timeout 900 --incremental --json"
+                      cp "$4" "$0.patch"
+                    else
+                      test "$4 $5" = "--incremental --in-diff"
+                      test "$7 $8 $9 ${10} ${11}" = "--limit 5 --timeout 180 --json"
+                      cp "$6" "$0.patch"
+                    fi
                     if [ -x "$0.entries" ]; then "$0.entries"; fi
                     cat "$0.report"
                     exit "$(cat "$0.code")" ;;
@@ -449,6 +533,7 @@ mod script {
                 repo,
                 runner,
                 script,
+                reporter,
                 base,
                 head,
                 cache_allowed: true,
@@ -536,6 +621,7 @@ mod script {
                 .env("PATH", format!("{}/bin:/usr/bin:/bin", runner.display()))
                 .env("RUNNER_TEMP", runner)
                 .env("CHECK", check)
+                .env("REPORTER", &self.reporter)
                 .env("BASE_SHA", &self.base)
                 .env("HEAD_SHA", &self.head)
                 .env("CACHE_ALLOWED", self.cache_allowed.to_string())
@@ -1011,6 +1097,17 @@ fn retry() {
         limited["exit_code"] = json!(8);
         limited["summary"]["incomplete"] = json!(1);
         limited["notes"] = json!(["private"]);
+        if limited["remaining"].is_array() {
+            let id = &passing["observations"][1]["id"];
+            limited["remaining"] = json!([
+                {"id":id,"nth":2,"action":"fail"},
+                {"id":id,"nth":2,"action":"lose-response"}
+            ]);
+            limited["summary"]["remaining"] = json!(2);
+            if limited["summary"]["planned"].is_number() {
+                limited["summary"]["planned"] = json!(7);
+            }
+        }
         job.sample(
             "fault",
             8,
@@ -1041,7 +1138,13 @@ fn private() { save().unwrap(); }
         let mut complete = failure;
         complete["sites"].as_array_mut().unwrap().pop();
         complete["observations"].as_array_mut().unwrap().pop();
-        complete["summary"] = fault_summary([1, 1, 2, 2, 0, 2, 0, 0]);
+        for key in ["selected", "discovered", "found", "eligible"] {
+            if complete["summary"][key].is_number() {
+                complete["summary"][key] = json!(1);
+            }
+        }
+        complete["summary"]["not_reached"] = json!(0);
+        complete["summary"]["incomplete"] = json!(0);
         let summary = job.sample(
             "fault",
             7,
@@ -1080,6 +1183,16 @@ fn private() { save().unwrap(); }
             data["summary"]["incomplete"] = json!(1);
             data["summary"]["injected"] = json!(4);
             data["summary"]["passed"] = json!(4);
+            if code != 8 && data["remaining"].is_array() {
+                let mut pending = data["attempts"][4].clone();
+                pending.as_object_mut().unwrap().remove("status");
+                data["timed_out"] = json!(code == 124);
+                data["remaining"] = json!([pending]);
+                data["summary"]["remaining"] = json!(1);
+                if data["summary"]["interrupted"].is_number() {
+                    data["summary"]["interrupted"] = json!(1);
+                }
+            }
             let summary = job.sample("fault", code, &data.to_string(), false, message);
             assert!(summary.contains("incomplete: 1"), "{summary}");
         }

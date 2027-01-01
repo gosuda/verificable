@@ -1,5 +1,5 @@
 //! Install an independent PR workflow. Do not change the manifest, tests or
-//! registrations: the mutation check itself runs the project's Cargo tests.
+//! registrations. The workflow runs the project's existing Cargo tests.
 mod workflow;
 
 use serde_json::{Value, json};
@@ -15,7 +15,7 @@ use tempfile::NamedTempFile;
 
 const PATH: &str = ".github/workflows/verificable-checks.yml";
 const HELP: &str = "\
-cargo verificable init --automation [--write] [--json]
+cargo verificable init --automation [--check] [--json] [--write]
 
 Run at the Git and Cargo project or workspace root. Preview the complete
 .github/workflows/verificable-checks.yml without writing. --write creates
@@ -24,11 +24,16 @@ one report including the proposed workflow. No tests are registered or run.
 
 Review before committing. These advisory GitHub pull request jobs run PR
 build scripts and tests, including from forks, on GitHub-hosted Ubuntu.
-They need a committed Cargo.lock and public dependencies. They sample added
-or edited Rust lines under src/ using the default Cargo scope. A sample
-is not a proof. Do not give these jobs secrets.
+They need a committed Cargo.lock and public dependencies. Do not give
+these jobs secrets. A sample cannot prove a whole project.
 
-Both jobs use --incremental and report how many checks were reused. Only
+By default, two jobs sample mutations and faults on added or edited Rust
+lines under src/. --check runs one job with a shared 900-second budget.
+It reports proofs, properties, simulations, faults and mutations separately.
+Cargo tests and registered simulations cover the workspace. The workflow
+does not install proof tools. Unavailable proofs stay visible as skipped.
+
+All jobs use --incremental and report how many checks were reused. Only
 same-repository PRs can restore and save successful results for the same
 PR, base commit, platform, tool version and check. Forks run the full
 sample without a shared cache. Each run validates its own report.";
@@ -200,10 +205,12 @@ fn publish(staged: NamedTempFile) -> io::Result<()> {
 fn execute(args: &[OsString], workflow: &str) -> Result<&'static str, Failure> {
     let mut write = false;
     let mut json = false;
+    let mut check = false;
     for arg in args {
         match arg.to_str() {
             Some("--write") if !write => write = true,
             Some("--json") if !json => json = true,
+            Some("--check") if !check => check = true,
             _ => return Err(input(HELP)),
         }
     }
@@ -227,7 +234,8 @@ pub(crate) fn run(args: Vec<OsString>) -> Result<(), (u8, String)> {
         println!("{HELP}");
         return Ok(());
     }
-    let workflow = workflow::render();
+    let check = args.iter().any(|arg| arg == "--check");
+    let workflow = workflow::render(check);
     let result = execute(&args, &workflow);
     if args.iter().any(|arg| arg == "--json") {
         let (status, code) = match &result {
