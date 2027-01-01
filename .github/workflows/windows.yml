@@ -15,7 +15,9 @@ permissions:
 jobs:
   windows:
     runs-on: depot-windows-2025-4
-    timeout-minutes: 25
+    # The full suite also builds disposable workspaces to check resume,
+    # repeated fault observations and old/new behavior.
+    timeout-minutes: 45
     defaults:
       run:
         shell: pwsh
