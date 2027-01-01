@@ -280,6 +280,21 @@ fn declarations<'a>(
         add(Definition, "extracted_calls", lhs, vec![]);
         add(Definition, "source_calls", rhs, vec![]);
     }
+    if t.borrow_observer {
+        let observer = format!("subject._verificable_after_{target}");
+        add(
+            Theorem,
+            "source_borrows_eq",
+            format!("{source}.after_eq"),
+            vec![observer.clone(), format!("{source}.body")],
+        );
+        add(
+            Definition,
+            "extracted_borrow_observer",
+            observer,
+            vec![subject.clone()],
+        );
+    }
     if let Some(method) = method {
         add(
             Theorem,

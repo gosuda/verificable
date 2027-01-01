@@ -464,6 +464,7 @@ mod tests {
         Target {
             name: "by".into(),
             arity: 1,
+            borrow_observer: false,
             requires: true,
             precondition: crate::Precondition::Witness(vec![("n".into(), "0".into())]),
             scalar_loop: None,
@@ -620,6 +621,7 @@ mod tests {
         let targets = ["pick", "forward"].map(|name| Target {
             name: name.into(),
             arity: 2,
+            borrow_observer: false,
             requires: false,
             precondition: crate::Precondition::Absent,
             scalar_loop: None,

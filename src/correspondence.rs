@@ -2,6 +2,7 @@
 //! module. The only links to the extraction are the left sides of the
 //! theorems, explicit unfolding hints, and the data types checked by state.
 //! The temporary crate is never the input to this interpreter.
+mod borrow;
 mod eval;
 mod state;
 mod types;
@@ -238,6 +239,9 @@ fn target_script(
         equation(script, name, &model, "pre", &pre, &[]);
     }
     equation(script, name, &model, "post", &post, &[]);
+    if borrow::observe(script, name, &model) != target.borrow_observer {
+        return Err("inconsistent post-call borrow observations".into());
+    }
     Ok(())
 }
 
@@ -317,16 +321,17 @@ pub(crate) fn compiled(targets: &[Target], log: &str) -> Result<(), Error> {
 }
 
 pub(crate) fn audited(targets: &[Target], log: &str) -> Result<(), Error> {
-    for kind in ["SPEC", "CORRESPONDENCE"] {
+    for kind in ["SPEC", "CORRESPONDENCE", "OBSERVED"] {
         let prefix = format!("VERIFICABLE {kind} ");
         let mut seen: Vec<_> = log.lines().filter(|s| s.starts_with(&prefix)).collect();
         let mut expected: Vec<_> = targets
             .iter()
+            .filter(|t| kind != "OBSERVED" || t.borrow_observer)
             .map(|t| format!("{prefix}subject.{}", t.name))
             .collect();
         seen.sort_unstable();
         expected.sort_unstable();
-        if expected.is_empty() || seen != expected {
+        if targets.is_empty() || seen != expected {
             return Err(Error::Evidence(format!(
                 "missing or unexpected {kind} audit records"
             )));

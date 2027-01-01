@@ -48,10 +48,39 @@ def audit (fn : Name) (arity : Nat) (hasPre : Bool) : Elab.Command.CommandElabM 
       throwError "unapproved axiom {ax} in {proof}"
   IO.println s!"VERIFICABLE CHECKED {proof} {String.intercalate "," (axioms.toList.map toString)}"
 
+-- Rebuild the expected receiver and the projections from the returned
+-- receiver together. Consume one argument per scalar leaf, even if the same
+-- structure occurs twice. The depth limit matches the Rust field resolver.
+private def receiverLayout (env : Environment) (owner : Name) (args : Array Expr)
+    (root : Expr) (depth : Nat) : Option (Expr × Array Expr) :=
+  match depth with
+  | 0 => none
+  | depth + 1 => do
+    let info ← getStructureInfo? env owner
+    let some (.ctorInfo ctor) := env.checked.get.find? (owner ++ `mk) | failure
+    let mut sig := ctor.type
+    let mut state := mkConst ctor.name
+    let mut leaves := #[]
+    for field in info.fieldNames do
+      guard sig.isForall
+      let .const ty _ := sig.bindingDomain! | failure
+      let value := mkApp (mkConst (owner ++ field)) root
+      if ty.getPrefix == owner.getPrefix then
+        let (inner, projections) ← receiverLayout env ty (args.extract leaves.size) value depth
+        state := mkApp state inner
+        leaves := leaves ++ projections
+      else
+        let arg ← args[leaves.size]?
+        state := mkApp state arg
+        leaves := leaves.push value
+      sig := sig.bindingBody!
+    guard (!leaves.isEmpty && sig.isConstOf owner)
+    return (state, leaves)
+
 -- Aeneas returns the final receiver alone for a unit write, or a pair of
 -- the result and final receiver for a value-returning write. In either case
 -- the innermost continuation binder (#0) must supply *every* output field.
-private def returnsState (k : Expr) (owner : Name) (fields : Array Name)
+private def returnsState (k : Expr) (fields : Array Expr)
     (hasResult : Bool) : Bool := Id.run do
   let mut next := k
   if hasResult then
@@ -61,8 +90,7 @@ private def returnsState (k : Expr) (owner : Name) (fields : Array Name)
   let ret := next.bindingBody!
   unless ret.isAppOfArity `Aeneas.Std.RustM.ok 2 do return false
   let result := if hasResult then mkBVar 1 else mkConst ``Unit.unit
-  let expected := #[result] ++ fields.map fun field =>
-    mkApp (mkConst (owner ++ field)) (mkBVar 0)
+  let expected := #[result] ++ fields
   let mut tuple := ret.appArg!
   for value in expected.pop do
     unless tuple.isAppOfArity ``Prod.mk 4 && tuple.getArg! 2 == value do return false
@@ -79,12 +107,13 @@ private def forwardsCall (env : Environment) (wrapper method : DefinitionVal) : 
   let owner := if ns == ns.getPrefix ++ `impl then ns.getPrefix else ns
   let receiver := method.type.bindingDomain!.isConstOf owner
   let flat := receiver && !wrapper.type.bindingDomain!.isConstOf owner
-  let fields := ((getStructureInfo? env owner).map (·.fieldNames)).getD #[]
   let args := (Array.range wrapper.type.getForallArity).reverse.map mkBVar
   let mut inputs := args
+  let mut fields := #[]
   if flat then
-    if fields.isEmpty || fields.size > args.size then return false
-    let state := mkAppN (mkConst (owner ++ `mk)) (args.extract 0 fields.size)
+    let some (state, projections) := receiverLayout env owner args (mkBVar 0) 16
+      | return false
+    fields := projections
     inputs := #[state] ++ args.extract fields.size
   unless inputs.size == method.type.getForallArity do return false
   let call := mkAppN (mkConst method.name) inputs
@@ -95,7 +124,7 @@ private def forwardsCall (env : Environment) (wrapper method : DefinitionVal) : 
     let pair := out.isAppOfArity ``Prod 2 && out.appArg!.isConstOf owner
     if pair || out.isConstOf owner then
       return flat && body.isAppOfArity `Aeneas.Std.bind 4 && body.getArg! 2 == call &&
-        returnsState body.appArg! owner fields pair
+        returnsState body.appArg! fields pair
   -- Associated functions and whole-receiver getters forward their inputs
   -- unchanged. A flattened shared receiver was reconstructed above.
   return body == call
