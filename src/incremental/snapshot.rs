@@ -8,6 +8,7 @@ mod tests;
 
 use sha2::{Digest, Sha256};
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{self, Read},
     path::{Component, Path, PathBuf},
@@ -43,7 +44,8 @@ fn snapshot(root: &Path, registered: bool) -> Option<[u8; 32]> {
         hash: Sha256::new_with_prefix(b"verificable.workspace.v1\0"),
         roots: vec![root],
         local_workspace: false,
-        reads_location: false,
+        location_reads: BTreeSet::new(),
+        sources: BTreeMap::new(),
         entries: 20_000,
         bytes: 128 * 1024 * 1024,
         toml_bytes: 4 * 1024 * 1024,
@@ -55,9 +57,10 @@ fn snapshot(root: &Path, registered: bool) -> Option<[u8; 32]> {
     // the path of the actual checkout or a local dependency at build time.
     let mut index = 0;
     while let Some(root) = snapshot.roots.get(index).cloned() {
-        snapshot.reads_location = false;
+        snapshot.location_reads.clear();
+        snapshot.sources.clear();
         snapshot.tree(&root)?;
-        if registered && snapshot.reads_location {
+        if registered && snapshot.reads_location(&root) {
             snapshot.record(b'P', &root)?;
         }
         index += 1;
@@ -86,16 +89,50 @@ struct Snapshot {
     hash: Sha256,
     roots: Vec<PathBuf>,
     local_workspace: bool,
-    reads_location: bool,
+    location_reads: BTreeSet<PathBuf>,
+    sources: BTreeMap<PathBuf, Vec<PathBuf>>,
     entries: usize,
     bytes: u64,
     toml_bytes: usize,
     rust_bytes: usize,
     references: usize,
-    env: std::collections::BTreeSet<String>,
+    env: BTreeSet<String>,
 }
 
 impl Snapshot {
+    // Cargo builds a local dependency's library and build script, skipping
+    // its dev targets. Still bind a dev directory reached by an explicit
+    // crate path, module or include. Every file contributes its bytes.
+    fn reads_location(&self, root: &Path) -> bool {
+        if self.location_reads.is_empty() {
+            return false;
+        }
+        let dev = ["tests", "examples", "benches"].map(|name| root.join(name));
+        let ordinary = |path: &Path| !dev.iter().any(|dir| path.starts_with(dir));
+        if root == self.roots[0] || self.location_reads.iter().any(|dir| ordinary(dir)) {
+            return true;
+        }
+        // Only follow edges originating in compilable code. An unrelated
+        // example can include another example that reads its manifest.
+        let mut pending: Vec<_> = self.sources.keys().filter(|file| ordinary(file)).collect();
+        let mut seen = BTreeSet::new();
+        while let Some(file) = pending.pop() {
+            if !seen.insert(file) {
+                continue;
+            }
+            if !ordinary(file)
+                && let Some(dir) = file.parent()
+                && self.location_reads.iter().any(|read| read.starts_with(dir))
+            {
+                return true;
+            }
+            if let Some(next) = self.sources.get(file) {
+                pending.extend(next);
+            }
+        }
+        false
+    }
+
     fn record(&mut self, kind: u8, relative: &Path) -> Option<()> {
         let name = relative.to_str()?;
         #[cfg(windows)]
@@ -153,7 +190,7 @@ impl Snapshot {
                     (name == "Cargo.toml").then_some(())?;
                     self.manifest(root, path.parent()?, &bytes)?;
                 } else if name.ends_with(".rs") {
-                    self.rust(root, path.parent()?, &bytes)?;
+                    self.rust(root, &path, &bytes)?;
                 } else if dir
                     .file_name()
                     .is_some_and(|d| d.eq_ignore_ascii_case(".cargo"))

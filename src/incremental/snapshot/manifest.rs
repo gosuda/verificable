@@ -83,7 +83,14 @@ impl Snapshot {
                 };
                 for target in targets {
                     if let Some(path) = target.as_table()?.get("path") {
-                        regular(&self.local(root, dir, path.as_str()?)?)?;
+                        let source = self.local(root, dir, path.as_str()?)?;
+                        regular(&source)?;
+                        if key == "lib" {
+                            self.sources
+                                .entry(root.to_owned())
+                                .or_default()
+                                .push(source);
+                        }
                     }
                 }
             }
@@ -105,7 +112,14 @@ impl Snapshot {
     fn package_files(&mut self, root: &Path, dir: &Path, package: &Table) -> Option<()> {
         for key in ["build", "license-file", "license_file", "readme"] {
             if let Some(path) = package.get(key).and_then(Value::as_str) {
-                regular(&self.local(root, dir, path)?)?;
+                let source = self.local(root, dir, path)?;
+                regular(&source)?;
+                if key == "build" {
+                    self.sources
+                        .entry(root.to_owned())
+                        .or_default()
+                        .push(source);
+                }
             }
         }
         Some(())

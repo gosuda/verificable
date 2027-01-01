@@ -62,15 +62,46 @@ fn registered_checkout_paths_matter_only_when_the_program_reads_them() {
         );
         put(root, "helper/Cargo.toml", PACKAGE.replace("app", "helper"));
         put(root, "helper/src/lib.rs", LIB);
+        for file in [
+            "helper/tests/unused.rs",
+            "helper/examples/unused/example.rs",
+            "helper/benches/unused.rs",
+        ] {
+            put(
+                root,
+                file,
+                r#"const ROOT: &str = env!("CARGO_MANIFEST_DIR");"#,
+            );
+        }
+        put(root, "helper/examples/ordinary/shared.rs", LIB);
         put(
             root,
-            "helper/tests/unused.rs",
-            r#"const ROOT: &str = env!("CARGO_MANIFEST_DIR");"#,
+            "helper/examples/ordinary/main.rs",
+            r#"include!("../unused/example.rs");"#,
         );
     }
-    let portable = digest(&a);
-    assert_eq!(portable, digest(&b));
+    assert_eq!(digest(&a), digest(&b));
+    for dir in [&a, &b] {
+        put(
+            dir.path(),
+            "helper/src/lib.rs",
+            r#"#[path="../examples/ordinary/shared.rs"] mod shared;"#,
+        );
+    }
+    assert_eq!(digest(&a), digest(&b));
     for (path, source) in [
+        (
+            "helper/src/lib.rs",
+            r#"#[path="../examples/ordinary/main.rs"] mod entry;"#,
+        ),
+        (
+            "helper/src/lib.rs",
+            r#"include!("../examples/unused/example.rs");"#,
+        ),
+        (
+            "helper/src/lib.rs",
+            r#"#[path="../tests/unused.rs"] mod shared;"#,
+        ),
         (
             "app/tests/verificable_dst.rs",
             r#"const HERE: &str = env!("CARGO_MANIFEST_DIR");"#,
@@ -89,6 +120,17 @@ fn registered_checkout_paths_matter_only_when_the_program_reads_them() {
         }
         assert_eq!(digest(&a), digest(&b));
     }
+    for dir in [&a, &b] {
+        put(
+            dir.path(),
+            "helper/Cargo.toml",
+            format!(
+                "{}[lib]\npath='benches/unused.rs'\n",
+                PACKAGE.replace("app", "helper")
+            ),
+        );
+    }
+    assert_ne!(digest(&a), digest(&b));
 }
 
 #[test]

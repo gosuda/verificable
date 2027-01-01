@@ -30,20 +30,21 @@ impl Snapshot {
             return None;
         }
         // Cargo supplies these values independently of the parent process.
-        // A dependency's own integration tests do not run. Macro templates
-        // (such as dst_test!) expand in the caller, outside this lexical scan.
+        // A dependency's macro templates (such as dst_test!) expand
+        // in the caller, outside this lexical scan.
         if matches!(
             name.as_str(),
             "CARGO_MANIFEST_DIR" | "CARGO_MANIFEST_PATH" | "OUT_DIR" | "CARGO_TARGET_TMPDIR"
-        ) && (root == self.roots[0] || (!template && !dir.starts_with(root.join("tests"))))
+        ) && (root == self.roots[0] || !template)
         {
-            self.reads_location = true;
+            self.location_reads.insert(dir.to_owned());
         }
         self.env.insert(name);
         (self.env.len() <= 1024).then_some(())
     }
 
-    pub(super) fn rust(&mut self, root: &Path, dir: &Path, bytes: &[u8]) -> Option<()> {
+    pub(super) fn rust(&mut self, root: &Path, file: &Path, bytes: &[u8]) -> Option<()> {
+        let dir = file.parent()?;
         let text = std::str::from_utf8(bytes).ok()?;
         if !candidate(text) {
             return Some(());
@@ -109,7 +110,13 @@ impl Snapshot {
                     _ => continue,
                 };
                 let path = syn::parse2::<syn::LitStr>(input.into()).ok()?;
-                self.local(root, dir, &path.value())?;
+                let source = self.local(root, dir, &path.value())?;
+                if id == "path" || id == "include" {
+                    self.sources
+                        .entry(file.to_owned())
+                        .or_default()
+                        .push(source);
+                }
             }
         }
         Some(())
