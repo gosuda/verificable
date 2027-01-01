@@ -92,13 +92,7 @@ pub(super) fn directory() -> Option<PathBuf> {
             Ok(m) if m.is_dir() => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 trusted(dir.parent()?)?;
-                let mut options = fs::DirBuilder::new();
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::DirBuilderExt;
-                    options.mode(0o700);
-                }
-                if let Err(e) = options.create(&dir)
+                if let Err(e) = workspace::private().create(&dir)
                     && e.kind() != io::ErrorKind::AlreadyExists
                 {
                     return None;

@@ -168,7 +168,7 @@ fn ordinary(path: PathBuf) -> PathBuf {
     }
 }
 
-fn private() -> fs::DirBuilder {
+pub(crate) fn private() -> fs::DirBuilder {
     #[allow(unused_mut)]
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
