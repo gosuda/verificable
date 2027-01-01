@@ -228,7 +228,7 @@ jobs:
             --root "$RUNNER_TEMP/mutation-tools"
           export PATH="$RUNNER_TEMP/mutation-tools/bin:$PATH"
           python3 -B -I ci/fork_sandbox.py
-      - name: Exercise a registered proof, property and simulation under faults and edits
+      - name: Check five-method reuse and exercise registered tests under faults and edits
         if: github.job == 'proofs'
         run: |
           export RUSTUP_TOOLCHAIN=1.100.1
