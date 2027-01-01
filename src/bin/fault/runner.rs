@@ -91,6 +91,7 @@ impl Session<'_> {
         &self,
         probe: Option<&Probe<'_>>,
         plan: Option<(usize, Action)>,
+        report: &mut Report,
     ) -> Result<Option<Run>, Failure> {
         self.check()?;
         let work = self.sandbox.fresh().map_err(tool)?;
@@ -108,6 +109,11 @@ impl Session<'_> {
             Trial::Tests(suites) => suites,
             Trial::Unviable if probe.is_some() => return Ok(None),
             Trial::Unviable => return Err(tool("original Cargo project failed to compile")),
+            Trial::BuildFailed(failure) => {
+                let reason = failure.message();
+                report.build = Some(failure);
+                return Err(tool(reason));
+            }
             Trial::Error(reason) => return Err(tool(reason)),
             Trial::Timeout => return Err(timeout()),
         };
@@ -123,11 +129,12 @@ impl Session<'_> {
         &self,
         probe: Option<&Probe<'_>>,
         plan: Option<(usize, Action)>,
+        report: &mut Report,
     ) -> Result<Result<Run, &'static str>, Failure> {
-        let Some(mut first) = self.once(probe, plan)? else {
+        let Some(mut first) = self.once(probe, plan, report)? else {
             return Ok(Err("unviable"));
         };
-        let Some(second) = self.once(probe, plan)? else {
+        let Some(second) = self.once(probe, plan, report)? else {
             return Ok(Err("unstable"));
         };
         Ok(if first == second && first.unambiguous_callers() {
@@ -253,7 +260,7 @@ fn attempt(
     });
     let mut result = Ok(());
     if hit.is_none() {
-        let trials = session.pair(Some(probe), Some((plan.nth, plan.action)));
+        let trials = session.pair(Some(probe), Some((plan.nth, plan.action)), report);
         entry.status = match &trials {
             Err(_) => "interrupted",
             Ok(Err(status)) => status,
@@ -315,7 +322,7 @@ fn observe(
         return Ok(Some(calls));
     }
     let mut entry = Observation::observed(&site.id, &[]);
-    let result = session.pair(Some(probe), None)?;
+    let result = session.pair(Some(probe), None, report)?;
     match &result {
         Err(status) => entry.status = status,
         Ok(run) if !run.succeeded() || !original.matches(&run.suites) => {
@@ -357,7 +364,7 @@ fn original(session: &mut Session<'_>, report: &mut Report) -> Result<Option<Ori
         report.original_tests = original.tests;
         return Ok(Some(original));
     }
-    let Ok(original) = session.pair(None, None)? else {
+    let Ok(original) = session.pair(None, None, report)? else {
         report.incomplete("original Cargo results were unstable");
         return Ok(None);
     };

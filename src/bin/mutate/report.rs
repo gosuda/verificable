@@ -1,7 +1,12 @@
 //! Cargo outcomes determine the mutation score. Standalone evidence stays
 //! separate, including any proof that could not be completed.
 use super::{
-    cargo::Outcome, discover::Mutation, evidence::Evidence, options::Options, suggest::Suggestion,
+    Failure,
+    cargo::{Cause, Outcome},
+    discover::Mutation,
+    evidence::Evidence,
+    options::Options,
+    suggest::Suggestion,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -120,6 +125,10 @@ struct Comparison {
 
 #[derive(Default)]
 pub(super) struct Report {
+    pub options: Option<Options>,
+    pub status: &'static str,
+    pub exit_code: u8,
+    pub failure: Option<Failure>,
     pub baseline: Option<Outcome>,
     pub mutants: Vec<Row>,
     pub skipped: Vec<Value>,
@@ -210,34 +219,59 @@ impl Report {
         }
     }
 
-    pub fn print(
-        &self,
-        options: Option<&Options>,
-        json: bool,
-        status: &str,
-        code: u8,
-        error: Option<&str>,
-    ) {
-        let counts = self.counts();
-        if json {
-            let mut result = json!({
-                "schema": SCHEMA, "command":"mutate", "version":env!("CARGO_PKG_VERSION"),
-                "backend":self.backend,"status":status,"exit_code":code,"error":error,
-                "file_verified":false,"verified":false,
-                "scope":options.map(|o| &o.scope),
-                "selection":options.map(|o| json!({"file":o.file,"diff":o.diff.is_some(),"limit":o.limit,"id":o.id})),
-                "baseline":self.baseline, "summary":counts, "mutants":self.mutants,
-                "skipped":self.skipped, "comparison":self.comparison,
+    pub fn json(&self) -> Value {
+        let options = self.options.as_ref();
+        let failure = self.failure.as_ref();
+        let error = failure.and_then(|e| e.reason.lines().next());
+        let mut result = json!({
+            "schema": SCHEMA, "command":"mutate", "version":env!("CARGO_PKG_VERSION"),
+            "backend":self.backend,"status":self.status,"exit_code":self.exit_code,"error":error,
+            "file_verified":false,"verified":false,
+            "scope":options.map(|o| &o.scope),
+            "selection":options.map(|o| json!({"file":o.file,"diff":o.diff.is_some(),"limit":o.limit,"id":o.id})),
+            "baseline":self.baseline, "summary":self.counts(), "mutants":self.mutants,
+            "skipped":self.skipped, "comparison":self.comparison,
+        });
+        // A caller combining checks can read one cause without guessing
+        // which phase failed. Keep every affected row's own cause too.
+        let trials = self
+            .baseline
+            .iter()
+            .chain(self.mutants.iter().map(|row| &row.cargo));
+        let cause = failure
+            .and_then(|e| e.build.as_ref())
+            .into_iter()
+            .chain(trials.filter_map(|outcome| outcome.build.as_ref()))
+            .map(|failure| failure.cause)
+            .min_by_key(|cause| match cause {
+                Cause::DiskFull => 0,
+                Cause::Unknown => 2,
+                _ => 1,
             });
-            verificable::incremental::annotate(&mut result);
-            println!("{result}");
-            return;
+        if let Some(cause) = cause {
+            result["cause"] = json!(cause);
+        }
+        verificable::incremental::annotate(&mut result);
+        result
+    }
+
+    pub fn print(&self) {
+        let status = self.status;
+        let counts = self.counts();
+        if let Some(failure) = &self.failure
+            && let Some(build) = &failure.build
+        {
+            println!("{}", failure.reason);
+            build.print_stderr();
         }
         if let Some(baseline) = &self.baseline {
             println!(
                 "Original project {} ({} tests). {}",
                 baseline.status, baseline.tests, baseline.reason
             );
+            if let Some(build) = &baseline.build {
+                build.print_stderr();
+            }
             for name in &baseline.failed_tests {
                 println!("  failed {name}");
             }
@@ -246,6 +280,9 @@ impl Report {
             println!("{} {} {}", row.cargo.status, row.id, row.name);
             if status != "listed" {
                 println!("  {}", row.cargo.reason);
+                if let Some(build) = &row.cargo.build {
+                    build.print_stderr();
+                }
                 for test in &row.cargo.failed_tests {
                     println!("  failed {test}");
                 }
@@ -401,6 +438,32 @@ mod tests {
             suggestion: None,
             before: None,
         }
+    }
+
+    #[test]
+    fn a_disk_error_takes_priority_without_overwriting_another_diagnosis() {
+        use crate::mutate::cargo::{BuildFailure, Trial};
+
+        let mut report = Report {
+            discovered: 2,
+            mutants: vec![row("a", "error"), row("b", "error")],
+            ..Report::default()
+        };
+        for (row, stderr) in report
+            .mutants
+            .iter_mut()
+            .zip(["PRIVATE", "No space left on device"])
+        {
+            let failure = Trial::BuildFailed(BuildFailure::from_stderr(stderr.as_bytes()));
+            row.cargo = failure.classify(None, None);
+        }
+        (report.status, report.exit_code) = report.finish();
+        let value = report.json();
+        assert_eq!(value["cause"], "disk_full");
+        assert_eq!(value["mutants"][0]["cause"], "unknown");
+        assert_eq!(value["mutants"][1]["cause"], "disk_full");
+        assert_eq!(value["summary"]["error"], 2);
+        assert!(!value.to_string().contains("PRIVATE"));
     }
 
     #[test]

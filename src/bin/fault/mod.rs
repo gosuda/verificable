@@ -6,7 +6,7 @@ mod runner;
 mod select;
 mod source;
 
-use crate::mutate::sandbox::Sandbox;
+use crate::mutate::{cargo::BuildFailure, sandbox::Sandbox};
 use options::{HELP, Options};
 use serde::Serialize;
 use source::Site;
@@ -55,6 +55,8 @@ struct Attempt {
 struct Report {
     status: &'static str,
     exit_code: u8,
+    #[serde(flatten)]
+    build: Option<BuildFailure>,
     summary: Summary,
     sites: Vec<Site>,
     original_tests: usize,
@@ -140,6 +142,9 @@ impl Report {
         }
         for note in &self.notes {
             println!("{note}");
+        }
+        if let Some(failure) = &self.build {
+            failure.print_stderr();
         }
         let s = &self.summary;
         println!(
