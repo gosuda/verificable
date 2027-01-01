@@ -3,6 +3,10 @@
 //! [`hosts`] owns a Tokio runtime per host. The standalone shims below
 //! use separate state. A socket from one network cannot reach the other.
 
+#[cfg(unix)]
+pub mod disk;
+pub mod network;
+
 /// Multi-host Tokio simulator, including its own `hosts::net` sockets.
 pub use ::turmoil as hosts;
 /// Standalone in-memory filesystem for simulated hosts.
