@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       registry:
-        description: Verify Verificable 0.6.0 from crates.io after publication
+        description: Verify Verificable 0.7.0 from crates.io after publication
         type: boolean
         default: false
 permissions:
