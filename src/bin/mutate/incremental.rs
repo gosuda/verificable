@@ -62,6 +62,7 @@ fn decode(value: &Value, expected: Option<Passed>) -> Option<(Passed, Outcome)> 
         reason: "the same Cargo tests failed with this change twice in a prior run".into(),
         tests: original.tests,
         failed_tests: vec!["<name omitted on reuse>".into(); usize::from(detectors)],
+        build: None,
     };
     Some((original, caught))
 }
@@ -111,6 +112,7 @@ impl Campaign {
             reason: "the same Cargo tests passed twice in a prior run".into(),
             tests: original.tests,
             failed_tests: Vec::new(),
+            build: None,
         });
         for ((_, hit), row) in self.units.iter_mut().zip(&mut report.mutants) {
             row.cargo = hit.take().expect("all mutations were caught");

@@ -121,8 +121,8 @@ impl Library {
         let work = sandbox
             .fresh()
             .map_err(|_| incomplete("Could not create the package discovery copy."))?;
-        let meta = metadata(&work, opts.timeout).map_err(|(code, _)| {
-            if code == 124 {
+        let meta = metadata(&work, opts.timeout).map_err(|error| {
+            if error.code == 124 {
                 incomplete("Cargo metadata timed out.")
             } else {
                 incomplete("Could not determine the package and library with Cargo metadata.")
