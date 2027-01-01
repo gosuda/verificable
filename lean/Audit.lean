@@ -127,14 +127,14 @@ private def scalarLiteral (e : Expr) (ty : Name) (n : Nat) : Bool :=
   (e.getArg! 0).isAppOfArity ``OfNat.ofNat 3 &&
   (e.getArg! 0).getArg! 1 == .lit (.natVal n)
 
-private def loopReturn (e : Expr) (ctor : Name) : Bool :=
+private def loopReturn (e : Expr) (ctor : Name) (result : Expr := mkBVar 0) : Bool :=
   e.isAppOfArity `Aeneas.Std.RustM.ok 2 && e.appArg!.isAppOfArity ctor 3 &&
-    e.appArg!.appArg! == mkBVar 0
+    e.appArg!.appArg! == result
 
-/-- Check the original bound and seed and the wiring of one extracted loop.
-    The proof must use total correctness with failure and divergence forbidden. -/
-def auditLoop (fn : Name) (width : String) (bound : Nat) (argument : Bool)
-    (start : Nat) (ascending : Bool) (step : Nat) : Elab.Command.CommandElabM Unit := do
+-- Both loop forms require a total specification. In particular a continuation
+-- cannot use the divergence alternative of Aeneas.Std.loop_spec.
+private def loopDefinitions (fn : Name) (arity : Nat) :
+    Elab.Command.CommandElabM (DefinitionVal × DefinitionVal × DefinitionVal) := do
   let env ← getEnv
   let kernel := env.checked.get
   let .str ns label := fn | throwError "invalid loop function {fn}"
@@ -143,7 +143,6 @@ def auditLoop (fn : Name) (width : String) (bound : Nat) (argument : Bool)
   let some (.defnInfo spec) := kernel.find? (fn ++ `spec) | throwError "missing spec {fn}"
   let some (.defnInfo loopDef) := kernel.find? iter | throwError "missing loop {iter}"
   let some (.defnInfo body) := kernel.find? (iter ++ `body) | throwError "missing body {iter}"
-  let arity := if argument then 2 else 1
   let args := (Array.range arity).reverse.map mkBVar
   let statement := spec.value.getLambdaBody
   -- A precondition introduces one extra binder in the implication's body.
@@ -157,9 +156,18 @@ def auditLoop (fn : Name) (width : String) (bound : Nat) (argument : Bool)
   unless triple.isAppOfArity `Std.Do.Triple 7 && triple.getArg! 4 == program &&
       triple.appArg!.isAppOfArity `Std.Do.PostCond.noThrow 3 do
     throwError "expected total loop specification for {fn}"
+  checkLeaf env ns body
+  return (decl, loopDef, body)
+
+/-- Check the original bound and seed and the wiring of one extracted loop. -/
+def auditLoop (fn : Name) (width : String) (bound : Nat) (argument : Bool)
+    (start : Nat) (ascending : Bool) (step : Nat) : Elab.Command.CommandElabM Unit := do
+  let arity := if argument then 2 else 1
+  let (decl, loopDef, body) ← loopDefinitions fn arity
+  let args := (Array.range arity).reverse.map mkBVar
   let ty := Name.str `Aeneas.Std width
   let call := decl.value.getLambdaBody
-  unless decl.type.getForallArity == arity && bound < arity && call.isAppOfArity iter 2 &&
+  unless decl.type.getForallArity == arity && bound < arity && call.isAppOfArity loopDef.name 2 &&
       call.getArg! 0 == args[bound]! do
     throwError "wrong loop bound for {fn}"
   if argument then
@@ -173,7 +181,6 @@ def auditLoop (fn : Name) (width : String) (bound : Nat) (argument : Bool)
       run.appArg! == mkBVar 0 && (run.getArg! 2).isLambda &&
       (run.getArg! 2).bindingBody! == mkApp2 (mkConst body.name) (mkBVar 2) (mkBVar 0) do
     throwError "wrong loop wiring for {fn}"
-  checkLeaf env ns body
   let branch := body.value.getLambdaBody
   unless body.type.getForallArity == 2 && branch.isAppOfArity ``ite 5 do
     throwError "unexpected loop body for {fn}"
@@ -189,6 +196,81 @@ def auditLoop (fn : Name) (width : String) (bound : Nat) (argument : Bool)
   unless update.isAppOfArity (if ascending then ``HAdd.hAdd else ``HSub.hSub) 6 &&
       update.getArg! 4 == mkBVar 0 && scalarLiteral update.appArg! ty step do
     throwError "wrong loop update for {fn}"
+  IO.println s!"VERIFICABLE LOOP {fn}"
+
+-- The two checked operations can be written in either order. For
+-- `i + step < n`, Aeneas reuses the successful sum on the true branch.
+inductive BalanceOrder where
+  | indexFirst | balanceFirst | inGuard
+  deriving BEq
+
+private def balancePair (ty : Name) (i remaining : Nat) : Expr :=
+  mkApp4 (mkConst ``Prod.mk [0, 0]) (mkConst ty) (mkConst ty) (mkBVar i) (mkBVar remaining)
+
+private def balanceWiring (env : Environment) (ty : Name) (run : Expr) (body : Name) :
+    Bool := Id.run do
+  unless run.isAppOfArity `Aeneas.Std.loop 4 &&
+      run.getArg! 0 == mkApp2 (mkConst ``Prod [0, 0]) (mkConst ty) (mkConst ty) &&
+      (run.getArg! 1).isConstOf ty && run.appArg! == balancePair ty 1 0 &&
+      (run.getArg! 2).isLambda do return false
+  -- fun pair => match pair with | (i, remaining) => body n i remaining
+  let split := (run.getArg! 2).bindingBody!
+  let some matcher := split.getAppFn.constName? | return false
+  unless Meta.isMatcherCore env matcher && split.getAppNumArgs == 3 &&
+      split.getArg! 1 == mkBVar 0 do return false
+  let k := split.appArg!
+  return k.isLambda && k.bindingBody!.isLambda &&
+    k.bindingBody!.bindingBody! == mkApp3 (mkConst body) (mkBVar 5) (mkBVar 1) (mkBVar 0)
+
+-- Each checked bind puts its result at #0, shifting earlier binders by one.
+private def afterStep (e : Expr) (ty op : Name) (place amount : Nat) : Option Expr := do
+  guard (e.isAppOfArity `Aeneas.Std.bind 4 && e.appArg!.isLambda)
+  let update := e.getArg! 2
+  guard (update.isAppOfArity op 6 && update.getArg! 4 == mkBVar place &&
+    scalarLiteral update.appArg! ty amount)
+  return e.appArg!.bindingBody!
+
+/-- Check the exact initial call, loop state, guard, checked arithmetic,
+    continuation and exit value before accepting a two-variable proof. -/
+def auditBalance (fn : Name) (width : String) (increment decrement : Nat)
+    (order : BalanceOrder) (returnIndex : Bool) : Elab.Command.CommandElabM Unit := do
+  let (decl, loopDef, body) ← loopDefinitions fn 1
+  let ty := Name.str `Aeneas.Std width
+  let call := decl.value.getLambdaBody
+  unless decl.type.getForallArity == 1 && call.isAppOfArity loopDef.name 3 &&
+      call.getArg! 0 == mkBVar 0 && scalarLiteral (call.getArg! 1) ty 0 &&
+      call.appArg! == mkBVar 0 do
+    throwError "wrong balance arguments for {fn}"
+  unless loopDef.type.getForallArity == 3 && body.type.getForallArity == 3 &&
+      balanceWiring (← getEnv) ty loopDef.value.getLambdaBody body.name do
+    throwError "wrong balance wiring for {fn}"
+  let mut branch := body.value.getLambdaBody
+  let shift := if order == .inGuard then 1 else 0
+  if order == .inGuard then
+    let some rest := afterStep branch ty ``HAdd.hAdd 1 increment
+      | throwError "wrong balance guard addition for {fn}"
+    branch := rest
+  unless branch.isAppOfArity ``ite 5 do throwError "missing balance guard for {fn}"
+  let test := branch.getArg! 1
+  let index := if order == .inGuard then mkBVar 0 else mkBVar 1
+  unless test.isAppOfArity ``LT.lt 4 && test.getArg! 2 == index &&
+      test.appArg! == mkBVar (2 + shift) do
+    throwError "wrong balance guard for {fn}"
+  let result := mkBVar (if returnIndex then 1 + shift else shift)
+  unless loopReturn branch.appArg! `Aeneas.Std.ControlFlow.done result do
+    throwError "wrong balance result for {fn}"
+  let more := branch.getArg! 3
+  let first := match order with
+    | .indexFirst => afterStep more ty ``HAdd.hAdd 1 increment
+    | .balanceFirst => afterStep more ty ``HSub.hSub 0 decrement
+    | .inGuard => some more
+  let some next := first | throwError "wrong first balance step for {fn}"
+  let (last, pair) := if order == .balanceFirst then
+      (afterStep next ty ``HAdd.hAdd 2 increment, balancePair ty 0 1)
+    else (afterStep next ty ``HSub.hSub 1 decrement, balancePair ty 1 0)
+  let some ret := last | throwError "wrong second balance step for {fn}"
+  unless loopReturn ret `Aeneas.Std.ControlFlow.cont pair do
+    throwError "wrong balance continuation for {fn}"
   IO.println s!"VERIFICABLE LOOP {fn}"
 
 /-- A direct call must be the entire body. Compare zero-based Rust argument
