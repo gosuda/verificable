@@ -142,7 +142,7 @@ impl<'a> Graph<'a> {
         &self,
         target: &Target,
         unfold: &str,
-        script: &mut String,
+        script: &mut super::Script,
         audit: &mut String,
     ) {
         let name = &target.name;
@@ -202,16 +202,19 @@ run_cmd Verificable.auditSites `subject.{name} {sites}"#
             script,
             r#"
 run_cmd Verificable.prepareDomains `subject.{name} {guarded}
-set_option linter.unusedSimpArgs false in
-theorem «{name}».calls.proof : ∀ {args}, _root_.subject.{name}.calls {args} := by
+set_option linter.unusedSimpArgs false in"#
+        )
+        .unwrap();
+        script.theorem(
+            &format!("{name}.calls"),
+            format_args!(
+                r#"theorem «{name}».calls.proof : ∀ {args}, _root_.subject.{name}.calls {args} := by
   intro {args}
   unfold _root_.subject.{name}.calls _root_.Verificable.requireCall{unfold}
   unfold _root_.subject.{name}.post{pre}
-  simp (config := {{ failIfUnchanged := false }}) only [Aeneas.Std.bind_ok]
-  verificable_goals "{name}.calls" => hax_mvcgen
-    using "vrml""#
-        )
-        .unwrap();
+  simp (config := {{ failIfUnchanged := false }}) only [Aeneas.Std.bind_ok]"#
+            ),
+        );
         writeln!(
             audit,
             "run_cmd Verificable.auditDomains `subject.{name} {guarded}"
