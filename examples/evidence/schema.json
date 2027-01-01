@@ -77,6 +77,25 @@
       "propertyNames": {"$ref": "#/$defs/tag"},
       "additionalProperties": {"$ref": "#/$defs/count"}
     },
+    "pbtObservation": {
+      "type": "object",
+      "required": ["kind", "input", "replay", "reproduced", "from_example"],
+      "properties": {
+        "kind": {"$ref": "#/$defs/tag"},
+        "input": {"type": "object", "additionalProperties": {"type": "string"}},
+        "replay": {"type": "string", "minLength": 1},
+        "reproduced": {"type": "boolean"},
+        "from_example": {"type": "boolean"}
+      }
+    },
+    "pbtCandidates": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/pbtObservation",
+        "properties": {"reproduced": {"const": false}}
+      }
+    },
     "record": {
       "type": "object",
       "required": ["pointer", "method", "status", "subject", "reasons", "assumptions", "uncovered", "counts", "denominators"],
@@ -122,6 +141,25 @@
             "order": {"type": ["array", "null"]},
             "input_encoding": {"$ref": "#/$defs/optionalTag"},
             "replay": {"type": ["string", "null"]},
+            "failures": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 16,
+              "items": {
+                "$ref": "#/$defs/pbtObservation",
+                "properties": {"reproduced": {"const": true}}
+              }
+            },
+            "unstable": {"$ref": "#/$defs/pbtCandidates"},
+            "unconfirmed": {"$ref": "#/$defs/pbtCandidates"},
+            "search_best": {
+              "type": "object",
+              "required": ["score", "replay"],
+              "properties": {
+                "score": {"type": "string", "pattern": "^(0|-?[1-9][0-9]*)$"},
+                "replay": {"type": "string", "minLength": 1}
+              }
+            },
             "trace": {"type": ["string", "null"]},
             "states": {"type": ["string", "null"]}
           }

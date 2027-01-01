@@ -156,6 +156,7 @@ fn settings(report: &Value) -> Option<String> {
         "timeout_seconds",
         "cases",
         "limit",
+        "max_failures",
         "build",
         "code_coverage",
     ] {
@@ -169,6 +170,18 @@ fn settings(report: &Value) -> Option<String> {
     }
     if let Some(scope) = report["resume"].get("scope_sha256") {
         options["scope_sha256"] = scope.clone();
+    }
+    if report.get("max_failures").is_some() {
+        let target = &report["targets"][0];
+        if let Some(labels) = target["distribution"]["labels"].as_array() {
+            options["labels"] = labels
+                .iter()
+                .map(|l| json!([l["label"], l["min_count"], l["min_fraction"]]))
+                .collect();
+        }
+        if let Some(expression) = target["search"].get("expression") {
+            options["target"] = expression.clone();
+        }
     }
     if let Some(targets) = report["targets"].as_array() {
         let selectors: Vec<_> = targets

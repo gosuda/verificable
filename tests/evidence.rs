@@ -1,4 +1,7 @@
 //! Read saved reports with no project, no executable search path and no writes.
+#[path = "evidence/objectives.rs"]
+mod objectives;
+
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{

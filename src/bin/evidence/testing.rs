@@ -1,5 +1,6 @@
 //! Preserve both the target's result and each method it needed. A native
 //! counterexample can coexist with a later timeout or tool failure.
+mod objectives;
 mod scenario;
 
 use super::{
@@ -179,7 +180,9 @@ fn run_record(row: &mut Record, run: &Value, target: &Value, private: bool) -> R
             let controlled = matches!(row.method, "schedules" | "cancellation");
             let order = list(&failure["order"])?;
             check(
-                row.status == "failed"
+                (row.status == "failed"
+                    || target["failures"].is_array()
+                        && matches!(row.status, "missing" | "timeout"))
                     && failure["input"]
                         .as_object()
                         .is_some_and(|o| o.values().all(Value::is_string))
@@ -413,6 +416,7 @@ pub(super) fn file(
         }
         records.push(row);
     }
+    let first = records.len();
     for (i, target) in targets.iter().enumerate() {
         target_records(
             target,
@@ -423,6 +427,7 @@ pub(super) fn file(
             records,
         )?;
     }
+    objectives::adapt(value, path, targets, &mut records[first..], private)?;
     coverage(value, path, &source, records)?;
     Ok((!empty).then_some((code, status)))
 }
@@ -449,7 +454,9 @@ pub(super) fn adapt(
     check(
         value["verified"] == (code == 0)
             && value.get("error").is_some()
-            && value.get("targets").is_none(),
+            && value.get("targets").is_none()
+            && value.get("max_failures").is_none()
+            && value.get("failure_from_example").is_none(),
     )?;
     let priority = [124, 3, 2, 7, 1, 8, 6, 0];
     let mut selected = Vec::new();
