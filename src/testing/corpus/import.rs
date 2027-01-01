@@ -170,6 +170,57 @@ fn check_counts(method: &Value, observations: u64, guards: u64) -> Result<(), Er
     Ok(())
 }
 
+// Only observations contributed by saved inputs can be absent from the
+// generator's counters. A stored tape that a new sample found as well
+// contributes its fresh witness, just once.
+fn example_replays<'a>(
+    report: &Value,
+    item: &'a Value,
+    failures: &[Value],
+) -> Result<HashSet<&'a str>, Error> {
+    let mut replays = HashSet::new();
+    if item.get("example_replays").is_some() {
+        for token in list(item, "example_replays")? {
+            if !replays.insert(token.as_str().ok_or_else(bad_report)?) {
+                return Err(bad_report());
+            }
+        }
+        if replays.is_empty() {
+            return Err(bad_report());
+        }
+    }
+    let primary = failures.first().ok_or_else(bad_report)?;
+    let prior = replays.contains(text(primary, "replay")?);
+    if report.get("failure_from_example") != prior.then_some(&Value::Bool(true)) {
+        return Err(bad_report());
+    }
+    if replays.is_empty() {
+        return Ok(replays);
+    }
+    let count = |key: &str| report["examples"][key].as_u64().ok_or_else(bad_report);
+    let candidates = count("replayed")?
+        .checked_sub(count("passed")?)
+        .ok_or_else(bad_report)?;
+    let remaining = ["same_failure", "different_failure", "stale"]
+        .into_iter()
+        .try_fold(candidates, |n, k| {
+            n.checked_sub(count(k)?).ok_or_else(bad_report)
+        })?;
+    let unverified = count("unreproduced")?;
+    let confirmed = failures
+        .iter()
+        .filter(|f| f["replay"].as_str().is_some_and(|s| replays.contains(s)))
+        .count() as u64;
+    if remaining != 0
+        || unverified > candidates
+        || confirmed > candidates - unverified
+        || (replays.len() as u64).saturating_sub(confirmed) > unverified
+    {
+        return Err(bad_report());
+    }
+    Ok(replays)
+}
+
 // Validate the whole list before choosing a row. The other two lists are
 // observations only, even when a run also contains confirmed failures.
 fn multiple<'a>(
@@ -202,6 +253,8 @@ fn multiple<'a>(
     }
     let function = text(item, "name")?;
     let mut seen = HashSet::new();
+    let mut replays = example_replays(report, item, failures)?;
+    let mut fresh = 0;
     let mut guards = 0;
     for (rows, confirmed) in [
         (failures, true),
@@ -209,13 +262,18 @@ fn multiple<'a>(
         (list(item, "unconfirmed")?, false),
     ] {
         for row in rows {
+            let replay = text(row, "replay")?;
+            let saved = replays.remove(replay);
+            if saved && row["shrunk"] != false {
+                return Err(bad_report());
+            }
+            fresh += u64::from(!saved);
             match file_failure(row, confirmed)? {
-                Kind::RequiresPanicked if item["requires"] == true => guards += 1,
+                Kind::RequiresPanicked if item["requires"] == true => guards += u64::from(!saved),
                 Kind::FunctionPanicked | Kind::EnsuresPanicked => {}
                 Kind::EnsuresViolated if row["message"] == "" => {}
                 _ => return Err(bad_report()),
             }
-            let replay = text(row, "replay")?;
             let token = store::arguments(function, replay)?;
             if replay.len() > 24_000
                 || !seen.insert(replay)
@@ -225,7 +283,10 @@ fn multiple<'a>(
             }
         }
     }
-    check_counts(method, seen.len() as u64, guards)?;
+    if !replays.is_empty() {
+        return Err(bad_report());
+    }
+    check_counts(method, fresh, guards)?;
     let primary = &item["failure"];
     match number {
         Some(n) if failures.first() == Some(primary) => {

@@ -1130,6 +1130,9 @@ results for eligible safe, synchronous PBT targets. Inspect `examples`
 for stale inputs, changed failures and unsaved cases. A historical failure
 can override a passing new sample. Check `failure_from_example` on a
 multi-failure or measured search. Only fresh draws contribute to labels.
+Use `targets[].example_replays` to identify observations contributed by
+history alone. Save confirmed cases from either source by their position
+in `failures`. Leave unstable and unconfirmed observations out.
 
 The canonical path, concrete function and edition identify up to 16 recent
 inputs per target. A run selects at most 128 and shares one timeout.

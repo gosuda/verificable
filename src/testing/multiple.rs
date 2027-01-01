@@ -49,6 +49,9 @@ pub struct MultipleReport {
     pub examples: Summary,
     /// The primary failure came from history and was missed by the new draws.
     pub from_example: bool,
+    /// Tokens of reported observations contributed only by the private
+    /// examples. Their attempts are outside the fresh sampling budget.
+    pub example_replays: Vec<String>,
 }
 
 impl Deref for MultipleReport {
@@ -76,6 +79,9 @@ impl MultipleReport {
             target["failures"] = self.failures.iter().map(Failure::json).collect();
             target["unstable"] = self.unstable.iter().map(Failure::json).collect();
             target["unconfirmed"] = self.unconfirmed.iter().map(Failure::json).collect();
+            if !self.example_replays.is_empty() {
+                target["example_replays"] = serde_json::json!(self.example_replays);
+            }
             if let Some(distribution) = &self.distribution {
                 target["distribution"] = distribution.json();
                 target["distribution"]["undefined"] = self.undefined_labels.into();
@@ -167,6 +173,7 @@ impl MultipleReport {
         {
             self.from_example = true;
             self.report.targets[0].failure = Some(failure.clone());
+            self.example_replays.push(failure.replay.clone());
             self.failures.push(failure);
             if self.report.error.is_none() {
                 self.report.targets[0].status = Status::Failed;
@@ -174,6 +181,8 @@ impl MultipleReport {
             }
         }
         if !unstable.is_empty() {
+            self.example_replays
+                .extend(unstable.iter().map(|failure| failure.replay.clone()));
             self.unstable.append(&mut unstable);
             let target = &mut self.report.targets[0];
             if target.status == Status::Tested {
@@ -350,6 +359,7 @@ impl Tester {
             score: None,
             examples: Summary::default(),
             from_example: false,
+            example_replays: Vec::new(),
         };
         let target = &result.targets[0];
         if target.status == Status::Unsupported {

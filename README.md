@@ -2136,10 +2136,12 @@ cargo verificable test --examples "$HOME/.cache/fee-cases" --function fee src/li
   passes, stale inputs, same or different failures, unconfirmed outcomes
   and storage counts. Check `not_saved` before relying on a future replay.
   With labels, a score or `--max-failures`, the new search still runs.
-  Only its draws contribute to measurements. If it misses every failure,
-  `failure_from_example: true` identifies a confirmed historical failure
-  that still fails the command. After edits, several tapes can lead to one
-  site. Use the reviewed corpus below for permanent regression tests.
+  Only its draws contribute to measurements. The optional
+  `targets[].example_replays` lists tokens that supplied observations
+  from history alone. A fresh witness takes priority for the same cause.
+  If the primary failure came from history, the report includes
+  `failure_from_example: true`. You can save a confirmed example as a
+  regression test even if the new draws never reached that failure.
 
 ### Keep a failure as a regression test
 

@@ -117,6 +117,69 @@ fn a_panic_in_the_guard_is_confirmed_without_an_admitted_input() {
 }
 
 #[test]
+#[cfg(any(unix, windows))]
+fn a_saved_guard_panic_is_importable_even_when_no_new_draw_panics() {
+    let home = verificable::Workspace::create(None).unwrap();
+    let project = home.dir().join("project");
+    fs::create_dir(&project).unwrap();
+    let source = "#[hax_lib::requires(1 / (x ^ 13) <= 1)] pub fn classify(x: i32) {}";
+    fs::write(project.join("input.rs"), source).unwrap();
+    let sample = |cases: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_cargo-verificable"))
+            .current_dir(&project)
+            .args([
+                "verificable",
+                "test",
+                "--json",
+                "--pbt",
+                "--function",
+                "classify",
+            ])
+            .args(["--max-failures", "2", "--cases", cases, "--examples"])
+            .arg(home.dir().join("history"))
+            .arg("input.rs")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(7), "{output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let original = sample("256");
+    assert_eq!(original["examples"]["saved"], 1);
+    let report = sample("1");
+    assert_eq!(report["failure_from_example"], true);
+    let target = &report["targets"][0];
+    let method = &target["methods"][0];
+    assert_eq!(target["failure"]["kind"], "requires_panicked");
+    assert_eq!(target["failure"]["input"]["x"], "13");
+    assert_eq!(method["inputs"], method["attempts"]);
+    let save = |value: &Value, exit| {
+        fs::write(project.join("report.json"), value.to_string()).unwrap();
+        cli(&project, &[SAVE, FILE, &["--failure", "1"]], exit)
+    };
+    save(&report, 0);
+    assert_eq!(
+        cli(&project, &[&["run"], FILE], 7)["cases"][0]["outcome"],
+        "same_failure"
+    );
+    assert_eq!(
+        target["example_replays"],
+        json!([target["failure"]["replay"]])
+    );
+    for (path, value) in [
+        ("/failure_from_example", json!(false)),
+        ("/targets/0/example_replays", json!([])),
+        ("/targets/0/example_replays", json!(["v1-00"])),
+        ("/targets/0/example_replays", json!(["v1-1a", "v1-1a"])),
+        ("/examples/replayed", json!(0)),
+        ("/examples/unreproduced", json!(1)),
+    ] {
+        let mut edit = report.clone();
+        *edit.pointer_mut(path).unwrap() = value;
+        save(&edit, 2);
+    }
+}
+
+#[test]
 fn the_last_choice_keeps_the_concrete_call_and_edition() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
