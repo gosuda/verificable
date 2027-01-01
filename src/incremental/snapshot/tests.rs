@@ -219,6 +219,51 @@ fn members_inherited_dependencies_and_external_transitive_paths() {
 }
 
 #[test]
+fn member_globs_require_a_literal_directory_below_the_workspace() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("app");
+    put(&root, "crates/alpha/Cargo.toml", "[package]\nname='alpha'");
+    put(&root, "crates/alpha/src/lib.rs", LIB);
+    put(&root, "target/alpha/Cargo.toml", "[package]\nname='output'");
+    put(&root, ".git/alpha/Cargo.toml", "[package]\nname='hidden'");
+    put(temp.path(), "alpha/Cargo.toml", "[package]\nname='outside'");
+    project(
+        &root,
+        "[workspace]\nmembers=['crates/*']\ndefault-members=['crates/al*']",
+    );
+    digest(&root);
+    for member in [
+        "*",
+        "a*",
+        "./a*",
+        "../a*",
+        "crates/../a*",
+        "target/a*",
+        ".git/a*",
+        "missing/a*",
+        "crates/**",
+        "crates/a*b*",
+        "crates/?*",
+        "crates/[ab]*",
+        "crates/.*",
+        "crates/..*",
+    ] {
+        project(&root, &format!("[workspace]\nmembers=['{member}']"));
+        assert_eq!(workspace(&root), None, "{member}");
+    }
+    let absolute = temp.path().join("a*");
+    project(&root, &format!("[workspace]\nmembers=[{absolute:?}]"));
+    assert_eq!(workspace(&root), None);
+    #[cfg(unix)]
+    {
+        project(&root, "[workspace]\nmembers=['crates/a*']");
+        digest(&root);
+        std::os::unix::fs::symlink(temp.path().join("alpha"), root.join("crates/alias")).unwrap();
+        assert_eq!(workspace(&root), None);
+    }
+}
+
+#[test]
 fn absolute_dev_dependency_is_hashed_in_each_copy() {
     let dir = tempfile::tempdir().unwrap();
     let dep = dir.path().join("local library");
@@ -335,6 +380,52 @@ fn explicit_rust_inputs_cannot_escape_or_use_excluded_outputs() {
         put(&root, "src/lib.rs", source);
         assert_eq!(workspace(&root), None, "{source}");
     }
+}
+
+#[test]
+fn literal_environment_reads_accept_one_trailing_comma_and_decline_ambiguous_tails() {
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    for root in [a.path(), b.path()] {
+        project(root, "[workspace]\n");
+    }
+    for read in [
+        r#"std::env::var("CARGO_MANIFEST_DIR",)"#,
+        r#"std::env::r#var_os /* flag */ (r"CARGO_MANIFEST_PATH",)"#,
+        r#"std::env::var_os(&"CARGO_MANIFEST_DIR",)"#,
+    ] {
+        for root in [a.path(), b.path()] {
+            put(root, "src/lib.rs", format!("fn f() {{ let _ = {read}; }}"));
+        }
+        assert_eq!(digest(a.path()), digest(b.path()));
+        assert_ne!(
+            super::registered_workspace(a.path()).unwrap(),
+            super::registered_workspace(b.path()).unwrap(),
+            "{read}"
+        );
+    }
+    for read in [
+        r#"std::env::var("STRICT ".trim())"#,
+        r#"std::env::var_os("STRICT", "EXTRA")"#,
+        r#"std::env::var("BAD=KEY",)"#,
+        r#"std::env::var(("STRICT"),)"#,
+        r#"std::env::var_os::<&str>("STRICT",)"#,
+        r#"(std::env::var)("STRICT",)"#,
+        r#"((std::env::var_os))("STRICT",)"#,
+    ] {
+        put(
+            a.path(),
+            "src/lib.rs",
+            format!("fn f() {{ let _ = {read}; }}"),
+        );
+        assert_eq!(workspace(a.path()), None, "{read}");
+    }
+    put(
+        a.path(),
+        "src/lib.rs",
+        "fn f(var:&str) { let _ = std::env::var_os(var); }",
+    );
+    digest(a.path());
 }
 
 #[test]

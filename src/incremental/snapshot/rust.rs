@@ -24,7 +24,40 @@ fn candidate(text: &str) -> bool {
         })
 }
 
+fn punct(ch: char) -> impl Fn(&TokenTree) -> bool {
+    move |t| matches!(t, TokenTree::Punct(p) if p.as_char() == ch)
+}
+
 impl Snapshot {
+    fn runtime_environment(
+        &mut self,
+        args: TokenStream,
+        root: &Path,
+        dir: &Path,
+        template: bool,
+    ) -> Option<()> {
+        let mut args = args.into_iter().skip_while(punct('&'));
+        let Some(first) = args.next() else {
+            return Some(());
+        };
+        // A group can hide a literal. Leave dynamic names such as
+        // var_os(key) to the caller's cache epoch as before.
+        if matches!(first, TokenTree::Group(_)) {
+            return None;
+        }
+        let Ok(name) = syn::parse2::<syn::LitStr>(first.into()) else {
+            return Some(());
+        };
+        // A literal may have a trailing comma. An expression starting
+        // with a literal can name a different key.
+        match args.next() {
+            None => {}
+            Some(TokenTree::Punct(p)) if p.as_char() == ',' && args.next().is_none() => {}
+            _ => return None,
+        }
+        self.environment(name.value(), root, dir, template)
+    }
+
     fn environment(&mut self, name: String, root: &Path, dir: &Path, template: bool) -> Option<()> {
         if name.is_empty() || name.contains(['\0', '=']) {
             return None;
@@ -51,25 +84,41 @@ impl Snapshot {
         }
         self.rust_bytes = self.rust_bytes.checked_sub(text.len())?;
         (text.len() <= 1024 * 1024).then_some(())?;
-        let mut pending = vec![(text.parse::<TokenStream>().ok()?, false, false)];
-        while let Some((stream, attribute, template)) = pending.pop() {
+        let mut pending = vec![(text.parse::<TokenStream>().ok()?, false, false, false)];
+        while let Some((stream, attribute, template, callee)) = pending.pop() {
             let mut tokens = stream.into_iter().peekable();
             while let Some(token) = tokens.next() {
                 if let TokenTree::Group(group) = token {
+                    // The function name can be wrapped in more than one
+                    // group, as in ((std::env::var))("STRICT").
+                    let called = match tokens.peek() {
+                        Some(TokenTree::Group(args)) => args.delimiter() == Delimiter::Parenthesis,
+                        None => callee,
+                        _ => false,
+                    };
                     let attr = attribute || group.delimiter() == Delimiter::Bracket;
-                    pending.push((group.stream(), attr, template));
+                    pending.push((group.stream(), attr, template, called));
                     continue;
                 }
                 let TokenTree::Ident(id) = token else {
                     continue;
                 };
                 let id = id.unraw();
-                if (id == "var" || id == "var_os")
-                    && let Some(TokenTree::Group(args)) = tokens.peek()
-                    && args.delimiter() == Delimiter::Parenthesis
-                    && let Ok(name) = syn::parse2::<syn::LitStr>(args.stream())
-                {
-                    self.environment(name.value(), root, dir, template)?;
+                if id == "var" || id == "var_os" {
+                    if let Some(TokenTree::Group(args)) = tokens.peek()
+                        && args.delimiter() == Delimiter::Parenthesis
+                    {
+                        self.runtime_environment(args.stream(), root, dir, template)?;
+                    } else if callee && tokens.peek().is_none()
+                        || tokens.next_if(punct(':')).is_some()
+                            && tokens.next_if(punct(':')).is_some()
+                            && tokens.next_if(punct('<')).is_some()
+                    {
+                        // Parentheses or explicit type arguments separate
+                        // the name from the call. Decline ambiguous reads.
+                        return None;
+                    }
+                    continue;
                 }
                 let Some(TokenTree::Punct(op)) = tokens.peek() else {
                     continue;
@@ -85,7 +134,7 @@ impl Snapshot {
                         self.environment(name.value(), root, dir, template)?;
                         if args.next().is_some() {
                             // env! can include a custom diagnostic.
-                            pending.push((args.collect(), false, template));
+                            pending.push((args.collect(), false, template, false));
                         }
                         continue;
                     }
@@ -93,7 +142,7 @@ impl Snapshot {
                         let TokenTree::Group(body) = tokens.nth(2)? else {
                             return None;
                         };
-                        pending.push((body.stream(), false, true));
+                        pending.push((body.stream(), false, true, false));
                         continue;
                     }
                     '!' if id == "include" || id == "include_str" || id == "include_bytes" => {
