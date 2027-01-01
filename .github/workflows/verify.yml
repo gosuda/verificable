@@ -27,7 +27,9 @@ jobs:
   suites:
     name: ${{ github.event_name == 'pull_request' && 'Rust and external projects' || 'Rust, proofs and external projects' }}
     runs-on: depot-ubuntu-24.04-4
-    timeout-minutes: 75
+    # Push and registry jobs run both toolchains and the full proof matrix
+    # in sequence. PRs split that work between two runners.
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 75 || 100 }}
     outputs:
       rust: ${{ steps.msrv.outcome == 'success' && steps.bootstrap.outcome == 'success' && steps.tokio.outcome == 'success' && steps.registrations.outcome == 'success' }}
       replay: &replayed ${{ steps.cold.outcome == 'success' && steps.diagnostics.outcome == 'success' && steps.spec.outcome == 'success' && steps.source.outcome == 'success' && steps.translation.outcome == 'success' }}

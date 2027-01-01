@@ -26,13 +26,22 @@ pub fn route(n: u8) -> u8 {
 """
 
 
+INDEPENDENT = """#[hax_lib::ensures(|r| r == n)]
+pub fn left(n: u8) -> u8 { 0 }
+#[hax_lib::ensures(|r| r == n)]
+pub fn right(n: u8) -> u8 { 1 }
+#[hax_lib::ensures(|r| r == 0)]
+pub fn joined(n: u8) -> u8 { if n < 10 { left(n) } else { right(n) } }
+"""
+
+
 def run(root, code, *flags):
     cmd = ["cargo", "verificable", *flags, "--json"]
     result = subprocess.run(cmd, cwd=root, stdout=subprocess.PIPE)
     if result.returncode != code:
         raise SystemExit(f"{cmd} returned {result.returncode}, expected {code}: {result.stdout[:1024]!r}")
     data = json.loads(result.stdout)
-    verified = code == 0 and ("--prove" in flags or "--inspect" in flags)
+    verified = code == 0 and (flags[0] != "inventory" or "--prove" in flags)
     if data["exit_code"] != code or data["verified"] is not verified:
         raise SystemExit(f"wrong verdict for {cmd}")
     print(*flags, data["status"], flush=True)
@@ -129,6 +138,59 @@ def calls(root):
     expect("20" in names["subject.keep.pre"]["value"], "missing reviewed precondition")
 
 
+def independent_goals(root):
+    source = root / "branches.rs"
+    source.write_text(INDEPENDENT)
+    failed = run(root, 1, "--function", "joined", "--inspect", source.name)
+    expect(failed["replayed"] == 0 and not failed["theorems"] and "inspection" not in failed,
+           "a failed component exposed a theorem")
+    goals = failed["open_goals"]
+    paths = {"left": ["joined", "left"], "right": ["joined", "right"], "joined": ["joined"]}
+    rows = goals["obligations"]
+    expect(goals["origin"] == "local" and len(rows) == len(paths)
+           and {row["target"]: row["path"] for row in rows} == paths,
+           "lost an independent helper or the caller's own open goal")
+    for row in rows:
+        name = row["target"]
+        expect(row["declaration"] == f"subject.{name}.spec.proof"
+               and f"pub fn {name}(" in locate(INDEPENDENT, row["range"]),
+               "attributed an open goal to the wrong declaration")
+        calls = [locate(INDEPENDENT, site["range"]) for site in row["via"]]
+        expect(calls == ([] if name == "joined" else [f"{name}(n)"]), "wrong branch")
+
+
+def changed_component(root):
+    # The older success must still exist when both equal-length edits are
+    # checked. Keep a disjoint theorem ahead of the changed one in the file.
+    original = """#[hax_lib::ensures(|r| r == n)]
+pub fn carry(n: u8) -> u8 { n }
+
+#[hax_lib::ensures(|r| r <= 5)]
+pub fn ceiling(n: u8) -> u8 { if n > 5 { 5 } else { n } }
+"""
+    path = root / "parts.rs"
+    path.write_text(original)
+    initial = run(root, 0, "--fresh", path.name)
+    stats = initial["incremental"]
+    expect(stats["replayed_now"] == 2 and stats["stored"] == 2, "missing two independent proofs")
+    for source in (original.replace("<= 5", "<= 4"), original.replace("{ 5 }", "{ 6 }")):
+        expect(source != original and len(source) == len(original), "invalid test edit")
+        path.write_text(source)
+        failed = run(root, 1, path.name)
+        stats = failed["incremental"]
+        expect([(unit["name"], unit["status"]) for unit in stats["units"]]
+               == [("carry", "reused"), ("ceiling", "executed")] and stats["stored"] == 0,
+               "the changed component was reused or the unrelated proof was lost")
+        obligation, = failed["open_goals"]["obligations"]
+        expect(obligation["target"] == "ceiling" and not failed["theorems"] and failed["replayed"] == 0,
+               "a stale proof was promoted after a contract or body edit")
+    path.write_text(original)
+    again = run(root, 0, path.name)
+    stats = again["incremental"]
+    expect(stats["reused_theorems"] == 2 and stats["replayed_now"] == 0
+           and again["theorems"] == initial["theorems"], "restoring the source changed its evidence")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--inventory", action="store_true")
@@ -138,3 +200,5 @@ if __name__ == "__main__":
             inventory(Path(tmp))
         else:
             calls(Path(tmp))
+            independent_goals(Path(tmp))
+            changed_component(Path(tmp))
