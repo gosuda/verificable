@@ -49,7 +49,7 @@ jobs:
           - host: aarch64-apple-darwin
             runner: depot-macos-15
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 75
+    timeout-minutes: 90
     env:
       GIT_TERMINAL_PROMPT: "0"
       CARGO_TERM_COLOR: never
@@ -93,6 +93,16 @@ jobs:
         run: |
           bash ci/bootstrap.sh | tee "$RUNNER_TEMP/stable.log"
           python3 ci/repository.py "$RUNNER_TEMP/stable.log"
+      - name: Repeat isolation checks with the toolchain's official Cargo
+        run: |
+          sysroot=$(rustup run 1.100.1 rustc --print sysroot)
+          export PATH="$sysroot/bin:$PATH"
+          cargo --version | grep -Fx 'cargo 1.100.1 (3acc79c0c 2026-11-05)'
+          cargo test --locked --lib --target-dir "$RUNNER_TEMP/official-isolation" -- \
+            project::isolation:: environment::tests:: settings::tests:: workspace::tests:: \
+            | tee "$RUNNER_TEMP/isolation.log"
+          grep -F 'test project::isolation::only_the_official_extraction_tools_run ... ok' "$RUNNER_TEMP/isolation.log"
+          grep -F 'test project::isolation::an_archive_that_differs_from_the_lock_never_reaches_a_compiler ... ok' "$RUNNER_TEMP/isolation.log"
       - name: Catch Rust panics when cc on PATH is GNU GCC
         if: runner.os == 'macOS'
         env:

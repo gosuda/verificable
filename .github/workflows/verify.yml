@@ -29,7 +29,7 @@ jobs:
     runs-on: depot-ubuntu-24.04-4
     # Push and registry jobs run both toolchains and the full proof matrix
     # in sequence. PRs split that work between two runners.
-    timeout-minutes: ${{ github.event_name == 'pull_request' && 90 || 150 }}
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 90 || 180 }}
     outputs:
       rust: ${{ steps.msrv.outcome == 'success' && steps.bootstrap.outcome == 'success' && steps.tokio.outcome == 'success' && steps.registrations.outcome == 'success' }}
       replay: &replayed ${{ steps.cold.outcome == 'success' && steps.diagnostics.outcome == 'success' && steps.spec.outcome == 'success' && steps.source.outcome == 'success' && steps.translation.outcome == 'success' }}
@@ -475,7 +475,7 @@ jobs:
     name: Proofs and regression controls
     if: github.event_name == 'pull_request'
     runs-on: depot-ubuntu-24.04-4
-    timeout-minutes: 110
+    timeout-minutes: 135
     outputs:
       replay: *replayed
     steps: *verify
