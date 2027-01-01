@@ -2,7 +2,7 @@
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use syn::{ImplItem, Item, Meta, ext::IdentExt, spanned::Spanned};
-use verificable::{Mode, Scan, Selected};
+use verificable::{Mode, Scan, Selected, testing::behavior};
 
 const RANGE: &str = "cannot locate the original declaration";
 
@@ -18,8 +18,11 @@ struct Function<'a> {
 }
 
 impl<'a> Function<'a> {
-    fn read(source: &'a str, t: &'a Selected, owner: Option<&'a str>) -> Result<Self, String> {
-        let item = source.get(t.start..t.end).ok_or(RANGE)?;
+    fn read(
+        item: &'a str,
+        t: Option<&'a Selected>,
+        owner: Option<&'a str>,
+    ) -> Result<Self, String> {
         let f = syn::parse_str::<syn::ImplItemFn>(item).map_err(|_| RANGE)?;
         let braces = f.block.brace_token.span;
         let start = braces.open().byte_range().end;
@@ -53,7 +56,10 @@ impl<'a> Function<'a> {
                 ensures = Some(clause);
             }
         }
-        if requires.is_some() != t.requires || ensures.is_some() != (t.mode == Mode::Contracts) {
+        if let Some(t) = t
+            && (requires.is_some() != t.requires
+                || ensures.is_some() != (t.mode == Mode::Contracts))
+        {
             return Err("contract inventory does not match the original attributes".into());
         }
         Ok(Self {
@@ -63,8 +69,14 @@ impl<'a> Function<'a> {
             ensures,
             body: item.get(start..end).ok_or(RANGE)?,
             owner,
-            mode: t.mode,
-            types: &t.types,
+            mode: if let Some(t) = t {
+                t.mode
+            } else if ensures.is_some() || requires.is_some() {
+                Mode::Contracts
+            } else {
+                Mode::PanicFreedom
+            },
+            types: t.map_or(&[], |t| t.types.as_slice()),
         })
     }
 }
@@ -79,10 +91,21 @@ pub(super) struct Source<'a> {
 impl<'a> Source<'a> {
     // The caller has already scanned these same bytes with the input guards.
     pub(super) fn new(text: &'a str, scan: &'a Scan) -> Result<Self, String> {
+        Self::including(text, scan, None)
+    }
+
+    // The proof inventory can omit a function that the PBT harness can run,
+    // including a function with only a requires attribute. Preserve the
+    // ordinary scan's coverage and compare these original declarations too.
+    pub(super) fn including(
+        text: &'a str,
+        scan: &'a Scan,
+        behavior: Option<(&'a [behavior::Target], bool)>,
+    ) -> Result<Self, String> {
         let used: BTreeSet<_> = scan.targets.iter().flat_map(|t| &t.types).collect();
         let mut definitions = BTreeMap::new();
         let mut owners = BTreeMap::new();
-        if !used.is_empty() {
+        if !used.is_empty() || behavior.is_some() {
             let file = syn::parse_file(text).map_err(|_| RANGE)?;
             // syn removes a BOM and a shebang before assigning byte positions.
             let code = text
@@ -129,9 +152,25 @@ impl<'a> Source<'a> {
             if t.method.is_some() != owner.is_some() {
                 return Err(RANGE.into());
             }
-            let f = Function::read(text, t, owner)?;
+            let f = Function::read(text.get(t.start..t.end).ok_or(RANGE)?, Some(t), owner)?;
             if functions.insert(t.name.as_str(), f).is_some() {
                 return Err(format!("ambiguous target {}", t.name));
+            }
+        }
+        if let Some((targets, baseline)) = behavior {
+            for target in targets {
+                let range = if baseline {
+                    &target.baseline
+                } else {
+                    &target.current
+                };
+                let Some(range) = range else { continue };
+                let name = target.name.as_str();
+                if !functions.contains_key(name) {
+                    let item = text.get(range.clone()).ok_or(RANGE)?;
+                    let owner = owners.get(&range.start).copied();
+                    functions.insert(name, Function::read(item, None, owner)?);
+                }
             }
         }
         Ok(Self {

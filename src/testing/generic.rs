@@ -55,6 +55,19 @@ impl<'a> Selection<'a> {
             }
         }
     }
+
+    /// A concrete call may exist in only one of the compared files.
+    pub fn behavior_calls(&self, items: &[Item]) -> Result<Calls, Error> {
+        if let Self::Concrete(call) = self
+            && call.args.is_ok()
+            && !items.iter().any(|item| {
+                matches!(item, Item::Fn(f) if f.sig.ident == call.function && generic(&f.sig))
+            })
+        {
+            return Ok(Calls::new());
+        }
+        self.calls(items)
+    }
 }
 
 pub(super) type Calls = HashMap<String, Vec<Call>>;
@@ -389,7 +402,7 @@ impl<'ast> Visit<'ast> for Paths<'_> {
 
 // A bare v1 token identifies choices, not a type. Bind the new targets to
 // the canonical call while keeping old recordings and the runner unchanged.
-fn seal(name: &str, choices: &str) -> String {
+pub(super) fn seal(name: &str, choices: &str) -> String {
     let digest = sha256(format!("{name}\0{choices}").as_bytes());
     format!("g1-{digest}-{choices}")
 }

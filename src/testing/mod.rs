@@ -28,6 +28,7 @@
 //! Unlike a proof, a test executes the code. Only test sources you trust.
 mod analyze;
 mod asynchronous;
+pub mod behavior;
 mod calls;
 pub mod cases;
 mod contract;

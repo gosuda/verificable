@@ -192,7 +192,7 @@ fn local(param: &Param) -> String {
 /// Bind the contract's names. They refer to the initial state, rebuilt from
 /// the same choices. A shared argument that cannot change is the object that
 /// the function saw, so its address can be compared with the result.
-fn bindings(params: &[Param], objects: &Objects, post: bool) -> String {
+pub(super) fn bindings(params: &[Param], objects: &Objects, post: bool) -> String {
     let stored = |tuple| Stored {
         params,
         objects,
@@ -219,18 +219,8 @@ fn bindings(params: &[Param], objects: &Objects, post: bool) -> String {
     out
 }
 
-fn checker(index: usize, name: &str, plan: &Plan, check_calls: bool) -> Result<String, String> {
-    let tokio = plan.real_tokio();
-    if plan.overlap.is_some() && !tokio {
-        return asynchronous::checker(index, name, plan);
-    }
-    let owner = plan.owner.as_deref();
-    let objects = Objects::new(&plan.params, true);
-    let live = Stored {
-        params: &plan.params,
-        objects: &objects,
-        tuple: "verificable_live",
-    };
+/// Both single-file and differential tests draw and display the same inputs.
+pub(super) fn inputs(index: usize, name: &str, plan: &Plan, objects: &Objects) -> String {
     let types = plan.params.iter().map(|p| format!("{}, ", p.storage));
     let types = types.collect::<String>() + &objects.kind();
     let build: String = (0..plan.params.len())
@@ -254,7 +244,7 @@ fn checker(index: usize, name: &str, plan: &Plan, check_calls: bool) -> Result<S
         true => "::std::mem::forget(verificable_args);\n",
         false => "",
     };
-    let mut out = format!(
+    format!(
         "type Args{index} = ({types});\n\
          fn make_{index}(s: &mut crate::choices::Source) -> Args{index} {{ ({build}) }}\n\
          pub fn input_{index}(s: &mut crate::choices::Source) -> crate::rt::Input {{\n\
@@ -266,7 +256,43 @@ fn checker(index: usize, name: &str, plan: &Plan, check_calls: bool) -> Result<S
             &format!("verificable_args.{}", plan.params.len()),
             "verificable_input"
         ),
-    );
+    )
+}
+
+/// Setup for shared objects, followed by the call using the live arguments.
+pub(super) fn invocation(name: &str, plan: &Plan, objects: &Objects) -> (String, String) {
+    let live = Stored {
+        params: &plan.params,
+        objects,
+        tuple: "verificable_live",
+    };
+    let arguments: Vec<_> = plan
+        .params
+        .iter()
+        .enumerate()
+        .map(|(i, param)| match param.pass {
+            Pass::Value if param.counted => format!("verificable_arc_{i}"),
+            Pass::Value => live.place(i),
+            Pass::Counted => format!("{}.clone()", live.place(i)),
+            Pass::Shared => format!("&{}", live.place(i)),
+            Pass::Mutable => format!("&mut {}", live.place(i)),
+        })
+        .collect();
+    let mut call = format!("super::{name}({})", arguments.join(", "));
+    if plan.unsafe_call {
+        call = format!("unsafe {{ {call} }}");
+    }
+    (live.clones(), call)
+}
+
+fn checker(index: usize, name: &str, plan: &Plan, check_calls: bool) -> Result<String, String> {
+    let tokio = plan.real_tokio();
+    if plan.overlap.is_some() && !tokio {
+        return asynchronous::checker(index, name, plan);
+    }
+    let owner = plan.owner.as_deref();
+    let objects = Objects::new(&plan.params, true);
+    let mut out = inputs(index, name, plan, &objects);
     let fail = |kind: &str, message: &str, result: &str| {
         format!(
             "return crate::rt::Verdict::Fail(crate::rt::Failure {{ kind: {kind:?}, message: {message}, \
@@ -304,22 +330,7 @@ fn checker(index: usize, name: &str, plan: &Plan, check_calls: bool) -> Result<S
             fail("requires_panicked", "e", "::std::option::Option::None"),
         );
     }
-    let arguments: Vec<_> = plan
-        .params
-        .iter()
-        .enumerate()
-        .map(|(i, param)| match param.pass {
-            Pass::Value if param.counted => format!("verificable_arc_{i}"),
-            Pass::Value => live.place(i),
-            Pass::Counted => format!("{}.clone()", live.place(i)),
-            Pass::Shared => format!("&{}", live.place(i)),
-            Pass::Mutable => format!("&mut {}", live.place(i)),
-        })
-        .collect();
-    let mut call = format!("super::{name}({})", arguments.join(", "));
-    if plan.unsafe_call {
-        call = format!("unsafe {{ {call} }}");
-    }
+    let (clones, mut call) = invocation(name, plan, &objects);
     if tokio {
         call = format!("verificable_runtime.block_on({call})");
     }
@@ -348,7 +359,7 @@ fn checker(index: usize, name: &str, plan: &Plan, check_calls: bool) -> Result<S
         "{}let verificable_result = match crate::rt::{guard}(|| {call}) {{\n\
          ::std::result::Result::Ok(value) => value,\n\
          ::std::result::Result::Err(e) => {panicked},\n}};\n",
-        live.clones(),
+        clones,
     );
     if let Some((pattern, body)) = &plan.contracts.ensures {
         let condition = contract::rewrite(body.clone(), &plan.params, owner, true)?;
@@ -432,9 +443,9 @@ pub(super) fn check(function: &Function) -> Result<&Plan, String> {
 }
 
 pub(super) struct Program {
-    flavor: Flavor,
+    pub(super) flavor: Flavor,
     /// For the user's file. The runtime around it has its own.
-    edition: Edition,
+    pub(super) edition: Edition,
     /// Path below `src` and contents.
     pub files: Vec<(&'static str, String)>,
     /// Length of the user's file at the start of each module.
@@ -442,7 +453,7 @@ pub(super) struct Program {
 }
 
 /// Functions by their position in the program.
-type Group<'a> = Vec<(usize, &'a Function, &'a Plan)>;
+pub(super) type Group<'a> = Vec<(usize, &'a Function, &'a Plan)>;
 
 fn kept<'a>(plans: impl Iterator<Item = &'a Plan>) -> BTreeMap<usize, BTreeSet<usize>> {
     let mut kept = BTreeMap::<usize, BTreeSet<usize>>::new();
@@ -497,7 +508,12 @@ pub(super) fn hints<'a>(
 }
 
 /// One module with the needed part of the user's file and the checkers.
-fn module(file: &File, group: &Group<'_>, calls: Option<&calls::Plan>) -> Result<String, Error> {
+pub(super) fn module(
+    file: &File,
+    group: &Group<'_>,
+    calls: Option<&calls::Plan>,
+    make_checker: impl Fn(usize, &str, &Plan) -> Result<String, String>,
+) -> Result<String, Error> {
     let kept = kept(group.iter().map(|(_, _, plan)| *plan));
     let mut bytes = file.text.as_bytes().to_vec();
     let mut imports = String::new();
@@ -532,13 +548,23 @@ fn module(file: &File, group: &Group<'_>, calls: Option<&calls::Plan>) -> Result
     let declared = kept.keys().filter_map(|&i| file.declares[i].clone());
     let mut checkers = file.types.implementations(&declared.collect());
     for (index, function, plan) in group {
-        checkers.push_str(
-            &checker(*index, &function.name, plan, calls.is_some()).map_err(Error::Input)?,
-        );
+        checkers.push_str(&make_checker(*index, &function.name, plan).map_err(Error::Input)?);
     }
     Ok(format!(
         "{text}\n\n{imports}\npub mod verificable_tests {{\nuse super::*;\n{checkers}}}\n"
     ))
+}
+
+pub(super) fn generation(plan: Option<&super::generation::Plan>) -> String {
+    // The only data from the analysis are primitive widths, positions
+    // and integer bounds. No part of a predicate is spliced in here.
+    plan.map_or_else(|| "None".into(), |p| {
+        format!(
+            "Some(|| {{ use verificable_runtime::generation::{{Kind::*, Number, Op::*, Plan, Rule, Term::*}}; \
+             Plan {{ kinds: vec!{:?}, rules: vec!{:?}, complete: {} }} }})",
+            p.kinds, p.rules, p.complete
+        )
+    })
 }
 
 pub(super) fn generate(
@@ -596,15 +622,7 @@ pub(super) fn generate_with_hints(
         }
         let _ = writeln!(modules, "{lint}mod {name};");
         for (i, _, plan) in group {
-            // The only data from the analysis are primitive widths, positions
-            // and integer bounds. No part of a predicate is spliced in here.
-            let generation = plan.generation.as_ref().map_or("None".into(), |p| {
-                format!(
-                    "Some(|| {{ use verificable_runtime::generation::{{Kind::*, Number, Op::*, Plan, Rule, Term::*}}; \
-                     Plan {{ kinds: vec!{:?}, rules: vec!{:?}, complete: {} }} }})",
-                    p.kinds, p.rules, p.complete
-                )
-            });
+            let generation = generation(plan.generation.as_ref());
             let shared: Vec<_> = plan
                 .params
                 .iter()
@@ -616,7 +634,9 @@ pub(super) fn generate_with_hints(
                  generation: {generation}, shared: &{shared:?} }}, "
             );
         }
-        let text = module(file, group, calls)?;
+        let text = module(file, group, calls, |index, name, plan| {
+            checker(index, name, plan, calls.is_some())
+        })?;
         files.push((path, text));
     }
     let Hints { numbers, texts } = hints;

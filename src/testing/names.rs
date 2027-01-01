@@ -4,7 +4,7 @@
 //! overlooked here does not compile there.
 use super::{
     mentions::{Import, Mentions},
-    types::Types,
+    types::{ATOMICS, Types},
 };
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
@@ -306,12 +306,48 @@ struct Check<'a> {
     file: &'a Targets,
     inner: Targets,
     tasks: bool,
+    behavior: bool,
     real_tokio: Option<String>,
 }
 
 impl Check<'_> {
+    fn atomic(&self, types: &Types, ty: &syn::Type) -> bool {
+        let syn::Type::Path(ty) = ty else {
+            return false;
+        };
+        let names: Vec<_> = ty
+            .path
+            .segments
+            .iter()
+            .map(|s| s.ident.to_string())
+            .collect();
+        let Ok(paths) = resolve(&names, self.file, &self.inner) else {
+            return false;
+        };
+        paths.len() == 1
+            && paths.iter().all(|path| match path.as_slice() {
+                [a, b, c, name] if a == "std" && b == "sync" && c == "atomic" => {
+                    ATOMICS.contains(&name.as_str())
+                }
+                // Glob imports can supply an unqualified atomic.
+                [name] if !types.declared.contains(name) => ATOMICS.contains(&name.as_str()),
+                _ => false,
+            })
+    }
+
     fn path(&mut self, path: &[String], place: Place) -> Result<(), String> {
         for path in resolve(path, self.file, &self.inner)? {
+            if self.behavior
+                && matches!(path.as_slice(), [root, module, name, ..] if root == "std" && (
+                    (module == "any" && matches!(name.as_str(), "type_name" | "type_name_of_val"))
+                    || (module == "panic" && name == "Location")
+                ))
+            {
+                return Err(format!(
+                    "uses {}, which can reveal the generated module or file name",
+                    path.join("::")
+                ));
+            }
             match (judge(&path, self.tasks), place) {
                 (Verdict::Allowed, _) | (Verdict::Partly, Place::Import) => {}
                 (Verdict::RealTokio, _) => {
@@ -342,6 +378,16 @@ impl Check<'_> {
                 continue;
             }
             let targets = resolve(path, self.file, &self.inner)?;
+            if self.behavior
+                && targets.iter().any(|t| {
+                    t.last()
+                        .is_some_and(|n| matches!(n.as_str(), "file" | "module_path"))
+                })
+            {
+                return Err(format!(
+                    "calls {name}!, which depends on the generated module or file name"
+                ));
+            }
             let std = |path: &Vec<String>| {
                 MACROS.contains(&path[path.len() - 1].as_str())
                     && (path.len() == 1 || path[0] == "std")
@@ -391,6 +437,7 @@ pub(super) fn refuse(
     own: &HashSet<String>,
     types: &Types,
     tasks: bool,
+    behavior: bool,
 ) -> Result<Option<String>, String> {
     if code.traits.conditional {
         return Err("depends on code selected by cfg".into());
@@ -413,6 +460,7 @@ pub(super) fn refuse(
         file: &types.imports,
         inner: targets(&code.imports),
         tasks,
+        behavior,
         real_tokio: None,
     };
     if code.names.contains("tokio")
@@ -463,7 +511,12 @@ pub(super) fn refuse(
         ));
     }
     for (name, ty) in &code.statics {
-        if !ty.as_ref().is_some_and(|ty| types.constant(ty)) {
+        // Only the differential harness repeats calls to detect changing
+        // atomic state. Keep the ordinary test and replay restrictions.
+        if !ty
+            .as_ref()
+            .is_some_and(|ty| types.constant(ty) || behavior && check.atomic(types, ty))
+        {
             return Err(format!(
                 "uses the static {name}, whose value would carry over from one input to the next"
             ));
