@@ -2978,6 +2978,27 @@ the second with `cargo llvm-cov --test verificable_dst`. Running
 The private programs built by `cargo verificable test` have their own
 profiles and need `--coverage`.
 
+#### How much time did measurement add?
+
+On macOS ARM64 with Rust 1.100.1 and LLVM 23.1.5, the file above
+covered 4/6 lines. A two-module Cargo project included both versions
+of the function and covered 10/12. Each row shows the median extra
+wall time over six pairs of runs. Each pair used seed 82 with result
+reuse disabled. We alternated which command ran first.
+
+| Scope | Added build time | Added test time | Added CLI time |
+| --- | ---: | ---: | ---: |
+| One file | 377 ms | 741 ms | 1,893 ms |
+| Two modules | 1,705 ms | 1,978 ms | 6,157 ms |
+
+Build and test times include starting and waiting for the child
+processes. The full command also prepares workspaces, locates LLVM
+tools and processes profiles. We took the median of the paired
+differences for each column. These costs depend on the machine and
+workload. See the [24 runs](https://github.com/gosuda/verificable/blob/v0.7.0/benchmarks/coverage/macos-arm64.json)
+or repeat them with `python3 -I ci/measure_coverage.py` using the
+official Cargo in a checkout with the locked dependencies available.
+
 ### Inspect the proof evidence
 
 From the [0.7.0 checkout](https://github.com/gosuda/verificable/tree/v0.7.0)
