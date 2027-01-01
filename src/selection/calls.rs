@@ -196,8 +196,9 @@ impl CallGraph {
         })
     }
 
-    /// The CLI scan format. When calls are present, include each argument's
-    /// source bytes without embedding the source text or its comments.
+    /// The scan inventory, including each call argument's byte range without
+    /// the source text or its comments. The CLI can also show panicking
+    /// expressions while it still has the original syntax tree.
     pub fn json(&self) -> Value {
         let mut report = self.scan.json();
         if !self.calls.is_empty() {

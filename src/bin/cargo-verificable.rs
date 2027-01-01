@@ -454,7 +454,13 @@ fn failure(error: Error) -> (u8, String) {
 
 fn diagnostics(scan: &Scan) {
     for target in &scan.targets {
-        if target.requires {
+        // A panicking assignment is already printed in the scan's blockers.
+        if target.requires
+            && !matches!(
+                target.precondition,
+                verificable::Precondition::Panics { .. }
+            )
+        {
             eprintln!("verificable: {} {}", target.name, target.precondition);
         }
         if target.normalized_postcondition {
@@ -530,7 +536,7 @@ fn describe(scan: &Scan) {
 }
 
 fn inspect_source(source: &str, function: Option<&str>, json: bool) -> Result<(), (u8, String)> {
-    let scan = verificable::scan_with_calls(source, function).map_err(|error| {
+    let report = CallGraph::scan_diagnostics(source, function).map_err(|error| {
         if json {
             println!(
                 "{}",
@@ -540,12 +546,16 @@ fn inspect_source(source: &str, function: Option<&str>, json: bool) -> Result<()
         }
         failure(error)
     })?;
+    let scan = report.graph();
     if json {
-        println!("{}", scan.json());
+        println!("{}", report.json());
     } else {
         println!("scan only, no proofs run");
-        describe_graph(&scan);
-        diagnostics(&scan);
+        describe_graph(scan);
+        diagnostics(scan);
+        for (name, panic) in report.panics() {
+            eprintln!("verificable: {name} requires {panic}");
+        }
     }
     if !scan.blockers.is_empty() {
         return Err((2, scan.blockers.join("; ")));
