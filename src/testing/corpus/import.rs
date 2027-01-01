@@ -67,7 +67,7 @@ pub(super) fn file_kind(kind: &str) -> Option<Kind> {
 pub(super) fn file_digests(failure: &Value) -> Result<(String, String), Error> {
     let kind = text(failure, "kind")?;
     if file_kind(kind).is_none()
-        || failure["order"] != json!([])
+        || !list(failure, "order")?.is_empty()
         || !failure
             .get("result")
             .is_some_and(|v| v.is_null() || v.is_string())

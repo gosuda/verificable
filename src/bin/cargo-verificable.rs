@@ -32,7 +32,7 @@ cargo verificable doctor
 cargo verificable check [--workspace] [--in-diff FILE] [--limit N] [--timeout SECONDS] [--cases N] [--seed N] [--json]
 cargo verificable inventory --trusted [--package NAME] [--lib | --bin NAME] [--target TRIPLE] [--features LIST] [--no-default-features] [--all-features] [--release] [--prove [--timeout SECONDS]] [--required FILE] [--json]
 cargo verificable timeline [--scenario [PACKAGE::]NAME] [--format text|html] [--] FILE
-cargo verificable corpus save --from REPORT.json --dir DIR TARGET [--json]
+cargo verificable corpus save --from REPORT.json --dir DIR TARGET [--failure N] [--json]
 cargo verificable corpus run --dir DIR TARGET [--json]
 cargo verificable generalize [--json] [--test NAME | --all-tests [--write | --replace]]
 cargo verificable mutate [--json] [--list | --suggest] [--package NAME | --workspace] [--file GLOB] [--in-diff FILE] [--lib | --test NAME] [--limit N] [--timeout SECONDS] [--pbt] [--lean] [--compare BEFORE.json] [--id ID]

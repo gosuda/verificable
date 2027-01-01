@@ -75,6 +75,7 @@ with tarfile.open(archive, "r:gz") as package:
         "src/testing/corpus/examples/snapshot.rs", "src/testing/corpus/examples/storage.rs",
         "tests/example_database.rs", "tests/example_database_incremental.rs",
         "tests/example_database_storage.rs", "tests/examples_cli.rs",
+        "tests/corpus_choice.rs", "src/bin/evidence/input.rs", "src/testing/corpus/import.rs",
         "src/testing/stateful.rs", "src/testing/stateful/reduce.rs", "tests/stateful.rs",
         "src/testing/coverage.rs", "src/testing/coverage/llvm.rs",
         "src/testing/coverage/mapping.rs", "src/testing/coverage/contracts.rs", "src/bin/testing/coverage.rs",

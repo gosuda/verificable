@@ -1138,6 +1138,10 @@ Project tests, stdin, explicit replay, retained workspaces, `--coverage`,
 Inspect a complete failure from `cargo verificable test --json` before
 saving it. Keep reports and cases private until you have checked their
 arguments, tokens and messages. Use a separate directory for each target.
+For `--max-failures`, select one confirmed entry with `corpus save --failure N`.
+Use its one-based position in `targets[0].failures`. The default is the
+first. Never promote an unstable or unconfirmed observation. Run the
+saved case against the current source before relying on it.
 
 ```sh
 cargo verificable corpus save --from failure.json --dir tests/fees --file src/lib.rs --function fee --edition 2021

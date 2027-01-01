@@ -2161,6 +2161,22 @@ before sharing any report or case. If the same input and choice ranks
 lead to different decisions or observations, saving exits 2 and leaves
 the earlier case intact. Compare the traces before saving a separate case.
 
+For a [multiple failure report](#measure-the-inputs-and-find-more-than-one-failure),
+choose a confirmed failure by its position in `targets[0].failures`.
+Positions start at 1. Omitting `--failure` picks the first. Neither
+`unstable` nor `unconfirmed` entries can be saved. For example, keep
+the second panic from `classify` in the checkout.
+
+```sh
+file=tests/objectives/inputs.rs
+cargo verificable test --pbt --no-examples --function classify --max-failures 3 --json "$file" > failures.json
+cargo verificable corpus save --from failures.json --failure 2 --dir tests/classify --file "$file" --function classify
+cargo verificable corpus run --dir tests/classify --file "$file" --function classify
+```
+
+The first and last commands exit 7 on the broken example. Saving validates
+the report and recording. Running the corpus checks it against the code.
+
 For a registered simulation, use `--package shop --scenario payment` in
 place of the file, function and edition. Models, threads and `sim` check
 recorded decisions and observations. Real Tokio and Turmoil retry only the input.
