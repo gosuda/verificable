@@ -5,18 +5,19 @@ mod project;
 use super::output;
 use serde_json::{Value, json};
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs,
     io::{self, Read},
     time::Duration,
 };
-use verificable::testing::{Edition, Tester, dst::Options};
+use verificable::testing::{CallTestReport, Edition, TestReport, Tester, dst::Options};
 
-const USAGE: &str = "usage: cargo verificable test [--json] [--prove | --pbt] [--function NAME] [--cases N] [--miri-cases N] [--seed N] [--edition YEAR] [--replay TOKEN] [--dst-replay TOKEN] [--timeout SECONDS] [--keep NEW_DIR] [--no-cache] [--verbose] [--] [FILE.rs]";
+const USAGE: &str = "usage: cargo verificable test [--json] [--prove | --pbt] [--function NAME] [--cases N] [--miri-cases N] [--seed N] [--edition YEAR] [--replay TOKEN] [--dst-replay TOKEN] [--timeout SECONDS] [--keep NEW_DIR] [--no-cache] [--verbose] [--] [FILE.rs]\n       cargo verificable test --pbt --check-calls --function NAME [--json] [--replay TOKEN] [--] FILE.rs";
 
 struct Request {
     tester: Tester,
     pbt: bool,
+    check_calls: bool,
     dst: Options,
     function: Option<String>,
     path: Option<OsString>,
@@ -37,6 +38,7 @@ pub(super) fn function_name(arg: Option<OsString>) -> Option<String> {
 fn parse(args: Vec<OsString>) -> Option<Request> {
     let mut tester = Tester::default();
     let mut pbt = false;
+    let mut check_calls = false;
     let mut dst = Options::default();
     let mut function = None;
     let mut path = None;
@@ -59,6 +61,7 @@ fn parse(args: Vec<OsString>) -> Option<Request> {
             Some("--json") => {}
             Some("--prove") => tester.prove = true,
             Some("--pbt") => pbt = true,
+            Some("--check-calls") => check_calls = true,
             Some("--no-cache") => tester.verifier.reuse_dependencies = false,
             Some("--verbose") => tester.verifier.verbose = true,
             Some("--function") => function = Some(function_name(args.next())?),
@@ -102,9 +105,13 @@ fn parse(args: Vec<OsString>) -> Option<Request> {
     if pbt && (tester.prove || function.is_none() || path.is_none()) {
         return None;
     }
+    if check_calls && (!pbt || path.as_ref().is_some_and(|file| file == "-")) {
+        return None;
+    }
     Some(Request {
         tester,
         pbt,
+        check_calls,
         dst,
         function,
         path,
@@ -132,6 +139,7 @@ pub(super) fn run(args: Vec<OsString>) -> Result<(), (u8, String)> {
     let Some(Request {
         tester,
         pbt,
+        check_calls,
         dst,
         function,
         path,
@@ -157,22 +165,38 @@ pub(super) fn run(args: Vec<OsString>) -> Result<(), (u8, String)> {
         }
         Err(error) => return Err((2, format!("cannot read {:?}: {error}", file))),
     };
+    if check_calls && let Some(name) = function.as_deref() {
+        return match tester.sample_with_calls(&source, name) {
+            Ok(report) => finish(&report.report, Some(&report), &file, json),
+            Err(error) => reject("input", error.to_string()),
+        };
+    }
     let result = match (pbt, function.as_deref()) {
         (true, Some(name)) => tester.sample(&source, name),
         _ => tester.test(&source, function.as_deref()),
     };
-    let report = match result {
-        Ok(report) => report,
-        Err(error) => return reject("input", error.to_string()),
-    };
+    match result {
+        Ok(report) => finish(&report, None, &file, json),
+        Err(error) => reject("input", error.to_string()),
+    }
+}
+
+fn finish(
+    report: &TestReport,
+    checked: Option<&CallTestReport>,
+    file: &OsStr,
+    json: bool,
+) -> Result<(), (u8, String)> {
     let code = report.exit_code();
     if json {
-        let mut value = report.json();
+        let mut value = checked.map_or_else(|| report.json(), CallTestReport::json);
         if let Some(error) = &report.error {
             value["error"] = output::diagnostic(error);
         }
         verificable::incremental::annotate(&mut value);
         println!("{value}");
+    } else if let Some(checked) = checked {
+        print!("{}", checked.text(&file.to_string_lossy()));
     } else {
         print!("{}", report.text(&file.to_string_lossy()));
     }

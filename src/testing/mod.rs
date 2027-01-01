@@ -28,6 +28,7 @@
 //! Unlike a proof, a test executes the code. Only test sources you trust.
 mod analyze;
 mod asynchronous;
+mod calls;
 pub mod cases;
 mod contract;
 pub mod corpus;
@@ -73,6 +74,7 @@ mod harness {
     pub mod rt;
 }
 
+pub use calls::{CallFailure, CallObservation, CallTestReport};
 pub use generation::Generation;
 pub use report::{
     Class, Edition, Failure, Kind, Method, MethodRun, MethodStatus, Status, TestReport, TestTarget,

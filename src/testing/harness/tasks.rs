@@ -174,6 +174,7 @@ fn fail(kind: &'static str, message: String, result: Option<String>) {
                 result,
                 input: Input::new(),
                 order: run.order.clone(),
+                call: None,
             });
         }
     });
@@ -370,6 +371,7 @@ pub fn run<S: 'static, V: 'static, M: 'static, B: 'static>(
             input: Input::new(),
             result: None,
             order: run.order,
+            call: None,
         }))
     });
     match verdict {
