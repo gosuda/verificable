@@ -2,6 +2,7 @@
 //! program reports it, never because it exited with success.
 use super::{
     Failure, Kind, Method, MethodRun, MethodStatus,
+    calls::Events,
     harness::choices::{self, PANIC},
 };
 use crate::{Error, dependencies, process::Runner};
@@ -104,6 +105,8 @@ pub(super) struct Finding {
     pub idle: u64,
     /// A future is not Send, so its calls only switched at an await.
     pub local: bool,
+    /// Terminal counters and, on a failed guard, the original site's index.
+    pub calls: Option<Events>,
 }
 
 impl Finding {
@@ -115,6 +118,7 @@ impl Finding {
             accepted: Vec::new(),
             idle: 0,
             local: false,
+            calls: None,
         }
     }
 
@@ -538,8 +542,14 @@ impl Executable<'_> {
         finding
     }
 
-    /// Confirm the same failure kind on the same input in a new process.
-    fn again(&self, index: usize, failure: &mut Failure) -> Result<bool, Error> {
+    /// Confirm the input and failure in a new process. A different guard
+    /// site or different arguments at that site do not reproduce the failure.
+    fn again(
+        &self,
+        index: usize,
+        failure: &mut Failure,
+        calls: Option<&Events>,
+    ) -> Result<bool, Error> {
         let (end, _) = self
             .start(failure.method, index, &["run", "0", &failure.replay])
             .map_err(|(error, _)| error)?;
@@ -547,7 +557,12 @@ impl Executable<'_> {
             End::Reported(event) if event["replay"] == failure.replay => {
                 match event["event"].as_str() {
                     Some("fail") => {
-                        event["kind"] == failure.kind.as_str() && event["reproduced"] == true
+                        event["kind"] == failure.kind.as_str()
+                            && event["reproduced"] == true
+                            && calls.is_none_or(|original| {
+                                fields(&event["input"]) == failure.input
+                                    && original.reproduced(&event)
+                            })
                     }
                     Some("slow") => failure.kind == Kind::TimedOut,
                     _ => false,
@@ -601,6 +616,13 @@ impl Executable<'_> {
         match end {
             End::Refused(reason) => return finding.missing(reason),
             End::Reported(event) => {
+                finding.calls = match Events::read(&event) {
+                    Ok(events) => events,
+                    Err(error) => {
+                        finding.error = Some(error);
+                        return;
+                    }
+                };
                 finding.count(&event);
                 finding.run.exhaustive = event["exhaustive"] == true;
                 finding.idle = event["idle"].as_u64().unwrap_or_default();
@@ -675,7 +697,7 @@ impl Executable<'_> {
         // The input that failed could depend on an earlier one. A replay
         // already runs it alone.
         if shrink {
-            failure.reproduced = match self.again(index, &mut failure) {
+            failure.reproduced = match self.again(index, &mut failure, finding.calls.as_ref()) {
                 Ok(confirmed) => confirmed,
                 Err(error @ Error::Timeout(_)) => {
                     finding.run.status = MethodStatus::TimedOut;

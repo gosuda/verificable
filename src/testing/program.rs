@@ -3,7 +3,7 @@
 use super::{
     Class, Edition,
     analyze::{self, File, Function, Piece, Plan},
-    asynchronous, contract, names,
+    asynchronous, calls, contract, names,
     objects::Objects,
     types::{Param, Pass},
 };
@@ -219,7 +219,7 @@ fn bindings(params: &[Param], objects: &Objects, post: bool) -> String {
     out
 }
 
-fn checker(index: usize, name: &str, plan: &Plan) -> Result<String, String> {
+fn checker(index: usize, name: &str, plan: &Plan, check_calls: bool) -> Result<String, String> {
     let tokio = plan.real_tokio();
     if plan.overlap.is_some() && !tokio {
         return asynchronous::checker(index, name, plan);
@@ -271,7 +271,7 @@ fn checker(index: usize, name: &str, plan: &Plan) -> Result<String, String> {
         format!(
             "return crate::rt::Verdict::Fail(crate::rt::Failure {{ kind: {kind:?}, message: {message}, \
              input: input_{index}(&mut crate::choices::Source::replay(verificable_choices.clone())), \
-             result: {result}, order: ::std::vec::Vec::new() }})"
+             result: {result}, order: ::std::vec::Vec::new(), call: ::std::option::Option::None }})"
         )
     };
     let _ = write!(
@@ -291,6 +291,9 @@ fn checker(index: usize, name: &str, plan: &Plan) -> Result<String, String> {
     }
     if let Some(requires) = &plan.contracts.requires {
         let condition = contract::rewrite(requires.clone(), &plan.params, owner, false)?;
+        if check_calls {
+            out.push_str(calls::GUARD_LINTS);
+        }
         let _ = write!(
             out,
             "match crate::rt::guard(|| -> bool {{\n{}{condition}\n}}) {{\n\
@@ -326,13 +329,26 @@ fn checker(index: usize, name: &str, plan: &Plan) -> Result<String, String> {
         // `_` leaves the value (and possibly a lock guard) in place.
         out.push_str("{\n");
     }
+    let (guard, panicked) = if check_calls {
+        (
+            "body",
+            format!(
+                "{{ let mut failure = e; failure.input = input_{index}(&mut crate::choices::Source::replay(verificable_choices.clone())); \
+             return crate::rt::Verdict::Fail(failure); }}"
+            ),
+        )
+    } else {
+        (
+            "guard",
+            fail("function_panicked", "e", "::std::option::Option::None"),
+        )
+    };
     let _ = write!(
         out,
-        "{}let verificable_result = match crate::rt::guard(|| {call}) {{\n\
+        "{}let verificable_result = match crate::rt::{guard}(|| {call}) {{\n\
          ::std::result::Result::Ok(value) => value,\n\
-         ::std::result::Result::Err(e) => {},\n}};\n",
+         ::std::result::Result::Err(e) => {panicked},\n}};\n",
         live.clones(),
-        fail("function_panicked", "e", "::std::option::Option::None"),
     );
     if let Some((pattern, body)) = &plan.contracts.ensures {
         let condition = contract::rewrite(body.clone(), &plan.params, owner, true)?;
@@ -405,7 +421,7 @@ fn checker(index: usize, name: &str, plan: &Plan) -> Result<String, String> {
 /// Check that every contract can be translated before building anything.
 pub(super) fn check(function: &Function) -> Result<&Plan, String> {
     let plan = function.plan.as_ref().map_err(String::clone)?;
-    checker(0, &function.name, plan).map_err(|reason| {
+    checker(0, &function.name, plan, false).map_err(|reason| {
         if plan.classes.contains(&Class::Async) {
             asynchronous::advise(reason)
         } else {
@@ -435,6 +451,7 @@ fn module(
     group: &Group<'_>,
     numbers: &mut BTreeSet<u64>,
     texts: &mut BTreeSet<String>,
+    calls: Option<&calls::Plan>,
 ) -> Result<String, Error> {
     let mut kept = BTreeMap::<usize, BTreeSet<usize>>::new();
     for (_, _, plan) in group {
@@ -445,7 +462,10 @@ fn module(
     let mut bytes = file.text.as_bytes().to_vec();
     let mut imports = String::new();
     for (i, range) in file.items.iter().enumerate() {
-        let Some(wanted) = kept.get(&i) else {
+        let Some(wanted) = kept
+            .get(&i)
+            .filter(|_| calls.is_none_or(|p| p.keeps(range.start)))
+        else {
             analyze::blank(&mut bytes, range.clone());
             continue;
         };
@@ -470,11 +490,17 @@ fn module(
         let text = String::from_utf8(text).unwrap_or_default();
         literals(text.parse().unwrap_or_default(), numbers, texts);
     }
-    let text = String::from_utf8(bytes).map_err(|_| Error::Input("invalid source range".into()))?;
+    let mut text =
+        String::from_utf8(bytes).map_err(|_| Error::Input("invalid source range".into()))?;
+    if let Some(calls) = calls {
+        text = calls.instrument(&text)?;
+    }
     let declared = kept.keys().filter_map(|&i| file.declares[i].clone());
     let mut checkers = file.types.implementations(&declared.collect());
     for (index, function, plan) in group {
-        checkers.push_str(&checker(*index, &function.name, plan).map_err(Error::Input)?);
+        checkers.push_str(
+            &checker(*index, &function.name, plan, calls.is_some()).map_err(Error::Input)?,
+        );
     }
     Ok(format!(
         "{text}\n\n{imports}\npub mod verificable_tests {{\nuse super::*;\n{checkers}}}\n"
@@ -487,6 +513,17 @@ pub(super) fn generate(
     functions: &[&Function],
     flavor: Flavor,
     edition: Edition,
+) -> Result<Program, Error> {
+    generate_with_calls(source, file, functions, flavor, edition, None)
+}
+
+pub(super) fn generate_with_calls(
+    source: &str,
+    file: &File,
+    functions: &[&Function],
+    flavor: Flavor,
+    edition: Edition,
+    calls: Option<&calls::Plan>,
 ) -> Result<Program, Error> {
     let all = functions
         .iter()
@@ -534,7 +571,7 @@ pub(super) fn generate(
                  generation: {generation}, shared: &{shared:?} }}, "
             );
         }
-        let text = module(source, file, group, &mut numbers, &mut texts)?;
+        let text = module(source, file, group, &mut numbers, &mut texts, calls)?;
         files.push((path, text));
     }
     let numbers: Vec<_> = numbers.into_iter().take(256).collect();
@@ -546,10 +583,13 @@ pub(super) fn generate(
     let lines = file.text.lines().count();
     // Every path to std or tokio in the user's file now leads to the
     // replacements, also through aliases, macros and core.
+    let start = calls.map_or_else(String::new, |p| {
+        format!("rt::calls::start({});\n    ", p.len())
+    });
     let main = format!(
         "#![allow(warnings, clippy::all)]\nextern crate verificable_std as std;\n\
          extern crate verificable_std as core;\nuse verificable_runtime::{{choices, rt}};\n{modules}\n\
-         fn main() {{\n    rt::main(&[{}], choices::Hints {{ numbers: &{numbers:?}, texts: &{texts:?} }}, {lines});\n}}\n",
+         fn main() {{\n    {start}rt::main(&[{}], choices::Hints {{ numbers: &{numbers:?}, texts: &{texts:?} }}, {lines});\n}}\n",
         targets.concat(),
     );
     files.push(("main.rs", main));
@@ -668,6 +708,10 @@ impl Program {
             (
                 "verificable-runtime/src/rt.rs",
                 include_str!("harness/rt.rs").into(),
+            ),
+            (
+                "verificable-runtime/src/rt/calls.rs",
+                include_str!("harness/rt/calls.rs").into(),
             ),
             (
                 "verificable-runtime/Cargo.toml",
