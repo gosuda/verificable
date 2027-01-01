@@ -593,6 +593,8 @@ rule and Rust threads to count approvals. See the
 <details>
 <summary>Replay the double refund locally (24 seconds)</summary>
 
+[Read the first failing schedule and reproduce it](https://github.com/gosuda/verificable/blob/v0.7.0/demo/asciinema/refunds/README.md).
+
 The GIF and [asciicast](https://raw.githubusercontent.com/gosuda/verificable/v0.7.0/demo/asciinema/refunds/refunds.cast)
 are in the Git checkout only. The crates.io package omits both.
 
