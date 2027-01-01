@@ -79,6 +79,8 @@ mod harness {
 pub use calls::{CallFailure, CallObservation, CallTestReport};
 pub use coverage::CodeCoverage;
 pub use generation::Generation;
+#[doc(hidden)]
+pub use project::WorkspaceMethod;
 pub use report::{
     Class, Edition, Failure, Kind, Method, MethodRun, MethodStatus, Status, TestReport, TestTarget,
 };
@@ -274,60 +276,72 @@ impl Tester {
             && self.verifier.keep.is_none()
             && self.verifier.reuse_dependencies;
         crate::incremental::automatic(reusable, || {
-            let (mut report, selected) = self.prepare(file, function, sample)?;
-            let with = |report: &TestReport, status| -> Vec<usize> {
-                let targets = report.targets.iter().enumerate();
-                targets
-                    .filter(|(_, t)| t.status == status)
-                    .map(|(i, _)| i)
-                    .collect()
-            };
-            let runnable = with(&report, Status::Incomplete);
-            let tested = !runnable.is_empty();
-            if tested {
-                let work = incremental::Work::new(
-                    self,
-                    source,
-                    file,
-                    &selected,
-                    runnable,
-                    &mut report,
-                    sample,
-                );
-                if !work.is_empty() {
-                    let result = self.verifier.workspace(start, |runner| {
-                        self.execute(source, file, runner, &selected, &work, &mut report)
-                    });
-                    if let Err(error) = result {
-                        report.error = Some(error);
-                    }
-                }
-                generic::finish(&mut report);
-                if report.error.is_none() {
-                    work.store(&report);
-                }
-            }
-            let provable = with(&report, Status::ProofRequired);
-            if !provable.is_empty() {
-                self.prove(
-                    source,
-                    file,
-                    function,
-                    start,
-                    tested,
-                    &mut report,
-                    &provable,
-                );
-            }
-            if self.coverage {
-                if self.replay.is_some() {
-                    report.exclude_coverage("replay does not generate inputs");
-                } else {
-                    report.finish_coverage();
-                }
-            }
-            Ok(report)
+            let inputs = self.prepare(file, function, sample)?;
+            Ok(self.run_prepared(source, file, function, start, sample, inputs))
         })
+    }
+
+    fn run_prepared(
+        &self,
+        source: &str,
+        file: &analyze::File,
+        function: Option<&str>,
+        start: Instant,
+        sample: bool,
+        (mut report, selected): (TestReport, Vec<&analyze::Function>),
+    ) -> TestReport {
+        let with = |report: &TestReport, status| -> Vec<usize> {
+            let targets = report.targets.iter().enumerate();
+            targets
+                .filter(|(_, t)| t.status == status)
+                .map(|(i, _)| i)
+                .collect()
+        };
+        let runnable = with(&report, Status::Incomplete);
+        let tested = !runnable.is_empty();
+        if tested {
+            let work = incremental::Work::new(
+                self,
+                source,
+                file,
+                &selected,
+                runnable,
+                &mut report,
+                sample,
+            );
+            if !work.is_empty() {
+                let result = self.verifier.workspace(start, |runner| {
+                    self.execute(source, file, runner, &selected, &work, &mut report)
+                });
+                if let Err(error) = result {
+                    report.error = Some(error);
+                }
+            }
+            generic::finish(&mut report);
+            if report.error.is_none() {
+                work.store(&report);
+            }
+        }
+        let provable = with(&report, Status::ProofRequired);
+        if !provable.is_empty() {
+            self.prove(
+                source,
+                file,
+                function,
+                start,
+                tested,
+                &mut report,
+                &provable,
+            );
+        }
+        if self.coverage {
+            if self.replay.is_some() {
+                report.exclude_coverage("replay does not generate inputs");
+            } else {
+                report.finish_coverage();
+            }
+        }
+        report
     }
 
     /// Check that the source still matches the registration, then test and

@@ -1,6 +1,8 @@
 //! Discover the files of the selected Cargo packages, then run the existing
 //! file checker sequentially with one time budget.
 mod cargo;
+mod check;
+pub use check::WorkspaceMethod;
 mod dst;
 mod modules;
 

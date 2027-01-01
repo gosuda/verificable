@@ -17,7 +17,11 @@ fn missing() -> Error {
     Error::Evidence("cargo metadata did not describe the project".into())
 }
 
-fn packages<'a>(data: &'a Value, manifest: &Path) -> Result<Vec<&'a Value>, Error> {
+fn packages<'a>(
+    data: &'a Value,
+    manifest: &Path,
+    workspace: bool,
+) -> Result<Vec<&'a Value>, Error> {
     let all = data["packages"].as_array().ok_or_else(missing)?;
     let here = canonical(manifest)?;
     // A workspace root can itself be a package and still explicitly
@@ -25,12 +29,21 @@ fn packages<'a>(data: &'a Value, manifest: &Path) -> Result<Vec<&'a Value>, Erro
     // defaults (just the root package, or all members for a virtual root).
     let root = data["workspace_root"].as_str().ok_or_else(missing)?;
     if canonical(&Path::new(root).join("Cargo.toml"))? == here {
-        return data["workspace_default_members"]
-            .as_array()
-            .ok_or_else(missing)?
-            .iter()
-            .map(|id| all.iter().find(|p| p["id"] == *id).ok_or_else(missing))
-            .collect();
+        return data[if workspace {
+            "workspace_members"
+        } else {
+            "workspace_default_members"
+        }]
+        .as_array()
+        .ok_or_else(missing)?
+        .iter()
+        .map(|id| all.iter().find(|p| p["id"] == *id).ok_or_else(missing))
+        .collect();
+    }
+    if workspace {
+        return Err(Error::Input(
+            "run check from the Cargo workspace root".into(),
+        ));
     }
     for package in all {
         let path = package["manifest_path"].as_str().ok_or_else(missing)?;
@@ -70,6 +83,10 @@ fn shadows_tokio(package: &Value, target: &Value) -> bool {
 }
 
 pub(super) fn roots(dir: &Path, runner: &Runner<'_>) -> Result<Project, Error> {
+    discover(dir, runner, false)
+}
+
+pub(super) fn discover(dir: &Path, runner: &Runner<'_>, workspace: bool) -> Result<Project, Error> {
     let manifest = dir
         .ancestors()
         .map(|p| p.join("Cargo.toml"))
@@ -101,7 +118,7 @@ pub(super) fn roots(dir: &Path, runner: &Runner<'_>) -> Result<Project, Error> {
     let data = serde_json::from_reader(File::open(stdout)?).map_err(|_| missing())?;
     let mut roots = Vec::new();
     let mut suites = Vec::new();
-    for package in packages(&data, &manifest)? {
+    for package in packages(&data, &manifest, workspace)? {
         let year = package["edition"].as_str().ok_or_else(missing)?;
         let edition = Edition::named(year).ok_or_else(|| {
             Error::Input(format!(

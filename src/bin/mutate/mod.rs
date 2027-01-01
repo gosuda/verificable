@@ -7,6 +7,7 @@ mod discover;
 mod evidence;
 mod incremental;
 mod options;
+pub(crate) use options::baseline;
 mod report;
 pub(super) mod sandbox;
 mod suggest;
@@ -93,10 +94,6 @@ pub(super) fn run(args: Vec<OsString>) -> Result<(), (u8, String)> {
 }
 
 /// Return the standalone command's JSON without writing to either stream.
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "Called by the combined check command when linked")
-)]
 pub(crate) fn for_check(
     args: Vec<OsString>,
     deadline: Instant,

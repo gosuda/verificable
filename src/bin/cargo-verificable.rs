@@ -1,3 +1,4 @@
+mod check;
 mod compare;
 mod corpus;
 mod doctor;
@@ -26,18 +27,20 @@ const HELP: &str = concat!(
     "\
 cargo verificable [--json] [--inspect] [--strict|--function NAME] [--edition 2021|2024] [--keep NEW_DIR] [--timeout SECONDS] [--no-cache] [--verbose] [--] FILE.rs
 cargo verificable doctor
+cargo verificable check [--workspace] [--in-diff FILE] [--limit N] [--timeout SECONDS] [--cases N] [--seed N] [--json]
 cargo verificable inventory --trusted [--package NAME] [--lib | --bin NAME] [--target TRIPLE] [--features LIST] [--no-default-features] [--all-features] [--release] [--prove [--timeout SECONDS]] [--required FILE] [--json]
 cargo verificable timeline [--scenario [PACKAGE::]NAME] [--format text|html] [--] FILE
 cargo verificable corpus save --from REPORT.json --dir DIR TARGET [--json]
 cargo verificable corpus run --dir DIR TARGET [--json]
 cargo verificable generalize [--json] [--test NAME | --all-tests [--write | --replace]]
 cargo verificable mutate [--json] [--list | --suggest] [--package NAME | --workspace] [--file GLOB] [--in-diff FILE] [--lib | --test NAME] [--limit N] [--timeout SECONDS] [--pbt] [--lean] [--compare BEFORE.json] [--id ID]
-cargo verificable fault [--list | --run] [--file PATH | --in-diff FILE] [--package NAME] [--lib | --test NAME] [--limit N] [--timeout SECONDS] [--id ID] [--nth N] [--action ACTION] [--json]
-cargo verificable test [--json] [--prove | --pbt [--check-calls]] [--function NAME] [--cases N] [--miri-cases N] [--seed N] [--edition YEAR] [--replay TOKEN] [--dst-replay TOKEN] [--timeout SECONDS] [--keep NEW_DIR] [--no-cache] [--verbose] [--] [FILE.rs]
+cargo verificable fault [--list | --run] [--file PATH | --in-diff FILE] [--workspace | --package NAME] [--resume FILE] [--lib | --test NAME] [--limit N] [--timeout SECONDS] [--id ID] [--nth N] [--action ACTION] [--json]
+cargo verificable test [--json] [--coverage [--lcov NEW_FILE]] [--prove | --pbt [--check-calls]] [--function NAME] [--cases N] [--miri-cases N] [--seed N] [--edition YEAR] [--replay TOKEN] [--dst-replay TOKEN] [--timeout SECONDS] [--keep NEW_DIR] [--no-cache] [--verbose] [--] [FILE.rs]
 cargo verificable scan [--json] [--function NAME] [--] FILE.rs
 cargo verificable compare --baseline OLD.rs [--json] [--recheck [--edition 2021|2024]] [--function NAME] [--] NEW.rs
+cargo verificable compare --baseline OLD.rs --behavior [--function NAME] [--json] [--cases N] [--seed N] [--replay TOKEN] [--edition YEAR] [--timeout SECONDS] [--] NEW.rs
 cargo verificable init [--test] [--function NAME] [--] [FILE.rs]
-cargo verificable init --automation [--write] [--json]
+cargo verificable init --automation [--check] [--write] [--json]
 cargo verificable update-reduced [--apply]
 cargo verificable {--help|--version|--print-skill}
 
@@ -53,6 +56,8 @@ generalize --all-tests --write adds property tests beside the originals.
 generalize --all-tests --replace keeps each example as a regression in place.
 Both changes run Cargo tests first. Only use them on trusted projects.
 Shared files and edits that change init's production exclusions need review.
+check runs Cargo tests, then reports each of the five methods on a trusted workspace.
+Use check --help for changed lines, a shared timeout and exit codes.
 mutate uses cargo-mutants 27.1.0 to check which implementation changes tests catch.
 Use mutate --list to preview and mutate --help for test scope and exit codes.
 mutate --suggest checks possible regression tests for missed edits in copies.
@@ -63,6 +68,7 @@ inventory runs Cargo for one trusted target. Use --help for build and proof scop
 Register named I/O failures, short writes and lost responses with testing::fault.
 test runs contracts as property-based tests on functions that cannot be proved.
 test --pbt --function NAME FILE.rs also samples a proof candidate. It never verifies it.
+Use test --coverage for native line and region counts. --lcov NEW_FILE exports lines.
 Use test --pbt --check-calls --function NAME FILE.rs to test each reached
 helper precondition. Repeat with --replay TOKEN to check the same input.
 Use test --function 'id::<u8>' id.rs to test one concrete generic function.
@@ -81,6 +87,8 @@ The first run may download pinned crates.
 It executes your code. tested means that no tried input failed. It is not a proof.
 --prove attempts eligible proofs after the required tests in each file pass.
 compare checks contracts and scope against a reviewed file without running proofs.
+--behavior tests shared inputs on trusted files and compares results, panics and
+mutable arguments. Replay one difference with --function NAME --replay TOKEN.
 --recheck asks Lean to prove the baseline contracts on the current implementation.
 Exit 5 means the comparison needs independent review, even after a successful recheck.
 doctor checks local prerequisites offline. It does not install tools or run proofs.
@@ -98,7 +106,7 @@ Proofs require cargo-hax 0.5.1, rustup, elan/Lake, Git, curl and a C toolchain.
 The first proof can download several GB. The default timeout is 2700 seconds.
 --keep retains the workspace and logs after input validation.
 --no-cache builds dependencies in the fresh workspace instead of sharing them.
-For proofs, test, inventory --prove, compare --recheck, mutate and fault --run:
+For check, proofs, test, inventory --prove, compare --recheck, mutate and fault --run:
 --incremental (default) reuses matching successes from trusted, deterministic runs.
 --fresh forces a new run and replaces the selected successes. Set VERIFICABLE_INCREMENTAL=off
 to disable both reads and writes. --keep, --no-cache and replays always run fresh.
@@ -143,6 +151,7 @@ fn dispatch(args: Vec<OsString>) -> Result<(), (u8, String)> {
     let usage = || (2, HELP.to_owned());
     type Command = fn(Vec<OsString>) -> Result<(), (u8, String)>;
     let command: Option<Command> = match args.peek().and_then(|arg| arg.to_str()) {
+        Some("check") => Some(check::run),
         Some("compare") => Some(compare::run),
         Some("fault") => Some(fault::run),
         Some("corpus") => Some(corpus::run),

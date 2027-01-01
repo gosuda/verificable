@@ -183,6 +183,14 @@ impl Options {
     }
 }
 
+pub(crate) fn baseline(locked: bool) -> Command {
+    let scope = Scope {
+        workspace: true,
+        ..Scope::default()
+    };
+    scope.test(locked, false)
+}
+
 impl Scope {
     fn packages(&self, command: &mut Command) {
         if self.workspace {
@@ -205,10 +213,16 @@ impl Scope {
     }
 
     fn cargo_test(&self, locked: bool) -> Command {
+        self.test(locked, true)
+    }
+
+    fn test(&self, locked: bool, offline: bool) -> Command {
         let mut cmd = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+        cmd.arg("test");
+        if offline {
+            cmd.arg("--offline");
+        }
         cmd.args([
-            "test",
-            "--offline",
             "--color",
             "never",
             "--message-format=json",
