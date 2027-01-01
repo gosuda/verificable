@@ -1,0 +1,8 @@
+{
+  "parameters": ["x"],
+  "allowed": [
+    {"inputs": [1], "expected": 1, "forbidden": [0]},
+    {"inputs": [100], "expected": 100, "forbidden": [99, 101]}
+  ],
+  "rejected": [[0], [101]]
+}

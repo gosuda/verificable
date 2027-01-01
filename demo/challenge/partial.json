@@ -1,0 +1,7 @@
+{
+  "parameters": ["paid", "requested"],
+  "allowed": [
+    {"inputs": [10000, 100], "expected": 100, "forbidden": [10000]}
+  ],
+  "rejected": []
+}
