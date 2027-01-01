@@ -21,8 +21,8 @@ SOURCES = (
     "cases/references.rs", "demo/grid/grid.rs",
 )
 EXAMPLES = ("ci/intent.rs", "tests/invariants.rs", "tests/packet.rs")
-POLICY = (".github", "ci", "tests", "Cargo.toml", "Cargo.lock", "lean", "src/bin/compare",
-          ":(glob)demo/**/*.sh")
+POLICY_INPUTS = (".github", "ci", "tests", "Cargo.toml", "Cargo.lock", "lean", "src/bin/compare")
+POLICY = (*POLICY_INPUTS, ":(glob)demo/**/*.sh")
 LIMIT = 2 * 1024 * 1024
 
 
@@ -168,24 +168,50 @@ def compare(old, new, replay):
     return bool(changes) or before != after
 
 
+def summarize(base, head, changes):
+    # Only fixed paths from the base policy and validated commit IDs go into Markdown.
+    if not (summary := os.environ.get("GITHUB_STEP_SUMMARY")):
+        return
+    with open(summary, "a", encoding="utf-8") as out:
+        print("### Reviewed contract baseline\n", file=out)
+        print(f"Base `{base}` compared with head `{head}`.\n", file=out)
+        if changes:
+            print("| Review reason | Protected inputs |\n| --- | --- |", file=out)
+            for reason, paths in changes.items():
+                print(f"| {reason} | {', '.join(f'`{p}`' for p in paths)} |", file=out)
+        else:
+            print("The comparison flagged no changes for review.", file=out)
+        print("\nLogical implication remains unknown. See the separate proof, example and approval checks.",
+              file=out)
+
+
 def check_files(args, root, old, new):
     base, head = args.base, args.head
-    review = False
-    if git("diff", "--name-only", "-z", base, head, "--", *POLICY):
+    changes = {}
+    affected = git("diff", "--no-renames", "--name-only", "-z", base, head, "--", *POLICY)
+    if affected:
         print("Review changes to tests, verification policy or build inputs")
-        review = True
+        paths = affected.split(b"\0")
+        changes["Tests, policy or build inputs"] = [
+            group for group in (*POLICY_INPUTS, "demo")
+            if any(path == group.encode() or path.startswith(group.encode() + b"/") for path in paths)
+        ]
     for path in (REGISTRATION, *EXAMPLES):
         if (old / path).read_bytes() != (new / path).read_bytes():
             print(f"Changed {path}")
+            reason = "Registration" if path == REGISTRATION else "Independent examples"
+            changes.setdefault(reason, []).append(path)
     proofs = False
     for path in SOURCES:
         changed = (old / path).read_bytes() != (new / path).read_bytes()
         print(f"Checking {path}" + (" (changed)" if changed else ""), flush=True)
         if compare(old / path, new / path, changed and args.action == "replay"):
-            review = True
+            changes.setdefault("Declarations or tests", []).append(path)
         proofs |= changed
     check_registration(root / "package", new)
     if args.action == "inspect":
+        review = bool(changes)
+        summarize(base, head, changes)
         print(f"Review required: {review}. Logical implication: unknown.")
         if review:
             print(f"Verificable-Approve: {base} {head}")

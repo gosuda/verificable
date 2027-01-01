@@ -45,6 +45,8 @@ class Commits(unittest.TestCase):
         self.root = Path(tmp.name)
         self.output = self.root.parent / (self.root.name + ".out")
         self.addCleanup(self.output.unlink, missing_ok=True)
+        self.summary = self.output.with_suffix(".summary")
+        self.addCleanup(self.summary.unlink, missing_ok=True)
         for file in (*POLICY["SOURCES"], *POLICY["EXAMPLES"], REG, POLICY["PACKET_DEMO"], "lean/input.lock",
                      "lean/input.toml", "Cargo.toml", "Cargo.lock", "ci/contract_examples.py"):
             (self.root / file).parent.mkdir(parents=True, exist_ok=True)
@@ -77,20 +79,26 @@ class Commits(unittest.TestCase):
     def inspect(self, review=None, proofs=None, *, base=None, head=None, pr=""):
         head = head or self.commit()
         self.output.unlink(missing_ok=True)
+        self.summary.unlink(missing_ok=True)
         run = subprocess.run(
             [sys.executable, "-I", SCRIPT, "inspect", base or self.base, head, "--pr", pr],
             cwd=self.root, capture_output=True, text=True, timeout=90,
-            env=dict(os.environ, GITHUB_OUTPUT=str(self.output)),
+            env=dict(os.environ, GITHUB_OUTPUT=str(self.output), GITHUB_STEP_SUMMARY=str(self.summary)),
         )
         log = run.stdout + run.stderr
         if review is None:
             self.assertEqual(run.returncode, 2, log)
             self.assertFalse(self.output.exists())
+            self.assertFalse(self.summary.exists())
         else:
             self.assertEqual(run.returncode, 0, log)
             self.assertEqual(self.output.read_text().splitlines(),
                              [f"review={review}".lower(), f"proofs={proofs}".lower()])
             self.assertIn(f"Reviewed base {self.base}\nProposed head {head}", log)
+            table = self.summary.read_text()
+            self.assertIn(self.base, table)
+            self.assertIn(head, table)
+            self.assertIn("Logical implication remains unknown", table)
             self.assertEqual(f"Verificable-Approve: {self.base} {head}" in log, review)
         return log
 
@@ -114,6 +122,8 @@ class Commits(unittest.TestCase):
                        check=True, capture_output=True)
         log = self.inspect(True, True)
         self.assertIn(f"Changed {REG}", log)
+        self.assertIn(f"Registration | `{REG}`", self.summary.read_text())
+        self.assertIn(f"Declarations or tests | `{EVIDENCE}`", self.summary.read_text())
         self.assertIn('"kind": "ensures"', log)
 
     def test_paired_change_and_missing_state(self):
@@ -130,6 +140,7 @@ class Commits(unittest.TestCase):
     def test_external_and_embedded_assertions(self):
         self.edit("ci/intent.rs", "(true, 4, 1, 1)", "(false, 5, 0, 0)")
         self.assertIn("Changed ci/intent.rs", self.inspect(True, False))
+        self.assertIn("Independent examples | `ci/intent.rs`", self.summary.read_text())
         shutil.copyfile(ROOT / "ci/intent.rs", self.root / "ci/intent.rs")
         self.edit(QUOTA, "assert!(!accepted)", "assert!(true)")
         self.assertIn("embedded tests", self.inspect(True, True))
@@ -139,6 +150,13 @@ class Commits(unittest.TestCase):
         self.inspect(True, False)
         (self.root / "tests/packet.rs").unlink()
         self.assertIn("missing protected files", self.inspect())
+
+    def test_only_trusted_groups_appear_in_the_summary(self):
+        (self.root / "ci/injection|\nheading.md").write_text("unreviewed\n")
+        self.inspect(True, False)
+        summary = self.summary.read_text()
+        self.assertIn("Tests, policy or build inputs | `ci`", summary)
+        self.assertNotIn("injection", summary)
 
     def test_deleted_replaced_or_linked_registration(self):
         reg = self.root / REG

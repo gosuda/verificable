@@ -3829,6 +3829,13 @@ Verificable-Approve: <base-sha> <head-sha>
 When approval is required, a new base or head needs fresh approval.
 A dismissed approval or a request for changes can block the check.
 
+Read both job summaries. The comparison lists protected input groups
+and flags changed registrations, independent examples and declarations.
+The decision records the two commit IDs and says whether independent
+approval was confirmed, skipped by policy, or unnecessary for this diff.
+A successful revision check alone carries no approval. The comparison
+leaves the logical implications of changed requirements unknown.
+
 For a solo project, set the repository variable
 `VERIFICABLE_REQUIRE_INDEPENDENT_APPROVAL` to `false` under **Settings →
 Secrets and variables → Actions → Variables**. Only lowercase `false`

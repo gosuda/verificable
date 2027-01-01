@@ -151,4 +151,21 @@ jobs:
             fi
             args=(--pair-only "${args[@]}")
           fi
-          python3 -I ci/contract_review.py "${args[@]}"
+          code=0
+          python3 -I ci/contract_review.py "${args[@]}" || code=$?
+          if [[ $code == 5 ]]; then
+            decision="Approval requirement was not met. See the review decision in the log."
+          elif [[ $code != 0 ]]; then
+            decision="Could not validate the live revisions or review status."
+          elif [[ $REVIEW == false ]]; then
+            decision="No review flagged. Both live revisions matched."
+          elif [[ $REQUIRE_APPROVAL == false ]]; then
+            decision="Review flagged. Independent approval was not checked under the repository setting. Both live revisions matched."
+          else
+            decision="Independent approval confirmed for these revisions."
+          fi
+          if [[ -n ${GITHUB_STEP_SUMMARY:-} && $BASE_SHA =~ ^[0-9a-f]{40}$ && $HEAD_SHA =~ ^[0-9a-f]{40}$ ]]; then
+            printf '### Contract review decision\n\nBase %s and head %s\n\n%s\n' \
+              "$BASE_SHA" "$HEAD_SHA" "$decision" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$code"
