@@ -35,12 +35,17 @@
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/gosuda/verificable/c545775c66f3c7c4ef406a907fb951b7f9d8d12f/demo/asciinema/refunds/refunds.gif" alt="Both buyers read ₩10,000 and write ₩3,000. Four split schedules approve both ₩7,000 requests. All CAS and mutex schedules approve just one.">
+  <img src="https://raw.githubusercontent.com/gosuda/verificable/8b5b785871b85590de841f66dec432a98409b16f/demo/asciinema/lost-reply/lost-reply.gif" alt="The test passes. A lost reply makes a retry pay 200 cents for one 100-cent refund. Paying only on the first use of the ID keeps the total at 100 cents.">
 </p>
 
-Two buyers each requested ₩7,000 from a seller with ₩10,000.
-All three implementations left **₩3,000** in the account, but one approved
-**₩14,000** in refunds.
+The refund test passed. Then Verificable [dropped the reply](#inject-faults-into-ordinary-cargo-tests)
+after the store paid **100 cents**. The caller retried request `7` and
+the store paid **200 cents** in total. The fix pays only when the ID is
+new. The same retry now leaves the total at **100 cents**.
+
+A [second example](#when-the-balance-looks-right-after-two-refunds) varies the
+order of two ₩7,000 requests against ₩10,000. All three implementations
+left **₩3,000** in the account, but one approved **₩14,000** in refunds.
 
 Review the LLM's [Rust contract](https://github.com/gosuda/verificable/blob/v0.7.0/demo/seller-balance/policy.rs)
 for one debit per approval. `hax_lib::requires` defines valid inputs.
@@ -78,13 +83,13 @@ A separate virtual network simulates lost replies. Replay failures with
 their inputs and events.
 
 <details>
-<summary>Replay the double refund locally (24 seconds)</summary>
+<summary>Replay the lost reply locally (30 seconds)</summary>
 
-The GIF and [asciicast](https://raw.githubusercontent.com/gosuda/verificable/v0.7.0/demo/asciinema/refunds/refunds.cast)
+The GIF and [asciicast](https://raw.githubusercontent.com/gosuda/verificable/v0.7.0/demo/asciinema/lost-reply/lost-reply.cast)
 are in the Git checkout only. The crates.io package omits both.
 
 ```sh
-asciinema play demo/asciinema/refunds/refunds.cast
+asciinema play demo/asciinema/lost-reply/lost-reply.cast
 ```
 
 </details>
@@ -119,7 +124,7 @@ Those checks run separately from this simulation.
 
 </details>
 
-[Read the trace and reproduce it](https://github.com/gosuda/verificable/blob/v0.7.0/demo/asciinema/refunds/README.md)
+[Reproduce the lost reply and the fix](https://github.com/gosuda/verificable/blob/v0.7.0/demo/asciinema/lost-reply/README.md)
 · [Install the proof tools](#install-the-proof-tools)
 
 Give your agent a Rust project or file. The [Agent Skill](#agent-skill)
@@ -575,11 +580,27 @@ name to keep the sources and logs.
 
 ### When the balance looks right after two refunds
 
+<p align="center">
+  <img src="https://raw.githubusercontent.com/gosuda/verificable/8b5b785871b85590de841f66dec432a98409b16f/demo/asciinema/refunds/refunds.gif" alt="Both buyers read ₩10,000 and write ₩3,000. Four split schedules approve both ₩7,000 requests. All CAS and mutex schedules approve just one.">
+</p>
+
 Two buyers each request ₩7,000 from a seller with ₩10,000. Even a broken
 update can leave ₩3,000 while approving **both refunds**. The
 [seller demo](https://github.com/gosuda/verificable/blob/main/demo/seller-balance/README.md) uses Lean to check the balance
 rule and Rust threads to count approvals. See the
 [Mutex and CAS benchmark](https://github.com/gosuda/verificable/blob/main/demo/seller-balance/README.md#benchmark) for 1 to 16 buyers.
+
+<details>
+<summary>Replay the double refund locally (24 seconds)</summary>
+
+The GIF and [asciicast](https://raw.githubusercontent.com/gosuda/verificable/v0.7.0/demo/asciinema/refunds/refunds.cast)
+are in the Git checkout only. The crates.io package omits both.
+
+```sh
+asciinema play demo/asciinema/refunds/refunds.cast
+```
+
+</details>
 
 ### When a stale cancellation releases a new reservation
 
