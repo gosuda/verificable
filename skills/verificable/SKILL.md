@@ -1523,6 +1523,20 @@ requests. The example replays a duplicate payment in five decisions.
 Limit claims to this memory model. It excludes write reordering, torn
 sectors and external service transactions.
 
+To explore surviving prefixes, run the `storage_crash` and
+`storage_crash_paths` examples with the same flags. Use
+`Log::crash_with(Crash::Blocks(size)).await` in `sim`. Each pending
+write can keep a different number of blocks. Compare the bytes and
+payout count after replay. Use `Crash::LoseAll` to lose every pending
+write. See the [path counts](https://github.com/gosuda/verificable/blob/v0.8.0/benchmarks/storage/paths.csv)
+and keep sampled runs distinct from complete searches.
+
+With `storage::Disk`, sync file data and directory names separately.
+Start each boot with `sim::restart::Node::restart`. Spawn volatile tasks
+through `Process::spawn` and peers with `sim::spawn`. A crash discards
+unread requests. Test peer retries with a new mailbox and a recovered
+disk. Keep recordings private because they contain the surviving bytes.
+
 ## Compare a proposed change
 
 Get `OLD.rs` from a protected, independently reviewed revision. Record its

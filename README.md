@@ -2608,6 +2608,41 @@ A lost sync response leaves it committed. Pass the bytes returned by
 Only the durable bytes survive. This model excludes torn sectors,
 write reordering and transactions with an external payment service.
 
+### Explore a partial write after a crash
+
+What if the receipt survives but the payout does not? Run these examples
+from the checkout or unpacked crate with the `tokio` feature.
+
+```sh
+cargo run --locked --features tokio --example storage_crash
+cargo run --locked --features tokio --example storage_crash_paths
+```
+
+In the [ledger example](https://github.com/gosuda/verificable/blob/v0.8.0/examples/storage_crash.rs),
+accepting any receipt leaves the buyer unpaid on one of four paths with
+one crash. The example replays the failure and checks the surviving bytes.
+Checking the matching payout and its checksum, then completing a missing
+receipt, passes all four paths and all eleven paths with two crashes.
+
+Use `Log::crash_with(Crash::Blocks(size)).await` in `sim` to explore the
+prefix of each pending write independently. The block size is a nonzero
+byte count. Each write starts its own blocks and keeps its original
+offset. Gaps read as zeros. Two writes of two blocks each give nine
+choices. With thirteen one-block writes the single-input budget covers
+4,096 systematic paths and 128 samples out of 8,192 possible outcomes.
+Samples can repeat. See the [path counts for both budgets](https://github.com/gosuda/verificable/blob/v0.8.0/benchmarks/storage/paths.csv).
+Use `Crash::LoseAll` or the original `Log::crash()` for loss of all pending writes.
+
+For multiple files in one directory, `storage::Disk` applies surviving
+writes in issue order. Sync file data with `sync_file` and commit creates
+and renames with `sync_dir`. A restart uses the last synced names.
+`sim::restart::Node` drops tasks created with `Process::spawn`, their
+timers and unread requests. Peers created with `sim::spawn` keep replies
+already sent. A dropped reply sender closes its channel. Retry on the
+new mailbox after restart. A node cannot reset globals or external handles.
+These results describe an in-memory model. Device behavior, background
+writes and external payments are outside its scope.
+
 ## Run all five checks
 
 From a trusted Cargo workspace root, run the existing tests first, then

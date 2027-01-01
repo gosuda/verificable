@@ -86,7 +86,8 @@ jobs:
           cargo +1.100.1 fmt --all --check
           cargo +1.100.1 clippy --locked --all-targets -- -D warnings
           cargo +1.100.1 clippy --locked --features tokio --lib --test testing --test fault_refund --test turmoil_disk --test turmoil_network \
-            --example tokio_refund --example fault_refund -- -D warnings
+            --test storage_crash --test storage_crash_disk --test storage_crash_node --test storage_crash_refund \
+            --example tokio_refund --example fault_refund --example storage_crash --example storage_crash_paths -- -D warnings
           cargo +1.100.1 package --locked --list
       - name: Inspect the Cargo archive and install the candidate
         run: |
@@ -175,7 +176,8 @@ jobs:
           cargo +1.89.0 test --locked --features tokio --lib --target-dir "$RUNNER_TEMP/msrv" -- testing::sim:: testing::dst:: testing::fault::
           cargo +1.89.0 run --locked --features tokio --example tokio_refund --target-dir "$RUNNER_TEMP/msrv"
           cargo +1.89.0 run --locked --features tokio --example fault_refund --target-dir "$RUNNER_TEMP/msrv"
-          cargo +1.89.0 test --locked --features tokio --test history --test recovery --test turmoil_disk --test turmoil_network --target-dir "$RUNNER_TEMP/msrv"
+          cargo +1.89.0 test --locked --features tokio --test history --test recovery \
+            --test storage_crash --test storage_crash_disk --test storage_crash_node --test storage_crash_refund --test turmoil_disk --test turmoil_network --target-dir "$RUNNER_TEMP/msrv"
       - name: Build and test from source before adding the installed CLI to PATH
         if: *rust
         id: bootstrap
@@ -197,8 +199,9 @@ jobs:
           grep -Eq '^test testing::sim::.* \.\.\. ok$' "$RUNNER_TEMP/tokio.log"
           grep -Eq '^test testing::dst::tests_runtime::.* \.\.\. ok$' "$RUNNER_TEMP/tokio.log"
           test "$(grep -Ec '^test dst::async_scenarios::.* \.\.\. ok$' "$RUNNER_TEMP/tokio.log")" -ge 3
-          cargo +1.100.1 test --locked --features tokio --doc -- testing::sim testing::dst testing::fault testing::turmoil
-          cargo +1.100.1 test --locked --features tokio --test fault_refund --test history --test recovery --test turmoil_disk --test turmoil_network
+          cargo +1.100.1 test --locked --features tokio --doc -- testing::sim testing::dst testing::fault testing::turmoil testing::storage
+          cargo +1.100.1 test --locked --features tokio --test fault_refund --test history --test recovery \
+            --test storage_crash --test storage_crash_disk --test storage_crash_node --test storage_crash_refund --test turmoil_disk --test turmoil_network
           cargo +1.100.1 test --locked --features tokio --test incremental_dst
       - name: Reproduce the lost reply and the idempotent retry
         if: *rust
@@ -251,6 +254,8 @@ jobs:
           cargo run --locked --features tokio --example fault_refund
           cargo run --locked --features tokio --example refund_history
           cargo run --locked --features tokio --example refund_recovery
+          cargo run --locked --features tokio --example storage_crash
+          cargo run --locked --features tokio --example storage_crash_paths | diff -u "$GITHUB_WORKSPACE/benchmarks/storage/paths.csv" -
           bash examples/lean_schedule/check.sh
           cargo test --locked --example refund_schedule -- --include-ignored --test-threads=1
       - name: Check local proof prerequisites with the installed CLI

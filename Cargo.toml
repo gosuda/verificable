@@ -14,7 +14,7 @@ include = [
     "/tests/**/*.rs", "/cases/*.rs",
     "/examples/turmoil/*.rs", "/examples/network.rs", "/examples/tokio_refund.rs", "/examples/fault_refund.rs",
     "/examples/minimal_scenario.rs", "/examples/refund_history.rs", "/examples/refund_recovery.rs",
-    "/examples/refund_schedule/*.rs",
+    "/examples/refund_schedule/*.rs", "/examples/storage_crash*.rs",
     "/examples/schedule_cost.rs", "/examples/schedule_cost/*.rs",
     "/examples/lean_schedule/*.rs", "/examples/lean_schedule/*.lean",
     "/examples/lean_schedule/lakefile.toml", "/examples/lean_schedule/lake-manifest.json",
@@ -52,6 +52,16 @@ required-features = ["tokio"]
 [[example]]
 name = "refund_recovery"
 path = "examples/refund_recovery.rs"
+required-features = ["tokio"]
+
+[[example]]
+name = "storage_crash"
+path = "examples/storage_crash.rs"
+required-features = ["tokio"]
+
+[[example]]
+name = "storage_crash_paths"
+path = "examples/storage_crash_paths.rs"
 required-features = ["tokio"]
 
 [dependencies]

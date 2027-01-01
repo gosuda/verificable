@@ -85,7 +85,8 @@ jobs:
         run: |
           python3 -IB ci/tokio_tree.py
           cargo test --locked --features tokio --lib -- testing::sim:: testing::dst:: testing::fault::
-          cargo test --locked --features tokio --test fault_refund --test history --test recovery --test turmoil_disk --test turmoil_network
+          cargo test --locked --features tokio --test fault_refund --test history --test recovery \
+            --test storage_crash --test storage_crash_disk --test storage_crash_node --test storage_crash_refund --test turmoil_disk --test turmoil_network
           cargo run --locked --features tokio --example tokio_refund
           cargo run --locked --features tokio --example fault_refund
       - name: Inspect the archive and install the CLI and library outside the checkout

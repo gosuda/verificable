@@ -78,7 +78,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --features tokio --lib -- testing::sim:: testing::dst:: testing::fault::
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --features tokio --test fault_refund --test history --test recovery --test turmoil_network
+          cargo test --locked --features tokio --test fault_refund --test history --test recovery --test turmoil_network --test storage_crash --test storage_crash_disk --test storage_crash_node --test storage_crash_refund
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo run --locked --features tokio --example tokio_refund
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
