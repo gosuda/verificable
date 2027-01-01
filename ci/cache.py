@@ -56,8 +56,8 @@ def check_private(workspace):
         check(path.is_file() and path.stat().st_nlink == 1, f"shared subject data in {relative}")
 
 
-def run(label, cache_home=None):
-    workspace = Path(sys.argv[1]) / label
+def run(label, cache_home=None, *, parent=None):
+    workspace = (parent or Path(sys.argv[1])) / label
     command = ["cargo", "verificable", "--verbose", "--keep", str(workspace), "cases/packet.rs"]
     external = workspace.parent / "unrelated-lake-store"
     env = os.environ.copy()

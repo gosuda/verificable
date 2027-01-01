@@ -10,13 +10,35 @@ on:
         description: Verify Verificable 0.8.0 from crates.io after publication
         type: boolean
         default: false
+      measure_setup:
+        description: Run two isolated proof setup trials per native proof host
+        type: boolean
+        default: false
 permissions:
   contents: read
 defaults:
   run:
     shell: bash
 jobs:
+  setup:
+    if: ${{ inputs.measure_setup && !inputs.registry }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [depot-ubuntu-24.04-4, depot-ubuntu-24.04-arm-4, depot-macos-15]
+        trial: [1, 2]
+    name: Proof setup on ${{ matrix.runner }} trial ${{ matrix.trial }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Measure fresh tools and two independent packet proofs
+        run: python3 -IB benchmarks/setup/measure.py "$RUNNER_TEMP/trial" "${{ matrix.trial }}"
+
   arm:
+    if: ${{ !inputs.measure_setup || inputs.registry }}
     name: ${{ matrix.host }}
     strategy:
       fail-fast: false

@@ -57,6 +57,7 @@ jobs:
           for suite in install_cargo download_cache build_cache lean_objects lean_cache contract_review verify results records schedules repository; do
             python3 -B "ci/test_$suite.py"
           done
+          python3 -IB benchmarks/setup/test_measure.py
       - name: Install the pinned Cargo fork
         run: python3 -B ci/install_cargo.py
       - name: Restore dependency downloads
