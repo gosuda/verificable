@@ -251,16 +251,19 @@ impl Verifier {
         require_contracts: bool,
         edition: Edition,
     ) -> Result<Report, Error> {
-        let start = Instant::now();
-        let input = input::parse(source)?;
-        input.check_assumptions()?;
-        if require_contracts && input.mode != Mode::Contracts {
-            return Err(Error::Input(
-                "explicit hax_lib::ensures contracts required".into(),
-            ));
-        }
-        incremental::automatic(self.keep.is_none() && self.reuse_dependencies, || {
-            self.run(start, source, &input, None, edition)
+        crate::inspect::verification(|| {
+            let start = Instant::now();
+            let input = input::parse(source)?;
+            input.check_assumptions()?;
+            input.check_loop_names()?;
+            if require_contracts && input.mode != Mode::Contracts {
+                return Err(Error::Input(
+                    "explicit hax_lib::ensures contracts required".into(),
+                ));
+            }
+            incremental::automatic(self.keep.is_none() && self.reuse_dependencies, || {
+                self.run(start, source, &input, None, edition)
+            })
         })
     }
 

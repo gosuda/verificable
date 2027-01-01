@@ -66,8 +66,18 @@ pub struct Declaration {
 // same budget across every component, including the last one to finish.
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 
+#[derive(Default, PartialEq)]
+enum Phase {
+    #[default]
+    Pending,
+    Unfinished,
+    Complete,
+    Repeated,
+}
+
 #[derive(Default)]
 struct Collection {
+    phase: Phase,
     declarations: Vec<Declaration>,
     bytes: usize,
 }
@@ -84,13 +94,43 @@ impl Drop for Restore {
     }
 }
 
+// Only the verifier knows that every part of one proof succeeded. The
+// closure passed to collect can turn a proof error into Ok(TestReport).
+pub(crate) fn verification<T>(check: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+    if !requested() {
+        return check();
+    }
+    CURRENT.with_borrow_mut(|scope| {
+        let c = scope.as_mut().expect("active inspection scope");
+        if c.phase != Phase::Pending {
+            c.phase = Phase::Repeated;
+            return Err(repeated());
+        }
+        c.phase = Phase::Unfinished;
+        Ok(())
+    })?;
+    let result = check()?;
+    CURRENT.with_borrow_mut(|scope| {
+        let c = scope.as_mut().expect("active inspection scope");
+        if c.phase == Phase::Unfinished {
+            c.phase = Phase::Complete;
+        }
+    });
+    Ok(result)
+}
+
+fn repeated() -> Error {
+    Error::Evidence("one verification per inspection is required".into())
+}
+
 /// Wrap one synchronous verification call on this thread. Nested scopes are
 /// isolated. Incremental proof results are bypassed, even inside an explicit
 /// [incremental session](crate::incremental::run). Shared dependencies follow
 /// the usual verifier setting.
 ///
 /// Returns no listing on error, including a later failure in another proof
-/// component. A missing or inconsistent declaration or more than 4 MiB of
+/// component, even if the caller embeds it in a successful return value
+/// such as `Ok(TestReport)`. A missing or inconsistent declaration or more than 4 MiB of
 /// inspection transcripts fails the request. The output can reveal private
 /// contracts and code. Only request it for local review.
 pub fn collect<T>(
@@ -99,14 +139,30 @@ pub fn collect<T>(
     let _restore = Restore(CURRENT.replace(Some(Collection::default())));
     let result = check();
     let collection = CURRENT.take().expect("active inspection scope");
-    if result.is_err() {
+    if result.is_err() || collection.phase == Phase::Unfinished {
         return (result, None);
     }
-    if collection.declarations.is_empty() {
+    if collection.phase == Phase::Repeated {
+        return (Err(repeated()), None);
+    }
+    if collection.phase != Phase::Complete || collection.declarations.is_empty() {
         return (
             Err(Error::Evidence(
                 "no replayed declarations to inspect".into(),
             )),
+            None,
+        );
+    }
+    // Dependencies are keyed by their fully qualified Lean name, even
+    // when declarations were inspected in separate extraction projects.
+    let mut names = std::collections::HashSet::new();
+    if collection
+        .declarations
+        .iter()
+        .any(|d| !names.insert(&d.name))
+    {
+        return (
+            Err(Error::Evidence("ambiguous inspected declaration".into())),
             None,
         );
     }

@@ -28,7 +28,7 @@ pub(crate) fn check(
     for row in &inspection.ok_or_else(mismatch)?.declarations {
         let (theorem, spec, correct, goals) =
             targets.get_mut(row.target.as_str()).ok_or_else(mismatch)?;
-        if !seen.insert((&row.target, &row.name)) {
+        if !seen.insert(&row.name) {
             return Err(mismatch());
         }
         match row.role {

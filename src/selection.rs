@@ -758,22 +758,26 @@ impl Verifier {
         edition: Edition,
         validate: impl FnOnce(&Scan) -> Result<(), Error>,
     ) -> Result<SelectionReport, Error> {
-        let start = Instant::now();
-        let Selection { graph, input } = select(projection, function)?;
-        validate(&graph)?;
-        crate::incremental::automatic(self.keep.is_none() && self.reuse_dependencies, || {
-            let parts =
-                (crate::incremental::active() && self.keep.is_none() && self.reuse_dependencies)
+        crate::inspect::verification(|| {
+            let start = Instant::now();
+            let Selection { graph, input } = select(projection, function)?;
+            validate(&graph)?;
+            input.check_loop_names()?;
+            crate::incremental::automatic(self.keep.is_none() && self.reuse_dependencies, || {
+                let parts = (crate::incremental::active()
+                    && self.keep.is_none()
+                    && self.reuse_dependencies)
                     .then(|| partition::split(projection, &graph))
                     .flatten();
-            let report = if let Some(parts) = parts {
-                partition::verify(self, start, original, &graph, parts, edition)?
-            } else {
-                self.run(start, original, &input, Some(&graph), edition)?
-            };
-            Ok(SelectionReport {
-                report,
-                scan: graph.scan,
+                let report = if let Some(parts) = parts {
+                    partition::verify(self, start, original, &graph, parts, edition)?
+                } else {
+                    self.run(start, original, &input, Some(&graph), edition)?
+                };
+                Ok(SelectionReport {
+                    report,
+                    scan: graph.scan,
+                })
             })
         })
     }

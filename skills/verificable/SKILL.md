@@ -244,6 +244,9 @@ On success, review `inspection.declarations` for the exact theorem types,
 definition values, dependencies and axioms. Compare the extracted precondition
 and the source-correctness statement to the reviewed requirement. Preserve
 named or partial scope. Keep listings local unless sharing source is approved.
+Inspect one verification at a time. A failed group discards the entire
+listing. If an extracted loop helper conflicts with a selected function,
+use separate named checks and preserve their individual scopes.
 
 ## Verify the file
 

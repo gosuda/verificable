@@ -11,6 +11,28 @@ fn input_errors_and_checks_without_replays_never_have_a_listing() {
     assert!(listing.is_none());
 }
 
+#[test]
+fn a_generated_loop_name_cannot_be_reused_in_another_component() {
+    let source = "pub fn count(x:u8)->u8{let mut i=0u8;while i<x{i+=1;}i}
+                  pub fn count_loop(x:u8)->u8{x}";
+    let scan = verificable::scan(source, None).unwrap();
+    assert_eq!(scan.targets.len(), 2);
+    for selected in [true, false] {
+        let (result, listing) = inspect::collect(|| {
+            if selected {
+                verificable::verify_selected(source, None).map(|s| s.report)
+            } else {
+                verify(source)
+            }
+        });
+        assert!(
+            matches!(result, Err(Error::Input(ref reason)) if reason.contains("count_loop")),
+            "{result:?}"
+        );
+        assert!(listing.is_none());
+    }
+}
+
 #[cfg(not(windows))]
 mod lean {
     use super::*;
@@ -147,6 +169,25 @@ mod lean {
         assert!(matches!(result, Err(Error::OpenGoals { .. })), "{result:?}");
         assert_eq!(summary.replayed_now, 1);
         assert_eq!(summary.bypassed, 2);
+        assert!(listing.is_none());
+    }
+
+    #[test]
+    #[ignore = "checks a proof failure carried inside a test report"]
+    fn failed_test_proof_discards_already_inspected_components() {
+        let source = "pub fn keep(n:u8)->u8{n} pub fn overflow(n:u8)->u8{n+1}";
+        let tester = verificable::testing::Tester {
+            prove: true,
+            ..Default::default()
+        };
+        let ((result, listing), summary) = incremental::run(Mode::Reuse, || {
+            inspect::collect(|| tester.test(source, None))
+        });
+        let report = result.unwrap();
+        assert_eq!(report.exit_code(), 1);
+        assert!(matches!(report.error, Some(Error::OpenGoals { .. })));
+        assert_eq!(summary.replayed_now, 1);
+        assert_eq!(summary.reused, 0);
         assert!(listing.is_none());
     }
 

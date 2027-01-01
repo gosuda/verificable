@@ -149,3 +149,52 @@ fn a_later_error_discards_every_earlier_component() {
     assert!(listing.is_none());
     assert!(!requested());
 }
+
+// A higher-level report may carry a proof failure inside Ok. Simulate an
+// inspected component followed by a failure before the report is returned.
+#[test]
+fn an_embedded_error_never_publishes_an_earlier_listing() {
+    let (result, listing) = collect(|| {
+        let failed = verification(|| {
+            let input = input::parse("fn same(n: u8) -> u8 { n }")?;
+            let rows = Plan::new(&input, &[], &report(), GOALS, AUDIT)?
+                .decode(&transcript(), MAX_BYTES)?;
+            CURRENT.with_borrow_mut(|s| s.as_mut().unwrap().declarations = rows);
+            Err::<(), _>(Error::OpenGoals {
+                diagnostic: "open".into(),
+            })
+        });
+        Ok(failed)
+    });
+    assert!(matches!(result, Ok(Err(Error::OpenGoals { .. }))));
+    assert!(listing.is_none());
+}
+
+#[test]
+fn names_must_resolve_once_across_components() {
+    let (result, listing) = collect(|| {
+        verification(|| {
+            let input = input::parse("fn same(n: u8) -> u8 { n }")?;
+            let mut rows = Plan::new(&input, &[], &report(), GOALS, AUDIT)?
+                .decode(&transcript(), MAX_BYTES)?;
+            let mut conflict = rows[0].clone();
+            conflict.target = "other".into();
+            rows.push(conflict);
+            CURRENT.with_borrow_mut(|s| s.as_mut().unwrap().declarations = rows);
+            Ok(())
+        })
+    });
+    assert!(matches!(result, Err(Error::Evidence(_))));
+    assert!(listing.is_none());
+}
+
+#[test]
+fn a_second_call_cannot_replace_or_extend_the_first() {
+    let (result, listing) = collect(|| {
+        verification(|| Ok(()))?;
+        let _ = verification(|| Ok(()));
+        Ok(())
+    });
+    assert!(matches!(result, Err(Error::Evidence(_))));
+    assert!(listing.is_none());
+}

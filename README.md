@@ -2811,6 +2811,13 @@ type and dependencies. Definitions have values. Theorems list their axioms
 and omit proof bodies. Named verification keeps its selected scope. Failed
 verification returns no inspection. Treat these listings as private source.
 
+In Rust, wrap one synchronous verification in `verificable::inspect::collect`.
+A failure in any proof group discards the whole listing, including when
+`Tester` reports the failure inside `Ok(TestReport)`. Names must be unique
+across the selection. For example, a loop in `count` reserves `count_loop`
+in Lean. If another function has that name, verify the functions
+separately or rename one.
+
 `--check-calls` needs `test --pbt`, one file and one named scalar root.
 It supports acyclic calls between same-file free functions passing and
 returning `bool`, `u8`, `u16`, `u32` or `u64` by value. The root's
@@ -2825,7 +2832,9 @@ corresponding inventory row. `local` includes a goal on the target itself.
 `unknown` means the verifier could not establish an origin. A reported
 `path` and `via` describe one dependency chain. For `calls` obligations,
 `precondition_sites` lists candidate calls. An open goal alone cannot
-tell you which argument breaks a contract.
+tell you which argument breaks a contract. A file check stops at the
+first failing group. Use `inventory --trusted --prove` in a trusted Cargo
+project to get separate outcomes for the other targets.
 
 For a precondition that panics during `scan --json`, pair `panics_on`
 with `targets[].precondition.panic`. Its `operation` names the arithmetic

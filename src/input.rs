@@ -146,6 +146,21 @@ impl Target {
 }
 
 impl Input<'_> {
+    // Check the complete selection before the verifier partitions it.
+    // A loop helper has the same Lean name in every extraction project.
+    pub(crate) fn check_loop_names(&self) -> Result<(), Error> {
+        for target in self.targets.iter().filter(|t| t.scalar_loop.is_some()) {
+            let name = format!("{}_loop", target.name);
+            if self.targets.iter().any(|t| t.name == name) {
+                return Err(Error::Input(format!(
+                    "function {name} conflicts with the extracted loop for {}",
+                    target.name
+                )));
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn check_assumptions(&self) -> Result<(), Error> {
         if let Some(reason) = self
             .targets
