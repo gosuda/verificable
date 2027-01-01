@@ -1,0 +1,112 @@
+{
+  "schema": "verificable.evidence.v1",
+  "producer": {
+    "language": "rust",
+    "name": "verificable",
+    "version": "0.8.0"
+  },
+  "report": {
+    "command": "test",
+    "sha256": "ae8f66673a4dff9fd78a1c123bb4b8f6e10db32ed517d20b58703c4c121bb799",
+    "status": "incomplete",
+    "exit_code": 8,
+    "record_count": 2,
+    "scope": "project",
+    "file_verified": null,
+    "settings_sha256": "47b245a0508124d2d86cb4971afe718105da5c5f09f80eefc3f33c55d8432c4a",
+    "incremental": null
+  },
+  "context": {
+    "project": "refund-demo",
+    "revision": null,
+    "build_sha256": null,
+    "requirement": "REFUND-2",
+    "model": null,
+    "record": "refund.tokio-retry",
+    "tools": {
+      "rustc": "1.100.1",
+      "verificable": "0.7.0"
+    },
+    "limits": {}
+  },
+  "records": [
+    {
+      "pointer": "/files/0",
+      "method": "test",
+      "status": "incomplete",
+      "subject": {
+        "file_id": "b62bb379aa9dd7830b6b925720fb7b44a07bfa89747b5c429ab908e397e4b42d",
+        "source_sha256": null,
+        "target_id": null,
+        "edition": "2024",
+        "line": null,
+        "start": null,
+        "end": null,
+        "mode": null,
+        "boundary": "source"
+      },
+      "reasons": [],
+      "assumptions": [],
+      "uncovered": [
+        "whole_file"
+      ],
+      "counts": {
+        "targets": 1
+      },
+      "denominators": {},
+      "exit_code": 8
+    },
+    {
+      "pointer": "/files/0/targets/0/methods/0",
+      "method": "pbt",
+      "status": "missing",
+      "subject": {
+        "file_id": "b62bb379aa9dd7830b6b925720fb7b44a07bfa89747b5c429ab908e397e4b42d",
+        "source_sha256": null,
+        "target_id": "00bc4ce253f1bfb737ad438bfc2c54111c1c559063279f90f94617e729ba56b9",
+        "edition": "2024",
+        "line": 3,
+        "start": 79,
+        "end": 140,
+        "mode": "tokio",
+        "boundary": "runtime"
+      },
+      "reasons": [
+        "not_reproduced",
+        "see_local_record"
+      ],
+      "assumptions": [],
+      "uncovered": [
+        "proof",
+        "schedule",
+        "untried_inputs"
+      ],
+      "counts": {
+        "attempts": 0,
+        "duplicates": 0,
+        "failures": 0,
+        "filtered": 0,
+        "guided": 0,
+        "inputs": 1,
+        "paths": 0,
+        "probes": 0,
+        "samples": 0,
+        "steps": 0,
+        "unchecked": 0
+      },
+      "denominators": {
+        "failures": 1
+      },
+      "target_status": "incomplete",
+      "replay": {
+        "mode": "input_only",
+        "schedule_controlled": false,
+        "decisions": false,
+        "observations": false,
+        "available": false,
+        "reproduced": null,
+        "outcome": "passed"
+      }
+    }
+  ]
+}

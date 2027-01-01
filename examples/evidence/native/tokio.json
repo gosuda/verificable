@@ -1,0 +1,126 @@
+{
+  "error": null,
+  "exit_code": 7,
+  "files": [
+    {
+      "edition": "2024",
+      "error": null,
+      "exit_code": null,
+      "file_verified": false,
+      "path": "src/lib.rs",
+      "scope": "file",
+      "seed": 0,
+      "status": "empty",
+      "targets": [],
+      "verified": false,
+      "version": "0.7.0"
+    },
+    {
+      "edition": "2024",
+      "error": null,
+      "exit_code": 7,
+      "file_verified": false,
+      "path": "tests/verificable_dst.rs",
+      "scope": "file",
+      "seed": 42,
+      "status": "failed",
+      "targets": [
+        {
+          "classes": [],
+          "dst": {
+            "attempts": 34,
+            "duplicates": 2,
+            "engine": "tokio",
+            "error": null,
+            "exhausted": false,
+            "failure": {
+              "input": [
+                2,
+                101
+              ],
+              "path_seed": null,
+              "reason": "error: Timeout id=2 expected=101 paid=202",
+              "replay": "dst1-80058d052cf18b45f6786c24c0ccacdec4a61dd6f3f55293a30e1e68382b9196-5b22726566756e64222c22726566756e645f7265616c222c22746f6b696f222c34322c302c6e756c6c2c225b322c3130315d222c22222c2234636430393131333661396161636335333165323431663038313033363036333665316663373434396632373537633738663132306261646639613661396133225d",
+              "replay_available": true,
+              "reproduced": false,
+              "schedule_seed": null,
+              "states": null,
+              "trace": null
+            },
+            "failures": 1,
+            "generation": null,
+            "inputs": 3,
+            "interrupted": false,
+            "interruption": null,
+            "name": "refund_real",
+            "package": "refund",
+            "paths": 0,
+            "probes": 0,
+            "protocol": 1,
+            "rejected": 0,
+            "replay_mode": "input_only",
+            "replay_outcome": null,
+            "samples": 0,
+            "schedule_controlled": false,
+            "seed": 42,
+            "status": "failed",
+            "steps": 0
+          },
+          "end": 140,
+          "failure": {
+            "input": {
+              "case": "[2,101]"
+            },
+            "kind": "invariant_violated",
+            "message": "error: Timeout id=2 expected=101 paid=202",
+            "method": "pbt",
+            "order": [],
+            "replay": "dst1-80058d052cf18b45f6786c24c0ccacdec4a61dd6f3f55293a30e1e68382b9196-5b22726566756e64222c22726566756e645f7265616c222c22746f6b696f222c34322c302c6e756c6c2c225b322c3130315d222c22222c2234636430393131333661396161636335333165323431663038313033363036333665316663373434396632373537633738663132306261646639613661396133225d",
+            "replay_available": true,
+            "reproduced": false,
+            "result": null,
+            "shrunk": false
+          },
+          "generation": null,
+          "line": 3,
+          "max_length": null,
+          "methods": [
+            {
+              "attempts": 34,
+              "dropped_waits": null,
+              "duplicates": 2,
+              "exhaustive": false,
+              "filtered": 0,
+              "guided": 0,
+              "inputs": 3,
+              "name": "pbt",
+              "orders": null,
+              "reason": null,
+              "status": "failed",
+              "unchecked": 0,
+              "waits": null
+            }
+          ],
+          "missing": [],
+          "name": "refund_real",
+          "notes": [],
+          "outside_proof": "async property on a real Tokio runtime",
+          "precondition": null,
+          "property": "tokio",
+          "reason": null,
+          "requires": false,
+          "start": 79,
+          "status": "failed"
+        }
+      ],
+      "verified": false,
+      "version": "0.7.0"
+    }
+  ],
+  "scope": "project",
+  "seed": 0,
+  "seed_scope": "default",
+  "status": "failed",
+  "verified": false,
+  "version": "0.7.0"
+}

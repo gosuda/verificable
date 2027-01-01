@@ -1,0 +1,141 @@
+{
+  "schema": "verificable.evidence.v1",
+  "producer": {
+    "language": "rust",
+    "name": "verificable",
+    "version": "0.8.0"
+  },
+  "report": {
+    "command": "test",
+    "sha256": "5d7254512d9aa46244d3d6ab70964ca13da92018e5d217bb61c7dcc45644cfae",
+    "status": "failed",
+    "exit_code": 7,
+    "record_count": 3,
+    "scope": "project",
+    "file_verified": null,
+    "settings_sha256": "cc3a56ffb19166c071afaf23456f1585b985d02a504f921ceba19bf17e572804",
+    "incremental": null
+  },
+  "context": {
+    "project": "refund-demo",
+    "revision": null,
+    "build_sha256": null,
+    "requirement": "REFUND-1",
+    "model": null,
+    "record": "refund.history",
+    "tools": {
+      "rustc": "1.100.1",
+      "verificable": "0.7.0"
+    },
+    "limits": {}
+  },
+  "records": [
+    {
+      "pointer": "/files/0",
+      "method": "test",
+      "status": "empty",
+      "subject": {
+        "file_id": "b1a35a68f14e696205874893c07fd24fdb88882b47c23cc0e0c80a30c7d53759",
+        "source_sha256": null,
+        "target_id": null,
+        "edition": "2024",
+        "line": null,
+        "start": null,
+        "end": null,
+        "mode": null,
+        "boundary": "source"
+      },
+      "reasons": [],
+      "assumptions": [],
+      "uncovered": [
+        "whole_file"
+      ],
+      "counts": {
+        "targets": 0
+      },
+      "denominators": {}
+    },
+    {
+      "pointer": "/files/1",
+      "method": "test",
+      "status": "failed",
+      "subject": {
+        "file_id": "b62bb379aa9dd7830b6b925720fb7b44a07bfa89747b5c429ab908e397e4b42d",
+        "source_sha256": null,
+        "target_id": null,
+        "edition": "2024",
+        "line": null,
+        "start": null,
+        "end": null,
+        "mode": null,
+        "boundary": "source"
+      },
+      "reasons": [],
+      "assumptions": [],
+      "uncovered": [
+        "whole_file"
+      ],
+      "counts": {
+        "targets": 1
+      },
+      "denominators": {},
+      "exit_code": 7
+    },
+    {
+      "pointer": "/files/1/targets/0/methods/0",
+      "method": "dst",
+      "status": "failed",
+      "subject": {
+        "file_id": "b62bb379aa9dd7830b6b925720fb7b44a07bfa89747b5c429ab908e397e4b42d",
+        "source_sha256": null,
+        "target_id": "4fdc1db8ceef1064f9b8aa6f7c60cdc425279dfd79974613b473511d74c91f3d",
+        "edition": "2024",
+        "line": 2,
+        "start": 43,
+        "end": 124,
+        "mode": "sim",
+        "boundary": "simulation"
+      },
+      "reasons": [
+        "failed",
+        "invariant_violated"
+      ],
+      "assumptions": [],
+      "uncovered": [
+        "failure_reproduction",
+        "proof",
+        "untried_inputs"
+      ],
+      "counts": {
+        "attempts": 1,
+        "duplicates": 0,
+        "failures": 6,
+        "filtered": 0,
+        "guided": 0,
+        "inputs": 1,
+        "paths": 10,
+        "probes": 0,
+        "samples": 0,
+        "seeded_samples": 0,
+        "steps": 64,
+        "unchecked": 0
+      },
+      "denominators": {
+        "failures": 10,
+        "inputs": 1,
+        "samples": 10,
+        "seeded_samples": 0
+      },
+      "target_status": "failed",
+      "replay": {
+        "mode": "controlled_path",
+        "schedule_controlled": true,
+        "decisions": true,
+        "observations": true,
+        "available": true,
+        "reproduced": false,
+        "outcome": null
+      }
+    }
+  ]
+}

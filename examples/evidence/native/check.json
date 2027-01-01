@@ -1,0 +1,414 @@
+{
+  "cargo": {
+    "elapsed_ms": 446,
+    "exit_code": 0,
+    "failed_tests": [],
+    "ignored": 0,
+    "status": "passed",
+    "tests": 1
+  },
+  "cases": 4,
+  "command": "check",
+  "elapsed_ms": 12065,
+  "exit_code": 7,
+  "file_verified": false,
+  "limit": 2,
+  "methods": {
+    "fault": {
+      "elapsed_ms": 4129,
+      "evidence": [
+        {
+          "attempts": [
+            {
+              "action": "fail",
+              "id": "3e9c2b0b33edd56159eb01bbe6a1eeba44ab52859ce298fa38cd96a4277af589",
+              "nth": 1,
+              "status": "passed"
+            },
+            {
+              "action": "lose-response",
+              "id": "3e9c2b0b33edd56159eb01bbe6a1eeba44ab52859ce298fa38cd96a4277af589",
+              "nth": 1,
+              "status": "passed"
+            }
+          ],
+          "exit_code": 8,
+          "notes": [
+            "fault limit reached before all selected sites were observed"
+          ],
+          "observations": [
+            {
+              "calls": 1,
+              "calls_sha256": "3e57a10847ef10bc819cca56888f19173c0fae311ba8489a0a48471d9ecfacf1",
+              "id": "3e9c2b0b33edd56159eb01bbe6a1eeba44ab52859ce298fa38cd96a4277af589",
+              "status": "observed",
+              "successful": 1
+            }
+          ],
+          "original_tests": 1,
+          "remaining": [],
+          "resume": {
+            "checkpointed": false,
+            "inventory_sha256": "535746290ff4818fd16ff898d973a56438dbc9a9c09aa424166e1563bebfc003",
+            "restored_attempts": 0,
+            "schema": 1,
+            "scope_sha256": "10752f554baa343790c2abbc985181ab7a0d9865d32bffc058decfe7de0c41b4",
+            "workspace_sha256": "4c858cf9f86e0f61a2d375f4a5d2b1a3c850519f0f51ca31cfa894cb7321fe0c"
+          },
+          "sites": [
+            {
+              "end_line": 4,
+              "file": "src/lib.rs",
+              "function": "save",
+              "id": "3e9c2b0b33edd56159eb01bbe6a1eeba44ab52859ce298fa38cd96a4277af589",
+              "line": 4,
+              "reason": null,
+              "write": false
+            },
+            {
+              "end_line": 5,
+              "file": "src/lib.rs",
+              "function": "never",
+              "id": "2e821d519ce1a434b06b63993a210909d44f4b83ddea0631d325f367f2f45997",
+              "line": 5,
+              "reason": null,
+              "write": false
+            }
+          ],
+          "status": "incomplete",
+          "summary": {
+            "attempted": 2,
+            "discovered": 2,
+            "eligible": 2,
+            "failed": 0,
+            "found": 2,
+            "held": 0,
+            "incomplete": 1,
+            "injected": 2,
+            "interrupted": 0,
+            "not_reached": 0,
+            "passed": 2,
+            "planned": 2,
+            "reached": 1,
+            "remaining": 0,
+            "selected": 2,
+            "skipped_by_reason": {},
+            "tested": 1,
+            "unobserved": 1
+          },
+          "timed_out": false,
+          "timing": {
+            "attempt_ms": [
+              978,
+              1010
+            ],
+            "elapsed_ms": 4129
+          },
+          "unobserved": [
+            "2e821d519ce1a434b06b63993a210909d44f4b83ddea0631d325f367f2f45997"
+          ]
+        }
+      ],
+      "exit_code": 8,
+      "failed": 0,
+      "incomplete": 1,
+      "passed": 2,
+      "reasons": [
+        "pending sites or attempts. See the campaign limit and notes",
+        "incomplete campaign. See the individual outcomes"
+      ],
+      "skipped": 1,
+      "status": "incomplete",
+      "timed_out": false
+    },
+    "mutation": {
+      "elapsed_ms": 5188,
+      "evidence": [
+        {
+          "backend": "cargo-mutants 27.1.0",
+          "baseline": {
+            "failed_tests": [],
+            "reason": "the same Cargo tests passed twice",
+            "status": "passed",
+            "tests": 1
+          },
+          "command": "mutate",
+          "comparison": null,
+          "error": null,
+          "exit_code": 7,
+          "file_verified": false,
+          "mutants": [
+            {
+              "column": 5,
+              "failed_tests": [],
+              "file": "src/lib.rs",
+              "function": "refund",
+              "genre": "FnValue",
+              "id": "00f74591f8bae9a6e06c525049b7615543a54aa824f7e74c4f68ed4d4ffa6e05",
+              "line": 2,
+              "name": "src/lib.rs:2:5: replace refund -> u8 with 1",
+              "package": "refund-demo",
+              "reason": "the same Cargo tests passed with this change twice",
+              "status": "missed",
+              "tests": 1
+            },
+            {
+              "column": 5,
+              "failed_tests": [
+                "one"
+              ],
+              "file": "src/lib.rs",
+              "function": "refund",
+              "genre": "FnValue",
+              "id": "9abf6f0fd706350adab62b461ef00bf2bac192e62bd6976e6ad2c0b51364a097",
+              "line": 2,
+              "name": "src/lib.rs:2:5: replace refund -> u8 with 0",
+              "package": "refund-demo",
+              "reason": "the same Cargo tests failed with this change twice",
+              "status": "caught",
+              "tests": 1
+            }
+          ],
+          "schema": "verificable.mutate.v1",
+          "scope": {
+            "lib": false,
+            "package": null,
+            "test": null,
+            "workspace": true
+          },
+          "selection": {
+            "diff": false,
+            "file": null,
+            "id": null,
+            "limit": 2
+          },
+          "skipped": [],
+          "status": "missed",
+          "summary": {
+            "attempted": 2,
+            "caught": 1,
+            "discovered": 2,
+            "error": 0,
+            "missed": 1,
+            "not_run": 0,
+            "outside_selection": 0,
+            "score": 0.5,
+            "selected": 2,
+            "skipped": 0,
+            "timeout": 0,
+            "unstable": 0,
+            "unviable": 0
+          },
+          "verified": false,
+          "version": "0.7.0"
+        }
+      ],
+      "exit_code": 7,
+      "failed": 1,
+      "incomplete": 0,
+      "passed": 1,
+      "reasons": [
+        "tests missed an edit"
+      ],
+      "skipped": 0,
+      "status": "failed",
+      "timed_out": false
+    },
+    "proof": {
+      "elapsed_ms": 0,
+      "evidence": [],
+      "exit_code": 8,
+      "failed": 0,
+      "incomplete": 0,
+      "passed": 0,
+      "reasons": [
+        "no eligible targets in scope"
+      ],
+      "skipped": 0,
+      "status": "skipped",
+      "timed_out": false
+    },
+    "property": {
+      "elapsed_ms": 2149,
+      "evidence": [
+        {
+          "edition": "2024",
+          "elapsed_ms": 2149,
+          "error": null,
+          "exit_code": 8,
+          "file_verified": false,
+          "path": "src/lib.rs",
+          "scope": "file",
+          "seed": 0,
+          "status": "incomplete",
+          "targets": [
+            {
+              "classes": [
+                "other"
+              ],
+              "end": 51,
+              "failure": null,
+              "generation": null,
+              "line": 1,
+              "max_length": null,
+              "methods": [
+                {
+                  "attempts": 256,
+                  "dropped_waits": null,
+                  "duplicates": 0,
+                  "exhaustive": true,
+                  "filtered": 0,
+                  "guided": 0,
+                  "inputs": 256,
+                  "name": "pbt",
+                  "orders": null,
+                  "reason": null,
+                  "status": "passed",
+                  "unchecked": 0,
+                  "waits": null
+                }
+              ],
+              "missing": [],
+              "name": "refund",
+              "notes": [],
+              "outside_proof": "unsupported input: refund uses an unsupported signature or expression",
+              "precondition": null,
+              "property": "panic_freedom",
+              "reason": null,
+              "requires": false,
+              "start": 0,
+              "status": "tested"
+            },
+            {
+              "classes": [
+                "other"
+              ],
+              "end": 98,
+              "failure": null,
+              "generation": null,
+              "line": 4,
+              "max_length": null,
+              "methods": [
+                {
+                  "attempts": 1,
+                  "dropped_waits": null,
+                  "duplicates": 0,
+                  "exhaustive": true,
+                  "filtered": 0,
+                  "guided": 0,
+                  "inputs": 1,
+                  "name": "pbt",
+                  "orders": null,
+                  "reason": null,
+                  "status": "passed",
+                  "unchecked": 0,
+                  "waits": null
+                }
+              ],
+              "missing": [],
+              "name": "save",
+              "notes": [],
+              "outside_proof": "only direct, unqualified calls to same-file functions are supported",
+              "precondition": null,
+              "property": "panic_freedom",
+              "reason": null,
+              "requires": false,
+              "start": 52,
+              "status": "tested"
+            },
+            {
+              "classes": [
+                "other"
+              ],
+              "end": 146,
+              "failure": null,
+              "generation": null,
+              "line": 5,
+              "max_length": null,
+              "methods": [
+                {
+                  "attempts": 1,
+                  "dropped_waits": null,
+                  "duplicates": 0,
+                  "exhaustive": true,
+                  "filtered": 0,
+                  "guided": 0,
+                  "inputs": 1,
+                  "name": "pbt",
+                  "orders": null,
+                  "reason": null,
+                  "status": "passed",
+                  "unchecked": 0,
+                  "waits": null
+                }
+              ],
+              "missing": [],
+              "name": "never",
+              "notes": [],
+              "outside_proof": "only direct, unqualified calls to same-file functions are supported",
+              "precondition": null,
+              "property": "panic_freedom",
+              "reason": null,
+              "requires": false,
+              "start": 99,
+              "status": "tested"
+            },
+            {
+              "classes": [],
+              "end": 206,
+              "failure": null,
+              "generation": null,
+              "line": 6,
+              "max_length": null,
+              "methods": [],
+              "missing": [],
+              "name": "one",
+              "notes": [],
+              "outside_proof": "same-file calls require standalone free functions without imports, modules or ambiguous names",
+              "precondition": null,
+              "property": "panic_freedom",
+              "reason": "has an unsupported attribute `test`",
+              "requires": false,
+              "start": 147,
+              "status": "unsupported"
+            }
+          ],
+          "verified": false,
+          "version": "0.7.0"
+        }
+      ],
+      "exit_code": 8,
+      "failed": 0,
+      "incomplete": 0,
+      "passed": 3,
+      "reasons": [
+        "unsupported target"
+      ],
+      "skipped": 1,
+      "status": "incomplete",
+      "timed_out": false
+    },
+    "simulation": {
+      "elapsed_ms": 0,
+      "evidence": [],
+      "exit_code": 8,
+      "failed": 0,
+      "incomplete": 0,
+      "passed": 0,
+      "reasons": [
+        "no eligible targets in scope"
+      ],
+      "skipped": 0,
+      "status": "skipped",
+      "timed_out": false
+    }
+  },
+  "schema": "verificable.check.v1",
+  "scope": "workspace",
+  "seed": null,
+  "status": "failed",
+  "timed_out": false,
+  "timeout_seconds": 120,
+  "verified": false,
+  "version": "0.7.0"
+}

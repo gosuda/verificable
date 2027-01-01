@@ -1,0 +1,93 @@
+{
+  "attempts": [
+    {
+      "action": "fail",
+      "id": "3e9c2b0b33edd56159eb01bbe6a1eeba44ab52859ce298fa38cd96a4277af589",
+      "nth": 1,
+      "status": "passed"
+    },
+    {
+      "action": "lose-response",
+      "id": "3e9c2b0b33edd56159eb01bbe6a1eeba44ab52859ce298fa38cd96a4277af589",
+      "nth": 1,
+      "status": "passed"
+    }
+  ],
+  "exit_code": 8,
+  "observations": [
+    {
+      "calls": 1,
+      "calls_sha256": "3e57a10847ef10bc819cca56888f19173c0fae311ba8489a0a48471d9ecfacf1",
+      "id": "3e9c2b0b33edd56159eb01bbe6a1eeba44ab52859ce298fa38cd96a4277af589",
+      "status": "observed",
+      "successful": 1
+    },
+    {
+      "calls": 0,
+      "calls_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "id": "2e821d519ce1a434b06b63993a210909d44f4b83ddea0631d325f367f2f45997",
+      "status": "not_reached",
+      "successful": 0
+    }
+  ],
+  "original_tests": 1,
+  "remaining": [],
+  "resume": {
+    "checkpointed": false,
+    "inventory_sha256": "535746290ff4818fd16ff898d973a56438dbc9a9c09aa424166e1563bebfc003",
+    "restored_attempts": 0,
+    "schema": 1,
+    "scope_sha256": "10752f554baa343790c2abbc985181ab7a0d9865d32bffc058decfe7de0c41b4",
+    "workspace_sha256": "4c858cf9f86e0f61a2d375f4a5d2b1a3c850519f0f51ca31cfa894cb7321fe0c"
+  },
+  "sites": [
+    {
+      "end_line": 4,
+      "file": "src/lib.rs",
+      "function": "save",
+      "id": "3e9c2b0b33edd56159eb01bbe6a1eeba44ab52859ce298fa38cd96a4277af589",
+      "line": 4,
+      "reason": null,
+      "write": false
+    },
+    {
+      "end_line": 5,
+      "file": "src/lib.rs",
+      "function": "never",
+      "id": "2e821d519ce1a434b06b63993a210909d44f4b83ddea0631d325f367f2f45997",
+      "line": 5,
+      "reason": null,
+      "write": false
+    }
+  ],
+  "status": "incomplete",
+  "summary": {
+    "attempted": 2,
+    "discovered": 2,
+    "eligible": 2,
+    "failed": 0,
+    "found": 2,
+    "held": 0,
+    "incomplete": 1,
+    "injected": 2,
+    "interrupted": 0,
+    "not_reached": 1,
+    "passed": 2,
+    "planned": 2,
+    "reached": 1,
+    "remaining": 0,
+    "selected": 2,
+    "skipped_by_reason": {},
+    "tested": 1,
+    "unobserved": 0
+  },
+  "timed_out": false,
+  "timing": {
+    "attempt_ms": [
+      976,
+      1175
+    ],
+    "elapsed_ms": 5822
+  },
+  "unobserved": []
+}

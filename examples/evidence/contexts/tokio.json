@@ -1,0 +1,12 @@
+{
+  "report_sha256": "e95f176a8ae36e9d33075451ce43505b7205ea4b5219cbb646b84765b1c47296",
+  "project": "refund-demo",
+  "requirement": "REFUND-2",
+  "record": "refund.tokio",
+  "tools": {
+    "rustc": "1.100.1"
+  },
+  "limits": {
+    "cases": 32
+  }
+}
