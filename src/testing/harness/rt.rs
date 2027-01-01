@@ -780,7 +780,7 @@ impl Program {
 
     /// `fixed` starts every input. With `scheduled`, one choice after the
     /// arguments decides which call runs next.
-    fn explore(&self, cases: usize, limit: usize, fixed: &[u64], scheduled: bool) {
+    fn explore(&self, cases: usize, limit: usize, fixed: &[u64], scheduled: bool, measure: bool) {
         let all = choices::enumerate(fixed, limit, |s| drop((self.target.input)(s)));
         let finite = all.is_some();
         let complete = all.as_ref().is_some_and(|all| all.complete);
@@ -876,6 +876,9 @@ impl Program {
                     }
                 }
                 (Verdict::Filtered, _) => drop(FILTERED.fetch_add(1, Ordering::Relaxed)),
+                // Measurement only follows a successful run. A failure now
+                // makes its events differ. Never shrink or confirm it here.
+                (Verdict::Fail(_), _) if measure => return,
                 (Verdict::Fail(first), source) => {
                     if first.kind != "requires_panicked" {
                         INPUTS.fetch_add(1, Ordering::Relaxed);
@@ -1107,9 +1110,15 @@ pub fn main(targets: &[Target], hints: Hints, lines: u32) {
     remember_panics(lines);
     let decode = |text: &String| choices::decode(text).expect("a replay token");
     match (command.as_str(), rest) {
-        ("explore", [cases, limit, fixed, scheduled]) => {
+        ("explore" | "measure", [cases, limit, fixed, scheduled]) => {
             let (cases, limit) = (number(cases) as usize, number(limit) as usize);
-            program.explore(cases, limit, &decode(fixed), scheduled == "scheduled");
+            program.explore(
+                cases,
+                limit,
+                &decode(fixed),
+                scheduled == "scheduled",
+                command == "measure",
+            );
         }
         // A permanent case needs positive evidence that all arguments
         // survived decoding, even on a passing run. Do not shrink or retry.

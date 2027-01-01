@@ -712,7 +712,7 @@ impl Program {
     }
 
     /// Instrument only the binary crate, leaving its runtime and dependencies
-    /// on the ordinary build path. A failed coverage build can retry that path.
+    /// on the ordinary build path. The original result is already final.
     pub fn instrument(&self, runner: &Runner<'_>) -> Result<PathBuf, Error> {
         self.build(
             runner,

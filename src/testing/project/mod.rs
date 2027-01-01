@@ -7,7 +7,7 @@ mod dst;
 mod modules;
 
 use super::{
-    TestReport, Tester, analyze,
+    TestReport, Tester, analyze, coverage,
     dst::{Options, Replay},
 };
 use crate::{Error, Scope, workspace::canonical};
@@ -99,7 +99,7 @@ impl Tester {
             if self.coverage {
                 report.exclude_coverage("registered scenarios are outside native file coverage");
             }
-            (path, report)
+            (path, report, None)
         });
         let sources = files.into_iter().map(move |source| {
             let tester = Self {
@@ -111,6 +111,7 @@ impl Tester {
                 .strip_prefix(&dir)
                 .unwrap_or(&source.path)
                 .to_owned();
+            let mut deferred = None;
             let test = || {
                 if start.elapsed() >= tester.verifier.timeout {
                     return Err(Error::Timeout("project"));
@@ -121,7 +122,23 @@ impl Tester {
                 if file.functions.is_empty() {
                     return Ok(None);
                 }
-                tester.test_file(&text, &file, None, start, false).map(Some)
+                if tester.coverage {
+                    let inputs = tester.prepare(&file, None, false)?;
+                    let session = coverage::Session::new(&file);
+                    let report = tester.run_required(
+                        &text,
+                        &file,
+                        None,
+                        start,
+                        false,
+                        inputs,
+                        Some(&session),
+                    );
+                    deferred = Some((text, session));
+                    Ok(Some(report))
+                } else {
+                    tester.test_file(&text, &file, None, start, false).map(Some)
+                }
             };
             let mut report = match test() {
                 Ok(Some(report)) => report,
@@ -139,11 +156,26 @@ impl Tester {
                 report.error = Some(Error::Timeout("project"));
                 report.file_verified = false;
             }
-            if tester.coverage && report.code_coverage.is_none() {
-                report.finish_coverage();
-            }
-            (path, report)
+            (path, report, deferred)
         });
-        Ok(sources.chain(scenarios))
+        let mut checks = sources.chain(scenarios);
+        // Preserve streaming in ordinary mode. With coverage, no LLVM work
+        // can consume the budget of later files or registered scenarios.
+        let mut completed = Vec::new();
+        if self.coverage {
+            completed.extend(checks.by_ref());
+        }
+        Ok(completed
+            .into_iter()
+            .chain(checks)
+            .map(move |(path, mut report, deferred)| {
+                if let Some((source, session)) = deferred {
+                    session.measure(self, &source, start, None, &mut report);
+                }
+                if self.coverage && report.code_coverage.is_none() {
+                    report.finish_coverage();
+                }
+                (path, report)
+            }))
     }
 }

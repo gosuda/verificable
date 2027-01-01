@@ -1,4 +1,6 @@
-//! LCOV is an additional result, never a test or proof outcome.
+//! LCOV is an additional result, never a test or proof outcome. A partial
+//! report exports only measured targets. The coverage summary records any
+//! omissions separately from whether the trace was written.
 use serde_json::{Value, json};
 use std::{fmt, io::Write, path::Path};
 use verificable::testing::CodeCoverage;
