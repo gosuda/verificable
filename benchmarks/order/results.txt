@@ -1,0 +1,95 @@
+4 paired rounds per case on darwin arm64. Deltas are adaptive minus identity.
+Sums include failed attempts. Cost comparisons count goal pairs,
+except proof ns, which counts theorem pairs and includes Lean startup.
+A closed goal can belong to a theorem that did not replay.
+
+Separate setup times in seconds with prepared dependencies
+  Fresh CLI tuning           66.249  verified
+  Fresh CLI held_out         51.570  open_goals
+  Fresh CLI controls         46.358  open_goals
+  Build Meter                 0.680
+  Build identity              2.321
+  Build adaptive              2.737
+  Build upstream              2.229
+
+tuning  5 cases, 71 goals per arm per round
+  Replayed      both 20, neither 0, adaptive only 0, identity only 0
+  Closed        both 284, neither 0, adaptive only 0, identity only 0
+                      Identity      Adaptive         Delta   Lower    Tie  Higher
+  Attempts                 420           364           -56       8    276       0
+  Raw heartbeats     414390876     375440477     -38950399     149      0     135
+  Attempt ns       15811150541   14634461995   -1176688546     110      0     174
+  Proof ns         70000335625   68873627292   -1126708333      14      0       6
+  Raw heartbeat deltas by round  -9752919, -9734047, -9720120, -9743313
+  Attempt ns deltas by round     -446194910, -452871289, -238113306, -39509041
+  When the order changed
+  Attempts                 116            60           -56       8      4       0
+  Raw heartbeats     236298116     197356946     -38941170       9      0       3
+  Attempt ns        8369477543    6926119500   -1443358043       9      0       3
+  First success (attempt number), identity to adaptive
+    added_cells/4  simp_grind (5) to nlinarith (1), median deltas -1909302.0 raw hb, -22.72 ms
+    savings/9  simp_nlinarith (13) to simp_nlinarith (13), median deltas +3762.5 raw hb, +14.50 ms
+    bulk_savings/33  clip_nlinarith (11) to nlinarith (1), median deltas -7830021.0 raw hb, -356.73 ms
+
+held_out  3 cases, 20 goals per arm per round
+  Replayed      both 8, neither 4, adaptive only 0, identity only 0
+  Closed        both 76, neither 4, adaptive only 0, identity only 0
+                      Identity      Adaptive         Delta   Lower    Tie  Higher
+  Attempts                 180           168           -12       4     72       4
+  Raw heartbeats     103379714     104647603      +1267889      37      0      43
+  Attempt ns        3984386003    4037392031     +53006028      46      0      34
+  Proof ns         31843794374   31566982917    -276811457       7      0       5
+  Raw heartbeat deltas by round  +330260, +252303, +332037, +353289
+  Attempt ns deltas by round     +37795291, +50098536, -22639837, -12247962
+  Goals in theorem pairs that both replayed
+  Attempts                  48            52            +4       0     44       4
+  Raw heartbeats      11976330      14705005      +2728675      23      0      25
+  Attempt ns         583668459     738479121    +154810662      27      0      21
+  When the order changed
+  Attempts                  24            12           -12       4      0       4
+  Raw heartbeats       9401357      12155047      +2753690       0      0       8
+  Attempt ns         345937293     575837457    +229900164       0      0       8
+  First success (attempt number), identity to adaptive
+    square_growth/5  simp_grind (5) to nlinarith (1), median deltas +6932.5 raw hb, +18.32 ms
+    spare_capacity/5  grind (1) to grind (2), median deltas +682002.0 raw hb, +40.75 ms
+
+controls  2 cases, 6 goals per arm per round
+  Replayed      both 0, neither 8, adaptive only 0, identity only 0
+  Closed        both 4, neither 20, adaptive only 0, identity only 0
+                      Identity      Adaptive         Delta   Lower    Tie  Higher
+  Attempts                  76            76            +0       0     24       0
+  Raw heartbeats      16962518      16962227          -291       6     12       6
+  Attempt ns         734021341     725522039      -8499302       9      0      15
+  Proof ns         17886242294   17868578791     -17663503       6      0       2
+  Raw heartbeat deltas by round  -249, -389, -51, +398
+  Attempt ns deltas by round     -4147293, +4527997, -149750, -8730256
+
+Paired sums per case. I is identity and A is adaptive.
+  Case                 Replays    Closed     Delta     Delta       Delta
+                       I   A     I     A  attempts    raw hb  attempt ns
+  increment            4   4    16    16        +0        +67    +13885291
+  valid_length         4   4    12    12        +0        +57    +43770249
+  added_cells          4   4    32    32       -16   -7637628    -38654161
+  savings              4   4    60    60        +0     +46949   +100257742
+  bulk_savings         4   4   164   164       -40  -31359844  -1295947667
+  headroom             4   4    12    12        +0       -423     +5510334
+  square_growth        0   0    28    28       -16   -1460786   -101804634
+  spare_capacity       4   4    36    36        +4   +2729098   +149300328
+  off_by_one           0   0     4     4        +0       -295     -8773843
+  timeout              0   0     0     0        +0         +4      +274541
+
+Separate upstream without SMT, one run per case
+  Case               Closed    Attempts      Raw hb    Attempt ns   Replay
+  increment           4/4           4      716739      49905166   replayed (verified)
+  valid_length        3/3           3     2353258     115654291   replayed (verified)
+  added_cells         7/8          28    28970323    1052931169   skipped (open)
+  savings            13/15         37    20191223     726142122   skipped (open)
+  bulk_savings       41/41         50    37957682    1769919339   replayed (verified)
+  headroom            3/3           3      482939      25325000   replayed (verified)
+  square_growth       5/8          50    36281287    1312877877   skipped (open)
+  spare_capacity      9/9           9     2511284     101321790   replayed (verified)
+  off_by_one          1/2          13     2645434     118194210   skipped (open)
+  timeout             0/4           4        6729        761624   skipped (timeout)
+
+Rejected two replayed controls outside the pairs.
+  One omitted simp_grind. One reduced the generic attempt limit.
