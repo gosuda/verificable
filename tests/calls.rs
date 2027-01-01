@@ -601,20 +601,50 @@ fn complete_chain_and_reachable_domains_with_lean() {
         ("repeated", "repeated.calls", repeated),
     ] {
         let result = verify(&changed, Some(root), &format!("an open {open} obligation"));
-        let Err(Error::OpenGoals { diagnostic }) = result else {
+        let Err(error @ Error::OpenGoals { diagnostic }) = &result else {
             panic!("expected open goals for {open}, got {result:?}");
         };
-        let goals = diagnostic.lines().filter_map(|line| {
-            line.strip_prefix("VERIFICABLE GOALS ")?
-                .split_once(' ')
-                .map(|(name, _)| name)
-        });
-        let missing: Vec<_> = goals
-            .filter(|name| !diagnostic.contains(&format!("VERIFICABLE CLOSED {name} ")))
-            .collect();
-        assert_eq!(missing, [open]);
+        let (function, kind) = open
+            .strip_suffix(".calls")
+            .map_or((open, "spec"), |name| (name, "calls"));
+        assert_eq!(
+            error.open_obligations(),
+            Some(vec![(function.into(), kind.into())]),
+            "{open}"
+        );
         if open != root {
             assert!(diagnostic.contains(&format!("VERIFICABLE CLOSED {root} ")));
         }
     }
+}
+
+#[test]
+#[ignore = "uses hax and Lean for multiple simultaneous failures"]
+fn distinct_open_declarations_keep_their_own_proof_locations() {
+    let source = format!(
+        "{}
+        #[hax_lib::requires(n < 11)]
+        #[hax_lib::ensures(|r| r == n)]
+        pub fn small(n: u8) -> u8 {{ n }}
+        #[hax_lib::ensures(|r| r < 10)]
+        pub fn relay(n: u8) -> u8 {{
+            if n == 0 {{ quote(n) }} else {{ small(n) }}
+        }}
+        #[hax_lib::ensures(|r| r < n)]
+        pub fn unrelated(n: u8) -> u8 {{ n }}",
+        CHAIN.replace("r <= n", "r < 10")
+    );
+    let result = Verifier::default().verify_selected(&source, Some("relay"));
+    let Err(error @ Error::OpenGoals { .. }) = &result else {
+        panic!("expected multiple open declarations, got {result:?}");
+    };
+    assert_eq!(
+        error.open_obligations(),
+        Some(vec![
+            ("cap".into(), "spec".into()),
+            ("price".into(), "spec".into()),
+            ("relay".into(), "spec".into()),
+            ("relay".into(), "calls".into()),
+        ])
+    );
 }

@@ -674,14 +674,13 @@ fn build_and_prove(
     if runner.dir.join("messages.log").metadata()?.len() > 4 * 1024 * 1024 {
         return Err(Error::Evidence("oversized proof transcript".into()));
     }
-    let log = runner.run(
-        lean,
-        "prove",
-        "lean",
-        &["--run", "Diagnostics.lean", "../../messages.log"],
-    )?;
+    let mut args = vec!["--run", "Diagnostics.lean", "../../messages.log"];
+    args.extend_from_slice(proof::NATIVE_TACTICS);
+    let log = runner.run(lean, "prove", "lean", &args)?;
     match (failed, log.lines().last()) {
-        (Some(_), Some("DIAGNOSTICS OPEN")) => return Err(Error::OpenGoals { diagnostic: log }),
+        (Some(_), Some("DIAGNOSTICS OPEN")) => {
+            return Err(proof::open_goals(lean, input, selected, log));
+        }
         (Some(status), _) => {
             return Err(Error::Tool {
                 stage: "prove",
