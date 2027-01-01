@@ -725,3 +725,345 @@ fn interior_state_is_read_exactly_or_explicitly_skipped() {
     assert_eq!(partial["status"], "skipped");
     assert_eq!(partial["inputs"], 1, "{partial}");
 }
+
+#[test]
+fn static_state_cannot_hide_a_difference_on_the_next_input() {
+    let old = r#"
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        static S: AtomicBool = AtomicBool::new(false);
+        fn f(x: bool) -> bool {
+            if !x { S.store(true, SeqCst); }
+            !S.load(SeqCst) && false
+        }
+    "#;
+    let new = old.replace("&& false", "&& x");
+    for flags in [&[][..], &["--replay", "v1-01"][..]] {
+        let mut args = vec!["--function", "f"];
+        args.extend_from_slice(flags);
+        let v = report(old, &new, &args, 5);
+        assert_eq!(v["changes"], json!([]));
+        let row = target(&v, "f");
+        assert_eq!(row["status"], "changed", "{row}");
+        assert_eq!(row["exhaustive"], false);
+        let w = &row["witness"];
+        assert_eq!(w["input"]["x"], "true");
+        assert_eq!(w["old"]["result"], "false");
+        assert_eq!(w["new"]["result"], "true");
+        assert_eq!(w["replay"], "v1-01");
+        assert_eq!(w["reproduced"], true);
+    }
+}
+
+#[test]
+fn equal_pairs_of_observations_can_still_be_unstable() {
+    let old = r#"
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        static N: AtomicUsize = AtomicUsize::new(0);
+        fn f(x: bool) -> usize { 0 }
+    "#;
+    let new = old.replace("{ 0 }", "{ 1 + N.fetch_add(1, SeqCst) / 2 % 2 }");
+    for flags in [&[][..], &["--function", "f", "--replay", "v1-00"]] {
+        let v = report(old, &new, flags, 8);
+        let row = target(&v, "f");
+        assert_eq!(row["status"], "unstable", "{row}");
+        assert_eq!(v["review_required"], false);
+        let w = &row["witness"];
+        assert_eq!(w["side"], "new", "{w}");
+        assert_eq!(w["old"], w["old_repeat"]);
+        assert_eq!(w["new"]["result"], "1");
+        assert_eq!(w["new_repeat"]["result"], "2");
+        assert_eq!(w["input"]["x"], "false");
+        assert_eq!(w["differences"], json!([]));
+    }
+    // Adding the static only on the new side also changes proof coverage.
+    // The independent review must not promote an unstable body to changed.
+    let added = report("fn f(x: bool) -> usize { 0 }", &new, &[], 5);
+    assert_eq!(added["changes"][0]["kind"], "exclusions");
+    assert_eq!(added["behavior"]["status"], "unstable");
+    assert_eq!(target(&added, "f")["witness"]["side"], "new");
+
+    // Drift alone is observable before a sufficiently delayed disagreement.
+    let delayed = report(old, &new.replace("/ 2", "/ 8"), &[], 8);
+    let row = target(&delayed, "f");
+    assert_eq!(row["status"], "skipped", "{row}");
+    assert_eq!(row["inputs"], 0);
+    assert!(row["witness"].is_null());
+}
+
+#[test]
+fn a_module_alias_can_change_the_signature_without_changing_its_spelling() {
+    let old = "mod m { pub type R = u8; } fn f(x: bool) -> m::R { 0 }";
+    let new = old.replace("u8", "u16");
+    let v = report(old, &new, &["--function", "f"], 5);
+    let row = target(&v, "f");
+    assert_eq!(row["status"], "skipped", "{row}");
+    assert!(row["reason"].as_str().unwrap().contains("type"));
+    assert_eq!(row["inputs"], 0);
+    assert_eq!(v["review_required"], true);
+    assert_eq!(change(&v, "type_definition")["target"], "m::R");
+}
+
+#[test]
+fn a_guard_can_change_what_it_accepts_without_changing_its_spelling() {
+    let old = "const OK: bool = true; #[hax_lib::requires(!x || OK)] fn f(x: bool) -> bool { x }";
+    let new = old.replace("true", "false");
+    for flags in [&[][..], &["--function", "f", "--replay", "v1-01"]] {
+        let v = report(old, &new, flags, 5);
+        assert_eq!(v["review_required"], true);
+        assert_eq!(v["status"], "review_required");
+        let row = target(&v, "f");
+        assert_eq!(row["inputs"], u64::from(flags.is_empty()));
+        assert_eq!(row["filtered"], 1);
+        assert!(row["witness"].is_null());
+        let guard = &row["requires_difference"];
+        assert_eq!(guard["input"]["x"], "true");
+        assert_eq!(guard["replay"], "v1-01");
+        assert_eq!(guard["old"], true);
+        assert_eq!(guard["new"], false);
+        let review = change(&v, "requires_acceptance");
+        assert_eq!(review["before"], true);
+        assert_eq!(review["after"], false);
+    }
+    let out = run(old, &new, &["--behavior"], 5);
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("old=accepted new=rejected"), "{text}");
+    assert!(text.contains("--replay v1-01"), "{text}");
+    let same = report(&new, &new.replace("false", "1 > 2"), &[], 6);
+    assert_eq!(same["changes"], json!([]));
+    assert_eq!(same["behavior"]["requires_changed"], false);
+    assert!(target(&same, "f")["requires_difference"].is_null());
+}
+
+#[test]
+fn arc_aliases_are_part_of_the_observable_mutation() {
+    let old = r#"
+        use std::sync::{Arc, atomic::{AtomicBool, Ordering::SeqCst}};
+        fn f(a: &mut Arc<AtomicBool>, b: &mut Arc<AtomicBool>) {
+            *b = Arc::new(AtomicBool::new(a.load(SeqCst)));
+        }
+    "#;
+    let new = old.replace("Arc::new(AtomicBool::new(a.load(SeqCst)))", "Arc::clone(a)");
+    let v = report(old, &new, &[], 5);
+    let w = &target(&v, "f")["witness"];
+    assert_eq!(w["differences"], json!(["mutation"]), "{w}");
+    assert_eq!(w["reproduced"], true);
+    assert_eq!(w["new"]["after"]["a"], w["new"]["after"]["b"]);
+    assert_ne!(w["old"]["after"]["a"], w["old"]["after"]["b"]);
+    assert!(
+        w["new"]["after"]["a"]
+            .as_str()
+            .unwrap()
+            .starts_with("Arc#state1(")
+    );
+    assert!(
+        w["old"]["after"]["b"]
+            .as_str()
+            .unwrap()
+            .starts_with("Arc#state2(")
+    );
+    let same = report(&new, &new, &[], 6);
+    assert_eq!(target(&same, "f")["status"], "tested");
+}
+
+#[test]
+fn wildcard_imports_must_not_turn_generated_module_names_into_changes() {
+    let code = r#"
+        use std::any::*;
+        use self::type_name as who;
+        struct Tag;
+        fn f(x: bool) -> &'static str { type_name::<Tag>() }
+        fn value(x: bool) -> &'static str { type_name_of_val(&Tag) }
+        fn renamed(x: bool) -> &'static str { who::<Tag>() }
+        fn normal(x: bool) -> bool { x }
+    "#;
+    let v = report(code, code, &[], 8);
+    assert_eq!(v["review_required"], false);
+    for name in ["f", "value", "renamed"] {
+        let row = target(&v, name);
+        assert_eq!(row["status"], "skipped", "{row}");
+        assert!(row["reason"].as_str().unwrap().contains("generated"));
+        assert!(row["witness"].is_null());
+    }
+    assert_eq!(target(&v, "normal")["status"], "tested");
+}
+
+#[test]
+fn static_writes_are_neither_a_pass_nor_evidence_of_disagreement() {
+    let code = r#"
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        static N: AtomicUsize = AtomicUsize::new(0);
+        fn unchanged(x: bool) -> bool { N.fetch_add(1, SeqCst); x }
+        fn hidden(x: bool) -> bool {
+            static LOCAL: AtomicUsize = AtomicUsize::new(0);
+            LOCAL.store(1, SeqCst);
+            x
+        }
+        #[hax_lib::requires({ N.store(1, SeqCst); true })]
+        fn guarded(x: bool) -> bool { std::process::exit(0) }
+        #[hax_lib::requires(N.fetch_add(1, SeqCst) / 2 % 2 == 0)]
+        fn delayed(x: bool) -> bool { std::process::exit(0) }
+        fn read(x: bool) -> bool { N.load(SeqCst) == 0 && x }
+        fn pure(x: bool) -> bool { x }
+    "#;
+    let v = report(code, code, &[], 8);
+    for name in ["unchanged", "hidden", "guarded"] {
+        let row = target(&v, name);
+        assert_eq!(row["status"], "skipped", "{row}");
+        assert!(row["reason"].as_str().unwrap().contains("static"));
+        assert_eq!(row["inputs"], 0);
+        assert_eq!(row["exhaustive"], false);
+        assert!(row["witness"].is_null());
+    }
+    let delayed = target(&v, "delayed");
+    assert_eq!(delayed["status"], "unstable");
+    assert_eq!(delayed["witness"]["kind"], "unstable_requires");
+    assert_eq!(delayed["inputs"], 0);
+    for name in ["read", "pure"] {
+        assert_eq!(target(&v, name)["status"], "tested");
+        assert_eq!(target(&v, name)["inputs"], 2);
+    }
+    let repeated = report(
+        code,
+        code,
+        &["--function", "unchanged", "--replay", "v1-01"],
+        8,
+    );
+    assert_eq!(target(&repeated, "unchanged")["status"], "skipped");
+}
+
+#[test]
+fn read_only_atomics_can_cover_more_than_the_isolated_inputs() {
+    let code = r#"
+        use std::sync::atomic::{AtomicU8, Ordering::SeqCst};
+        static N: AtomicU8 = AtomicU8::new(0);
+        fn f(x: u8) -> u8 { x ^ N.load(SeqCst) }
+    "#;
+    let v = report(code, code, &[], 6);
+    let row = target(&v, "f");
+    assert_eq!(row["status"], "tested", "{row}");
+    assert_eq!(row["inputs"], 256);
+    assert_eq!(row["attempts"], 256);
+    assert_eq!(row["exhaustive"], true);
+
+    let write = code.replace(
+        "x ^ N.load(SeqCst)",
+        "if x.wrapping_mul(7) == 13 { N.store(1, SeqCst); } x",
+    );
+    let v = report(&write, &write, &[], 8);
+    let row = target(&v, "f");
+    assert_eq!(row["status"], "skipped", "{row}");
+    assert_eq!(row["exhaustive"], false);
+    assert!(row["reason"].as_str().unwrap().contains("static"));
+}
+
+#[test]
+fn signature_comparison_tracks_reexports_but_ignores_unrelated_definitions_and_bodies() {
+    let old = "\u{feff}mod m { pub mod inner { pub type R = u8; } pub use self::inner::*; }
+        use m::R as Alias;
+        type R = u32;
+        fn f(x: bool) -> Alias { 0 }";
+    let args = ["--function", "f"];
+    let incompatible = report(old, &old.replace("u8", "u16"), &args, 5);
+    assert_eq!(target(&incompatible, "f")["status"], "skipped");
+    let ty = change(&incompatible, "type_definition");
+    assert_eq!(ty["target"], "m::inner::R");
+    assert_eq!(ty["before"], "pub type R = u8;");
+    let unrelated = report(old, &old.replace("u32", "u64"), &args, 6);
+    assert_eq!(target(&unrelated, "f")["status"], "tested");
+    let old =
+        "mod m {pub type R = u8; pub fn value() -> R { 0 }} fn f(x: bool) -> m::R { m::value() }";
+    let v = report(old, &old.replace("{ 0 }", "{ 1 }"), &args, 5);
+    assert_eq!(target(&v, "f")["status"], "changed");
+    assert_eq!(v["changes"], json!([]));
+}
+
+#[test]
+fn resolved_types_can_disqualify_identically_printed_results() {
+    let old = r#"
+        struct T;
+        trait Value { type R; }
+        impl Value for T { type R = u8; }
+        fn f(x: bool) -> <T as Value>::R { 0 }
+        macro_rules! ty { () => { u8 }; }
+        fn g(x: bool) -> ty!() { 0 }
+    "#;
+    let v = report(old, &old.replace("u8", "u16"), &[], 8);
+    for name in ["f", "g"] {
+        let row = target(&v, name);
+        assert_eq!(row["status"], "skipped", "{row}");
+        assert_eq!(row["inputs"], 0);
+        assert!(row["reason"].as_str().unwrap().contains("return types"));
+        assert!(row["witness"].is_null());
+    }
+}
+
+#[test]
+fn guard_and_body_changes_keep_separate_replay_inputs() {
+    let old = r#"
+        const OK: bool = true;
+        #[hax_lib::requires(!x || OK)]
+        fn f(x: bool) -> bool { if x { std::process::exit(0) } x }
+    "#;
+    let new = old.replace("true", "false").replace("} x }", "} !x }");
+    let v = report(old, &new, &[], 5);
+    let row = target(&v, "f");
+    assert_eq!(row["status"], "changed");
+    assert_eq!(row["witness"]["replay"], "v1-00");
+    assert_eq!(row["requires_difference"]["replay"], "v1-01");
+    assert_eq!(v["behavior"]["requires_changed"], true);
+    let reverse = report(&new, old, &["--function", "f", "--replay", "v1-01"], 5);
+    let diff = &target(&reverse, "f")["requires_difference"];
+    assert_eq!(diff["old"], false);
+    assert_eq!(diff["new"], true);
+    assert_eq!(target(&reverse, "f")["inputs"], 0);
+}
+
+#[test]
+fn equal_owner_counts_do_not_hide_which_allocations_are_shared() {
+    let old = r#"
+        use std::sync::Arc;
+        fn graph(a: &mut Arc<bool>, b: &mut Arc<bool>, c: &mut Arc<bool>, d: &mut Arc<bool>) {
+            *a = Arc::new(false);
+            *b = Arc::new(false);
+            *c = Arc::clone(a);
+            *d = Arc::clone(b);
+        }
+        #[hax_lib::requires(**a == **b)]
+        fn shared(a: &Arc<bool>, b: &Arc<bool>, c: &mut Arc<bool>) {
+            *c = Arc::clone(a);
+        }
+        fn nested(a: &Option<Arc<bool>>, b: &Option<Arc<bool>>, c: &mut Arc<bool>) {
+            if let (Some(x), Some(y)) = (a, b) {
+                if **x == **y { *c = Arc::clone(x); }
+            }
+        }
+        fn returned(a: &mut Arc<bool>) -> Arc<bool> { Arc::new(**a) }
+        fn untouched(a: &mut Arc<bool>) -> Option<Arc<bool>> { None }
+        fn kept(a: Arc<bool>, b: &mut Arc<bool>) { *b = Arc::new(*a); }
+    "#;
+    let new = old
+        .replace("*c = Arc::clone(a)", "*c = Arc::clone(b)")
+        .replace("*c = Arc::clone(x)", "*c = Arc::clone(y)")
+        .replace("*d = Arc::clone(b)", "*d = Arc::clone(a)")
+        .replace("Arc::new(**a)", "Arc::clone(a)")
+        .replace("Arc::new(*a)", "a")
+        .replace("{ None }", "{ Some(Arc::new(true)) }");
+    let v = report(old, &new, &[], 5);
+    let w = &target(&v, "graph")["witness"];
+    assert_eq!(w["differences"], json!(["mutation"]), "{v}");
+    assert_eq!(w["old"]["after"]["a"], w["old"]["after"]["c"]);
+    assert_eq!(w["new"]["after"]["a"], w["new"]["after"]["d"]);
+    let shared = &target(&v, "shared")["witness"];
+    assert_eq!(shared["differences"], json!(["mutation"]), "{v}");
+    assert_ne!(shared["old"]["after"]["c"], shared["new"]["after"]["c"]);
+    let nested = &target(&v, "nested")["witness"];
+    assert_eq!(nested["differences"], json!(["mutation"]), "{v}");
+    assert_ne!(nested["old"]["after"]["c"], nested["new"]["after"]["c"]);
+    assert_eq!(target(&v, "returned")["status"], "changed");
+    let untouched = &target(&v, "untouched")["witness"];
+    assert_eq!(untouched["differences"], json!(["return"]));
+    assert_eq!(untouched["old"]["after"], untouched["new"]["after"]);
+    let kept = &target(&v, "kept")["witness"];
+    assert_eq!(kept["differences"], json!(["mutation"]));
+    assert_eq!(kept["input"]["called as"], "kept(a.clone(), &mut b)");
+}

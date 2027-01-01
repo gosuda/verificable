@@ -3,7 +3,12 @@
 //! [Tester::compare_behavior] compiles the two selections into separate
 //! modules. It samples the intersection of their entry preconditions and
 //! compares normal returns, unwinding panics and the final values of mutable
-//! arguments. It does not check postconditions or establish a theorem.
+//! arguments. It reports confirmed differences in admission separately.
+//! A target using atomic statics starts with up to 16 process-isolated
+//! inputs. Larger searches can finish only when every observed global stays
+//! readable and unchanged after each call. A changing result is unstable,
+//! while unobservable or drifting state alone prevents a match.
+//! It does not check postconditions or establish a theorem.
 //! Ordinary file tests and proofs remain separate obligations.
 mod build;
 mod events;
@@ -23,13 +28,13 @@ use std::{collections::BTreeMap, fmt, fs, ops::Range, time::Instant};
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Status {
-    /// Enough different inputs ran and none revealed a difference.
+    /// Enough distinct common inputs ran and their body observations agreed.
     Tested,
     /// A fresh process confirmed the difference, including both observations.
     Changed,
     /// At least one version disagreed with itself.
     Unstable,
-    /// A declaration was absent, incompatible or unsupported.
+    /// A declaration was absent, incompatible or could not be observed safely.
     Skipped,
     /// The common domain was empty, the budget was insufficient or only a
     /// passing replay ran.
@@ -103,6 +108,20 @@ pub struct Witness {
     pub reproduced: bool,
 }
 
+/// A shared input on which the two entry conditions made opposite decisions.
+/// A fresh process confirmed the decisions. Neither body ran on this input.
+#[derive(Debug, Serialize)]
+pub struct RequiresDifference {
+    /// Initial arguments, just as for a body witness.
+    pub input: BTreeMap<String, String>,
+    /// Whether the baseline accepted the input.
+    pub old: bool,
+    /// Whether the proposal accepted the input.
+    pub new: bool,
+    /// Ordinary replay token, bound to the instantiation for a generic.
+    pub replay: String,
+}
+
 /// One selected name, matched independently of declaration order.
 #[derive(Debug, Serialize)]
 pub struct Target {
@@ -114,10 +133,15 @@ pub struct Target {
     /// Current declaration range, if present.
     #[serde(skip)]
     pub current: Option<Range<usize>>,
+    /// Source ranges of changed declarations used by both signatures.
+    #[serde(skip)]
+    pub changed_types: BTreeMap<String, [Range<usize>; 2]>,
     /// Whether the baseline supplied an executable entry precondition.
     pub baseline_requires: Option<bool>,
     /// Whether the proposed function supplied an executable precondition.
     pub current_requires: Option<bool>,
+    /// First confirmed admission change, separate from the common-domain test.
+    pub requires_difference: Option<RequiresDifference>,
     /// How the comparison ended.
     pub status: Status,
     /// Why this target did not complete.
@@ -145,6 +169,7 @@ pub struct Target {
 impl Target {
     fn stop(&mut self, status: Status, reason: impl Into<String>) {
         self.status = status;
+        self.exhaustive = false;
         self.reason = Some(reason.into());
     }
 }
@@ -169,12 +194,18 @@ pub struct Report {
 }
 
 impl Report {
-    /// A changed target remains visible even when a later tool fails.
+    /// A confirmed body difference remains visible even if a later tool fails.
     pub fn changed(&self) -> bool {
         self.targets.iter().any(|t| t.status == Status::Changed)
     }
 
-    /// Aggregate status for the behavioral experiment alone.
+    /// At least one input had a confirmed change in admission.
+    pub fn requires_changed(&self) -> bool {
+        self.targets.iter().any(|t| t.requires_difference.is_some())
+    }
+
+    /// Aggregate status on common inputs. Check [Target::requires_difference]
+    /// separately for inputs accepted by just one version.
     pub fn status(&self) -> Status {
         match &self.error {
             Some(Error::Timeout(_)) => Status::Timeout,
@@ -195,6 +226,7 @@ impl Report {
         json!({
             "status": self.status(), "edition": self.edition.as_str(), "seed": self.seed,
             "cases": self.cases, "replay": self.replay,
+            "requires_changed": self.requires_changed(),
             "inputs": self.targets.iter().map(|t| t.inputs).sum::<u64>(),
             "filtered": self.targets.iter().map(|t| t.filtered).sum::<u64>(),
             "targets": self.targets, "error": null,
@@ -235,7 +267,19 @@ impl Report {
                 let _ = write!(out, " {reason}");
             }
             out.push('\n');
-            if let Some(w) = &t.witness {
+            if let Some(difference) = &t.requires_difference {
+                let decision = |ok| if ok { "accepted" } else { "rejected" };
+                let _ = writeln!(
+                    out,
+                    "  requires input={:?} old={} new={}",
+                    difference.input,
+                    decision(difference.old),
+                    decision(difference.new),
+                );
+            }
+            let body = t.witness.as_ref().map(|w| &w.replay);
+            let guard = t.requires_difference.as_ref().map(|d| &d.replay);
+            for token in body.into_iter().chain(guard) {
                 let _ = writeln!(
                     out,
                     "  replay: cargo verificable compare --baseline {} --behavior --function {} --edition {} --seed {} --replay {} -- {}",
@@ -243,7 +287,7 @@ impl Report {
                     replay_path(&t.name),
                     self.edition,
                     self.seed,
-                    w.replay,
+                    token,
                     replay_path(current)
                 );
             }
@@ -293,21 +337,26 @@ impl Tester {
             let program = build::generate(
                 (baseline, &old, &work.old),
                 (current, &new, &work.new),
+                &work.rows,
                 self.edition,
             )?;
             let native = tester.direct(runner, &program)?;
-            for (index, &row) in work.rows.iter().enumerate() {
-                let target = &mut report.targets[row];
+            for (index, row) in work.rows.iter().enumerate() {
+                let target = &mut report.targets[row.target];
                 // An ordinary cached PBT pass has no paired observations.
                 let _entry = Entry::new(Method::Pbt, &target.name, None);
                 target.reason = None;
-                if let Err(error) = events::check(&tester, &native, index, target) {
+                if let Err(error) = events::check(&tester, &native, index, row.isolated(), target) {
                     let status = if matches!(error, Error::Timeout(_)) {
                         Status::Timeout
                     } else {
                         Status::ToolError
                     };
-                    target.stop(status, "behavior execution did not finish");
+                    // A later predicate-only search cannot erase a confirmed
+                    // difference on a common input.
+                    if target.status != Status::Changed {
+                        target.stop(status, "behavior execution did not finish");
+                    }
                     return Err(error);
                 }
             }
