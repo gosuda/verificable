@@ -20,6 +20,7 @@ use std::{
 mod closure;
 #[cfg(all(test, unix))]
 mod isolation;
+mod minmax;
 #[cfg(unix)]
 mod tactics;
 
@@ -192,7 +193,7 @@ pub(crate) fn check_dependencies(
     Ok(metadata)
 }
 
-fn check_llbc(bytes: &[u8]) -> Result<(), Error> {
+fn check_llbc(bytes: &[u8]) -> Result<Value, Error> {
     let llbc: Value = serde_json::from_slice(bytes)
         .map_err(|_| Error::Evidence("invalid hax LLBC extraction".into()))?;
     let krate = &llbc["translated"];
@@ -224,7 +225,7 @@ fn check_llbc(bytes: &[u8]) -> Result<(), Error> {
             extracted_name(item)
         )));
     }
-    Ok(())
+    Ok(llbc)
 }
 
 /// Change only the subject's edition. Preserve the pinned dependencies and
@@ -322,6 +323,8 @@ fn extract(
         args.push("--charon-args=--exclude 'crate::{impl core::fmt::Debug for _}'");
     }
     tools::check(runner, root, tools)?;
+    let methods = minmax::Inventory::read(source)?;
+    methods.seed(&root.join("proofs/lean"))?;
     runner.run(root, "extract", "cargo-hax", &args)?;
     // Ask the same Cargo, from the same directory with the same settings,
     // where it found each package. An unconfirmed answer is a failure.
@@ -351,7 +354,9 @@ fn extract(
     {
         return Err(Error::Evidence("inconsistent hax extraction".into()));
     }
-    check_llbc(&fs::read(lean.join("llbc/subject.llbc"))?)?;
+    let llbc = check_llbc(&fs::read(lean.join("llbc/subject.llbc"))?)?;
+    methods.confirm(&lean)?;
+    methods.check(&llbc["translated"])?;
     Ok(lean)
 }
 
@@ -716,6 +721,7 @@ fn build_and_prove(
         &log,
         &audit,
     )?;
+    minmax::Inventory::read(&input.source)?.replay(lean, runner, lock)?;
     let replayed = runner.run_with_lock(
         lean,
         "correspondence-replay",

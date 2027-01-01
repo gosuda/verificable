@@ -1,6 +1,7 @@
 //! Validate a small scalar language before preparing a temporary extraction copy.
 mod borrow;
 pub(crate) mod calls;
+pub(crate) mod minmax;
 use self::borrow::Access;
 use crate::{Error, Mode, Precondition};
 pub(crate) use calls::DirectCalls;
@@ -277,7 +278,13 @@ pub(crate) fn parse_with_calls(
         f.modifiers.require_empty()?;
         let sig = &f.sig;
         let name = sig.ident.to_string();
-        let Some(access) = Access::inputs(sig) else {
+        let integer_methods = minmax::analyze(&f)?.is_some();
+        let access = if integer_methods {
+            // The integer method grammar already checked every by-value binding.
+            Access::default()
+        } else if let Some(access) = Access::inputs(sig) {
+            access
+        } else {
             return Err(Error::Input(format!(
                 "{name} uses an unsupported signature or expression"
             )));
@@ -287,11 +294,12 @@ pub(crate) fn parse_with_calls(
                 "a function named future conflicts with borrow contracts".into(),
             ));
         }
-        let scalar_loop = if !access.by_value() || direct_calls.contains_key(&name) {
-            None
-        } else {
-            crate::loops::analyze(&f)
-        };
+        let scalar_loop =
+            if integer_methods || !access.by_value() || direct_calls.contains_key(&name) {
+                None
+            } else {
+                crate::loops::analyze(&f)
+            };
         if !plain_name(&sig.ident)
             || sig.constness.is_some()
             || sig.asyncness.is_some()
@@ -301,8 +309,12 @@ pub(crate) fn parse_with_calls(
             || !sig.generics.params.is_empty()
             || sig.generics.where_clause.is_some()
             || sig.inputs.is_empty()
-            || !matches!(&sig.output, ReturnType::Type(_, ty) if scalar(ty).is_some())
-            || (scalar_loop.is_none() && !matches_body(&f, access, &direct_calls))
+            || (integer_methods && direct_calls.contains_key(&name))
+            || (!integer_methods
+                && !matches!(&sig.output, ReturnType::Type(_, ty) if scalar(ty).is_some()))
+            || (!integer_methods
+                && scalar_loop.is_none()
+                && !matches_body(&f, access, &direct_calls))
         {
             return Err(Error::Input(format!(
                 "{name} uses an unsupported signature or expression"

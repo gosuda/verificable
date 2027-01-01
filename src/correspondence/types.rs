@@ -19,6 +19,7 @@ impl Ty {
             "Aeneas.Std.U16" => Ok(Self::Integer("u16")),
             "Aeneas.Std.U32" => Ok(Self::Integer("u32")),
             "Aeneas.Std.U64" => Ok(Self::Integer("u64")),
+            "Aeneas.Std.I8" => Ok(Self::Integer("i8")),
             _ => Err(format!("unsupported source scalar {name}")),
         }
     }
@@ -29,12 +30,12 @@ pub(super) struct Types {
     // An unresolved width points to itself. Only integer literal types can
     // start out unknown in this language.
     widths: Vec<Ty>,
-    literals: Vec<(Ty, u128)>,
+    literals: Vec<(Ty, u128, bool)>,
     operations: Vec<(Ty, &'static str)>,
 }
 
 impl Types {
-    fn resolve(&self, mut ty: Ty) -> Ty {
+    pub(super) fn resolve(&self, mut ty: Ty) -> Ty {
         while let Ty::Inferred(i) = ty {
             if self.widths[i] == ty {
                 break;
@@ -59,7 +60,11 @@ impl Types {
         }
     }
 
-    pub(super) fn literal(&mut self, n: &syn::LitInt) -> Result<(Ty, String), String> {
+    pub(super) fn literal(
+        &mut self,
+        n: &syn::LitInt,
+        negative: bool,
+    ) -> Result<(Ty, String), String> {
         let ty = if n.suffix().is_empty() {
             let ty = Ty::Inferred(self.widths.len());
             self.widths.push(ty);
@@ -75,8 +80,11 @@ impl Types {
             Ty::Integer(suffix)
         };
         let name = format!("n{}", self.literals.len());
-        self.literals
-            .push((ty, n.base10_parse::<u128>().map_err(|e| e.to_string())?));
+        self.literals.push((
+            ty,
+            n.base10_parse::<u128>().map_err(|e| e.to_string())?,
+            negative,
+        ));
         Ok((ty, name))
     }
 
@@ -112,9 +120,16 @@ impl Types {
     pub(super) fn declarations(&self) -> Result<String, String> {
         use std::fmt::Write;
         let mut out = String::new();
-        for (i, &(ty, n)) in self.literals.iter().enumerate() {
+        for (i, &(ty, n, negative)) in self.literals.iter().enumerate() {
             let suffix = self.suffix(ty)?;
-            writeln!(out, "  let n{i} := {n}#{suffix}").unwrap();
+            if negative {
+                if !suffix.starts_with('i') {
+                    return Err("negative unsigned source literal".into());
+                }
+                writeln!(out, "  let n{i} := (-{n})#{suffix}").unwrap();
+            } else {
+                writeln!(out, "  let n{i} := {n}#{suffix}").unwrap();
+            }
         }
         for (i, &(ty, op)) in self.operations.iter().enumerate() {
             let mut width = self.suffix(ty)?.to_owned();
