@@ -1424,6 +1424,10 @@ and repeat the original selectors, including any diff. Keep the same
 root, sources, lockfile, tests and private cache. Inspect `remaining`,
 `unobserved`, `summary.skipped_by_reason`, `resume.restored_attempts`
 and `timing.attempt_ms`. Use `--fresh` to repeat previous attempts.
+For an ambiguous caller, narrow the test scope. The runner uses Cargo's
+test binaries to distinguish repeated names across suites. Count natural
+errors toward the journal limit of 16,384 calls per site per test run.
+Narrow the selection if the report exceeds 16 MiB.
 Preserve confirmed failures (7) even if the run also timed out.
 
 For PR automation, preview `cargo verificable init --automation --json`

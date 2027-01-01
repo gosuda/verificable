@@ -20,6 +20,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) const MAX_CALLS: usize = events::MAX_CALLS;
+
 type Failure = (u8, String);
 
 fn tool(message: impl Into<String>) -> Failure {

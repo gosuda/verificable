@@ -1055,6 +1055,33 @@ mod script {
     }
 
     #[test]
+    fn long_call_sequences_leave_an_incomplete_sample_with_all_pending_plans() {
+        let mut job = Job::new();
+        let mut report = job.campaign(
+            r#"pub fn write(buf: &[u8]) -> std::io::Result<usize> { Ok(buf.len()) }
+#[test]
+fn many() {
+    for _ in 0..1050 {
+        let _ = write(&[1, 2, 3]);
+    }
+}
+"#,
+            8,
+        );
+        assert_eq!(report["observations"][0]["calls"], 1050);
+        assert_eq!(report["remaining"].as_array().unwrap().len(), 3 * 1050 - 5);
+        job.sample(
+            "fault",
+            8,
+            &report.to_string(),
+            false,
+            "Incomplete fault sample",
+        );
+        report["observations"][0]["calls"] = json!(16_385);
+        job.sample("fault", 8, &report.to_string(), false, "inconsistent");
+    }
+
+    #[test]
     fn a_fault_point_can_have_several_attempts_but_no_preview_or_partial_pass() {
         let mut job = Job::new();
         let passing = job.campaign(

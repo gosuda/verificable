@@ -36,6 +36,7 @@ pub(super) fn render(check: bool) -> String {
         .replace("@TITLES@", titles)
         .replace("@SAMPLE@", sample)
         .replace("@REPORTER@", reporter.trim_end())
+        .replace("@MAX_CALLS@", &crate::fault::MAX_CALLS.to_string())
         .replace("@SAME_PR@", SAME_PR)
         .replace("@PREFIX@", PREFIX)
         .replace("@VERSION@", env!("CARGO_PKG_VERSION"))

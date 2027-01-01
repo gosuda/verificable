@@ -64,6 +64,7 @@ with tarfile.open(archive, "r:gz") as package:
         "src/bin/check/mod.rs", "src/bin/check/report.rs", "src/bin/check/options.rs",
         "src/testing/project/check.rs", "tests/check.rs", "tests/fault_workspace.rs",
         "src/bin/fault/members.rs", "src/bin/fault/report.rs", "src/bin/fault/resume.rs",
+        "src/bin/fault/runner/binaries.rs", "tests/fault_observations.rs",
         "src/bin/init/automation/workflow/check.rs", "src/bin/init/automation/workflow/fault.rs",
         "src/incremental.rs", "src/incremental/lean.rs", "src/incremental/storage.rs",
         "src/testing/incremental.rs", "src/testing/project/dst/cache.rs",

@@ -2450,9 +2450,10 @@ the successful response makes the retry pay **200 cents**. The test fails
 twice and the command exits 7. Use the reported site ID with
 `--run --lib --id ID --nth 1 --action lose-response` to retry that call.
 Calls are numbered from one across serial Cargo tests. Calls from Cargo
-build scripts are excluded. If several tests run and a call has no unique
-test label, narrow the run to one test target. The command checks the
-call again without controlling the scheduler.
+build scripts are excluded. When two suites use the same test name, the
+runner matches the test binary to Cargo's inventory. If the caller is
+still ambiguous, narrow the run to one test target. The command checks
+the call again without controlling the scheduler.
 
 Run only trusted projects with disposable resources. Build scripts, tests
 and external effects can repeat. Run from the locked project root with
@@ -2500,8 +2501,11 @@ operations. `skipped_by_reason` groups unsupported definitions.
 `remaining` lists known attempts, including interrupted ones.
 `unobserved` lists sites whose call counts are still unknown.
 Check `resume.restored_attempts` and `timing.attempt_ms` for each run.
-A restored or reused attempt has no new duration. A confirmed failure
-keeps exit 7 even if `timed_out` is true. A timeout alone exits 124.
+A restored or reused attempt has no new duration. The journal holds
+16,384 calls per site per test run, including natural errors. Exceeding
+that limit invalidates the observation. If a report would exceed 16 MiB,
+narrow the scope with `--package` or `--file`. A confirmed failure keeps
+exit 7 even if `timed_out` is true. A timeout alone exits 124.
 
 We kept all selected tests in each attempt. On macOS ARM64 with Cargo
 1.100.1, running five tests twice took a median 625 ms per attempt

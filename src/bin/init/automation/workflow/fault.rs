@@ -69,7 +69,7 @@ def fault_inventory(data, s, eligible, observations, attempts, interrupted):
     # injection is both the last attempt and the first plan still pending.
     summary = data["summary"]
     remaining = data["remaining"]
-    require(type(remaining) is list and len(remaining) <= 3 * 1024)
+    require(type(remaining) is list and len(remaining) <= 3 * @MAX_CALLS@)
     for row in remaining:
         require(row["id"] == observations[-1]["id"] and "status" not in row and "failed_tests" not in row)
         fault_target(row)
@@ -139,7 +139,7 @@ def fault(data, code):
         require(complete and (pending or len(attempts) < sample_limit))
         require(obs["id"] == site["id"])
         calls, successful = obs["calls"], obs["successful"]
-        require(number(calls) and number(successful) and successful <= calls <= 1024)
+        require(number(calls) and number(successful) and successful <= calls <= @MAX_CALLS@)
         if obs["status"] == "observed":
             require(successful)
             complete = fault_plans(site, obs, pending)
