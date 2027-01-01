@@ -1,7 +1,10 @@
 """Regressions for kernel replay counts in Cargo registration logs."""
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
-from repository import registration, self_accounting
+from repository import registration, self_accounting, test_log as check_log
 
 
 class Registration(unittest.TestCase):
@@ -26,10 +29,50 @@ class Registration(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self_accounting([header, hit, legacy, end], False)
         for lines in ([legacy], [header, legacy], [header, legacy, end, full],
-                      [header, hit, hit], [header, hit.replace("reused=3", "reused=0")],
-                      [header, full.replace("replayed_now=3", "replayed_now=0")]):
+                      [header, legacy, hit, hit], [header, legacy, hit.replace("reused=3", "reused=0")],
+                      [header, legacy, full.replace("replayed_now=3", "replayed_now=0")]):
             with self.assertRaises(SystemExit):
                 self_accounting(lines, True)
+
+    def test_only_the_registration_can_supply_kernel_evidence(self):
+        schedules = [
+            "---- refund_history stdout ----",
+            "replayed 7 decisions and matched all observations",
+            "replayed 5 decisions and matched the observations",
+            "successes:",
+        ]
+        evidence = [
+            "verificable: incremental executed=3 reused=0 bypassed=0 stored=3 replayed_now=3 reused_theorems=0",
+            "accumulate_goals precondition=witness accumulated=0 additional=0",
+            "subject.accumulate_goals.spec.proof goals=4 closed_by=vrml",
+            "subject.complete_records.spec.proof goals=8 closed_by=vrml",
+            "subject.complete_trace.spec.proof goals=5 closed_by=vrml",
+            "replayed 3 theorem(s)",
+        ]
+        header = ["test verify_source ... ok", "---- verify_source stdout ----"]
+        with tempfile.TemporaryDirectory() as tmp, patch("repository.os") as host:
+            path = Path(tmp) / "cargo.log"
+
+            def verify(lines):
+                path.write_text("\n".join(lines), encoding="utf-8")
+                check_log(path, allow_reuse=True)
+
+            host.name = "posix"
+            verify(schedules + header + evidence + ["successes:"] + schedules)
+            for i, line in enumerate(evidence):
+                rest = evidence[:i] + evidence[i + 1:]
+                with self.subTest(displaced=line), self.assertRaises(SystemExit):
+                    verify(header + rest + schedules + [line])
+            with self.assertRaises(SystemExit):
+                verify(header + evidence + ["successes:", evidence[-1]])
+            with self.assertRaises(SystemExit):
+                verify(header + evidence + ["reused 3 theorem(s)"])
+            host.name = "nt"
+            notice = ["test registration_requires_wsl ... ok",
+                      "registration checked. Run proofs in Linux under WSL."]
+            verify(schedules + notice)
+            with self.assertRaises(SystemExit):
+                verify(schedules + notice + [evidence[-1]])
 
     def test_unqualified_legacy_or_contradictory_output_is_insufficient(self):
         full = "replayed 3 theorem(s)"
