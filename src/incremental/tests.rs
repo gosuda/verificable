@@ -39,9 +39,9 @@ fn scoped_accounting_survives_panic_and_never_reaches_children() {
 
 #[test]
 fn refresh_retires_the_previous_success_even_when_the_new_check_fails() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::Workspace::create(None).unwrap();
     let attempt = |mode, save| {
-        scope(root.path(), mode, || {
+        scope(root.dir(), mode, || {
             let mut item = entry("ab", "c");
             let hit = item.lookup(|v| v.as_bool().filter(|&valid| valid));
             if save {
@@ -56,7 +56,7 @@ fn refresh_retires_the_previous_success_even_when_the_new_check_fails() {
     let (reused, warm) = attempt(Mode::Reuse, true);
     assert!(reused);
     assert_eq!((warm.executed, warm.reused, warm.stored), (0, 1, 0));
-    scope(root.path(), Mode::Reuse, || {
+    scope(root.dir(), Mode::Reuse, || {
         assert!(entry("a", "bc").lookup(Value::as_bool).is_none());
         bind(b"different configuration");
         assert!(entry("ab", "c").lookup(Value::as_bool).is_none());
@@ -67,9 +67,9 @@ fn refresh_retires_the_previous_success_even_when_the_new_check_fails() {
 
 #[test]
 fn a_record_must_match_the_key_shape_size_and_checksum() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = storage::path(dir.path(), [2; 32]);
-    let other = storage::path(dir.path(), [1; 32]);
+    let scratch = crate::Workspace::create(None).unwrap();
+    let path = storage::path(scratch.dir(), [2; 32]);
+    let other = storage::path(scratch.dir(), [1; 32]);
     let v = json!({"ok":true,"count":2});
     storage::write(&path, &v).unwrap();
     assert_eq!(storage::read(&path), Some(v));
@@ -97,9 +97,9 @@ fn a_record_must_match_the_key_shape_size_and_checksum() {
 #[cfg(unix)]
 #[test]
 fn never_follow_a_record_symlink_or_replace_its_destination() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = storage::path(dir.path(), [2; 32]);
-    let original = dir.path().join("outside");
+    let scratch = crate::Workspace::create(None).unwrap();
+    let path = storage::path(scratch.dir(), [2; 32]);
+    let original = scratch.dir().join("outside");
     storage::write(&path, &json!(true)).unwrap();
     fs::rename(&path, &original).unwrap();
     std::os::unix::fs::symlink(&original, &path).unwrap();
@@ -112,8 +112,8 @@ fn never_follow_a_record_symlink_or_replace_its_destination() {
 
 #[test]
 fn concurrent_successes_leave_one_whole_record() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = storage::path(dir.path(), [7; 32]);
+    let scratch = crate::Workspace::create(None).unwrap();
+    let path = storage::path(scratch.dir(), [7; 32]);
     std::thread::scope(|thread| {
         for n in 0..4 {
             let path = &path;
@@ -128,10 +128,11 @@ fn concurrent_successes_leave_one_whole_record() {
     let value = storage::read(&path).unwrap();
     assert_eq!(value[0], value[1]);
 }
+
 #[test]
 fn a_named_retry_after_an_open_batch_cannot_hide_behind_a_prior_success() {
-    let dir = tempfile::tempdir().unwrap();
-    let (_, stats) = scope(dir.path(), Mode::Reuse, || {
+    let scratch = crate::Workspace::create(None).unwrap();
+    let (_, stats) = scope(scratch.dir(), Mode::Reuse, || {
         entry("retry", "x").store(&json!(true));
         entry("other", "x").store(&json!(true));
         recheck(|| {
