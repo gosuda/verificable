@@ -451,7 +451,8 @@ fn executable_bits_matter_and_aliases_and_sockets_are_refused() {
         fs::{PermissionsExt, symlink},
         net::UnixListener,
     };
-    let dir = tempfile::tempdir().unwrap();
+    // A nested mutation run can put TMPDIR beyond the Unix socket path limit.
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
     let root = dir.path().join("app");
     project(&root, "[workspace]\n");
     let script = root.join("script");

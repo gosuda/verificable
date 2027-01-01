@@ -11,7 +11,10 @@ const MANIFEST: &str =
 const LOCK: &str = "version = 4\n\n[[package]]\nname = \"refund\"\nversion = \"0.1.0\"\n";
 
 fn project() -> TempDir {
-    let dir = tempfile::tempdir().unwrap();
+    populate(tempfile::tempdir().unwrap())
+}
+
+fn populate(dir: TempDir) -> TempDir {
     fs::create_dir(dir.path().join("src")).unwrap();
     fs::write(dir.path().join("Cargo.toml"), MANIFEST).unwrap();
     fs::write(dir.path().join("Cargo.lock"), LOCK).unwrap();
@@ -162,9 +165,10 @@ fn only_a_cargo_project_root_is_accepted() {
 #[test]
 fn links_special_files_and_ambiguous_names_are_rejected() {
     use std::os::unix::{ffi::OsStrExt, fs::symlink, net::UnixListener};
-    let original = project();
+    // Keep the socket path short even when the outer test set a long TMPDIR.
+    let original = populate(tempfile::tempdir_in("/tmp").unwrap());
     let root = original.path();
-    let outside = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir_in("/tmp").unwrap();
     let alias = outside.path().join("alias");
     symlink(root, &alias).unwrap();
     assert!(Sandbox::new(&alias).is_err());
