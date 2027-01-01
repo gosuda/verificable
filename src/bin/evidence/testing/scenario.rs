@@ -93,12 +93,8 @@ pub(super) fn adapt(row: &mut Record, target: &Value, engine: &str, private: boo
             "exhausted",
             "interrupted",
             "error",
-            "incomplete",
         ],
     )?;
-    if engine == "turmoil" {
-        check(matches!(status, "sampled" | "failed" | "incomplete"))?;
-    }
     let (expected, method) = match status {
         "passed" | "sampled"
             if inputs > 0
@@ -115,7 +111,6 @@ pub(super) fn adapt(row: &mut Record, target: &Value, engine: &str, private: boo
             ("incomplete", "missing")
         }
         "empty" | "error" => ("incomplete", "missing"),
-        "incomplete" if engine == "turmoil" => ("incomplete", "missing"),
         "exhausted" if exhausted => ("incomplete", "missing"),
         "interrupted" if aborted => ("incomplete", "missing"),
         _ => return Err(INVALID),
@@ -152,9 +147,7 @@ pub(super) fn adapt(row: &mut Record, target: &Value, engine: &str, private: boo
         Some(failure["reproduced"].as_bool().ok_or(INVALID)?)
     };
     let outcome = match dst["replay_outcome"].as_str() {
-        Some("passed") if !controlled && expected == "incomplete" && failures == 0 => {
-            Some("passed")
-        }
+        Some("passed") if status == "not_reproduced" && failures == 0 => Some("passed"),
         Some("different_failure")
             if !controlled && reproduced == Some(false) && status == "failed" =>
         {

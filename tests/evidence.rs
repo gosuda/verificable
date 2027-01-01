@@ -415,8 +415,8 @@ fn runtime(engine: &str, status: &str) -> Value {
 
 #[test]
 fn real_tokio_and_turmoil_never_gain_a_schedule_or_a_proof_on_retry() {
-    for (engine, incomplete) in [("tokio", "not_reproduced"), ("turmoil", "incomplete")] {
-        for status in ["failed", "sampled", incomplete] {
+    for engine in ["tokio", "turmoil"] {
+        for status in ["failed", "sampled", "not_reproduced"] {
             let doc = convert(&runtime(engine, status));
             let item = row(&doc, DST_ROW);
             assert_eq!(item["subject"]["mode"], engine);
@@ -424,10 +424,13 @@ fn real_tokio_and_turmoil_never_gain_a_schedule_or_a_proof_on_retry() {
             for key in ["decisions", "observations", "schedule_controlled"] {
                 assert_eq!(item["replay"][key], false);
             }
-            if status == incomplete {
+            if status == "not_reproduced" {
                 assert_eq!(item["target_status"], "incomplete");
                 assert_eq!(item["replay"]["outcome"], "passed");
             }
+        }
+        for invalid_status in ["empty", "incomplete"] {
+            invalid(&runtime(engine, invalid_status));
         }
         for (key, value) in [
             ("steps", json!(1)),

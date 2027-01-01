@@ -102,6 +102,45 @@ fn simulated_host_refunds_retry_the_input_without_claiming_a_schedule() {
             assert_eq!(event[key], 0);
         }
     }
+
+    for (report, outcome) in [
+        (&failed, None),
+        (&again, Some("same_failure")),
+        (&changed, Some("passed")),
+        (&good, None),
+    ] {
+        let path = app.dir.path().join("report.json");
+        fs::write(&path, report.to_string()).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_cargo-verificable"))
+            .args(["verificable", "evidence", "--json"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "evidence for {outcome:?}, exit {}: {}",
+            report["exit_code"],
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let doc: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(doc["report"]["exit_code"], report["exit_code"]);
+        let row = doc["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["subject"]["mode"] == "turmoil")
+            .unwrap();
+        assert_eq!(row["method"], "dst");
+        assert_eq!(row["replay"]["mode"], "input_only");
+        assert_eq!(row["replay"]["schedule_controlled"], false);
+        assert_eq!(row["replay"]["outcome"].as_str(), outcome);
+        assert!(
+            !output
+                .stdout
+                .windows(token.len())
+                .any(|s| s == token.as_bytes())
+        );
+    }
 }
 
 #[test]
