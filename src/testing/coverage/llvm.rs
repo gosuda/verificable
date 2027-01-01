@@ -1,6 +1,6 @@
 //! Collect only profiles of native exploration. The subject starts in a
 //! private directory with an empty environment, so rustc's profiler writes
-//! default_<module>_<pid>.profraw there, regardless of LLVM_PROFILE_FILE in
+//! `default_<module>_<pid>.profraw` there, regardless of `LLVM_PROFILE_FILE` in
 //! the caller. Run the original methods first. Only their successful native
 //! explorations may be measured, under the remainder of the same deadline.
 use super::{CodeCoverage, State, mapping::Source};

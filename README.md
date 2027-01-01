@@ -2828,6 +2828,19 @@ does not guarantee a global minimum.
 
 Read the declarations and the experiment separately. A changed
 precondition can still require review even if all shared inputs agree.
+For example, changing a constant used by `requires` can reject an input
+without changing the text of the contract. A confirmed difference in
+acceptance sets `behavior.requires_changed` and adds a
+`requires_acceptance` change. The target's `requires_difference` records
+the input, each side's decision and a replay token. The function bodies
+run only on shared inputs, so a body difference can have its own token.
+
+Prefer deterministic functions. The comparison can observe shared
+allocations in supported mutable arguments. For functions with static
+state, it starts up to 16 inputs in separate processes. A longer search
+requires readable state that stays unchanged after each call. The
+comparison cannot reset external services between runs.
+
 `tested` (6) reports how many distinct inputs were compared. It makes
 no claim for other inputs. New, removed or ambiguous targets, changed
 signatures or referenced types, incomparable results, async functions

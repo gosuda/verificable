@@ -1527,8 +1527,10 @@ When asked whether the same inputs still produce the same outputs,
 run `cargo verificable compare --baseline OLD.rs --behavior --json NEW.rs`
 on trusted files. Review `changes` separately. Both preconditions must
 admit an input. Check `behavior.targets[].inputs`, `filtered`, `status`,
-`reason` and `witness`. Use `--function NAME --replay TOKEN` to recheck
-a difference in return, panic or `&mut` state. Review stable differences
+`reason` and `witness`. Check `requires_difference` for an input that only
+one side accepted, even if the contract text stayed the same. Use
+`--function NAME --replay TOKEN` separately for a change in acceptance
+and a difference in return, panic or `&mut` state. Review stable differences
 (5) against the intent. Identify unstable or skipped cases separately.
 Only claim agreement on the tested inputs (6). The comparison runs fresh,
 does not check `ensures` and cannot replace a separate `--recheck`.
