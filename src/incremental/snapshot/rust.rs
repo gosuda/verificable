@@ -8,20 +8,31 @@ use syn::ext::IdentExt;
 // Keep ordinary uses of std::path and local variables named path cheap.
 // Whitespace or a comment can separate the identifier and punctuation.
 fn candidate(text: &str) -> bool {
-    text.match_indices("include").any(|(i, word)| {
-        let tail = &text[i + word.len()..];
-        ["", "_str", "_bytes"].iter().any(|suffix| {
-            tail.strip_prefix(suffix)
-                .is_some_and(|s| s.trim_start().starts_with(['!', '/']))
+    text.contains("env")
+        || text.contains("var")
+        || text.match_indices("include").any(|(i, word)| {
+            let tail = &text[i + word.len()..];
+            ["", "_str", "_bytes"].iter().any(|suffix| {
+                tail.strip_prefix(suffix)
+                    .is_some_and(|s| s.trim_start().starts_with(['!', '/']))
+            })
         })
-    }) || text.match_indices("path").any(|(i, word)| {
-        let before = text[..i].trim_end_matches(|c: char| c.is_whitespace() && c != '\n');
-        before.ends_with(['[', ',', '/', '#', '\n'])
-            && text[i + word.len()..].trim_start().starts_with(['=', '/'])
-    })
+        || text.match_indices("path").any(|(i, word)| {
+            let before = text[..i].trim_end_matches(|c: char| c.is_whitespace() && c != '\n');
+            before.ends_with(['[', ',', '/', '#', '\n'])
+                && text[i + word.len()..].trim_start().starts_with(['=', '/'])
+        })
 }
 
 impl Snapshot {
+    fn environment(&mut self, name: String) -> Option<()> {
+        if name.is_empty() || name.contains(['\0', '=']) {
+            return None;
+        }
+        self.env.insert(name);
+        (self.env.len() <= 1024).then_some(())
+    }
+
     pub(super) fn rust(&mut self, root: &Path, dir: &Path, bytes: &[u8]) -> Option<()> {
         let text = std::str::from_utf8(bytes).ok()?;
         if !candidate(text) {
@@ -38,13 +49,35 @@ impl Snapshot {
                     pending.push((group.stream(), attr, template));
                     continue;
                 }
-                let (TokenTree::Ident(id), Some(TokenTree::Punct(op))) = (token, tokens.peek())
-                else {
+                let TokenTree::Ident(id) = token else {
                     continue;
                 };
                 let id = id.unraw();
+                if (id == "var" || id == "var_os")
+                    && let Some(TokenTree::Group(args)) = tokens.peek()
+                    && args.delimiter() == Delimiter::Parenthesis
+                    && let Ok(name) = syn::parse2::<syn::LitStr>(args.stream())
+                {
+                    self.environment(name.value())?;
+                }
+                let Some(TokenTree::Punct(op)) = tokens.peek() else {
+                    continue;
+                };
                 let input = match op.as_char() {
                     '=' if attribute && id == "path" => tokens.nth(1)?,
+                    '!' if id == "env" || id == "option_env" => {
+                        let TokenTree::Group(args) = tokens.nth(1)? else {
+                            return None;
+                        };
+                        let mut args = args.stream().into_iter();
+                        let name = syn::parse2::<syn::LitStr>(args.next()?.into()).ok()?;
+                        self.environment(name.value())?;
+                        if args.next().is_some() {
+                            // env! can include a custom diagnostic.
+                            pending.push((args.collect(), false, template));
+                        }
+                        continue;
+                    }
                     '!' if id == "macro_rules" => {
                         let TokenTree::Group(body) = tokens.nth(2)? else {
                             return None;

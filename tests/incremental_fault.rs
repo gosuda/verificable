@@ -81,10 +81,22 @@ fn private_test() {{
     }
 
     fn run(&self, mode: &str, args: &[&str], code: i32, runs: usize) -> Value {
+        self.run_with(mode, args, code, runs, &[])
+    }
+
+    fn run_with(
+        &self,
+        mode: &str,
+        args: &[&str],
+        code: i32,
+        runs: usize,
+        env: &[(&str, &std::ffi::OsStr)],
+    ) -> Value {
         let log = self.temp.path().join("runs");
         fs::write(&log, "").unwrap();
         let result = Command::new(env!("CARGO_BIN_EXE_cargo-verificable"))
             .current_dir(&self.root)
+            .envs(env.iter().copied())
             .env(
                 "VERIFICABLE_INCREMENTAL_DIR",
                 self.temp.path().join("cache"),
@@ -109,7 +121,7 @@ fn private_test() {{
                 "reuse"
             };
             assert_eq!(stats["mode"], expected);
-            if code == 6 {
+            if code == 6 && env.is_empty() {
                 assert_eq!(stats["bypassed"], 0, "{report}");
             }
             if code != 124 {
@@ -137,13 +149,57 @@ fn private_test() {{
 }
 
 #[test]
+fn cargo_home_override_cannot_hide_a_changed_dependency() {
+    let p = Project::new(r#"let result = write(b"input"); if size::N == 7 { result.unwrap(); }"#);
+    let home = p.temp.path().join("home");
+    let dep = p.temp.path().join("external");
+    fs::create_dir(&home).unwrap();
+    fs::rename(p.root.join("size"), &dep).unwrap();
+    let manifest = p.root.join("Cargo.toml");
+    let text = fs::read_to_string(&manifest).unwrap();
+    fs::write(manifest, text.replace("{path='size'}", "'=0.1.0'")).unwrap();
+    fs::write(
+        home.join("config.toml"),
+        format!("[patch.crates-io]\nsize={{path={dep:?}}}\n"),
+    )
+    .unwrap();
+    let vars = [("CARGO_HOME", home.as_os_str())];
+    let first = p.run_with("", FAIL, 6, 6, &vars);
+    assert_eq!(first["incremental"]["bypassed"], 3);
+    assert_eq!(first["incremental"]["stored"], 0);
+    fs::write(dep.join("src/lib.rs"), "pub const N: usize = 7;").unwrap();
+    p.run_with("", FAIL, 7, 6, &vars);
+}
+
+#[test]
+fn environment_reads_are_inputs_to_the_whole_campaign() {
+    for condition in [
+        r#"env!("STRICT") == "1""#,
+        r#"option_env! /* flag */ ("STRICT") == Some("1")"#,
+        r#"std::env::var("STRICT").unwrap() == "1""#,
+    ] {
+        let p = Project::new(&format!(
+            r#"let r = write(b"input"); if {condition} {{ r.unwrap(); }}"#
+        ));
+        let off = [("STRICT", std::ffi::OsStr::new("0"))];
+        let on = [("STRICT", std::ffi::OsStr::new("1"))];
+        p.run_with("", FAIL, 6, 6, &off);
+        let hit = p.run_with("", FAIL, 6, 0, &off);
+        assert_eq!(hit["incremental"]["reused"], 3);
+        p.run_with("", FAIL, 7, 6, &on);
+    }
+}
+
+#[test]
 fn only_complete_real_pairs_are_reused_and_fresh_repeats_them_all() {
     let p = Project::new(r#"let _ = write(b"private_input"); let _ = write(&[1; size::N]);"#);
     let first = p.check(PARTIAL, 6, 8);
     assert_eq!(first["summary"]["held"], 1);
+    assert_eq!(first["incremental"]["stored"], 4);
     assert_eq!(first["attempts"][1]["prefix_bytes"], 2);
     let hit = p.check(PARTIAL, 6, 0);
     assert_eq!(hit["incremental"]["reused"], 4);
+    assert_eq!(hit["incremental"]["stored"], 0);
     for field in [
         "sites",
         "original_tests",

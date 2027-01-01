@@ -84,9 +84,9 @@ impl Campaign {
         }
     }
 
-    pub fn store(self) {
-        for (entry, value) in self.pending {
-            entry.store(&value);
+    pub fn store(&self) {
+        for (entry, value) in &self.pending {
+            entry.store(value);
         }
     }
 }

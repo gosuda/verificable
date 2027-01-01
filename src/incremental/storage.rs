@@ -78,6 +78,11 @@ pub(super) fn directory() -> Option<PathBuf> {
     let mut dir = PathBuf::new();
     for part in path.components() {
         dir.push(part);
+        // The drive name alone is relative to its current directory. Inspect
+        // the absolute root once RootDir has been appended.
+        if matches!(part, Component::Prefix(_)) {
+            continue;
+        }
         #[cfg(target_os = "macos")]
         if matches!(dir.to_str(), Some("/tmp" | "/var")) {
             dir = dir.canonicalize().ok()?;

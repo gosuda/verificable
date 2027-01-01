@@ -56,8 +56,13 @@ fn digest(path: &Path) -> Option<[u8; 32]> {
 fn settings(key: &mut Key, path: &Path) -> Option<()> {
     match fs::symlink_metadata(path) {
         Ok(m) if m.is_file() => {
-            key.add(path.file_name()?.as_encoded_bytes())
-                .add(digest(path)?);
+            let name = path.file_name()?;
+            (m.len() <= 256 * 1024).then_some(())?;
+            let bytes = fs::read(path).ok()?;
+            if name == "config" || name == "config.toml" {
+                super::snapshot::supported(&std::str::from_utf8(&bytes).ok()?.parse().ok()?)?;
+            }
+            key.add(name.as_encoded_bytes()).add(bytes);
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         _ => return None,
@@ -92,6 +97,7 @@ fn environment(key: &mut Key) -> Option<()> {
                     | "CXXFLAGS"
                     | "LDFLAGS"
             ) || [
+                "CARGO_CFG_",
                 "CARGO_FEATURE_",
                 "CARGO_PROFILE_",
                 "CARGO_BUILD_",

@@ -87,20 +87,31 @@ impl Report {
         }
     }
 
-    fn print(&self, json: bool) -> Result<(), Failure> {
+    fn print(&self, json: bool, cache: Option<&incremental::Campaign>) -> Result<(), Failure> {
         if json {
-            let result = if verificable::incremental::active() {
-                let mut value = serde_json::to_value(self).map_err(|e| tool(e.to_string()))?;
-                verificable::incremental::annotate(&mut value);
-                value.to_string()
+            let mut value = serde_json::to_value(self).map_err(|e| tool(e.to_string()))?;
+            verificable::incremental::annotate(&mut value);
+            // Check the output limit before committing evidence. Only the
+            // decimal stored count can grow when the writes succeed.
+            let reserve = if cache.is_some() {
+                usize::MAX.ilog10() as usize
             } else {
-                serde_json::to_string(self).map_err(|e| tool(e.to_string()))?
+                0
             };
-            if result.len() > 16 * 1024 * 1024 {
+            let mut result = value.to_string();
+            if result.len() + reserve > 16 * 1024 * 1024 {
                 return Err(tool("fault report exceeds 16 MiB. Narrow the scope"));
+            }
+            if let Some(cache) = cache {
+                cache.store();
+                verificable::incremental::annotate(&mut value);
+                result = value.to_string();
             }
             println!("{result}");
             return Ok(());
+        }
+        if let Some(cache) = cache {
+            cache.store();
         }
         for site in &self.sites {
             println!(
@@ -194,14 +205,15 @@ pub(crate) fn run(args: Vec<OsString>) -> Result<(), Failure> {
     let run = options.as_ref().is_ok_and(|o| o.run);
     let result = options.and_then(|o| execute(&o, &mut report));
     report.finish(run, result.as_ref().err());
-    report.print(json)?;
-    // A later limit, unstable trial or failed report invalidates all new
-    // evidence, including successful pairs from earlier in this campaign.
-    if let Some(cache) = result?
-        && report.exit_code == 6
-    {
-        cache.store();
-    }
+    // A later limit or unstable trial invalidates all new evidence,
+    // including successful pairs from earlier in this campaign.
+    let cache = result
+        .as_ref()
+        .ok()
+        .and_then(Option::as_ref)
+        .filter(|_| report.exit_code == 6 && verificable::incremental::active());
+    report.print(json, cache)?;
+    result?;
     if report.exit_code == 0 {
         Ok(())
     } else {

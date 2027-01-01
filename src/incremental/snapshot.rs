@@ -1,6 +1,7 @@
 //! A bounded content snapshot for trusted, quiescent Cargo trees. Nothing
 //! here executes Cargo, interprets ignore rules or uses modification times.
 mod manifest;
+pub(super) use manifest::supported;
 mod rust;
 #[cfg(test)]
 mod tests;
@@ -19,8 +20,9 @@ const MAX_DEPTH: usize = 64;
 /// reuse. Each tree must be self-contained apart from declared path
 /// dependencies. Reserve its top-level target and .git for outputs.
 /// Direct literal Rust includes and module paths are checked lexically.
-/// Macro expansion, arbitrary I/O by builds and tests, concurrent changes,
-/// global tools and the execution environment are outside this snapshot.
+/// Includes direct literal environment reads, distinguishing absent and
+/// empty values. Macro expansion, arbitrary I/O, dynamic environment reads
+/// and concurrent changes are outside this snapshot.
 ///
 /// A snapshot covers up to 64 trees and 20,000 entries, 64 levels deep,
 /// 32 MiB per file and 128 MiB total. Parse at most 4 MiB of Cargo TOML
@@ -38,6 +40,7 @@ pub fn workspace(root: &Path) -> Option<[u8; 32]> {
         toml_bytes: 4 * 1024 * 1024,
         rust_bytes: 8 * 1024 * 1024,
         references: 1024,
+        env: Default::default(),
     };
     // Number trees in discovery order. No temporary absolute path enters
     // the digest unless it was written into an input file itself.
@@ -46,6 +49,16 @@ pub fn workspace(root: &Path) -> Option<[u8; 32]> {
         snapshot.tree(&root)?;
         index += 1;
     }
+    let mut env = super::Key::new();
+    for name in snapshot.env {
+        env.add(&name);
+        if let Some(value) = std::env::var_os(name) {
+            env.add([1]).add(value.as_encoded_bytes());
+        } else {
+            env.add([0]);
+        }
+    }
+    snapshot.hash.update(env.finish());
     Some(snapshot.hash.finalize().into())
 }
 
@@ -58,6 +71,7 @@ struct Snapshot {
     toml_bytes: usize,
     rust_bytes: usize,
     references: usize,
+    env: std::collections::BTreeSet<String>,
 }
 
 impl Snapshot {

@@ -73,6 +73,10 @@ esac
     }
 
     fn run(&self, flags: &[&str], exit: i32, expected: &[&str]) -> Value {
+        self.run_with(flags, exit, expected, "1")
+    }
+
+    fn run_with(&self, flags: &[&str], exit: i32, expected: &[&str], strict: &str) -> Value {
         let dir = self.dir.path();
         let path = env::var_os("PATH").unwrap();
         let search = std::iter::once(dir.to_owned()).chain(env::split_paths(&path));
@@ -82,6 +86,7 @@ esac
             .env("PATH", env::join_paths(search).unwrap())
             .env("VERIFICABLE_INCREMENTAL_DIR", dir.join("cache"))
             .env("CONTROL", dir)
+            .env("STRICT", strict)
             .env("RUNS", dir.join("runs"))
             .args(["verificable", "mutate", "--json"])
             .args(flags)
@@ -289,6 +294,23 @@ fn only_the_caught_edit_is_reusable_in_a_mixed_run() {
         assert_eq!(updated["mutants"][i]["id"], cold["mutants"][i]["id"]);
     }
     counts(&p.run(&flags, 0, &[]), 2, 0, 0);
+}
+
+#[test]
+fn changing_a_compiled_assertion_invalidates_a_caught_edit() {
+    let p = Project::new(&[0]);
+    let source = SOURCE.replace(
+        "assert_eq!(cap(2)",
+        r#"if env!("STRICT") != "1" { return; }
+    assert_eq!(cap(2)"#,
+    );
+    fs::write(p.root.join("src/lib.rs"), source).unwrap();
+    let flags = ["--lib"];
+    counts(&p.run_with(&flags, 0, CAUGHT, "1"), 0, 1, 0);
+    counts(&p.run_with(&flags, 0, &[], "1"), 1, 0, 0);
+    let missed = p.run_with(&flags, 7, CAUGHT, "0");
+    counts(&missed, 0, 1, 0);
+    assert_eq!(missed["status"], "missed");
 }
 
 #[test]

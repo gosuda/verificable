@@ -5,6 +5,17 @@ use sha2::Digest;
 use std::path::{Component, Path, PathBuf};
 use toml::{Table, Value};
 
+// Both project and inherited Cargo settings can redirect a locked
+// dependency into untracked local sources.
+pub(crate) fn supported(config: &Table) -> Option<()> {
+    for key in ["include", "paths", "source", "patch", "alias", "unstable"] {
+        if config.contains_key(key) {
+            return None;
+        }
+    }
+    Some(())
+}
+
 impl Snapshot {
     fn parse(&mut self, bytes: &[u8]) -> Option<Table> {
         self.toml_bytes = self.toml_bytes.checked_sub(bytes.len())?;
@@ -13,14 +24,7 @@ impl Snapshot {
     }
 
     pub(super) fn config(&mut self, bytes: &[u8]) -> Option<()> {
-        // Overrides and includes can select sources outside all manifests.
-        let config = self.parse(bytes)?;
-        for key in ["include", "paths", "source", "patch", "alias", "unstable"] {
-            if config.contains_key(key) {
-                return None;
-            }
-        }
-        Some(())
+        supported(&self.parse(bytes)?)
     }
 
     fn parents(&mut self, root: &Path) -> Option<()> {
