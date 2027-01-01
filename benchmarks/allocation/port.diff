@@ -1,0 +1,36 @@
+--- a/controller.rs
++++ b/controller.rs
+@@ -69 +69,6 @@
+-pub async fn handle(store: &crate::Direct, request: Request) -> Reply {
++pub trait Store {
++    async fn load(&self) -> State;
++    async fn compare_exchange(&self, version: u8, next: State) -> bool;
++}
++
++pub async fn handle(store: &impl Store, request: Request) -> Reply {
+@@ -79 +84,10 @@
+-pub async fn execute(client: &crate::Direct, request: Request) -> io::Result<Reply> {
++pub trait Clock {
++    async fn sleep(&self, delay: Duration);
++}
++
++pub trait Transport {
++    // None means the service closed the connection without a reply.
++    async fn send(&self, request: Request) -> io::Result<Option<Reply>>;
++}
++
++pub async fn execute(client: &(impl Transport + Clock), request: Request) -> io::Result<Reply> {
+@@ -81 +95 @@
+-        Some(Reply::Conflict) | None => tokio::time::sleep(Duration::from_millis(1)).await,
++        Some(Reply::Conflict) | None => client.sleep(Duration::from_millis(1)).await,
+--- a/wire.rs
++++ b/wire.rs
+@@ -4 +4 @@
+-use tokio::io::{AsyncReadExt, AsyncWriteExt};
++use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+@@ -15 +15 @@
+-pub struct Frames(pub tokio::net::TcpStream);
++pub struct Frames<S>(pub S);
+@@ -17 +17 @@
+-impl Frames {
++impl<S: AsyncRead + AsyncWrite + Unpin> Frames<S> {
