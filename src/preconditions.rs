@@ -1,5 +1,7 @@
 //! A bounded non-vacuity check on an already selected function or wrapper.
 //! This never edits a contract, runs user code, or proves a Lean theorem.
+pub(crate) mod diagnostics;
+
 use proc_macro2::{TokenStream, TokenTree};
 use std::collections::HashMap;
 use syn::{BinOp, Block, Expr, FnArg, ItemFn, Lit, Meta, Pat, Stmt, Type, UnOp};
@@ -140,14 +142,9 @@ pub(crate) fn analyze_getter<'a>(
     .unwrap_or_else(|reason| Status::Unknown(reason.into()))
 }
 
-fn inspect(
-    f: &ItemFn,
-    parameter_count: usize,
-    parameters: impl FnOnce() -> Check<Vec<Param>>,
-) -> Check<Status> {
-    let mut tokens = MAX_TOKENS;
+fn clauses(attrs: &[syn::Attribute], mut tokens: usize) -> Check<Vec<Expr>> {
     let mut clauses = Vec::new();
-    for attr in &f.attrs {
+    for attr in attrs {
         let path = attr.path();
         if path.is_ident("doc") {
             continue;
@@ -172,6 +169,15 @@ fn inspect(
         count_tokens(list.tokens.clone(), &mut tokens, 0)?;
         clauses.push(attr.parse_args::<Expr>().map_err(|_| SYNTAX)?);
     }
+    Ok(clauses)
+}
+
+fn inspect(
+    f: &ItemFn,
+    parameter_count: usize,
+    parameters: impl FnOnce() -> Check<Vec<Param>>,
+) -> Check<Status> {
+    let clauses = clauses(&f.attrs, MAX_TOKENS)?;
     if clauses.is_empty() {
         return Ok(Status::Absent);
     }
@@ -197,12 +203,7 @@ fn inspect(
         term.resolve(Ty::Bool, &mut cuts)?;
         predicates.push(term);
     }
-    let mut trial = Trial {
-        values: Vec::new(),
-        remaining: MAX_STEPS,
-        arithmetic: false,
-        split: None,
-    };
+    let mut trial = Trial::new(Vec::new());
     // A satisfying assignment alone cannot justify a partial predicate.
     // For example, x + 1 > 0 holds at 0u8 but overflows at 255u8.
     let fault = check_defined(&predicates, &params, &mut trial)?;
@@ -345,8 +346,12 @@ fn parameters(f: &ItemFn) -> Check<Vec<Param>> {
     {
         return Err(TYPES);
     }
+    arguments(f.sig.inputs.iter())
+}
+
+fn arguments<'a>(inputs: impl Iterator<Item = &'a FnArg>) -> Check<Vec<Param>> {
     let mut params = Vec::new();
-    for input in &f.sig.inputs {
+    for input in inputs {
         let FnArg::Typed(p) = input else {
             return Err(TYPES);
         };
@@ -377,17 +382,17 @@ fn parameters(f: &ItemFn) -> Check<Vec<Param>> {
 
 // All values, including the endpoints of u64, fit in i128. Boolean values are
 // ordered as in Rust (false < true). A checked operation may still overflow.
-struct Term {
+struct Term<'a> {
     ty: Ty,
-    node: Node,
+    node: Node<'a>,
 }
 
-enum Node {
+enum Node<'a> {
     Literal(i128),
     Parameter(usize),
-    Not(Box<Term>),
-    Binary(BinOp, Box<Term>, Box<Term>),
-    If(Box<Term>, Box<Term>, Box<Term>),
+    Not(Box<Term<'a>>),
+    Binary(&'a syn::ExprBinary, Box<Term<'a>>, Box<Term<'a>>),
+    If(Box<Term<'a>>, Box<Term<'a>>, Box<Term<'a>>),
 }
 
 fn tail(block: &Block) -> Check<&Expr> {
@@ -397,8 +402,8 @@ fn tail(block: &Block) -> Check<&Expr> {
     }
 }
 
-impl Term {
-    fn parse(expr: &Expr, params: &[Param], depth: usize) -> Check<Self> {
+impl<'a> Term<'a> {
+    fn parse(expr: &'a Expr, params: &[Param], depth: usize) -> Check<Self> {
         if depth > MAX_DEPTH {
             return Err(LIMIT);
         }
@@ -469,7 +474,7 @@ impl Term {
                     Add(_) | Sub(_) | Mul(_) | Div(_) | Rem(_) if operands != Ty::Bool => operands,
                     _ => return Err(SYNTAX),
                 };
-                (ty, Node::Binary(e.op, left, right))
+                (ty, Node::Binary(e, left, right))
             }
             Expr::If(e) if e.attrs.is_empty() => {
                 let cond = child(&e.cond)?;
@@ -501,8 +506,9 @@ impl Term {
                 inner.resolve(self.ty, cuts)?;
                 inner.literal().map(|x| invert(self.ty, x))
             }
-            Node::Binary(op, a, b) => {
+            Node::Binary(expr, a, b) => {
                 use BinOp::*;
+                let op = expr.op;
                 let inputs = if self.ty == Ty::Bool {
                     a.ty.common(b.ty)?
                 } else {
@@ -516,11 +522,11 @@ impl Term {
                 {
                     // Keep the correlation of two reads of the same scalar.
                     // These operations have the same result for every x op x.
-                    binary(*op, 0, 0, self.ty)
+                    binary(op, 0, 0, self.ty)
                 } else {
                     a.literal()
                         .zip(b.literal())
-                        .and_then(|(x, y)| binary(*op, x, y, self.ty))
+                        .and_then(|(x, y)| binary(op, x, y, self.ty))
                 }
             }
             Node::If(cond, yes, no) => {
@@ -545,7 +551,7 @@ impl Term {
         }
     }
 
-    fn eval(&self, trial: &mut Trial) -> Result<Interval, Stop> {
+    fn eval(&self, trial: &mut Trial) -> Result<Interval, Stop<'a>> {
         trial.remaining = trial.remaining.checked_sub(1).ok_or(Stop::Limit)?;
         match &self.node {
             Node::Literal(n) => Ok(Interval::point(*n)),
@@ -568,7 +574,8 @@ impl Term {
                 }
                 Ok(Interval(invert(self.ty, hi), invert(self.ty, lo)))
             }
-            Node::Binary(op, a, b) => {
+            Node::Binary(expr, a, b) => {
+                let op = expr.op;
                 let x = a.eval(trial)?;
                 if (matches!(op, BinOp::And(_)) && x == Interval(0, 0))
                     || (matches!(op, BinOp::Or(_)) && x == Interval(1, 1))
@@ -583,7 +590,7 @@ impl Term {
                 if self.ty != Ty::Bool {
                     trial.arithmetic = true;
                 }
-                x.apply(*op, y, self.ty).ok_or(Stop::Undefined)
+                x.apply(op, y, self.ty).ok_or(Stop::Undefined(expr, y))
             }
         }
     }
@@ -701,20 +708,29 @@ struct Trial {
 }
 
 impl Trial {
+    fn new(values: Vec<Option<Interval>>) -> Self {
+        Self {
+            values,
+            remaining: MAX_STEPS,
+            arithmetic: false,
+            split: None,
+        }
+    }
+
     // If a branch might fault, first separate the inputs that take it.
     // In x == 0 && x + y > 0, splitting y cannot recover the guard on x.
-    fn guarded(
+    fn guarded<'a>(
         &mut self,
-        branch: impl FnOnce(&mut Self) -> Result<Interval, Stop>,
-    ) -> Result<Interval, Stop> {
+        branch: impl FnOnce(&mut Self) -> Result<Interval, Stop<'a>>,
+    ) -> Result<Interval, Stop<'a>> {
         let guard = self.split;
         branch(self).inspect_err(|_| self.split = guard)
     }
 }
 
-enum Stop {
+enum Stop<'a> {
     Need(usize),
-    Undefined,
+    Undefined(&'a syn::ExprBinary, Interval),
     Limit,
 }
 
@@ -745,7 +761,7 @@ fn check_defined(
                 Ok(_) => {}
                 Err(Stop::Limit) => return Err(DOMAIN_LIMIT),
                 Err(Stop::Need(_)) => return Err(TYPES),
-                Err(Stop::Undefined) => {
+                Err(Stop::Undefined(..)) => {
                     let Some(i) = trial.split else {
                         fault = Some(concrete(params, &trial.values));
                         break 'boxes;
@@ -783,7 +799,7 @@ fn search(
             Ok(_) => return Err(TYPES),
             Err(Stop::Limit) => return Err(LIMIT),
             // No completion of this input gives the predicate a value.
-            Err(Stop::Undefined) => return Ok(false),
+            Err(Stop::Undefined(..)) => return Ok(false),
             Err(Stop::Need(i)) => {
                 for &value in &domains[&params[i].ty] {
                     trial.values[i] = Some(Interval::point(value));

@@ -538,9 +538,16 @@ fn bounded_precondition_diagnostics_do_not_claim_an_existence_proof() {
         let out = cli().args(["scan", "--json"]).arg(&file).output().unwrap();
         assert_eq!(out.status.code(), Some(code));
         let inv = scan(&src, None).unwrap();
+        let mut expected = inv.json();
+        if status == "panics" {
+            assert_eq!(&src[20..25], "x * x");
+            expected["targets"][0]["precondition"]["panic"] = serde_json::json!({
+                "operation":"mul", "kind":"overflow", "range":{"start":20, "end":25}
+            });
+        }
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap(),
-            inv.json()
+            expected
         );
         assert_eq!(inv.json()["targets"][0]["precondition"]["status"], status);
         if status == "witness" {

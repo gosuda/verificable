@@ -2,6 +2,7 @@
 //! Both scan and verification use this same analysis of the same input bytes.
 mod calls;
 mod context;
+mod diagnostics;
 mod partition;
 #[cfg(test)]
 mod semantics;
@@ -286,6 +287,15 @@ fn select_group<'a>(
     function: Option<&str>,
     group: Option<HashSet<&str>>,
 ) -> Result<Selection<'a>, Error> {
+    Ok(select_source(source, function, group)?.0)
+}
+
+// The scan diagnostic also needs the exact parsed file, before any projection.
+fn select_source<'a>(
+    source: &'a str,
+    function: Option<&str>,
+    group: Option<HashSet<&str>>,
+) -> Result<(Selection<'a>, syn::File, usize), Error> {
     crate::guard::source(source)?;
     let file = syn::parse_file(source)?;
     let ctx = Context::new(&file);
@@ -376,7 +386,7 @@ fn select_group<'a>(
         assemble(original, items, ctx.blockers, None, None)
     }?;
     let graph = CallGraph::new(scan, function, input.direct_calls.clone(), &file, offset)?;
-    Ok(Selection { graph, input })
+    Ok((Selection { graph, input }, file, offset))
 }
 
 fn method_item<'a>(
