@@ -100,7 +100,9 @@ jobs:
           cargo --version | grep -Fx 'cargo 1.100.1 (3acc79c0c 2026-11-05)'
           cargo test --locked --lib --target-dir "$RUNNER_TEMP/official-isolation" -- \
             project::isolation:: environment::tests:: settings::tests:: workspace::tests:: \
+            process::tests::settings_above_the_workspace_have_no_effect \
             | tee "$RUNNER_TEMP/isolation.log"
+          grep -F 'test process::tests::settings_above_the_workspace_have_no_effect ... ok' "$RUNNER_TEMP/isolation.log"
           grep -F 'test project::isolation::only_the_official_extraction_tools_run ... ok' "$RUNNER_TEMP/isolation.log"
           grep -F 'test project::isolation::an_archive_that_differs_from_the_lock_never_reaches_a_compiler ... ok' "$RUNNER_TEMP/isolation.log"
       - name: Catch Rust panics when cc on PATH is GNU GCC
