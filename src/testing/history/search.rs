@@ -1,4 +1,4 @@
-use super::{Conflict, Event, Mismatch, RecordError, Verdict};
+use super::{Conflict, Event, History, Mismatch, RecordError, Verdict};
 use std::{
     collections::{BTreeMap, BTreeSet},
     panic::{AssertUnwindSafe, catch_unwind},
@@ -9,20 +9,20 @@ pub(super) struct Call<'a, I, R> {
     start: usize,
     end: usize,
     input: &'a I,
-    response: &'a R,
+    response: Option<&'a R>,
 }
 
 // Keep completed IDs in the map so a retry cannot overwrite a response.
 // Calls enter the output in increasing response time.
 pub(super) fn validate<I, R, S>(
-    events: &[Event<I, R>],
+    history: &History<I, R>,
 ) -> Result<Vec<Call<'_, I, R>>, Verdict<S, R>> {
-    if events.is_empty() {
+    if history.events.is_empty() && history.unknowns.is_empty() {
         return Err(Verdict::Empty);
     }
     let mut ids = BTreeMap::new();
     let mut calls = Vec::new();
-    for (time, event) in events.iter().enumerate() {
+    for (time, event) in history.timeline().enumerate() {
         let invalid = |id, error| Verdict::Invalid {
             event: time,
             id,
@@ -30,19 +30,19 @@ pub(super) fn validate<I, R, S>(
         };
         match event {
             Event::Invoke { id, input } => {
-                if ids.insert(*id, Some((time, input))).is_some() {
-                    return Err(invalid(*id, RecordError::DuplicateInvocation));
+                if ids.insert(id, Some((time, input))).is_some() {
+                    return Err(invalid(id, RecordError::DuplicateInvocation));
                 }
             }
             Event::Respond { id, response } => {
                 let entry = ids
-                    .get_mut(id)
-                    .ok_or_else(|| invalid(*id, RecordError::UnknownCall))?;
+                    .get_mut(&id)
+                    .ok_or_else(|| invalid(id, RecordError::UnknownCall))?;
                 let (start, input) = entry
                     .take()
-                    .ok_or_else(|| invalid(*id, RecordError::DuplicateResponse))?;
+                    .ok_or_else(|| invalid(id, RecordError::DuplicateResponse))?;
                 calls.push(Call {
-                    id: *id,
+                    id,
                     start,
                     end: time,
                     input,
@@ -81,7 +81,12 @@ pub(super) fn check<S: Clone + Eq, I, R: Clone + Eq>(
     // Store the previous state for each chosen call on the heap. Even a
     // long serial history needs no recursion or table of pairwise edges.
     let mut stack = Vec::new();
-    let order = |stack: &[(usize, S)]| stack.iter().map(|(i, _)| calls[*i].id).collect();
+    let order = |stack: &[(usize, Option<S>)]| {
+        stack
+            .iter()
+            .filter_map(|(i, previous)| previous.as_ref().map(|_| calls[*i].id))
+            .collect()
+    };
     let mut state = initial;
     let mut cursor = 0;
     let mut first = None;
@@ -108,12 +113,14 @@ pub(super) fn check<S: Clone + Eq, I, R: Clone + Eq>(
                     };
                 }
             };
-            if expected != *call.response {
+            if let Some(response) = call.response
+                && expected != *response
+            {
                 if first.is_none() {
                     mismatches.push(Mismatch {
                         id: call.id,
                         expected,
-                        observed: call.response.clone(),
+                        observed: response.clone(),
                     });
                 }
                 cursor = start + 1;
@@ -121,7 +128,7 @@ pub(super) fn check<S: Clone + Eq, I, R: Clone + Eq>(
                 // This prefix has a compatible extension. Only a deeper
                 // prefix can be the first dead end.
                 mismatches.clear();
-                stack.push((i, state));
+                stack.push((i, Some(state)));
                 state = next;
                 starts.remove(&start);
                 ends.remove(&i);
@@ -137,7 +144,7 @@ pub(super) fn check<S: Clone + Eq, I, R: Clone + Eq>(
             if !matches!(first, Some(Conflict::FinalState { .. })) {
                 first = Some(Conflict::FinalState {
                     order: order(&stack),
-                    expected: state,
+                    expected: state.clone(),
                     observed: observed.clone(),
                 });
             }
@@ -153,7 +160,16 @@ pub(super) fn check<S: Clone + Eq, I, R: Clone + Eq>(
         let Some((i, previous)) = stack.pop() else {
             return Verdict::Violation(first.expect("each exhausted path has a conflict"));
         };
-        state = previous;
+        if let Some(before) = previous {
+            state = before;
+            if calls[i].response.is_none() {
+                // Keep the call out of the remaining sets while trying
+                // the same suffix without it. A skipped call needs no undo.
+                stack.push((i, None));
+                cursor = 0;
+                continue;
+            }
+        }
         cursor = calls[i].start + 1;
         starts.insert(calls[i].start, i);
         ends.insert(i);
