@@ -32,6 +32,7 @@ use std::{
     cell::{OnceCell, RefCell},
     collections::HashMap,
     path::PathBuf,
+    time::Instant,
 };
 
 #[doc(hidden)]
@@ -93,6 +94,7 @@ struct Session {
     directory: OnceCell<Option<PathBuf>>,
     identities: HashMap<Method, Option<[u8; 32]>>,
     context: Key,
+    deadline: Option<Instant>,
 }
 
 thread_local! {
@@ -127,6 +129,7 @@ pub fn run<T>(mode: Mode, check: impl FnOnce() -> T) -> (T, Summary) {
         directory: OnceCell::new(),
         identities: HashMap::new(),
         context: Key::new(),
+        deadline: None,
     };
     let _restore = Restore(SESSION.replace(Some(session)));
     let result = check();
@@ -177,6 +180,16 @@ pub fn active() -> bool {
     SESSION.with_borrow(Option::is_some)
 }
 
+/// Toolchain probes for a combined check share its absolute time limit.
+#[doc(hidden)]
+pub fn limit_probes(deadline: Instant) {
+    SESSION.with_borrow_mut(|s| {
+        if let Some(s) = s {
+            s.deadline = Some(s.deadline.unwrap_or(deadline).min(deadline));
+        }
+    });
+}
+
 pub(crate) fn theorems(count: usize, reused: bool) {
     SESSION.with_borrow_mut(|session| {
         if let Some(session) = session {
@@ -194,17 +207,23 @@ pub(crate) fn theorems(count: usize, reused: bool) {
 #[doc(hidden)]
 pub fn checkpoint<T>(check: impl FnOnce() -> T) -> (T, Summary) {
     let parent = SESSION.with_borrow(|outer| {
-        outer
-            .as_ref()
-            .map(|s| (s.context.clone(), s.directory.clone(), s.identities.clone()))
+        outer.as_ref().map(|s| {
+            (
+                s.context.clone(),
+                s.directory.clone(),
+                s.identities.clone(),
+                s.deadline,
+            )
+        })
     });
     run(Mode::Reuse, || {
-        if let Some((context, directory, identities)) = parent {
+        if let Some((context, directory, identities, deadline)) = parent {
             SESSION.with_borrow_mut(|inner| {
                 let session = inner.as_mut().expect("active checkpoint scope");
                 session.context = context;
                 session.directory = directory;
                 session.identities = identities;
+                session.deadline = deadline;
             });
         } else {
             bypass();
@@ -314,7 +333,7 @@ impl Entry {
                 let identity = session
                     .identities
                     .entry(method)
-                    .or_insert_with(|| identity::fingerprint(method));
+                    .or_insert_with(|| identity::fingerprint(method, session.deadline));
                 key.add(identity.as_ref()?)
                     .add(session.context.clone().finish())
                     .add(name);

@@ -39,16 +39,13 @@ pub(super) fn select(
     }
     let result = work
         .run(command, deadline.saturating_duration_since(Instant::now()))
-        .map_err(tool)?;
+        .map_err(|e| build_error(build, e.as_bytes()))?;
     if result.timed_out {
         return Err((124, "cargo metadata timed out".into()));
     }
     let invalid = || tool("cannot determine workspace members with cargo metadata");
     if result.code != Some(0) && !result.truncated {
-        let failure = BuildFailure::from_stderr(&result.stderr);
-        let reason = failure.message();
-        *build = Some(failure);
-        return Err(tool(reason));
+        return Err(build_error(build, &result.stderr));
     }
     if result.truncated {
         return Err(invalid());
@@ -94,4 +91,11 @@ pub(super) fn select(
         ));
     }
     Ok(selected)
+}
+
+pub(super) fn build_error(build: &mut Option<BuildFailure>, bytes: &[u8]) -> Failure {
+    let failure = BuildFailure::from_stderr(bytes);
+    let reason = failure.message();
+    *build = Some(failure);
+    tool(reason)
 }

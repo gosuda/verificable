@@ -37,6 +37,21 @@ fn cli(dir: &TempDir, command: &str) -> Command {
     cmd
 }
 
+#[test]
+fn a_missing_metadata_command_cannot_publish_a_private_path() {
+    let dir = project();
+    let secret = "private-cargo-path";
+    let output = cli(&dir, "fault")
+        .env("CARGO", dir.path().join(secret))
+        .args(["--workspace", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    let data: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(!data.to_string().contains(secret), "{data}");
+    assert_eq!(data["cause"], "unknown");
+}
+
 fn failure(cmd: &mut Command, cause: &str, detail: &str) -> Value {
     let text = cmd.output().unwrap();
     assert_eq!(text.status.code(), Some(3), "{text:?}");
@@ -96,6 +111,88 @@ mod unix {
     fn executable(path: &Path, script: &str) {
         fs::write(path, script).unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    fn wrapped_fault(dir: &TempDir, wrapper: &Path) -> Command {
+        let sysroot = Command::new("rustc")
+            .args(["--print", "sysroot"])
+            .output()
+            .unwrap();
+        assert!(sysroot.status.success());
+        let bin = Path::new(std::str::from_utf8(&sysroot.stdout).unwrap().trim()).join("bin");
+        let mut cmd = cli(dir, "fault");
+        cmd.env("CARGO", wrapper)
+            .env("REAL_CARGO", bin.join("cargo"))
+            .env("VERIFICABLE_INCREMENTAL", "on")
+            .env("VERIFICABLE_INCREMENTAL_DIR", dir.path().join("results"))
+            .arg("--json");
+        cmd
+    }
+
+    #[test]
+    fn the_location_of_an_explicit_cargo_wrapper_is_a_build_input() {
+        let dir = project();
+        fs::write(
+            dir.path().join("project/src/lib.rs"),
+            SOURCE.replace("assert!(load().is_ok());", "let _ = load();"),
+        )
+        .unwrap();
+        let good = dir.path().join("good");
+        let full = dir.path().join("full");
+        let wrapper = r#"#!/bin/sh
+case "$0:$1" in
+    */full:test) echo 'No space left on device' >&2; exit 101 ;;
+esac
+exec "$REAL_CARGO" "$@"
+"#;
+        for path in [&good, &full] {
+            executable(path, wrapper);
+        }
+        let run = |path| {
+            let out = wrapped_fault(&dir, path)
+                .args(["--action", "fail"])
+                .output()
+                .unwrap();
+            serde_json::from_slice::<Value>(&out.stdout).unwrap()
+        };
+        assert_eq!(run(&good)["exit_code"], 6);
+        assert_eq!(run(&good)["incremental"]["reused"], 3);
+        let bad = run(&full);
+        assert_eq!(bad["exit_code"], 3, "{bad}");
+        assert_eq!(bad["cause"], "disk_full");
+    }
+
+    #[test]
+    fn an_expired_cargo_probe_keeps_a_confirmed_failure_on_resume() {
+        let dir = project();
+        let cargo = dir.path().join("cargo");
+        executable(
+            &cargo,
+            r#"#!/bin/sh
+if [ "$1" = --version ] && [ "$DELAY" = yes ]; then sleep 5; fi
+exec "$REAL_CARGO" "$@"
+"#,
+        );
+        let first = wrapped_fault(&dir, &cargo)
+            .args(["--limit", "1"])
+            .output()
+            .unwrap();
+        let data: Value = serde_json::from_slice(&first.stdout).unwrap();
+        assert_eq!(data["exit_code"], 7, "{data}");
+        assert_eq!(data["resume"]["checkpointed"], true);
+        let saved = dir.path().join("prior.json");
+        fs::write(&saved, first.stdout).unwrap();
+        let next = wrapped_fault(&dir, &cargo)
+            .env("DELAY", "yes")
+            .args(["--timeout", "1", "--resume"])
+            .arg(&saved)
+            .output()
+            .unwrap();
+        let resumed: Value = serde_json::from_slice(&next.stdout).unwrap();
+        assert_eq!(resumed["timed_out"], true, "{resumed}");
+        assert_eq!(resumed["exit_code"], 7, "{resumed}");
+        assert_eq!(resumed["attempts"], data["attempts"]);
+        assert_eq!(resumed["remaining"], data["remaining"]);
     }
 
     // One valid edit, independent of the optional cargo-mutants installation.

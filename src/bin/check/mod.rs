@@ -160,6 +160,7 @@ pub(super) fn run(args: Vec<OsString>) -> Result<(), (u8, String)> {
     }
     let opts = Options::parse(args).map_err(input)?;
     let deadline = start + opts.timeout;
+    incremental::limit_probes(deadline);
     let mut methods = Methods::default();
     let began = Instant::now();
     let mut cargo = baseline(&root, deadline, opts.json);

@@ -54,16 +54,26 @@ fn execute(
     // or asking Cargo to work with a changed manifest or lockfile.
     // A saved checkpoint and all successful pairs must be bound to the
     // actual toolchain, even on a hit that runs no cargo test at all.
-    if options.run && verificable::incremental::active() && workspace.is_some() {
-        sandbox
-            .prepare_cargo(deadline.saturating_duration_since(Instant::now()))
-            .map_err(|error| {
-                if error.kind() == std::io::ErrorKind::TimedOut {
-                    (124, "fault campaign timed out".to_owned())
-                } else {
-                    tool(error.to_string())
-                }
-            })?;
+    if options.run
+        && verificable::incremental::active()
+        && workspace.is_some()
+        && let Err(error) =
+            sandbox.prepare_cargo(deadline.saturating_duration_since(Instant::now()))
+    {
+        if error.kind() == std::io::ErrorKind::TimedOut {
+            // Only an already matching local receipt may carry the earlier
+            // failure forward. No trial can start on an unidentified toolchain.
+            if let Some(path) = &options.resume
+                && let Ok(prior) = resume::Previous::load(path, report)
+            {
+                prior.metadata_timeout(report, options.limit);
+            }
+            return Err((124, "fault campaign timed out".into()));
+        }
+        return Err(members::build_error(
+            &mut report.build,
+            error.to_string().as_bytes(),
+        ));
     }
     let prior = options
         .resume
