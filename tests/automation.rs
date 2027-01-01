@@ -770,7 +770,8 @@ mod script {
         for extra in [
             r#"echo private > "$dir/output.log""#,
             r#"mkdir "$dir/nested""#,
-            r#"cp "$entry" "$dir/$(printf '%064X' 42).json""#,
+            // Use a different key so the copy also works on case-insensitive filesystems.
+            r#"cp "$entry" "$dir/$(printf '%064X' 43).json""#,
             r#"ln -s "$entry" "$dir/$(printf '%064x' 43).json""#,
             r#"ln "$entry" "$0.link""#,
             r#"mv "$dir" "$dir.moved"; ln -s "$dir.moved" "$dir""#,
