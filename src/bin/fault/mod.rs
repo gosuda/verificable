@@ -1,16 +1,24 @@
 //! Black-box fault campaigns on copies of trusted Cargo workspaces.
 mod events;
 mod incremental;
+mod members;
 mod options;
+mod report;
+mod resume;
 mod runner;
-mod select;
+pub(crate) mod select;
 mod source;
 
 use crate::mutate::sandbox::Sandbox;
-use options::{HELP, Options};
-use serde::Serialize;
+use options::{HELP, MAX_SECONDS, Options};
+use report::{Attempt, Observation, Report, Target};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
 use source::Site;
-use std::{ffi::OsString, time::Instant};
+use std::{
+    ffi::OsString,
+    time::{Duration, Instant},
+};
 
 type Failure = (u8, String);
 
@@ -18,180 +26,96 @@ fn tool(message: impl Into<String>) -> Failure {
     (3, message.into())
 }
 
-#[derive(Debug, Default, Serialize)]
-struct Summary {
-    discovered: usize,
-    held: usize,
-    selected: usize,
-    attempted: usize,
-    injected: usize,
-    passed: usize,
-    failed: usize,
-    not_reached: usize,
-    incomplete: usize,
-}
-
-#[derive(Debug, Serialize)]
-struct Observation {
-    id: String,
-    status: &'static str,
-    calls: usize,
-    successful: usize,
-}
-
-#[derive(Debug, Serialize)]
-struct Attempt {
-    id: String,
-    nth: usize,
-    action: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    prefix_bytes: Option<usize>,
-    status: &'static str,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    failed_tests: Vec<String>,
-}
-
-#[derive(Debug, Default, Serialize)]
-struct Report {
-    status: &'static str,
-    exit_code: u8,
-    summary: Summary,
-    sites: Vec<Site>,
-    original_tests: usize,
-    observations: Vec<Observation>,
-    attempts: Vec<Attempt>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    notes: Vec<String>,
-}
-
-impl Report {
-    fn incomplete(&mut self, note: impl Into<String>) {
-        self.summary.incomplete += 1;
-        self.notes.push(note.into());
-    }
-
-    fn finish(&mut self, run: bool, error: Option<&Failure>) {
-        let s = &self.summary;
-        (self.status, self.exit_code) = match error {
-            Some((124, _)) => ("timeout", 124),
-            Some((2, _)) => ("input_error", 2),
-            Some(_) => ("error", 3),
-            None if !run => ("preview", 0),
-            None if s.failed != 0 => ("failed", 7),
-            None if s.incomplete != 0 || s.injected == 0 => ("incomplete", 8),
-            None => ("tested", 6),
-        };
-        if let Some((_, reason)) = error {
-            self.notes
-                .push(reason.lines().next().unwrap_or_default().to_owned());
-        }
-    }
-
-    fn print(&self, json: bool, cache: Option<&incremental::Campaign>) -> Result<(), Failure> {
-        if json {
-            let mut value = serde_json::to_value(self).map_err(|e| tool(e.to_string()))?;
-            verificable::incremental::annotate(&mut value);
-            // Check the output limit before committing evidence. Only the
-            // decimal stored count can grow when the writes succeed.
-            let reserve = if cache.is_some() {
-                usize::MAX.ilog10() as usize
-            } else {
-                0
-            };
-            let mut result = value.to_string();
-            if result.len() + reserve > 16 * 1024 * 1024 {
-                return Err(tool("fault report exceeds 16 MiB. Narrow the scope"));
-            }
-            if let Some(cache) = cache {
-                cache.store();
-                verificable::incremental::annotate(&mut value);
-                result = value.to_string();
-            }
-            println!("{result}");
-            return Ok(());
-        }
-        if let Some(cache) = cache {
-            cache.store();
-        }
-        for site in &self.sites {
-            println!(
-                "{} {}:{} {} {}",
-                site.reason.as_deref().unwrap_or("candidate"),
-                site.file,
-                site.line,
-                site.function,
-                site.id
-            );
-        }
-        for entry in &self.observations {
-            println!(
-                "{} {} calls={} successful={}",
-                entry.status, entry.id, entry.calls, entry.successful
-            );
-        }
-        for attempt in &self.attempts {
-            println!(
-                "{} --id {} --nth {} --action {}",
-                attempt.status, attempt.id, attempt.nth, attempt.action
-            );
-            for name in &attempt.failed_tests {
-                println!("  {name}");
-            }
-        }
-        for note in &self.notes {
-            println!("{note}");
-        }
-        let s = &self.summary;
-        println!(
-            "{} sites={} held={} selected={} attempted={} injected={} passed={} failed={} not_reached={} incomplete={}",
-            self.status,
-            s.discovered,
-            s.held,
-            s.selected,
-            s.attempted,
-            s.injected,
-            s.passed,
-            s.failed,
-            s.not_reached,
-            s.incomplete
-        );
-        Ok(())
-    }
-}
-
 fn execute(
     options: &Options,
+    deadline: Instant,
     report: &mut Report,
 ) -> Result<Option<incremental::Campaign>, Failure> {
-    let deadline = Instant::now() + options.timeout;
+    if options.run && Instant::now() >= deadline {
+        return Err((124, "fault campaign timed out".into()));
+    }
     let root = std::env::current_dir().map_err(|e| tool(e.to_string()))?;
     let sandbox = Sandbox::new(&root).map_err(tool)?;
-    let (sites, key) = incremental::discover(sandbox.pristine(), options)?;
-    report.sites = sites;
-    let sites: Vec<_> = report.sites.iter().filter(|s| s.reason.is_none()).collect();
-    report.summary.discovered = sites.len();
-    report.summary.held = report.sites.len() - sites.len();
+    // Snapshot external patch bytes once for both filtering and keying.
+    let diff = options
+        .diff
+        .as_deref()
+        .map(|path| select::read(path, 16 * 1024 * 1024))
+        .transpose()?;
+    let patch = diff
+        .as_ref()
+        .map(|text| <[u8; 32]>::from(Sha256::digest(text)));
+    let workspace = options
+        .run
+        .then(|| verificable::incremental::workspace(sandbox.pristine()))
+        .flatten();
+    report.resume = workspace.map(|hash| resume::Identity::new(&root, hash, options, patch));
+    // Reject a stale resume request before trying to parse changed sources
+    // or asking Cargo to work with a changed manifest or lockfile.
+    let prior = options
+        .resume
+        .as_ref()
+        .map(|p| resume::Previous::load(p, report))
+        .transpose()?;
+    match select::sites(&sandbox, options, diff.as_deref(), deadline) {
+        Ok(sites) => report.discover(sites),
+        Err(error) => {
+            if error.0 == 124
+                && let Some(prior) = prior
+            {
+                prior.metadata_timeout(report, options.limit);
+            }
+            return Err(error);
+        }
+    }
     if !options.run {
         return Ok(None);
     }
-    if sites.is_empty() {
+    if let Some(saved) = &prior {
+        saved.validate_sites(&report.sites)?;
+    }
+    report.select(
+        prior.as_ref().map_or(0, resume::Previous::first_site),
+        options.limit,
+    );
+    if report.summary.eligible == 0 {
         report.incomplete("no eligible fault sites");
         return Ok(None);
     }
-    let selected: Vec<_> = sites.into_iter().take(options.limit).cloned().collect();
-    report.summary.selected = selected.len();
     if !sandbox.pristine().join("Cargo.lock").is_file() {
         return Err((
             2,
             "fault --run requires a committed or generated Cargo.lock at the root".into(),
         ));
     }
-    if report.summary.discovered > selected.len() {
-        report.incomplete("site limit reached. Narrow --file, --id or --in-diff");
-    }
-    let mut cache = incremental::Campaign::new(key, sandbox.pristine(), &selected, report);
-    runner::campaign(options, &sandbox, deadline, &selected, report, &mut cache)?;
+    let mut cache = incremental::Campaign::new(options, workspace, patch, report);
+    runner::campaign(options, &sandbox, deadline, prior, report, &mut cache)?;
     Ok(Some(cache))
+}
+
+fn collect(
+    args: Vec<OsString>,
+    deadline: Instant,
+) -> (Report, Result<Option<incremental::Campaign>, Failure>) {
+    let start = Instant::now();
+    let mut report = Report::default();
+    let options = Options::parse(args);
+    let run = options.as_ref().is_ok_and(|o| o.run);
+    let result = options.and_then(|o| execute(&o, deadline.min(start + o.timeout), &mut report));
+    report.finish(run, result.as_ref().err());
+    report.timing.elapsed_ms = start.elapsed().as_millis() as u64;
+    // A later limit or unstable trial invalidates all new evidence,
+    // including successful pairs from earlier in this campaign.
+    let result = result
+        .map(|cache| cache.filter(|_| report.exit_code == 6 && verificable::incremental::active()));
+    (report, result)
+}
+
+/// Collect the same JSON without printing it. A timeout, failed trial or
+/// invalid input still has a report. Only serialization errors have none.
+pub(crate) fn for_check(args: Vec<OsString>, deadline: Instant) -> Result<Value, Failure> {
+    let (report, result) = collect(args, deadline);
+    report.json(result.as_ref().ok().and_then(Option::as_ref))
 }
 
 pub(crate) fn run(args: Vec<OsString>) -> Result<(), Failure> {
@@ -199,27 +123,50 @@ pub(crate) fn run(args: Vec<OsString>) -> Result<(), Failure> {
         println!("{HELP}");
         return Ok(());
     }
-    let json = args.iter().any(|a| a == "--json");
-    let mut report = Report::default();
-    let options = Options::parse(args);
-    let run = options.as_ref().is_ok_and(|o| o.run);
-    let result = options.and_then(|o| execute(&o, &mut report));
-    report.finish(run, result.as_ref().err());
-    // A later limit or unstable trial invalidates all new evidence,
-    // including successful pairs from earlier in this campaign.
-    let cache = result
-        .as_ref()
-        .ok()
-        .and_then(Option::as_ref)
-        .filter(|_| report.exit_code == 6 && verificable::incremental::active());
-    report.print(json, cache)?;
-    result?;
-    if report.exit_code == 0 {
+    let deadline = Instant::now() + Duration::from_secs(MAX_SECONDS as u64);
+    let (code, status) = if args.iter().any(|a| a == "--json") {
+        let value = for_check(args, deadline)?;
+        println!("{value}");
+        let code = value["exit_code"].as_u64().unwrap() as u8;
+        if matches!(code, 2 | 3 | 124)
+            && let Some(message) = value["notes"]
+                .as_array()
+                .and_then(|notes| notes.last())
+                .and_then(Value::as_str)
+        {
+            return Err((code, message.to_owned()));
+        }
+        (code, value["status"].as_str().unwrap().to_owned())
+    } else {
+        let (report, result) = collect(args, deadline);
+        if let Ok(Some(cache)) = &result {
+            cache.store();
+        }
+        report.print();
+        if report.exit_code != 7 {
+            result?;
+        }
+        (report.exit_code, report.status.to_owned())
+    };
+    if code == 0 {
         Ok(())
     } else {
-        Err((
-            report.exit_code,
-            format!("fault campaign {}", report.status),
-        ))
+        Err((code, format!("fault campaign {status}")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_expired_outer_deadline_stops_a_check_without_waiting_for_the_request_timeout() {
+        let args = ["--run", "--workspace", "--json", "--timeout", "180"].map(Into::into);
+        let report = for_check(args.to_vec(), Instant::now()).unwrap();
+        assert_eq!(report["status"], "timeout");
+        assert_eq!(report["exit_code"], 124);
+        assert_eq!(report["timed_out"], true);
+        assert_eq!(report["summary"]["incomplete"], 1);
+        assert_eq!(report["summary"]["injected"], 0);
     }
 }

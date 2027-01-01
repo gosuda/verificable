@@ -1,59 +1,12 @@
 //! Reuse complete pairs only. An observation depends on the exact original
 //! inventory, and each injection on the observed calls and the concrete plan.
-use super::{Attempt, Failure, Observation, Options, Report, Site, events::Call, select};
+use super::{Attempt, Observation, Options, Report, Site, events::Call};
 use crate::mutate::cargo::Suite;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{
-    fmt::Write as _,
-    fs::File,
-    io::{Read, Write},
-    path::Path,
-};
-use tempfile::NamedTempFile;
+use std::fmt::Write as _;
 use verificable::incremental::{self, Entry, Key, Method};
-
-// Give the existing selector exactly the bytes in the key, even for a
-// patch outside the project. Keep its normal diagnostics on a read error.
-fn patch(path: &Path, key: &mut Key) -> Option<NamedTempFile> {
-    let file = File::open(path).ok()?;
-    let limit = 16 * 1024 * 1024;
-    if !file.metadata().ok()?.is_file() {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    file.take(limit + 1).read_to_end(&mut bytes).ok()?;
-    if bytes.len() as u64 > limit {
-        return None;
-    }
-    let mut copy = NamedTempFile::new().ok()?;
-    copy.write_all(&bytes).ok()?;
-    key.add(bytes);
-    Some(copy)
-}
-
-pub(super) fn discover(
-    root: &Path,
-    options: &Options,
-) -> Result<(Vec<Site>, Option<Key>), Failure> {
-    let scan = || Ok((select::sites(root, options)?, None));
-    if !options.run || !incremental::active() {
-        return scan();
-    }
-    let mut key = Key::new();
-    key.add("fault-v1")
-        .add(serde_json::to_vec(options).unwrap());
-    if let Some(path) = &options.diff {
-        let Some(copy) = patch(path, &mut key) else {
-            return scan();
-        };
-        let mut snapshot = options.clone();
-        snapshot.diff = Some(copy.path().into());
-        return Ok((select::sites(root, &snapshot)?, Some(key)));
-    }
-    Ok((select::sites(root, options)?, Some(key)))
-}
 
 pub(super) struct Campaign {
     pub key: Option<Key>,
@@ -61,14 +14,28 @@ pub(super) struct Campaign {
 }
 
 impl Campaign {
-    pub fn new(key: Option<Key>, root: &Path, selected: &[Site], report: &Report) -> Self {
-        let key = key
-            .filter(|_| report.summary.incomplete == 0)
-            .and_then(|mut key| {
-                key.add(incremental::workspace(root)?)
-                    .add(serde_json::to_vec(&report.sites).ok()?)
-                    .add(serde_json::to_vec(selected).ok()?);
-                Some(key)
+    pub fn new(
+        options: &Options,
+        workspace: Option<[u8; 32]>,
+        diff: Option<[u8; 32]>,
+        report: &Report,
+    ) -> Self {
+        // A checkpoint cannot publish partial evidence as a regular success.
+        // Always collect fresh inventory on continuation, even on a warm cache.
+        let key = workspace
+            .filter(|_| {
+                incremental::active()
+                    && options.resume.is_none()
+                    && report.summary.selected == report.summary.eligible
+            })
+            .map(|workspace| {
+                let mut key = Key::new();
+                key.add("fault-v2")
+                    .add(serde_json::to_vec(options).unwrap())
+                    .add(serde_json::to_vec(&diff).unwrap())
+                    .add(workspace)
+                    .add(serde_json::to_vec(&report.sites).unwrap());
+                key
             });
         Self {
             key,
@@ -107,7 +74,7 @@ pub(super) fn lookup<T>(
 #[derive(Serialize, Deserialize)]
 pub(super) struct Original {
     pub tests: usize,
-    inventory: [u8; 32],
+    pub inventory: [u8; 32],
     #[serde(skip)]
     live: Option<Vec<Suite>>,
 }
@@ -130,11 +97,7 @@ impl Original {
     pub fn new(tests: usize, suites: Vec<Suite>) -> Self {
         Self {
             tests,
-            inventory: if incremental::active() {
-                inventory(&suites)
-            } else {
-                [0; 32]
-            },
+            inventory: inventory(&suites),
             live: Some(suites),
         }
     }

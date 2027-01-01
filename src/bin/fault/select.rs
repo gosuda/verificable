@@ -1,23 +1,28 @@
 //! Treat Git paths as filters only. Files come from the snapshot, never the patch.
 use super::{
-    Failure,
+    Failure, members,
     options::Options,
     source::{self, Site},
     tool,
 };
+use crate::mutate::sandbox::Sandbox;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     io::Read,
-    path::Path,
+    path::{Path, PathBuf},
+    time::Instant,
 };
 
-type Added = BTreeMap<usize, String>;
+pub(crate) type Added = BTreeMap<usize, String>;
 const MAX_SOURCE: u64 = 8 * 1024 * 1024;
 const MAX_SITES: usize = 4096;
 
-fn read(path: &Path, limit: u64) -> Result<String, Failure> {
+pub(super) fn read(path: &Path, limit: u64) -> Result<String, Failure> {
     let mut text = String::new();
+    if !path.metadata().is_ok_and(|m| m.is_file()) {
+        return Err(tool("expected a regular file"));
+    }
     let file = fs::File::open(path).map_err(|e| tool(e.to_string()))?;
     if !file.metadata().is_ok_and(|m| m.is_file()) {
         return Err(tool("expected a regular file"));
@@ -42,7 +47,7 @@ fn range(field: &str) -> Option<(usize, usize)> {
     Some((start.parse().ok()?, count.parse().ok()?))
 }
 
-fn patch(text: &str) -> Option<BTreeMap<String, Added>> {
+pub(crate) fn patch(text: &str) -> Option<BTreeMap<String, Added>> {
     let mut additions = BTreeMap::new();
     let mut file = None;
     let mut lines = text.lines();
@@ -101,7 +106,7 @@ fn patch(text: &str) -> Option<BTreeMap<String, Added>> {
     (saw_patch || text.is_empty()).then_some(additions)
 }
 
-fn matches_source(changes: &Added, source: &str) -> bool {
+pub(crate) fn matches_source(changes: &Added, source: &str) -> bool {
     let mut changes = changes.iter().peekable();
     for (i, line) in source.lines().enumerate() {
         if let Some((&n, expected)) = changes.peek().copied()
@@ -116,12 +121,16 @@ fn matches_source(changes: &Added, source: &str) -> bool {
     changes.next().is_none()
 }
 
-pub(super) fn sites(root: &Path, options: &Options) -> Result<Vec<Site>, Failure> {
-    let changes = options
-        .diff
-        .as_deref()
-        .map(|file| {
-            patch(&read(file, 16 * 1024 * 1024)?).ok_or_else(|| {
+pub(super) fn sites(
+    sandbox: &Sandbox,
+    options: &Options,
+    diff: Option<&str>,
+    deadline: Instant,
+) -> Result<Vec<Site>, Failure> {
+    let root = sandbox.pristine();
+    let changes = diff
+        .map(|text| {
+            patch(text).ok_or_else(|| {
                 (
                     2,
                     "expected a Git patch with unquoted paths and valid hunks".to_owned(),
@@ -130,32 +139,45 @@ pub(super) fn sites(root: &Path, options: &Options) -> Result<Vec<Site>, Failure
         })
         .transpose()?;
     let mut files = Vec::new();
-    let mut pending = vec![(root.to_owned(), false)];
-    while let Some((dir, under_src)) = pending.pop() {
+    let mut multiple = false;
+    let mut pending = vec![(root.to_owned(), None::<PathBuf>)];
+    while let Some((dir, mut owner)) = pending.pop() {
         let package = dir.join("Cargo.toml").is_file();
-        for entry in fs::read_dir(dir).map_err(|e| tool(e.to_string()))? {
+        if package {
+            multiple |= dir != root;
+            owner = None;
+        }
+        for entry in fs::read_dir(&dir).map_err(|e| tool(e.to_string()))? {
             let path = entry.map_err(|e| tool(e.to_string()))?.path();
             if path.is_dir() {
-                let production = (under_src && !package)
-                    || (package && path.file_name().is_some_and(|s| s == "src"));
-                pending.push((path, production));
-            } else if path.extension().is_some_and(|s| s == "rs") {
+                let source = if package && path.file_name().is_some_and(|s| s == "src") {
+                    Some(dir.strip_prefix(root).unwrap().to_owned())
+                } else {
+                    owner.clone()
+                };
+                pending.push((path, source));
+            } else if let Some(owner) = &owner
+                && path.extension().is_some_and(|s| s == "rs")
+            {
                 let name = path
                     .strip_prefix(root)
                     .unwrap()
                     .to_str()
                     .ok_or_else(|| tool("expected a UTF-8 path"))?
                     .replace(std::path::MAIN_SEPARATOR, "/");
-                if under_src
-                    && options.file.as_ref().is_none_or(|pattern| *pattern == name)
+                if options.file.as_ref().is_none_or(|pattern| *pattern == name)
                     && changes
                         .as_ref()
                         .is_none_or(|patch| patch.contains_key(&name))
                 {
-                    files.push(name);
+                    files.push((name, owner.clone()));
                 }
             }
         }
+    }
+    if multiple || options.package.is_some() || options.workspace {
+        let members = members::select(sandbox, options, deadline)?;
+        files.retain(|(_, dir)| members.contains(dir));
     }
     if files.is_empty() && options.file.is_some() {
         return Err((
@@ -166,7 +188,7 @@ pub(super) fn sites(root: &Path, options: &Options) -> Result<Vec<Site>, Failure
     files.sort();
     let mut result = Vec::new();
     let mut ids = BTreeSet::new();
-    for file in files {
+    for (file, _) in files {
         let text = source_text(root, &file)?;
         let added = changes.as_ref().and_then(|m| m.get(&file));
         if added.is_some_and(|lines| !matches_source(lines, &text)) {

@@ -1,8 +1,9 @@
 use super::{
-    Attempt, Failure, Observation, Report, Site,
+    Attempt, Failure, Observation, Report, Site, Target,
     events::{Call, Capture, RUNTIME},
     incremental::{self, Campaign, Original},
     options::Options,
+    resume,
     select::source_text,
     tool,
 };
@@ -10,6 +11,7 @@ use crate::mutate::{
     cargo::{self, Suite, Trial},
     sandbox::Sandbox,
 };
+use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, time::Instant};
 use verificable::{incremental::Key, testing::fault::Action};
 
@@ -131,9 +133,7 @@ impl Session<'_> {
             return Ok(Err("unstable"));
         };
         Ok(if first == second && first.unambiguous_callers() {
-            if self.cache.key.is_some() {
-                incremental::redact(&mut first.calls);
-            }
+            incremental::redact(&mut first.calls);
             Ok(first)
         } else {
             Err("unstable")
@@ -157,6 +157,18 @@ impl Plan {
             Action::Fail => "fail",
             Action::LoseResponse => "lose-response",
             Action::PartialWrite(_) => "partial-write",
+        }
+    }
+
+    fn target(self, site: &Site) -> Target {
+        Target {
+            id: site.id.clone(),
+            nth: self.nth,
+            action: self.label().into(),
+            prefix_bytes: match self.action {
+                Action::PartialWrite(n) => Some(n),
+                _ => None,
+            },
         }
     }
 
@@ -230,30 +242,26 @@ fn attempt(
 ) -> Result<(), Failure> {
     session.check()?;
     let mut entry = Attempt {
-        id: probe.site.id.clone(),
-        nth: plan.nth,
-        action: plan.label(),
-        prefix_bytes: match plan.action {
-            Action::PartialWrite(n) => Some(n),
-            _ => None,
-        },
-        status: "passed",
+        target: plan.target(probe.site),
+        status: "passed".into(),
         failed_tests: vec![],
     };
-    report.summary.attempted += 1;
     let mut key = probe.key.clone();
     if let Some(key) = &mut key {
         key.add("inject").add(serde_json::to_vec(&entry).unwrap());
     }
-    let name = format!("{} {} {}", entry.id, entry.nth, entry.action);
+    let name = format!("{} {} {}", probe.site.id, plan.nth, plan.label());
     let i = plan.nth - 1;
     let (saved, hit) = incremental::lookup(&name, key, |value| {
         let expected = plan.expected(baseline)?;
         (*value == incremental::injection(&entry, &baseline[..i], &expected)).then_some(())
     });
     let mut result = Ok(());
+    let mut elapsed = None;
     if hit.is_none() {
+        let start = Instant::now();
         let trials = session.pair(Some(probe), Some((plan.nth, plan.action)));
+        elapsed = Some(start.elapsed().as_millis() as u64);
         entry.status = match &trials {
             Err(_) => "interrupted",
             Ok(Err(status)) => status,
@@ -269,17 +277,11 @@ fn attempt(
                 });
                 "passed"
             }
-        };
+        }
+        .to_owned();
         result = trials.map(|_| ());
     }
-    match entry.status {
-        "failed" => report.summary.failed += 1,
-        "passed" => report.summary.passed += 1,
-        _ => report.summary.incomplete += 1,
-    }
-    if matches!(entry.status, "failed" | "passed") {
-        report.summary.injected += 1;
-    }
+    report.timing.attempt_ms.push(elapsed);
     report.attempts.push(entry);
     result
 }
@@ -288,7 +290,8 @@ impl Observation {
     pub(super) fn observed(id: &str, calls: &[Call]) -> Self {
         Self {
             id: id.to_owned(),
-            status: "observed",
+            status: "observed".into(),
+            calls_sha256: resume::hex(&Sha256::digest(serde_json::to_vec(calls).unwrap())),
             calls: calls.len(),
             successful: calls.iter().filter(|c| c.outcome == "returned").count(),
         }
@@ -299,8 +302,7 @@ fn observe(
     session: &mut Session<'_>,
     original: &Original,
     probe: &Probe<'_>,
-    report: &mut Report,
-) -> Result<Option<Vec<Call>>, Failure> {
+) -> Result<(Observation, Option<Vec<Call>>), Failure> {
     session.check()?;
     let site = probe.site;
     let (saved, hit) = incremental::lookup(
@@ -309,22 +311,13 @@ fn observe(
         |value| incremental::restore_observation(value, site, original.tests),
     );
     if let Some(calls) = hit {
-        report
-            .observations
-            .push(Observation::observed(&site.id, &calls));
-        return Ok(Some(calls));
+        return Ok((Observation::observed(&site.id, &calls), Some(calls)));
     }
     let mut entry = Observation::observed(&site.id, &[]);
-    let result = session.pair(Some(probe), None)?;
-    match &result {
-        Err(status) => entry.status = status,
-        Ok(run) if !run.succeeded() || !original.matches(&run.suites) => {
-            entry.status = "baseline_changed"
-        }
-        Ok(run) if run.calls.is_empty() => {
-            report.summary.not_reached += 1;
-            entry.status = "not_reached";
-        }
+    entry.status = match session.pair(Some(probe), None)? {
+        Err(status) => status,
+        Ok(run) if !run.succeeded() || !original.matches(&run.suites) => "baseline_changed",
+        Ok(run) if run.calls.is_empty() => "not_reached",
         Ok(run) => {
             if !run.calls.iter().enumerate().all(|(i, call)| {
                 call.nth == i + 1 && matches!(call.outcome.as_str(), "returned" | "operation_error")
@@ -332,29 +325,30 @@ fn observe(
                 return Err(tool("inconsistent calls in fault observation"));
             }
             entry = Observation::observed(&site.id, &run.calls);
-            if entry.successful == 0 {
-                entry.status = "operation_error";
-            } else {
+            if entry.successful > 0 {
                 session
                     .cache
                     .stage(saved, || incremental::observation(&entry, &run.calls));
+                return Ok((entry, Some(run.calls)));
             }
+            "operation_error"
         }
     }
-    let observed = entry.status == "observed";
-    report.observations.push(entry);
-    if !observed {
-        report.summary.incomplete += 1;
-        return Ok(None);
-    }
-    Ok(result.ok().map(|run| run.calls))
+    .into();
+    Ok((entry, None))
 }
 
-fn original(session: &mut Session<'_>, report: &mut Report) -> Result<Option<Original>, Failure> {
+fn original(
+    session: &mut Session<'_>,
+    report: &mut Report,
+    prior: Option<&resume::Previous>,
+) -> Result<Option<Original>, Failure> {
+    session.check()?;
     let (saved, hit) =
         incremental::lookup("original", session.cache.key.clone(), Original::restore);
     if let Some(original) = hit {
         report.original_tests = original.tests;
+        resume::inventory(report, prior, &original.inventory)?;
         return Ok(Some(original));
     }
     let Ok(original) = session.pair(None, None)? else {
@@ -362,11 +356,13 @@ fn original(session: &mut Session<'_>, report: &mut Report) -> Result<Option<Ori
         return Ok(None);
     };
     report.original_tests = original.suites.iter().map(Suite::ran).sum();
-    if !original.succeeded() || report.original_tests == 0 {
+    let succeeded = original.succeeded();
+    let tests = Original::new(report.original_tests, original.suites);
+    resume::inventory(report, prior, &tests.inventory)?;
+    if !succeeded || report.original_tests == 0 {
         report.incomplete("original Cargo tests failed or none ran");
         return Ok(None);
     }
-    let tests = Original::new(report.original_tests, original.suites);
     session.cache.stage(saved, || tests.value());
     Ok(Some(tests))
 }
@@ -375,7 +371,7 @@ pub(super) fn campaign(
     options: &Options,
     sandbox: &Sandbox,
     deadline: Instant,
-    sites: &[Site],
+    prior: Option<resume::Previous>,
     report: &mut Report,
     cache: &mut Campaign,
 ) -> Result<(), Failure> {
@@ -385,15 +381,38 @@ pub(super) fn campaign(
         deadline,
         cache,
     };
-    session.check()?;
-    let Some(original) = original(&mut session, report)? else {
-        return Ok(());
+    let first = prior.as_ref().map_or(0, resume::Previous::first_site);
+    let original = match original(&mut session, report, prior.as_ref()) {
+        Ok(Some(original)) => original,
+        Ok(None) => return Ok(()),
+        Err(error) => {
+            if error.0 == 124
+                && let Some(prior) = prior
+            {
+                prior.restore(report);
+            }
+            return Err(error);
+        }
     };
     if let Some(key) = &mut session.cache.key {
         key.add(serde_json::to_vec(&original).unwrap());
     }
-    for site in sites {
-        if report.summary.attempted == options.limit {
+    if let Some(prior) = prior {
+        prior.restore(report);
+    }
+    // Completed sites need no more work. If the last site had outstanding
+    // plans, observe it again before starting with its first unfinished plan.
+    let selected: Vec<_> = report
+        .sites
+        .iter()
+        .filter(|s| s.reason.is_none())
+        .take(report.summary.selected)
+        .skip(first)
+        .cloned()
+        .collect();
+    let mut left = options.limit;
+    for site in &selected {
+        if left == 0 {
             report.incomplete("fault limit reached before all selected sites were observed");
             break;
         }
@@ -404,23 +423,51 @@ pub(super) fn campaign(
             key.add("observe").add(&site.id).add(&body);
         }
         let mut probe = Probe { site, body, key };
-        let Some(baseline) = observe(&mut session, &original, &probe, report)? else {
+        let (observation, baseline) = observe(&mut session, &original, &probe)?;
+        if !report.remaining.is_empty() && report.observations.last() != Some(&observation) {
+            return Err((2, "observed calls changed since the saved run".into()));
+        }
+        let Some(baseline) = baseline else {
+            report.observations.push(observation);
             continue;
         };
         if let Some(key) = &mut probe.key {
             key.add(serde_json::to_vec(&baseline).unwrap());
         }
         let plans = plans(&baseline, site.write, options);
-        if plans.is_empty() {
-            report.incomplete(format!("no matching successful call at {}", site.id));
-        }
-        for plan in plans {
-            if report.summary.attempted == options.limit {
-                report.incomplete("fault limit reached. Narrow --id, --nth or --action");
+        let offset = if report.remaining.is_empty() {
+            report.observations.push(observation);
+            report.remaining = plans.iter().map(|plan| plan.target(site)).collect();
+            0
+        } else {
+            let changed = || (2, "fault plans changed since the saved run".into());
+            let offset = plans
+                .len()
+                .checked_sub(report.remaining.len())
+                .ok_or_else(changed)?;
+            if plans[offset..]
+                .iter()
+                .zip(&report.remaining)
+                .any(|(plan, saved)| plan.target(site) != *saved)
+            {
+                return Err(changed());
+            }
+            offset
+        };
+        for &plan in &plans[offset..] {
+            if left == 0 {
+                report.incomplete(
+                    "fault limit reached. Continue with --resume or narrow --id, --nth or --action",
+                );
                 return Ok(());
             }
             attempt(&mut session, &probe, &original, &baseline, plan, report)?;
+            report.remaining.pop_front();
+            left -= 1;
         }
     }
     session.check().map(|_| ())
 }
+
+#[cfg(test)]
+mod tests;

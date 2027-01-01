@@ -342,6 +342,11 @@ fn the_budget_and_the_call_selector_cannot_turn_missing_work_into_a_pass() {
     assert_eq!(result["summary"]["incomplete"], 1);
     let id = result["sites"][0]["id"].as_str().unwrap();
     let missing = project.run(&["--run", "--id", id, "--nth", "2"], 8);
+    assert_eq!(missing["observations"][0]["status"], "observed");
+    assert_eq!(missing["summary"]["reached"], 1);
+    assert_eq!(missing["summary"]["tested"], 0);
+    assert_eq!(missing["summary"]["incomplete"], 1);
+    assert_eq!(missing["notes"].as_array().unwrap().len(), 1);
     assert_eq!(missing["summary"]["attempted"], 0);
     assert_eq!(missing["summary"]["injected"], 0);
 }
