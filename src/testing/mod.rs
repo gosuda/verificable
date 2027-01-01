@@ -34,6 +34,7 @@ pub mod cases;
 mod contract;
 pub mod corpus;
 mod coverage;
+pub mod distribution;
 pub mod dst;
 mod edition;
 mod execute;
@@ -44,6 +45,7 @@ pub mod history;
 mod incremental;
 mod listing;
 mod mentions;
+pub mod multiple;
 mod names;
 pub mod network;
 mod objects;
@@ -54,8 +56,10 @@ mod report;
 mod run;
 pub mod scenario;
 pub mod schedule;
+pub mod search;
 #[cfg(feature = "tokio")]
 pub mod sim;
+pub mod stateful;
 pub mod storage;
 pub mod threads;
 #[cfg(feature = "tokio")]

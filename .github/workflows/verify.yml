@@ -262,6 +262,9 @@ jobs:
           cd target/package/verificable-0.8.0
           cargo run --locked --example network
           cargo run --locked --example minimal_scenario
+          cargo run --locked --example distribution
+          cargo run --locked --example stateful_refunds
+          cargo run --locked --example targeted
           cargo run --locked --features tokio --example tokio_refund | tee "$RUNNER_TEMP/refund.log"
           grep -Fq 'sim every attempt: Timeout id=1 expected=100 paid=200' "$RUNNER_TEMP/refund.log"
           grep -Eq '^sim exact replay: input=\(1, 100\) decisions=\[[^]]' "$RUNNER_TEMP/refund.log"

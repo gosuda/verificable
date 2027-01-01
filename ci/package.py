@@ -28,6 +28,7 @@ tracked = git("ls-tree", "-r", "--name-only", "HEAD", "--", "src", "tests", "lea
               "examples/refund_recovery.rs", "examples/schedule_cost.rs", "examples/schedule_cost",
               "examples/storage_crash.rs", "examples/storage_crash_paths.rs",
               "examples/transactions.rs", "examples/transactions", "examples/allocation", "examples/evidence",
+              "examples/distribution.rs", "examples/stateful_refunds.rs", "examples/targeted.rs",
               "skills/verificable",
               "demo/challenge", "demo/quota/quota.rs", "demo/quota/reproduce.sh",
               "demo/check.sh", "demo/grid", "demo/packet", "demo/refund", "demo/seller-balance",
@@ -62,6 +63,10 @@ with tarfile.open(archive, "r:gz") as package:
     missing = correspondence - nonempty
     check(not missing, f"missing or empty source correspondence modules: {sorted(missing)}")
     testing = {
+        "src/testing/distribution.rs", "src/testing/distribution/report.rs", "tests/distribution.rs",
+        "src/testing/search.rs", "src/testing/search/guide.rs", "tests/search.rs",
+        "src/testing/multiple.rs", "src/testing/harness/rt/many.rs", "tests/multiple.rs",
+        "src/testing/stateful.rs", "src/testing/stateful/reduce.rs", "tests/stateful.rs",
         "src/testing/coverage.rs", "src/testing/coverage/llvm.rs",
         "src/testing/coverage/mapping.rs", "src/testing/coverage/contracts.rs", "src/bin/testing/coverage.rs",
         "tests/coverage/helper.rs", "tests/fault_resume_inputs.rs",
