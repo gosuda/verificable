@@ -17,7 +17,16 @@ impl Project {
     }
 
     fn run(&self, args: &[&str], code: i32) -> Value {
-        let output = Command::new(env!("CARGO_BIN_EXE_cargo-verificable"))
+        self.run_mode(args, code, None)
+    }
+
+    fn run_mode(&self, args: &[&str], code: i32, mode: Option<&str>) -> Value {
+        let mut cli = Command::new(env!("CARGO_BIN_EXE_cargo-verificable"));
+        cli.env_remove("VERIFICABLE_INCREMENTAL");
+        if let Some(mode) = mode {
+            cli.env("VERIFICABLE_INCREMENTAL", mode);
+        }
+        let output = cli
             .current_dir(&self.dir)
             .env(
                 "VERIFICABLE_INCREMENTAL_DIR",
@@ -101,28 +110,89 @@ fn check(x: i8) -> i8 { base(x) }";
 }
 
 #[test]
-fn sampling_keeps_its_own_literal_hints_and_current_source_positions() {
+fn sampling_uses_the_full_direct_program_even_after_a_hit() {
     let p = Project::new();
-    // Drawing the other function's literal would reject an extra input.
+    let source = r"fn spare(x:i32)->i32{x.min(200)}
+#[hax_lib::requires(x>=100)] #[hax_lib::ensures(|r| r!=210-10)] fn signed(x:i32)->i32{x}";
+    fs::write(p.dir.join("input.rs"), source).unwrap();
+    let args = ["--cases", "6", "input.rs"];
+    let off = p.run_mode(&args, 7, Some("off"));
+    assert!(off.get("incremental").is_none());
+    let signed = &off["targets"][1];
+    assert_eq!(signed["methods"][0]["inputs"], 6);
+    assert_eq!(signed["failure"]["input"]["x"], "200");
+    for flags in [&["--no-cache"][..], &["--keep", "kept"]] {
+        let result = p.run(&[flags, &args].concat(), 7);
+        assert_eq!(result["incremental"]["bypassed"], 2);
+        assert_eq!(result["targets"], off["targets"]);
+    }
+
+    // Alone, signed does not draw 200. Its pass must not mask the failure
+    // when spare contributes 200, including when spare itself is reused.
+    let alone = ["--function", "signed", "--cases", "6", "input.rs"];
+    assert_eq!(unit(&p.run(&alone, 6), "signed"), "executed");
+    let cold = p.run(&args, 7);
+    assert_eq!(cold["incremental"]["executed"], 2);
+    let partial = p.run(&args, 7);
+    assert_eq!(unit(&partial, "spare"), "reused");
+    assert_eq!(unit(&partial, "signed"), "executed");
+    let fresh = p.run(&[&["--fresh"][..], &args].concat(), 7);
+    assert_eq!(fresh["incremental"]["mode"], "refresh");
+    assert_eq!(fresh["incremental"]["executed"], 2);
+    for result in [cold, partial, fresh] {
+        assert_eq!(result["targets"], off["targets"]);
+    }
+}
+
+#[test]
+fn sampling_tracks_effective_literal_hints_and_current_source_positions() {
+    let p = Project::new();
     let source = r"fn spare(x: i32) -> i32 { x.wrapping_add(123456) }
 #[hax_lib::requires(x >= 100000 && x != 123000i32.wrapping_add(456))]
 #[hax_lib::ensures(|r| r == x)]
 fn signed(x: i32) -> i32 { x }";
     let cold = p.file(source, &["--cases", "24"], 6);
-    let ordinary = p.run(&["--function", "signed", "--cases", "24", "input.rs"], 6);
-    assert_eq!(ordinary["incremental"]["mode"], "reuse");
-    assert_eq!(ordinary["targets"][0], cold["targets"][1]);
-    let edited = source.replace("123456", "654321\n");
+    let edited = source.replace("123456", "123_456\n");
     let warm = p.file(&edited, &["--cases", "24"], 6);
     assert_eq!(unit(&warm, "signed"), "reused");
     assert_eq!(unit(&warm, "spare"), "executed");
     assert_eq!(warm["targets"][1]["line"], 3);
     assert_eq!(warm["targets"][1]["methods"], cold["targets"][1]["methods"]);
     assert_eq!(warm["targets"][1]["generation"], "partial");
-    let refresh = p.run(&["--fresh", "--cases", "24", "input.rs"], 6);
-    assert_eq!(refresh["incremental"]["mode"], "refresh");
-    assert_eq!(refresh["incremental"]["executed"], 2);
-    assert_eq!(refresh["targets"], warm["targets"]);
+    let changed = source.replace("123456", "654321");
+    let result = p.file(&changed, &["--cases", "24"], 6);
+    assert_eq!(unit(&result, "signed"), "executed");
+    let ordinary = p.run(&["--no-cache", "--cases", "24", "input.rs"], 6);
+    assert_eq!(result["targets"], ordinary["targets"]);
+    assert_ne!(
+        result["targets"][1]["methods"],
+        cold["targets"][1]["methods"]
+    );
+}
+
+#[test]
+fn a_reused_enumeration_still_supplies_text_hints_in_a_project() {
+    let p = Project::new();
+    fs::write(
+        p.dir.join("Cargo.toml"),
+        "[package]\nname='sample'\nversion='0.1.0'\nedition='2024'\n[lib]\npath='input.rs'\n",
+    )
+    .unwrap();
+    // A shadowed primitive name can still consume the shared text table.
+    let source = r#"type i32 = String;
+fn spare(x: i8) -> i8 { let _ = "rare"; x }
+#[hax_lib::ensures(|ok| ok)]
+fn text(s: i32) -> bool { s.as_bytes() != [114, 97, 114, 101] }"#;
+    let alone = p.file(source, &["--function", "text", "--cases", "6"], 6);
+    assert_eq!(unit(&alone, "text"), "executed");
+    let cold = p.run(&["--cases", "6"], 7);
+    let partial = p.run(&["--cases", "6"], 7);
+    assert_eq!(unit(&partial, "spare"), "reused");
+    assert_eq!(unit(&partial, "text"), "executed");
+    assert_eq!(partial["files"], cold["files"]);
+    let targets = &partial["files"][0]["targets"];
+    assert_eq!(targets[0]["methods"][0]["exhaustive"], true);
+    assert_eq!(targets[1]["failure"]["input"]["s"], r#""rare""#);
 }
 
 #[test]

@@ -285,13 +285,12 @@ impl Tester {
                     &mut report,
                     sample,
                 );
-                for pending in &work.batches {
+                if !work.is_empty() {
                     let result = self.verifier.workspace(start, |runner| {
-                        self.execute(source, file, runner, &selected, pending, &mut report)
+                        self.execute(source, file, runner, &selected, &work, &mut report)
                     });
                     if let Err(error) = result {
                         report.error = Some(error);
-                        break;
                     }
                 }
                 generic::finish(&mut report);
