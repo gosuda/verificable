@@ -1469,6 +1469,97 @@ as `incomplete` (CLI exit 8). An engine error can give exit 3.
 tests. Use [`init --test`](#combine-tests-and-proofs) separately to run
 a file's property tests and proofs under `cargo test`.
 
+### How many schedules should a test run?
+
+A depth-first search can spend its entire budget on schedules that start
+with the same worker. For a PR, start with `schedule::Limits::default()`.
+It allows 4,096 depth-first paths and, if choices remain, two round
+robins and 126 seeded samples. Each path has at most 256 steps. Set
+separate limits for generated inputs with `Cases`. With 38, 39 or 40
+fixed inputs, the first plan reserves 13 samples and caught a defect
+triggered by running worker 2 first in all five trials at each size.
+
+We measured six policies using the same inputs and faults. Each entry
+counts runs that found **and replayed** the defect out of five seeds,
+with up to 4,224 paths per run. Systematic policies can repeat exactly
+the same search across seeds.
+
+| Defect | Mixed | Depth first | Seeded | Sleep sets | Switch bound | Coverage guided |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Last worker runs first, 6 workers | 5/5 | 0/5 | 5/5 | 5/5 | 0/5 | 5/5 |
+| Lost reply, retry charges twice, 8 workers | 5/5 | 0/5 | 5/5 | 0/5 | 0/5 | 5/5 |
+
+For an extended run, count the orders of a small model before raising
+the path limit. Three events per worker give 1,680 orders for three
+workers and 369,600 for four when every order is possible. The default
+budget covers the first case. For the second, we also ran the full
+369,600 paths. A shared counter spent 1.052 s of its 1.085 s wall time in
+exploration and peaked at 31.6 MiB. The reduced run took 15.3 ms wall time
+and peaked at 3.1 MiB. These are single runs on the correct model.
+
+| Workers × events | Counter keys | Depth-first paths | Reduced paths | Step calls before and after |
+| --- | ---: | ---: | ---: | ---: |
+| 3 × 3 | 3 | 1,680 | 1 | 15,120 → 63 |
+| 3 × 3 | 1 | 1,680 | 108 | 15,120 → 422 |
+| 4 × 3 | 4 | 369,600 | 1 | 4,435,200 → 255 |
+| 4 × 3 | 1 | 369,600 | 4,320 | 4,435,200 → 15,344 |
+
+For the two-worker, two-event control with one key, bookkeeping cost
+more than it saved. Median exploration rose from 13.5 to 20.5 µs despite
+visiting four paths instead of six.
+
+**Opt into reduction only for a finite deterministic model.**
+Implement `testing::schedule::reduction::Model` on a model with isolated
+clones and stable worker IDs. Call `reduction::explore(limits, start, visit)`.
+The search uses sleep sets to skip equivalent orders. Returning
+`Access::Read(key)` or `Access::Write(key)` promises that enabled steps
+on distinct keys, or two reads, commute without changing enabledness,
+observations, failures or future choices. Use `Access::Unknown` for
+unmodeled effects, timers, cancellation, faults or any uncertainty.
+A wrong declaration can hide a failure. The ordinary scheduler stays
+available to [replay the original decisions](https://github.com/gosuda/verificable/blob/v0.6.0/tests/reduction.rs)
+and compare the observations.
+
+`Report::exhaustive` covers terminal classes under those assumptions.
+`pruned` counts skipped choices. The search ignores `limits.samples`
+and can visit many prefixes per terminal path. Keep an outer time and
+memory limit. Neither reduction nor the benchmarks cover OS scheduling
+or real Tokio. Context bounds and coverage guidance are benchmark policies.
+
+<details>
+<summary>Reproduce the measurements and check the raw results</summary>
+
+Use a checkout on Linux with Python 3.9+, GNU time and `prlimit`. Select
+an available CPU in place of 9. The [raw JSON](https://github.com/gosuda/verificable/blob/v0.6.0/benchmarks/schedules/linux-x86_64.json.gz)
+includes hardware, tools, build time and binary digest. We used one
+Xeon E5-2670 v2 logical CPU, Rust 1.100.1, seeds 0, 1, 7, 42 and 2026,
+a 15 s process limit and a 256 MiB address-space limit per trial.
+
+```sh
+cargo fetch --locked
+python3 -I ci/schedules.py --smoke --output target/smoke.json
+taskset -c 9 python3 -I ci/schedules.py --full --seconds 15 --memory-mib 256 --output target/full.json
+python3 -I ci/schedule_report.py target/full.json > target/measurements.csv
+python3 -I ci/schedule_report.py > target/reference.csv
+```
+
+Across 1,148 trials, 174 completed an exhaustive search, 154 exhausted
+the declared equivalence classes, 285 sampled and 510 stopped at a bound.
+The remaining 25 stopped on a replayed deadlock. No trial timed out.
+All 89 paired exhaustive comparisons agreed on terminal observations.
+There were 985,458 successful replays of violations or deadlocks,
+including repetitions. No correct control failed. We checked concrete
+decisions and per-worker observations with reduction disabled.
+
+Compilation took 151.3 s separately. Exploration includes measurement
+overhead. Replay has its own timer. We did no shrinking. The report keeps
+timeouts and misses in detection denominators, computes median time to
+first confirmation only for detections, and counts distinct decision
+traces rather than unique program states. `first_of` measures only the
+first input plan. The retry model uses a logical clock and fixed loss.
+
+</details>
+
 ### Register Tokio scenarios
 
 Suppose two replicas can reply immediately. Whichever replies first must

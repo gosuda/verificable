@@ -45,6 +45,26 @@ class Schedules(unittest.TestCase):
         counts = {runner["exact_paths"](j) for j in jobs(True, [0])}
         self.assertTrue({6, 20, 1680, 369600, None} <= counts)
 
+    def test_checked_in_sweep_has_every_seed_and_replayed_controls(self):
+        report = runpy.run_path(str(Path(__file__).with_name("schedule_report.py")))
+        data = report["read"](report["ARCHIVE"])
+        self.assertEqual(data["suite"], "full")
+        self.assertEqual(data["seeds"], [0, 1, 7, 42, 2026])
+        report["check"](data)
+        rows = data["rows"]
+        self.assertTrue(all(r["status"] in runner["VALID"] for r in rows))
+        self.assertTrue(any(r.get("matches_systematic") and r["exact_paths"] == 369600 for r in rows))
+        self.assertFalse(any(r["detected"] for r in rows if not r["job"]["broken"]))
+        self.assertTrue(any(r["detected"] and r["status"] == "interrupted" for r in rows))
+        self.assertEqual(sum(group[8] for group in report["aggregate"](rows)), len(rows))
+        pair = next(r for r in rows if r.get("matches_systematic"))
+        pair["metrics"]["observations"] = []
+        with self.assertRaises(ValueError):
+            report["check"](data)
+        rows.pop()
+        with self.assertRaises(ValueError):
+            report["check"](data)
+
     def test_invalid_or_incomplete_replays_cannot_count(self):
         for key, value in [("attempted", 0), ("distinct", True), ("replayed", 0),
                            ("replay_mismatches", 1), ("first", None), ("status", "exhaustive")]:

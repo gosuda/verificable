@@ -678,6 +678,31 @@ both the return values and state after each step.
   `Simulation` for each path. Test virtual timers, loss, delay and duplicate
   delivery. Keep the request ID on retry and check that it debits only once.
 
+### Choose a search budget and validate independence
+
+Start with `schedule::Limits::default()` for a single controlled model.
+If branches remain after 4,096 DFS paths, the scheduler reserves two round
+robins and 126 seeded samples. `Cases` also applies its total input budget.
+Record actual seeded draws and interruptions. Repeat across seeds and
+compare against exhaustive enumeration on a smaller instance.
+
+Use `testing::schedule::reduction::explore` only with finite deterministic
+models, stable IDs and independent clones. Implement `reduction::Model`.
+Declare `Read` or `Write` only if distinct keys or two reads commute and
+preserve enabledness, monitors, future choices and failures. Default to
+`Access::Unknown`, especially for timers, cancellation, loss or external
+effects. A false declaration can hide a bug. The reduction uses sleep
+sets and ignores the sample budget. Bound wall time separately. Record
+`paths`, `steps`, `pruned`, `fallback` and `truncated`. Exhaustion is relative
+to the declared independence relation. Save concrete decisions and
+observations and compare both with ordinary `schedule::replay`.
+
+On Linux in a Verificable checkout, use `python3 -I ci/schedules.py --smoke`
+or `--full` with the release example's dependencies cached. Inspect
+`python3 -I ci/schedule_report.py target/schedules.json`. Report the
+denominator including misses and limits, plus replay and build costs.
+Keep real Tokio input retries separate.
+
 ### Reproduce a failure in a consumer project
 
 In a new Rust package, run `cargo add --dev 'verificable@=0.6.0'`. Save
