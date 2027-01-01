@@ -90,6 +90,7 @@ pub(super) struct Inputs<'a> {
 impl<'a> Inputs<'a> {
     pub fn new(tester: &Tester, source: &'a str, file: &'a File, sample: bool) -> Option<Self> {
         if tester.replay.is_some()
+            || tester.coverage
             || tester.verifier.keep.is_some()
             || !tester.verifier.reuse_dependencies
         {

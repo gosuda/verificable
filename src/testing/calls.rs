@@ -245,6 +245,11 @@ impl Tester {
             calls: Vec::new(),
             call_failure: None,
         };
+        if self.coverage {
+            result
+                .report
+                .exclude_coverage("--check-calls inserts guards that change source positions");
+        }
         let target = &mut result.report.targets[0];
         let plan = match Plan::new(source, &file, root) {
             Ok(plan) if target.status == Status::Incomplete => plan,

@@ -1,5 +1,6 @@
 //! `cargo verificable test`. Output never uses the words of a proof result
 //! for a function that was only tested.
+mod coverage;
 mod project;
 
 use super::output;
@@ -8,11 +9,14 @@ use std::{
     ffi::{OsStr, OsString},
     fs,
     io::{self, Read},
+    path::{Path, PathBuf},
     time::Duration,
 };
-use verificable::testing::{CallTestReport, Edition, TestReport, Tester, dst::Options};
+use verificable::testing::{
+    CallTestReport, CodeCoverage, Edition, TestReport, Tester, dst::Options,
+};
 
-const USAGE: &str = "usage: cargo verificable test [--json] [--prove | --pbt] [--function NAME] [--cases N] [--miri-cases N] [--seed N] [--edition YEAR] [--replay TOKEN] [--dst-replay TOKEN] [--timeout SECONDS] [--keep NEW_DIR] [--no-cache] [--verbose] [--] [FILE.rs]\n       cargo verificable test --pbt --check-calls --function NAME [--json] [--replay TOKEN] [--] FILE.rs";
+const USAGE: &str = "usage: cargo verificable test [--json] [--coverage [--lcov NEW_FILE]] [--prove | --pbt] [--function NAME] [--cases N] [--miri-cases N] [--seed N] [--edition YEAR] [--replay TOKEN] [--dst-replay TOKEN] [--timeout SECONDS] [--keep NEW_DIR] [--no-cache] [--verbose] [--] [FILE.rs]\n       cargo verificable test --pbt --check-calls --function NAME [--json] [--replay TOKEN] [--] FILE.rs";
 
 struct Request {
     tester: Tester,
@@ -22,6 +26,7 @@ struct Request {
     function: Option<String>,
     path: Option<OsString>,
     file_option: Option<String>,
+    lcov: Option<PathBuf>,
 }
 
 /// Only test commands accept instantiations. Tester parses and validates
@@ -42,6 +47,7 @@ fn parse(args: Vec<OsString>) -> Option<Request> {
     let mut dst = Options::default();
     let mut function = None;
     let mut path = None;
+    let mut lcov = None;
     let mut seen = Vec::new();
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
@@ -59,6 +65,14 @@ fn parse(args: Vec<OsString>) -> Option<Request> {
                 break;
             }
             Some("--json") => {}
+            Some("--coverage") => tester.coverage = true,
+            Some("--lcov") => {
+                let value = args.next()?;
+                if value.is_empty() || value == "-" || value.as_encoded_bytes().starts_with(b"--") {
+                    return None;
+                }
+                lcov = Some(PathBuf::from(value));
+            }
             Some("--prove") => tester.prove = true,
             Some("--pbt") => pbt = true,
             Some("--check-calls") => check_calls = true,
@@ -91,12 +105,21 @@ fn parse(args: Vec<OsString>) -> Option<Request> {
             _ => return None,
         }
     }
+    if lcov.is_some() && !tester.coverage {
+        return None;
+    }
     if dst.replay.is_some()
         && (path.is_some()
             || seen.iter().any(|flag| {
                 !matches!(
                     flag.as_str(),
-                    "--dst-replay" | "--json" | "--verbose" | "--timeout" | "--no-cache"
+                    "--dst-replay"
+                        | "--json"
+                        | "--verbose"
+                        | "--timeout"
+                        | "--no-cache"
+                        | "--coverage"
+                        | "--lcov"
                 )
             }))
     {
@@ -115,6 +138,7 @@ fn parse(args: Vec<OsString>) -> Option<Request> {
         dst,
         function,
         path,
+        lcov,
         file_option: seen.into_iter().find(|flag| {
             matches!(
                 flag.as_str(),
@@ -130,9 +154,26 @@ pub(super) fn run(args: Vec<OsString>) -> Result<(), (u8, String)> {
         .iter()
         .take_while(|a| *a != "--")
         .any(|a| a == "--json");
+    let request = parse(args);
+    let coverage = request.as_ref().is_some_and(|r| r.tester.coverage);
+    let export = request.as_ref().is_some_and(|r| r.lcov.is_some());
     let reject = |kind: &str, message: String| {
+        let coverage = coverage.then(CodeCoverage::rejected);
+        let export = export.then(coverage::Export::empty);
         if json {
-            println!("{}", invalid(kind, &message));
+            let mut value = invalid(kind, &message);
+            if let Some(coverage) = coverage {
+                value["code_coverage"] = coverage.json();
+            }
+            if let Some(export) = export {
+                value["lcov"] = export.json();
+            }
+            println!("{value}");
+        } else if let Some(coverage) = coverage {
+            println!("file {coverage}");
+            if let Some(export) = export {
+                println!("{export}");
+            }
         }
         Err((2, message))
     };
@@ -144,12 +185,16 @@ pub(super) fn run(args: Vec<OsString>) -> Result<(), (u8, String)> {
         function,
         path,
         file_option,
-    }) = parse(args)
+        lcov,
+    }) = request
     else {
         return reject("usage", USAGE.into());
     };
+    if tester.coverage {
+        verificable::incremental::bypass();
+    }
     let Some(file) = path else {
-        return project::run(&tester, dst, json, file_option.as_deref());
+        return project::run(&tester, dst, json, file_option.as_deref(), lcov.as_deref());
     };
     let source = if file == "-" {
         let mut text = String::new();
@@ -163,11 +208,11 @@ pub(super) fn run(args: Vec<OsString>) -> Result<(), (u8, String)> {
             drop(error);
             return reject("read", "Could not read the Rust input as UTF-8.".into());
         }
-        Err(error) => return Err((2, format!("cannot read {:?}: {error}", file))),
+        Err(error) => return reject("read", format!("cannot read {:?}: {error}", file)),
     };
     if check_calls && let Some(name) = function.as_deref() {
         return match tester.sample_with_calls(&source, name) {
-            Ok(report) => finish(&report.report, Some(&report), &file, json),
+            Ok(report) => finish(&report.report, Some(&report), &file, json, lcov.as_deref()),
             Err(error) => reject("input", error.to_string()),
         };
     }
@@ -176,7 +221,7 @@ pub(super) fn run(args: Vec<OsString>) -> Result<(), (u8, String)> {
         _ => tester.test(&source, function.as_deref()),
     };
     match result {
-        Ok(report) => finish(&report, None, &file, json),
+        Ok(report) => finish(&report, None, &file, json, lcov.as_deref()),
         Err(error) => reject("input", error.to_string()),
     }
 }
@@ -186,12 +231,23 @@ fn finish(
     checked: Option<&CallTestReport>,
     file: &OsStr,
     json: bool,
+    lcov: Option<&Path>,
 ) -> Result<(), (u8, String)> {
     let code = report.exit_code();
+    let export = lcov.map(|path| {
+        let files = report
+            .code_coverage
+            .as_deref()
+            .map(|c| (Path::new(file), c));
+        coverage::export(path, files)
+    });
     if json {
         let mut value = checked.map_or_else(|| report.json(), CallTestReport::json);
         if let Some(error) = &report.error {
             value["error"] = output::diagnostic(error);
+        }
+        if let Some(export) = &export {
+            value["lcov"] = export.json();
         }
         verificable::incremental::annotate(&mut value);
         println!("{value}");
@@ -199,6 +255,9 @@ fn finish(
         print!("{}", checked.text(&file.to_string_lossy()));
     } else {
         print!("{}", report.text(&file.to_string_lossy()));
+    }
+    if !json && let Some(export) = export {
+        println!("{export}");
     }
     match (code, &report.error) {
         (0, _) => Ok(()),

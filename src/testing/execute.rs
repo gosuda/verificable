@@ -4,6 +4,7 @@ use super::{
     analyze::{File, Function},
     asynchronous,
     calls::Events,
+    coverage,
     incremental::Work,
     program::{self, Flavor, Program},
     report::Method,
@@ -28,6 +29,18 @@ impl Tester {
         report: &mut TestReport,
     ) -> Result<(), Error> {
         fs::create_dir(runner.dir.join("run"))?;
+        let coverage =
+            (self.coverage && self.replay.is_none()).then(|| coverage::Session::new(file, runner));
+        let compile = |program: &Program| -> Result<Executable<'_>, Error> {
+            if let Some(session) = &coverage {
+                let (path, build) = session.compile(runner, program)?;
+                let mut native = self.executable(runner, program, path);
+                native.coverage = Some(build);
+                Ok(native)
+            } else {
+                Ok(self.executable(runner, program, program.compile(runner)?))
+            }
+        };
         let (tokio, tasks): (Vec<usize>, Vec<usize>) = work
             .tasks
             .iter()
@@ -49,7 +62,8 @@ impl Tester {
         };
         if !work.direct.is_empty() {
             let program = generate(&work.direct, Flavor::Direct)?;
-            let native = self.direct(runner, &program)?;
+            confirm(program.prepare(runner)?)?;
+            let native = compile(&program)?;
             for (index, &i) in work.direct.iter().enumerate() {
                 self.check(&mut report.targets[i], index, &native, &native)?;
             }
@@ -71,12 +85,11 @@ impl Tester {
                     // A build error can come from any of the functions in
                     // this program. Preserve the tool error and keep its
                     // private output out of the machine-readable reason.
-                    let compiled = program.compile(runner).inspect_err(|error| {
+                    let native = compile(&program).inspect_err(|error| {
                         if matches!(error, Error::Tool { .. }) {
                             unavailable("the isolated Tokio test program did not compile. Check the build diagnostics for the source and contracts".into());
                         }
                     })?;
-                    let native = self.executable(runner, &program, compiled);
                     for (index, &i) in tokio.iter().enumerate() {
                         self.check(&mut report.targets[i], index, &native, &native)?;
                     }
@@ -100,9 +113,7 @@ impl Tester {
         if needs(report, &[Method::Schedules, Method::Cancellation]) {
             let program = generate(&tasks, Flavor::Shuttle)?;
             match program.prepare(runner)? {
-                Ok(()) => {
-                    native = Some(self.executable(runner, &program, program.compile(runner)?))
-                }
+                Ok(()) => native = Some(compile(&program)?),
                 // Single calls still run. Never claim that the order varied.
                 Err(reason) => {
                     for &i in &tasks {
@@ -125,11 +136,10 @@ impl Tester {
             confirm(program.prepare(runner)?)?;
             // Miri compiles it itself. Only the names and values of a
             // failing input come from a native program.
-            let compiled = match &native {
-                None => program.compile(runner)?,
-                Some(native) => native.program.clone(),
-            };
-            plain = Some(self.executable(runner, &program, compiled));
+            plain = Some(match &native {
+                None => compile(&program)?,
+                Some(native) => self.executable(runner, &program, native.program.clone()),
+            });
         }
         let Some(first) = native.as_ref().or(plain.as_ref()) else {
             return Ok(());
@@ -169,6 +179,7 @@ impl Tester {
             overlapping: program.overlapping(),
             seed: self.seed,
             lines: program.lines,
+            coverage: None,
             miri: Default::default(),
         }
     }
@@ -191,6 +202,10 @@ impl Tester {
         let mut error = None;
         let mut local = false;
         let mut calls = None;
+        let before = native
+            .coverage
+            .as_ref()
+            .and_then(|build| build.before(native.runner));
         for run in &mut target.methods {
             if run.method == Method::Miri || !pending(run) {
                 continue;
@@ -220,6 +235,9 @@ impl Tester {
             target.failure = finding.failure;
             calls = finding.calls;
             error = finding.error;
+        }
+        if let Some(build) = &native.coverage {
+            target.code_coverage = Some(build.finish(native, index, target, before));
         }
         if target.generation.is_some() && target.methods.iter().all(|run| run.guided == 0) {
             target.generation = Some(Generation::Filter);

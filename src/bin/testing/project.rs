@@ -1,10 +1,10 @@
 //! One project result, with a separate inventory for each source file.
-use super::output;
+use super::{coverage, output};
 use serde_json::{Value, json};
 use std::path::Path;
 use verificable::{
     Error,
-    testing::{Status, TestReport, Tester},
+    testing::{CodeCoverage, Status, TestReport, Tester},
 };
 
 const PRIORITY: [u8; 8] = [124, 3, 2, 7, 1, 8, 6, 0];
@@ -90,6 +90,9 @@ fn print_file(path: &str, report: &TestReport) {
             Some(error) => println!("edition={} {error}", report.edition),
             None => println!("edition={} no functions", report.edition),
         }
+        if let Some(coverage) = &report.code_coverage {
+            println!("file {coverage}");
+        }
     } else {
         print!("{}", report.text_with_edition(path, true));
         if let Some(error) = &report.error {
@@ -103,9 +106,11 @@ pub(super) fn run(
     dst: super::Options,
     json: bool,
     file_option: Option<&str>,
+    lcov: Option<&Path>,
 ) -> Result<(), (u8, String)> {
     let mut total = Summary::default();
     let mut files = Vec::new();
+    let mut measurements = Vec::new();
     let replay = dst.replay.is_some();
     let implicit_seed = dst.seed.is_none();
     let mut seed = tester.seed;
@@ -114,8 +119,8 @@ pub(super) fn run(
         if let Some(flag) = file_option {
             return Err(Error::Input(format!("{flag} requires a file")));
         }
-        for (path, report) in tester.project_checks(Path::new("."), dst)? {
-            let path = path_text(&path);
+        for (source, report) in tester.project_checks(Path::new("."), dst)? {
+            let path = path_text(&source);
             let code = total.record(&report);
             if json {
                 if replay {
@@ -127,6 +132,9 @@ pub(super) fn run(
                 files.push(file_json(&path, &report, code));
             } else {
                 print_file(&path, &report);
+            }
+            if let Some(coverage) = report.code_coverage {
+                measurements.push((source, coverage));
             }
         }
         if total.candidates == 0 && matches!(total.code, 0 | 8) {
@@ -141,6 +149,20 @@ pub(super) fn run(
         .as_ref()
         .map_or(total.code, |e| output::Failure::Verify(e).code());
     let result = TestReport::status_for_code(code);
+    let coverage = tester.coverage.then(|| {
+        CodeCoverage::project(
+            measurements.iter().map(|(_, file)| file.as_ref()),
+            error.as_ref(),
+        )
+    });
+    let export = lcov.map(|path| {
+        coverage::export(
+            path,
+            measurements
+                .iter()
+                .map(|(p, file)| (p.as_path(), file.as_ref())),
+        )
+    });
     if json {
         let mut value = json!({
             "scope": "project", "version": env!("CARGO_PKG_VERSION"), "seed": seed,
@@ -150,9 +172,21 @@ pub(super) fn run(
         if per_scenario {
             value["seed_scope"] = json!("default");
         }
+        if let Some(coverage) = coverage {
+            value["code_coverage"] = coverage.json();
+        }
+        if let Some(export) = export {
+            value["lcov"] = export.json();
+        }
         verificable::incremental::annotate(&mut value);
         println!("{value}");
     } else {
+        if let Some(coverage) = coverage {
+            println!("project {coverage}");
+        }
+        if let Some(export) = export {
+            println!("{export}");
+        }
         println!(
             "scope=project files={} proved={} tested={} failed={} unsupported={} other={}: {result} (exit code {code})",
             total.files, total.proved, total.tested, total.failed, total.unsupported, total.other

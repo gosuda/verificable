@@ -1,7 +1,7 @@
 //! What the tests found, as values, JSON and text. Neither format ever
 //! uses the words of a proof result for a function that was only tested.
 use super::{
-    CallTestReport, Generation,
+    CallTestReport, CodeCoverage, Generation,
     analyze::{self, Function},
     harness::choices::MAX_LENGTH,
     types::Param,
@@ -322,6 +322,8 @@ pub struct TestTarget {
     /// The scenario's own seed, coverage and trace for a project DST test.
     /// Absent on ordinary Rust source targets.
     pub dst: Option<Value>,
+    /// Native generated-input coverage when requested.
+    pub code_coverage: Option<Box<CodeCoverage>>,
 }
 
 impl TestTarget {
@@ -361,6 +363,9 @@ impl TestTarget {
             "failure": self.failure.as_ref().map(Failure::json), "reason": self.reason,
             "notes": self.notes,
         });
+        if let Some(coverage) = &self.code_coverage {
+            value["code_coverage"] = coverage.json();
+        }
         if let Some(dst) = &self.dst {
             value["dst"] = dst.clone();
             if let Some(failure) = &self.failure {
@@ -460,6 +465,9 @@ impl fmt::Display for TestTarget {
                 None => {}
             }
         }
+        if let Some(coverage) = &self.code_coverage {
+            write!(f, "\n  {coverage}")?;
+        }
         Ok(())
     }
 }
@@ -523,6 +531,8 @@ pub struct TestReport {
     /// True only when Lean proved and replayed every target in a whole-file
     /// selection, with no production items excluded from the original file.
     pub file_verified: bool,
+    /// Union of measured source positions for the selected functions.
+    pub code_coverage: Option<Box<CodeCoverage>>,
 }
 
 impl TestReport {
@@ -592,6 +602,9 @@ impl TestReport {
         });
         if self.common_seed().is_none() {
             value["seed_scope"] = json!("default");
+        }
+        if let Some(coverage) = &self.code_coverage {
+            value["code_coverage"] = coverage.json();
         }
         value
     }
@@ -663,6 +676,9 @@ impl TestReport {
                     name, failure.replay
                 ));
             }
+        }
+        if let Some(coverage) = &self.code_coverage {
+            out.push_str(&format!("file {coverage}\n"));
         }
         out.push_str(&format!(
             "seed={} edition={} scope={}: {}\n",
@@ -738,6 +754,7 @@ pub(super) fn target(function: &Function, file: &analyze::File, sample: bool) ->
         uses: function.uses.clone(),
         notes: Vec::new(),
         dst: None,
+        code_coverage: None,
     };
     let contracts = |explicit| {
         if explicit {
