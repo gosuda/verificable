@@ -68,13 +68,29 @@ def validate_campaign(report, code, name, fixed):
     lost = dict(id=key, nth=1, action="lose-response", status="passed" if fixed else "failed")
     if not fixed:
         lost["failed_tests"] = [f"suite 1: {name}"]
+    observation, = report["observations"]
+    fingerprints = {name: report["resume"].get(name) for name in
+                    ("workspace_sha256", "inventory_sha256", "scope_sha256")}
+    calls = observation.get("calls_sha256")
+    check(all(isinstance(s, str) and re.fullmatch("[0-9a-f]{64}", s)
+              for s in [calls, *fingerprints.values()]), "Invalid campaign fingerprint")
+    elapsed = report["timing"]["elapsed_ms"]
+    costs = report["timing"]["attempt_ms"]
+    check(isinstance(costs, list) and len(costs) == 2
+          and all(type(ms) is int and ms >= 0 for ms in [elapsed, *costs])
+          and sum(costs) <= elapsed, "Expected two measured attempts")
     expected = dict(
         sites=[dict(id=key, file="src/lib.rs", function="Store::refund", line=start + 1,
                     end_line=end + 1, write=False, reason=None)],
         original_tests=1, status="tested" if fixed else "failed", exit_code=6 if fixed else 7,
-        summary=dict(discovered=1, held=0, selected=1, attempted=2, injected=2,
+        summary=dict(found=1, eligible=1, discovered=1, held=0, skipped_by_reason={},
+                     selected=1, reached=1, tested=1, planned=2, attempted=2, injected=2,
+                     interrupted=0, remaining=0, unobserved=0,
                      passed=2 if fixed else 1, failed=0 if fixed else 1, not_reached=0, incomplete=0),
-        observations=[dict(id=key, status="observed", calls=1, successful=1)],
+        observations=[dict(id=key, status="observed", calls=1, successful=1, calls_sha256=calls)],
+        remaining=[], unobserved=[], timed_out=False,
+        timing=dict(elapsed_ms=elapsed, attempt_ms=costs),
+        resume=dict(schema=1, checkpointed=False, restored_attempts=0, **fingerprints),
         attempts=[dict(id=key, nth=1, action="fail", status="passed"), lost],
     )
     # Compare JSON types too. In Python, True == 1 and False == 0.
