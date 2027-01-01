@@ -1,4 +1,8 @@
 //! Exercise the same generated Rust and v1 recordings as a direct file test.
+#[cfg(any(unix, windows))]
+#[path = "multiple/recorded.rs"]
+mod recorded;
+
 use serde_json::json;
 use verificable::{
     Error,

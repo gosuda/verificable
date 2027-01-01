@@ -1,15 +1,16 @@
 //! Compile the caller's source once. Every case runs in a fresh process
 //! and must return an explicit verdict, even if its exit status is zero.
 use super::{
-    Edition, Error, Outcome, Report, digest, evidence,
+    Edition, Error, Outcome, Report, digest, evidence, import,
     store::{Case, Test, arguments},
 };
 use crate::{
     process::Runner,
     testing::{
-        Class, Method, MethodStatus, Tester, analyze, generic,
+        Class, Failure, Method, MethodStatus, Tester, analyze, generic,
         harness::choices,
         program::{self, Flavor},
+        run::Executable,
     },
 };
 use serde_json::Value;
@@ -96,12 +97,74 @@ pub(super) fn run(
 }
 
 #[derive(PartialEq)]
-pub(super) struct Observation {
+pub(in crate::testing) struct Observation {
     pub input: BTreeMap<String, String>,
     pub failure: Option<(String, String, Option<String>)>,
+    // Only a custom search needs the current hook location. It is never
+    // part of the stored v1 digest or the public failure format.
+    pub site: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::testing) enum Confirmation {
+    Confirmed,
+    Changed,
+    Missing,
+}
+
+pub(in crate::testing) struct Witness {
+    pub failure: Failure,
+    site: Option<String>,
+    pub confirmation: Confirmation,
+}
+
+impl Witness {
+    pub fn cause(&self) -> (&'static str, Option<String>) {
+        (self.failure.kind.as_str(), self.site.clone())
+    }
+
+    pub fn confirms(&self, other: &Self) -> bool {
+        let (a, b) = (&self.failure, &other.failure);
+        a.reproduced
+            && a.replay == b.replay
+            && a.kind == b.kind
+            && self.site == other.site
+            && a.input == b.input
+            && a.message == b.message
+            && a.result == b.result
+    }
 }
 
 impl Observation {
+    // Record the candidate before propagating an error from its check.
+    // Neither a failed reduction nor an interrupted replay proves a shrink.
+    pub fn witness(
+        self,
+        replay: String,
+        shrunk: bool,
+        check: &Result<Confirmation, Error>,
+    ) -> Result<Witness, Error> {
+        let (kind, message, result) = self.failure.ok_or_else(evidence)?;
+        let kind = import::file_kind(&kind).ok_or_else(evidence)?;
+        let confirmation = check.as_ref().copied().unwrap_or(Confirmation::Missing);
+        let reproduced = confirmation == Confirmation::Confirmed;
+        Ok(Witness {
+            failure: Failure {
+                kind,
+                method: Method::Pbt,
+                message,
+                input: self.input.into_iter().collect(),
+                result,
+                order: Vec::new(),
+                replay,
+                shrunk: reproduced && shrunk,
+                reproduced,
+            },
+            site: self.site,
+            confirmation,
+        })
+    }
+
     pub fn outcome(&self, input: &str, failure: &str) -> Outcome {
         if digest(&self.input) != input {
             return Outcome::Stale;
@@ -112,6 +175,34 @@ impl Observation {
             Some(_) => Outcome::DifferentFailure,
         }
     }
+
+    fn located(&self) -> bool {
+        self.failure.as_ref().is_none_or(|(kind, _, _)| {
+            !kind.ends_with("_panicked") || self.site.as_ref().is_some_and(|s| !s.is_empty())
+        })
+    }
+
+    /// Use the same executable, seed, exact tape and hook for a stored
+    /// candidate and for the witness left by the generator's reduction.
+    pub fn confirm(
+        &self,
+        native: &Executable<'_>,
+        tape: &str,
+        repeated: bool,
+    ) -> Result<Confirmation, Error> {
+        if !self.located() {
+            return Ok(Confirmation::Missing);
+        }
+        if !repeated {
+            return Ok(Confirmation::Changed);
+        }
+        let again = Replay::Confirm(native.seed).observe(native.runner, &native.program, tape)?;
+        Ok(match again {
+            Some(other) if !other.located() => Confirmation::Missing,
+            Some(other) if other == *self => Confirmation::Confirmed,
+            _ => Confirmation::Changed,
+        })
+    }
 }
 
 // Both permanent regressions and private examples require exact consumption
@@ -119,6 +210,7 @@ impl Observation {
 pub(super) enum Replay {
     Regression,
     Example(usize),
+    Confirm(u64),
 }
 
 impl Replay {
@@ -128,9 +220,11 @@ impl Replay {
         executable: &Path,
         token: &str,
     ) -> Result<Option<Observation>, Error> {
-        let (stage, index, limit) = match self {
-            Self::Regression => ("corpus", 0, u64::MAX),
-            Self::Example(index) => ("examples", index, 16 * 1024 * 1024),
+        const MAX_OUTPUT: u64 = 16 * 1024 * 1024;
+        let (stage, index, limit, command, seed) = match self {
+            Self::Regression => ("corpus", 0, u64::MAX, "corpus", 0),
+            Self::Example(index) => ("examples", index, MAX_OUTPUT, "corpus", 0),
+            Self::Confirm(seed) => ("confirmation", 0, MAX_OUTPUT, "confirm", seed),
         };
         let evidence = || Error::Evidence(format!("could not confirm the {stage} replay result"));
         let sink = NamedTempFile::new_in(runner.dir)?;
@@ -145,8 +239,8 @@ impl Replay {
             &[
                 &index.to_string(),
                 &format!("../{name}"),
-                "0",
-                "corpus",
+                &seed.to_string(),
+                command,
                 token,
             ],
         )?;
@@ -174,9 +268,12 @@ impl Replay {
             _ => return Err(evidence()),
         }
         let failure = last.get_mut("failure").ok_or_else(evidence)?.take();
-        Ok(Some(Observation {
+        let result = Observation {
             input: serde_json::from_value(last["input"].take()).map_err(|_| evidence())?,
             failure: serde_json::from_value(failure).map_err(|_| evidence())?,
-        }))
+            site: serde_json::from_value(last["site"].take()).map_err(|_| evidence())?,
+        };
+        runner.remaining(stage)?;
+        Ok(Some(result))
     }
 }

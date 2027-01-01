@@ -11,7 +11,7 @@ pub use objectives::{Objectives, Score};
 
 use super::{
     Class, Edition, Failure, Generation, Method, MethodStatus, Status, TestReport, Tester, analyze,
-    corpus::examples::{Database, Prime, Summary},
+    corpus::examples::{Confirmation, Database, History, Snapshot, Summary, Witness},
     generic, program,
     run::Executable,
 };
@@ -33,7 +33,7 @@ pub struct MultipleReport {
     pub report: TestReport,
     /// The requested number of confirmed failures.
     pub limit: usize,
-    /// Confirmed counterexamples in order of discovery, including the first.
+    /// Confirmed counterexamples, fresh ones first, then distinct saved causes.
     pub failures: Vec<Failure>,
     /// Candidates that changed during reduction or in a fresh process.
     pub unstable: Vec<Failure>,
@@ -137,62 +137,81 @@ impl MultipleReport {
         out
     }
 
-    // Never merge historical inputs into a sample's frequencies or claim
-    // that two old recordings still reach distinct sites after an edit.
-    fn history(&mut self, mut prime: Prime) {
-        let mut may_save = self.report.error.is_none();
-        if may_save && let Err(error) = prime.validate() {
-            may_save = false;
-            if self.failures.is_empty() && prime.failures.is_empty() {
-                self.error(error);
-            }
+    fn record(&mut self, witness: Witness) {
+        match witness.confirmation {
+            Confirmation::Confirmed => self.failures.push(witness.failure),
+            Confirmation::Changed => self.unstable.push(witness.failure),
+            Confirmation::Missing => self.unconfirmed.push(witness.failure),
         }
-        for failure in &self.failures {
-            if may_save {
-                match prime.save(&failure.replay, &failure.json()) {
-                    Ok(saved) => prime.summary.saved += usize::from(saved),
-                    Err(_) => prime.summary.not_saved += 1,
-                }
-            } else {
-                prime.summary.not_saved += 1;
+    }
+
+    // Prefer the generator's reduced witness. An edit can make several
+    // different tapes reach one site. A replay must never appear twice,
+    // even when a fresh run on that tape reached a different site.
+    fn merge_history(&mut self, history: History, mut seen: events::Sites) -> usize {
+        let fresh = self.failures.len();
+        for item in history.failures {
+            let failure = &item.failure;
+            let cause = item.cause();
+            // An unstable input says nothing about a different, repeatable
+            // witness at the same location.
+            if (failure.reproduced && self.failures.len() == self.limit)
+                || self
+                    .failures
+                    .iter()
+                    .chain(&self.unstable)
+                    .chain(&self.unconfirmed)
+                    .any(|other| other.replay == failure.replay)
+                || seen.get(&cause).is_some_and(|previous| {
+                    *previous == Confirmation::Confirmed || !failure.reproduced
+                })
+            {
+                continue;
             }
+            seen.insert(cause, item.confirmation);
+            self.record(item);
         }
-        self.examples = prime.summary;
-        let (confirmed, mut unstable) = prime
-            .failures
-            .into_iter()
-            .partition::<Vec<_>, _>(|f| f.reproduced);
-        if self.failures.is_empty()
-            && let Some(failure) = confirmed.into_iter().next()
+        self.from_example = fresh == 0 && !self.failures.is_empty();
+        fresh
+    }
+
+    fn save(&mut self, snapshot: &Snapshot, fresh: usize) {
+        if self.report.error.is_none()
+            && let Err(error) = snapshot.validate()
         {
-            self.from_example = true;
-            self.report.targets[0].failure = Some(failure.clone());
-            self.failures.push(failure);
-            if self.report.error.is_none() {
-                self.report.targets[0].status = Status::Failed;
-                self.report.targets[0].methods[0].status = MethodStatus::Failed;
+            self.error(error);
+        }
+        if self.report.error.is_some() {
+            self.examples.not_saved += fresh;
+            return;
+        }
+        for failure in &self.failures[..fresh] {
+            match snapshot.save(&self.report, &failure.replay, &failure.json()) {
+                Ok(saved) => self.examples.saved += usize::from(saved),
+                Err(_) => self.examples.not_saved += 1,
             }
         }
-        if !unstable.is_empty() {
-            self.unstable.append(&mut unstable);
-            let target = &mut self.report.targets[0];
-            if target.status == Status::Tested {
-                target.status = Status::Incomplete;
-                target.methods[0].status = MethodStatus::Missing;
-                target.methods[0].reason = Some("a saved failure did not reproduce".into());
-            }
+        if let Err(error) = snapshot.remaining() {
+            self.error(error);
         }
     }
 
     fn error(&mut self, error: Error) {
-        self.report.error = Some(error);
         let target = &mut self.report.targets[0];
-        target.status = Status::Incomplete;
-        target.methods[0].status = MethodStatus::Missing;
+        if matches!(error, Error::Timeout(_)) {
+            target.status = Status::TimedOut;
+            target.methods[0].status = MethodStatus::TimedOut;
+        } else {
+            target.status = Status::Incomplete;
+            target.methods[0].status = MethodStatus::Missing;
+        }
+        self.report.error = Some(error);
     }
 
     fn finish(&mut self, cases: usize, outcome: Result<(), Error>) {
-        self.report.error = outcome.err();
+        if let Err(error) = outcome {
+            self.error(error);
+        }
         generic::finish(&mut self.report);
         let target = &mut self.report.targets[0];
         if target.name.contains("::<") {
@@ -210,13 +229,10 @@ impl MultipleReport {
         if target.generation.is_some() && run.guided == 0 {
             target.generation = Some(Generation::Filter);
         }
-        if matches!(self.report.error, Some(Error::Timeout(_))) {
-            run.status = MethodStatus::TimedOut;
-            target.status = Status::TimedOut;
-        } else if self.report.error.is_some() {
-            run.status = MethodStatus::Missing;
-            target.status = Status::Incomplete;
-        } else if target.failure.is_some() {
+        if self.report.error.is_some() {
+            return;
+        }
+        if target.failure.is_some() {
             run.status = MethodStatus::Failed;
             target.status = Status::Failed;
         } else {
@@ -310,8 +326,9 @@ impl Tester {
 
     /// Like [`Self::sample_with_objectives`], with an optional private
     /// database. Check stored inputs before drawing fresh ones under one
-    /// timeout. If the new search misses every failure, a confirmed old
-    /// input still fails the run. Do not count it toward a distribution.
+    /// timeout. Fresh witnesses come first, followed by confirmed causes
+    /// missed by the new draws, up to the same limit. Only the fresh draws
+    /// contribute to method counts, labels and scores.
     pub fn sample_recorded(
         &self,
         source: &str,
@@ -369,22 +386,18 @@ impl Tester {
         let plan = program::check(root).map_err(Error::Input)?;
         let observation = objectives.compile(&plan.params)?;
         let _entry = Entry::new(Check::Pbt, &target.name, None);
-        let mut history = None;
-        if let Some(db) = database {
-            match db.prime(self, source, function, start) {
-                Ok(prime) if prime.report.error.is_some() => {
-                    result.report = prime.report;
-                    result.examples = prime.summary;
-                    result.unconfirmed = prime.failures;
-                    return Ok(result);
-                }
-                Ok(prime) => history = Some(prime),
-                Err(error) => {
-                    result.error(error);
-                    return Ok(result);
-                }
+        let snapshot = match database
+            .map(|db| db.prepare_search(self, source, &result.report, &selected, start))
+            .transpose()
+        {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                result.error(error);
+                return Ok(result);
             }
-        }
+        };
+        let mut history = History::default();
+        let mut seen = events::Sites::new();
         let mut measurements = None;
         let outcome = self.verifier.workspace(start, |runner| {
             fs::create_dir(runner.dir.join("run"))?;
@@ -399,17 +412,21 @@ impl Tester {
                 observation.as_deref(),
             )?;
             let native = self.direct(runner, &program)?;
-            measurements = events::explore(&native, self.cases, &mut result)?;
+            if let Some(snapshot) = &snapshot {
+                history.replay_saved(snapshot, &native, &mut result.examples, limit)?;
+            }
+            measurements = events::explore(&native, self.cases, &mut result, &history, &mut seen)?;
             Ok(())
         });
+        let fresh = result.merge_history(history, seen);
         result.finish(self.cases, outcome);
-        if let Some(prime) = history {
-            result.history(prime);
-        }
         if result.report.error.is_none()
             && let Err(error) = objectives.attach(&mut result, measurements)
         {
             result.error(error);
+        }
+        if let Some(snapshot) = &snapshot {
+            result.save(snapshot, fresh);
         }
         Ok(result)
     }
