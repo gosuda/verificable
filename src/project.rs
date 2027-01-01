@@ -17,12 +17,15 @@ use std::{
 };
 
 #[cfg(all(test, unix))]
+mod closure;
+#[cfg(all(test, unix))]
 mod isolation;
 #[cfg(unix)]
 mod tactics;
 
 const LOCK: &str = include_str!("../lean/input.lock");
 const MANIFEST: &str = include_str!("../lean/lake-manifest.json");
+const MATHLIB_MODULES: &str = include_str!("../lean/mathlib-modules");
 const HAX_REV: &str = "commit=c11a456ec29ac39154cd5e98bc5a9dab26496b39";
 const LEAN_REV: &str = "611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9";
 // The toolchain and Cargo that hax 0.5.1 always uses to compile the subject.
@@ -533,7 +536,7 @@ fn build_dependencies(
         .map(|path| link_packages(runner, lean, path))
         .transpose()?;
     let mut args = vec!["exe", "cache", "get"];
-    args.extend(include_str!("../lean/mathlib-modules").split_whitespace());
+    args.extend(MATHLIB_MODULES.split_whitespace());
     let writer_lock = lock.as_ref().map(|guard| &guard.file);
     runner.run_with_lock(lean, "mathlib", "lake", &args, writer_lock)?;
     #[cfg(unix)]
