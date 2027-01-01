@@ -5,7 +5,7 @@ Check one rule after each step. **Balance + approved refunds = ₩10,000.**
 
 [Watch the 24-second GIF](refunds.gif) or play the [asciicast](refunds.cast)
 locally in a terminal at least 56 columns wide and 13 rows tall.
-Run the commands from the root of the [0.6.0 checkout](https://github.com/gosuda/verificable/tree/v0.6.0)
+Run the commands from the root of the [0.7.0 checkout](https://github.com/gosuda/verificable/tree/v0.7.0)
 with Rust 1.89 or later, Lean 4.36.0 and Lake.
 
 ```sh
@@ -14,10 +14,14 @@ asciinema play demo/asciinema/refunds/refunds.cast
 
 ## Read the first failing schedule
 
+The first frame shows both reads from the saved split load/store replay.
+Watch the last two rows appear as A writes, then B. The next scenes
+compare real threads, the proofs and single-call tests, and all 14 schedules.
+
 | Step | A's saved balance | B's saved balance | Account balance | Approved so far |
 | --- | ---: | ---: | ---: | ---: |
-| Start | — | — | ₩10,000 | ₩0 |
-| `A.load` | ₩10,000 | — | ₩10,000 | ₩0 |
+| Start | - | - | ₩10,000 | ₩0 |
+| `A.load` | ₩10,000 | - | ₩10,000 | ₩0 |
 | `B.load` | ₩10,000 | ₩10,000 | ₩10,000 | ₩0 |
 | `A.store` | ₩10,000 | ₩10,000 | ₩3,000 | ₩7,000 |
 | `B.store` | ₩10,000 | ₩10,000 | **₩3,000** | **₩14,000** |
@@ -140,7 +144,7 @@ These runs leave OS scheduling, weak memory and real sockets outside their scope
   refunds. CAS and the mutex each approve one. All three leave ₩3,000.
 - **Rust contract.** Check the LLM's [draft](../../seller-balance/policy.rs)
   against the seller's rules. The pure `next_balance` calculation has
-  21 goals and one contract theorem with no precondition. Verificable 0.6.0
+  21 goals and one contract theorem with no precondition. Verificable 0.7.0
   also [checks the translation](../../../README.md#how-lean-checks-the-translation)
   of the body and postcondition against a model of the original Rust.
 - **Property tests.** The [Rust wrappers](../../seller-balance/balance.rs)
@@ -189,8 +193,10 @@ python3 demo/asciinema/refunds/record.py --check
 python3 demo/asciinema/refunds/record.py
 ```
 
-`--check` compares a fresh run with the committed cast byte for byte.
-Without it, [the script](record.py) rebuilds both assets. It checks exit
+`--check` disables Verificable result reuse and compares a fresh cast
+with the committed one after normalizing CRLF. It checks the cast and GIF
+against [SHA256SUMS](SHA256SUMS) without a renderer. Without `--check`,
+[the script](record.py) rebuilds both assets and their checksums. It checks exit
 codes, proof and test results, all schedule rows and the saved states
 against the replay. It formats selected values into an output-only
 [asciicast v2](https://docs.asciinema.org/manual/asciicast/v2/).
