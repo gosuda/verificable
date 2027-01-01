@@ -114,19 +114,46 @@ fn never_follow_a_record_symlink_or_replace_its_destination() {
 fn concurrent_successes_leave_one_whole_record() {
     let scratch = crate::Workspace::create(None).unwrap();
     let path = storage::path(scratch.dir(), [7; 32]);
+    let start = std::sync::Barrier::new(4);
     std::thread::scope(|thread| {
         for n in 0..4 {
             let path = &path;
+            let start = &start;
             thread.spawn(move || {
-                storage::write(path, &json!([n, n])).unwrap();
-                if let Some(v) = storage::read(path) {
-                    assert_eq!(v[0], v[1]);
+                start.wait();
+                for _ in 0..8 {
+                    storage::write(path, &json!([n, n])).unwrap();
+                    if let Some(v) = storage::read(path) {
+                        assert_eq!(v[0], v[1]);
+                    }
                 }
             });
         }
     });
     let value = storage::read(&path).unwrap();
-    assert_eq!(value[0], value[1]);
+    assert!((0..4).any(|n| value == json!([n, n])));
+    assert_eq!(fs::read_dir(scratch.dir()).unwrap().count(), 1);
+}
+
+#[cfg(windows)]
+#[test]
+fn an_exclusive_reader_preserves_the_old_record_on_persistent_contention() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let scratch = crate::Workspace::create(None).unwrap();
+    let path = storage::path(scratch.dir(), [8; 32]);
+    storage::write(&path, &json!("before")).unwrap();
+    let reader = fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(&path)
+        .unwrap();
+    assert!(storage::write(&path, &json!("after")).is_err());
+    drop(reader);
+    assert_eq!(storage::read(&path), Some(json!("before")));
+    assert_eq!(fs::read_dir(scratch.dir()).unwrap().count(), 1);
+    storage::write(&path, &json!("after")).unwrap();
+    assert_eq!(storage::read(&path), Some(json!("after")));
 }
 
 #[test]

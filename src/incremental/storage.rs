@@ -190,6 +190,20 @@ pub(super) fn write(path: &Path, data: &Value) -> io::Result<()> {
     let mut tmp = NamedTempFile::new_in(dir)?;
     tmp.write_all(&bytes)?;
     tmp.flush()?;
-    tmp.persist(path).map_err(|e| e.error)?;
+    // Close the writer before publishing. On Windows even a short-lived
+    // reader can block replacement with ACCESS_DENIED or SHARING_VIOLATION.
+    let mut pending = tmp.into_temp_path();
+    let mut delays = [1, 2, 4, 8, 16, 32].into_iter();
+    while let Err(failure) = pending.persist(path) {
+        if cfg!(windows)
+            && matches!(failure.error.raw_os_error(), Some(5 | 32))
+            && let Some(ms) = delays.next()
+        {
+            pending = failure.path;
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        } else {
+            return Err(failure.error);
+        }
+    }
     Ok(())
 }
