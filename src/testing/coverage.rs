@@ -1,6 +1,7 @@
 //! Optional LLVM measurements for native generated inputs. Only the original
 //! source ranges of the selected functions count. No measurement decides
 //! whether a test passed or whether a proof is required.
+mod contracts;
 mod llvm;
 mod mapping;
 
@@ -113,6 +114,7 @@ impl CodeCoverage {
             }
         }
         if !project {
+            hits.include_calls();
             totals = hits.totals();
             if totals.lines.total > 0 {
                 result.hits = Some(hits);

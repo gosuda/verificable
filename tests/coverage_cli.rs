@@ -170,6 +170,100 @@ fn missing(coverage: &Value, status: &str, reason: &str) {
 }
 
 #[test]
+fn a_contract_call_cannot_cover_the_branch_excluded_by_requires() {
+    if !available() {
+        return;
+    }
+    let source = SOURCE.replace("result > 0", "result > 0 && adjust(127) == 128");
+    let example = Example::new(&source);
+    let baseline = example.json(&["input.rs"], 6);
+    let result = example.json(&["--coverage", "--lcov", "contract.info", "input.rs"], 6);
+    let adjust = target(&result, "adjust");
+    assert_eq!(adjust["methods"], target(&baseline, "adjust")["methods"]);
+    assert_eq!(adjust["methods"][0]["inputs"], 255);
+    for row in [adjust, &result] {
+        missing(&row["code_coverage"], "incomplete", "contract");
+    }
+    assert_eq!(result["lcov"]["status"], "not_written");
+    assert!(!example.path.join("contract.info").exists());
+}
+
+#[test]
+fn file_and_lcov_include_calls_between_measured_targets_only() {
+    if !available() {
+        return;
+    }
+    let source = include_str!("coverage/helper.rs");
+    let example = Example::new(source);
+    let args = ["--coverage", "--cases", "24", "input.rs"];
+    let result = example.json(&[&["--lcov", "hits.info"][..], &args].concat(), 6);
+    let helper = target(&result, "helper");
+    assert_eq!(helper["max_length"], 300);
+    assert_eq!(
+        helper["code_coverage"]["uncovered"],
+        json!([{"start":3,"end":4}])
+    );
+    let file = &result["code_coverage"];
+    assert_eq!(file["status"], "measured", "{result}");
+    assert_eq!(file["uncovered"], json!([]));
+    for kind in ["lines", "regions"] {
+        assert_eq!(file[kind]["covered"], file[kind]["total"]);
+    }
+    let trace = fs::read_to_string(example.path.join("hits.info")).unwrap();
+    assert!(trace.contains("DA:3,256\nDA:4,256\n"), "{trace}");
+
+    // Selecting the caller alone cannot put an unselected helper into LCOV.
+    let one = example.json(
+        &[&["--function", "caller", "--lcov", "one.info"][..], &args].concat(),
+        6,
+    );
+    assert_eq!(
+        one["code_coverage"],
+        target(&one, "caller")["code_coverage"]
+    );
+    let trace = fs::read_to_string(example.path.join("one.info")).unwrap();
+    assert!(!trace.contains("DA:3,"), "{trace}");
+}
+
+#[test]
+fn a_contract_only_helper_visit_does_not_enter_the_file_or_lcov() {
+    if !available() {
+        return;
+    }
+    let source = include_str!("coverage/helper.rs").replace(
+        "pub fn caller(x: i8) -> usize {\n    helper(&[x as u8; 301])",
+        "#[hax_lib::requires(helper(&[0; 301]) == 99)]\npub fn caller(x: i8) -> i8 {\n    x",
+    );
+    let example = Example::new(&source);
+    let result = example.json(
+        &[
+            "--coverage",
+            "--cases",
+            "24",
+            "--lcov",
+            "partial.info",
+            "input.rs",
+        ],
+        6,
+    );
+    let helper = &target(&result, "helper")["code_coverage"];
+    assert_eq!(helper["status"], "measured", "{result}");
+    missing(
+        &target(&result, "caller")["code_coverage"],
+        "incomplete",
+        "contract",
+    );
+    let file = &result["code_coverage"];
+    assert_eq!(file["status"], "incomplete");
+    assert_eq!(file["lines"], helper["lines"]);
+    assert_eq!(file["uncovered"], json!([{"start":3,"end":4}]));
+    assert_eq!(result["lcov"]["status"], "written");
+    let trace = fs::read_to_string(example.path.join("partial.info")).unwrap();
+    assert!(trace.contains("DA:3,0\nDA:4,0\n"), "{trace}");
+    assert!(!trace.contains("DA:11,"), "{trace}");
+}
+
+#[test]
 fn mixed_file_keeps_proof_and_miri_separate_and_deduplicates_physical_lines() {
     if !available() {
         return;
@@ -295,6 +389,7 @@ pub fn succeeds(x: i8) -> i8 { x }
     missing(&crashed["code_coverage"], "incomplete", "crashed");
     assert_eq!(report["code_coverage"]["status"], "incomplete");
     if available() {
+        assert_eq!(report["lcov"]["status"], "written");
         assert_eq!(
             target(&report, "succeeds")["code_coverage"]["status"],
             "measured"
@@ -418,7 +513,14 @@ fn project_counts_each_source_path_once_and_keeps_equal_line_numbers_distinct() 
     assert_eq!(trace.matches("SF:left.rs\n").count(), 1, "{trace}");
     assert_eq!(trace.matches("SF:right.rs\n").count(), 1, "{trace}");
     assert_eq!(trace.matches("DA:6,0\n").count(), 2);
-    let text = String::from_utf8(example.run(&["--coverage"], 6).stdout).unwrap();
+    let output = example.run(&["--coverage", "--verbose"], 6);
+    let log = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(log.matches("[test-build]").count(), 2, "{log}");
+    assert!(
+        log.rfind("[test-build]").unwrap() < log.find("[coverage-libdir]").unwrap(),
+        "{log}"
+    );
+    let text = String::from_utf8(output.stdout).unwrap();
     let summary = text
         .lines()
         .find(|line| line.starts_with("project code_coverage "))
@@ -477,7 +579,7 @@ fn export_never_overwrites_a_file_or_changes_the_exit_code() {
 }
 
 #[cfg(unix)]
-fn with_rustc_probe(example: &Example, probe: &str) -> Output {
+fn with_rustc_probe(example: &Example, probe: &str, args: &[&str]) -> Output {
     use std::os::unix::fs::PermissionsExt;
     let compiler = Command::new("rustc")
         .args(["--print", "sysroot"])
@@ -498,16 +600,44 @@ fn with_rustc_probe(example: &Example, probe: &str) -> Output {
     example
         .command()
         .env("PATH", env::join_paths(dirs).unwrap())
-        .args([
-            "--coverage",
-            "--lcov",
-            "none.info",
-            "--json",
-            "--verbose",
-            "input.rs",
-        ])
+        .args(["--coverage", "--lcov", "none.info", "--json", "--verbose"])
+        .args(args)
         .output()
         .unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stalled_coverage_build_cannot_turn_a_passing_test_into_a_timeout() {
+    if !available() {
+        return;
+    }
+    let example = Example::new(SOURCE);
+    let baseline = example.json(&["--timeout", "20", "input.rs"], 6);
+    let output = with_rustc_probe(
+        &example,
+        r#"for arg in "$@"; do if [ "$arg" = instrument-coverage ]; then sleep 21; exit 1; fi; done"#,
+        &["--timeout", "20", "input.rs"],
+    );
+    assert_eq!(output.status.code(), Some(6), "{output:?}");
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["exit_code"], 6);
+    assert!(result["error"].is_null());
+    assert_eq!(
+        result["targets"][0]["methods"],
+        baseline["targets"][0]["methods"]
+    );
+    for row in [&result, &result["targets"][0]] {
+        missing(&row["code_coverage"], "incomplete", "timed out");
+    }
+    let log = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(log.matches("[test-build]").count(), 1, "{log}");
+    assert!(
+        log.find("[test-build]").unwrap() < log.find("[coverage-build]").unwrap(),
+        "{log}"
+    );
+    assert_eq!(result["lcov"]["status"], "not_written");
+    assert!(!example.path.join("none.info").exists());
 }
 
 #[cfg(unix)]
@@ -519,6 +649,7 @@ fn absent_llvm_tools_still_run_the_ordinary_program_and_give_install_advice() {
     let output = with_rustc_probe(
         &example,
         r#"if [ "$*" = '--print target-libdir' ]; then echo "$PWD/no-tools/lib"; exit 0; fi"#,
+        &["input.rs"],
     );
     assert_eq!(output.status.code(), Some(6), "{output:?}");
     let result: Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -547,6 +678,7 @@ fn incompatible_llvm_tools_cannot_supply_measurements() {
     let output = with_rustc_probe(
         &example,
         r#"if [ "$*" = '-vV' ] && [ -f coverage-libdir.log ]; then echo 'LLVM version: 0.0.0'; exit 0; fi"#,
+        &["input.rs"],
     );
     assert_eq!(output.status.code(), Some(6), "{output:?}");
     let result: Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -556,7 +688,7 @@ fn incompatible_llvm_tools_cannot_supply_measurements() {
 
 #[cfg(unix)]
 #[test]
-fn a_compiler_without_profiler_support_falls_back_without_losing_the_test() {
+fn a_compiler_without_profiler_support_keeps_the_ordinary_result() {
     if !available() {
         return;
     }
@@ -564,6 +696,7 @@ fn a_compiler_without_profiler_support_falls_back_without_losing_the_test() {
     let output = with_rustc_probe(
         &example,
         "for arg in \"$@\"; do if [ \"$arg\" = instrument-coverage ]; then exit 1; fi; done",
+        &["input.rs"],
     );
     assert_eq!(output.status.code(), Some(6), "{output:?}");
     let result: Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -577,7 +710,7 @@ fn a_compiler_without_profiler_support_falls_back_without_losing_the_test() {
     assert!(!example.path.join("none.info").exists());
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(
-        stderr.contains("[coverage-build]") && stderr.contains("[test-build]"),
+        stderr.find("[test-build]").unwrap() < stderr.find("[coverage-build]").unwrap(),
         "{stderr}"
     );
 }
@@ -610,6 +743,15 @@ pub fn combine(x: i32, y: i32) -> i32 {
         let path = example.path.join(dir);
         let events = fs::read_to_string(path.join("events.jsonl")).unwrap();
         assert!(events.contains("\"event\":\"case\""));
+        assert!(path.join("test.log").is_file());
+        let measured = path.join("coverage-events.jsonl");
+        if flags.is_empty() {
+            assert!(!measured.exists());
+            assert!(!path.join("coverage-test.log").exists());
+        } else {
+            assert_eq!(fs::read_to_string(measured).unwrap(), events);
+            assert!(path.join("coverage-test.log").is_file());
+        }
         assert!(!report.to_string().contains(path.to_str().unwrap()));
         (report, events)
     };
@@ -632,6 +774,61 @@ pub fn combine(x: i32, y: i32) -> i32 {
             .join("profiled/direct/coverage/0/0.profraw")
             .is_file()
     );
+}
+
+#[test]
+fn different_accepted_inputs_or_a_new_failure_invalidate_only_the_measurement() {
+    if !available() {
+        return;
+    }
+    // The two enumerations both accept 255 values, but reject different
+    // inputs. The other targets fail only in the optional process.
+    let example = Example::new(
+        r#"
+#[hax_lib::requires(if std::env::args().any(|a| a == "measure") { x != 0 } else { x != 127 })]
+pub fn different(x: i8) -> i8 { x }
+pub fn quit(x: i8) -> i8 {
+    if std::env::args().any(|a| a == "measure") { std::process::exit(19); }
+    x
+}
+pub fn fails(x: i8) -> i8 {
+    if std::env::args().any(|a| a == "measure") { panic!("new failure"); }
+    x
+}
+"#,
+    );
+    let baseline = example.json(&["input.rs"], 6);
+    let result = example.json(
+        &[
+            "--coverage",
+            "--lcov",
+            "none.info",
+            "--keep",
+            "logs",
+            "input.rs",
+        ],
+        6,
+    );
+    for (name, reason) in [
+        ("different", "input events"),
+        ("quit", "did not complete"),
+        ("fails", "input events"),
+    ] {
+        let measured = target(&result, name);
+        assert_eq!(measured["methods"], target(&baseline, name)["methods"]);
+        assert_eq!(measured["status"], "tested");
+        assert!(measured["failure"].is_null());
+        missing(&measured["code_coverage"], "incomplete", reason);
+    }
+    assert_eq!(target(&result, "different")["methods"][0]["inputs"], 255);
+    missing(&result["code_coverage"], "incomplete", "instrumented");
+    assert!(result["error"].is_null());
+    assert_eq!(result["lcov"]["status"], "not_written");
+    assert!(!example.path.join("none.info").exists());
+    // The last optional run ended at its first failure without shrinking.
+    let events = fs::read_to_string(example.path.join("logs/coverage-events.jsonl")).unwrap();
+    assert_eq!(events.lines().count(), 1, "{events}");
+    assert!(events.contains("\"event\":\"case\""));
 }
 
 #[test]
@@ -697,4 +894,41 @@ pub async fn count(seen: &Mutex<u32>) {
         assert!(dir.join(format!("{i}.profraw")).is_file());
     }
     assert!(dir.join("merged.profdata").is_file());
+}
+
+#[test]
+fn a_non_send_future_without_waits_counts_only_its_pbt_profile() {
+    if !available() {
+        return;
+    }
+    let example = Example::new(
+        r"use std::cell::RefCell;
+#[hax_lib::ensures(|r| r == item)]
+pub async fn alone(log: &RefCell<Vec<u8>>, item: u8) -> u8 {
+    log.borrow_mut().push(item);
+    *log.borrow().last().unwrap()
+}
+",
+    );
+    let result = example.json(
+        &[
+            "--coverage",
+            "--cases",
+            "24",
+            "--lcov",
+            "alone.info",
+            "input.rs",
+        ],
+        6,
+    );
+    let alone = target(&result, "alone");
+    assert_eq!(alone["methods"][0]["inputs"], 24);
+    assert_eq!(alone["methods"][1]["status"], "not_applicable");
+    assert_eq!(alone["methods"][2]["status"], "not_applicable");
+    let coverage = &alone["code_coverage"];
+    assert_eq!(coverage["status"], "measured", "{result}");
+    assert_eq!(coverage["methods"], json!(["pbt"]));
+    assert_eq!(coverage["uncovered"], json!([]));
+    let trace = fs::read_to_string(example.path.join("alone.info")).unwrap();
+    assert!(trace.contains("DA:4,24\n"), "{trace}");
 }

@@ -2,7 +2,7 @@
 //! items were blanked in place. Check both ends of each half-open code region
 //! against the target so adjacent functions on one line remain distinct.
 use super::{Count, Span, Totals};
-use crate::testing::{TestTarget, analyze::File};
+use crate::testing::TestTarget;
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,
@@ -19,6 +19,9 @@ struct Region {
 pub(super) struct Hits {
     pub lines: BTreeMap<usize, u64>,
     regions: BTreeMap<Region, u64>,
+    // Positive visits outside this target. These must never introduce a
+    // region into the denominator or change another target's own report.
+    calls: BTreeMap<Region, u64>,
 }
 
 impl Hits {
@@ -37,6 +40,24 @@ impl Hits {
     pub fn merge(&mut self, other: &Self) {
         for (&region, &count) in &other.regions {
             self.add(region, count);
+        }
+        for (&region, &count) in &other.calls {
+            self.call(region, count);
+        }
+    }
+
+    fn call(&mut self, region: Region, count: u64) {
+        let hits = self.calls.entry(region).or_default();
+        *hits = (*hits).max(count);
+    }
+
+    // Only after collecting all measured targets do we know which helper
+    // regions are in scope. Match the full span, even on a shared line.
+    pub fn include_calls(&mut self) {
+        for (region, count) in std::mem::take(&mut self.calls) {
+            if self.regions.contains_key(&region) {
+                self.add(region, count);
+            }
         }
     }
 
@@ -101,14 +122,13 @@ pub(super) struct Source {
 }
 
 impl Source {
-    pub fn new(file: &File) -> Self {
-        let starts = file
-            .text
-            .match_indices('\n')
-            .map(|(i, _)| file.offset + i + 1);
+    pub fn new(source: &str, offset: usize) -> Self {
+        // The original text still includes the BOM. Only the first line
+        // needs an adjustment to the byte position of its first column.
+        let starts = source.match_indices('\n').map(|(i, _)| i + 1);
         Self {
-            lines: std::iter::once(file.offset).chain(starts).collect(),
-            end: file.text.len() + file.offset,
+            lines: std::iter::once(offset).chain(starts).collect(),
+            end: source.len(),
         }
     }
 
@@ -145,8 +165,13 @@ impl Source {
                 };
                 let start = self.offset(region.start)?;
                 let end = self.offset(region.end)?;
-                if target.start <= start && start < end && end <= target.end {
+                if start >= end {
+                    continue;
+                }
+                if target.start <= start && end <= target.end {
                     hits.add(region, count);
+                } else if count > 0 {
+                    hits.call(region, count);
                 }
             }
         }
@@ -163,7 +188,8 @@ mod tests {
     use serde_json::{Value, json};
 
     fn read(regions: Value) -> Option<Hits> {
-        let file = analyze::analyze("fn f() {\n    1;\n}\nfn g() {}").unwrap();
+        let source = "fn f() {\n    1;\n}\nfn g() {}";
+        let file = analyze::analyze(source).unwrap();
         let target = report::target(&file.functions[0], &file, true);
         let data = json!({
             "type": "llvm.coverage.json.export",
@@ -172,7 +198,7 @@ mod tests {
                 "regions": regions
             }]}]
         });
-        Source::new(&file).read(data.to_string().as_bytes(), Path::new(""), &target)
+        Source::new(source, file.offset).read(data.to_string().as_bytes(), Path::new(""), &target)
     }
 
     #[test]
@@ -191,6 +217,39 @@ mod tests {
         assert_eq!(hits.totals().regions.total, 2);
         assert_eq!(hits.totals().regions.covered, 1);
         assert_eq!(json!(hits.uncovered()), json!([{"start": 2, "end": 2}]));
+    }
+
+    #[test]
+    fn helper_visits_match_complete_spans_in_either_source_order() {
+        let mut helper = Hits::default();
+        let first = Region {
+            start: (4, 1),
+            end: (4, 9),
+        };
+        let second = Region {
+            start: (4, 10),
+            end: (4, 18),
+        };
+        helper.add(first, 0);
+        helper.add(second, 0);
+        let caller = read(json!([
+            [1, 1, 2, 1, 1, 0, 0, 0],
+            [4, 1, 4, 9, 3, 0, 0, 0],
+            [4, 1, 4, 10, 7, 0, 0, 0]
+        ]))
+        .unwrap();
+        for rows in [[&caller, &helper], [&helper, &caller]] {
+            let mut file = Hits::default();
+            for row in rows {
+                file.merge(row);
+            }
+            file.include_calls();
+            assert_eq!(file.lines, BTreeMap::from([(1, 1), (4, 3)]));
+            assert_eq!(file.regions[&second], 0);
+            assert_eq!(file.totals().regions.total, 3);
+            assert_eq!(file.totals().regions.covered, 2);
+        }
+        assert_eq!(helper.lines[&4], 0);
     }
 
     #[test]
