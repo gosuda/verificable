@@ -84,16 +84,18 @@ fn changes(text: &str, file: &analyze::File, lines: Option<BTreeSet<usize>>) -> 
 
 impl Tester {
     /// For the combined CLI only. No new public proof or testing semantics.
+    /// Include the Cargo baseline in elapsed time. The requested timeout
+    /// remains stable in the property and simulation cache keys.
     #[doc(hidden)]
     pub fn check_workspace(
         &self,
         root: &Path,
+        start: Instant,
         options: Options,
         mut select: impl FnMut(&Path, &str) -> Result<Option<BTreeSet<usize>>, Error>,
         mut record: impl FnMut(WorkspaceMethod, &Path, TestReport, Duration),
     ) -> Result<(), Error> {
         use WorkspaceMethod::*;
-        let start = Instant::now();
         self.validate(None)?;
         let root = canonical(root)?;
         let (project, snapshot) = self.verifier.workspace(start, |runner| {

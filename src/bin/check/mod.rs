@@ -73,11 +73,12 @@ fn baseline(root: &Path, deadline: Instant, json: bool) -> Value {
     }
 }
 
-fn run_methods(root: &Path, opts: &Options, deadline: Instant, methods: &mut Methods) {
+fn run_methods(root: &Path, opts: &Options, start: Instant, methods: &mut Methods) {
+    let deadline = start + opts.timeout;
     let mut tester = Tester {
         prove: true,
         verifier: Verifier {
-            timeout: deadline.saturating_duration_since(Instant::now()),
+            timeout: opts.timeout,
             ..Verifier::default()
         },
         ..Tester::default()
@@ -97,6 +98,7 @@ fn run_methods(root: &Path, opts: &Options, deadline: Instant, methods: &mut Met
     let mut pending = opts.changed_sources();
     if let Err(error) = tester.check_workspace(
         root,
+        start,
         options,
         |path, text| {
             opts.select(path, text, &mut pending)
@@ -170,7 +172,7 @@ pub(super) fn run(args: Vec<OsString>) -> Result<(), (u8, String)> {
     } else if Instant::now() >= deadline {
         methods.skip_all(124, "no time left in the shared budget");
     } else {
-        run_methods(&root, &opts, deadline, &mut methods);
+        run_methods(&root, &opts, start, &mut methods);
     }
     let code = methods.print(&opts, cargo, start.elapsed());
     if code == 0 {

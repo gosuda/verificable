@@ -187,6 +187,31 @@ fn a_counterexample_survives_a_missing_prover_and_does_not_skip_the_campaigns() 
 
 #[cfg(unix)]
 #[test]
+fn a_shared_deadline_preserves_the_requested_budget_across_baselines() {
+    let p = Project::new("pub fn same(n:i8)->i8{n}\n#[test] fn smoke(){assert_eq!(same(1),1);}\n");
+    let trial = |seconds| {
+        let data = report(
+            p.without_proof_tools()
+                .args(["--incremental", "--timeout", seconds]),
+            8,
+        );
+        assert_eq!(data["cargo"]["tests"], 1);
+        assert_eq!(data["methods"]["property"]["passed"], 1, "{data}");
+        data["incremental"]["units"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["method"] == "pbt" && row["name"] == "same")
+            .unwrap()["status"]
+            .clone()
+    };
+    assert_eq!(trial("900"), "executed");
+    assert_eq!(trial("900"), "reused");
+    assert_eq!(trial("901"), "executed");
+}
+
+#[cfg(unix)]
+#[test]
 fn a_changed_conditional_module_cannot_disappear_from_a_partial_check() {
     let p = Project::new(
         "#[cfg(unix)] pub mod platform;\npub mod plain;\n#[test] fn t(){ assert_eq!(plain::id(1),1); }\n",
