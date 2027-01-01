@@ -19,6 +19,8 @@ const LEAN_FIX: &str =
     "export PATH=\"$HOME/.elan/bin:$PATH\"\n  elan toolchain install leanprover/lean4:v4.36.0";
 const HAX_FIX: &str = "cargo install --locked --version '=0.5.1' cargo-hax";
 const NO_PROOF: &str = "Local prerequisites only. No proof was run.";
+const GCC_WARNING: &str = "\nwarning: cc on PATH is GCC. On macOS, binaries linked by GCC can abort \
+    instead of catching Rust panics. Verificable uses /usr/bin/cc for its test programs.";
 
 type Output = Result<String, &'static str>;
 
@@ -136,6 +138,21 @@ impl<F: FnMut(&str, &[&str]) -> Output> Checks<F> {
         };
         self.problem(format!("{label} ({reason})"), fix);
         None
+    }
+
+    fn compiler(&mut self, os: &str, native: &'static str) -> &'static str {
+        let cc = self.check(
+            "C compiler",
+            "cc",
+            &["--version"],
+            |s| !s.trim().is_empty(),
+            native,
+        );
+        if os == "macos" && cc.as_deref().is_some_and(is_gcc) {
+            GCC_WARNING
+        } else {
+            ""
+        }
     }
 
     fn rust(&mut self, host: &str) {
@@ -335,12 +352,26 @@ fn hax_version(text: &str) -> bool {
         && commits.next().is_none()
 }
 
+fn is_gcc(version: &str) -> bool {
+    // GCC can report its name as cc, gcc-N or a target-prefixed driver.
+    // Clang can mention a GCC installation later in its output.
+    let banner = version.trim_start().lines().next().unwrap_or_default();
+    let mut words = banner.split(|c: char| !c.is_ascii_alphabetic());
+    !words.clone().any(|word| word.eq_ignore_ascii_case("clang"))
+        && words.any(|word| word.eq_ignore_ascii_case("gcc"))
+}
+
 fn diagnose(
     os: &str,
     arch: &str,
     gnu: bool,
     probe: impl FnMut(&str, &[&str]) -> Output,
 ) -> Result<String, (u8, String)> {
+    let mut checks = Checks {
+        probe,
+        problems: vec![],
+        fixes: vec![],
+    };
     let (host, native, curl) = match (os, arch, gnu) {
         ("linux", "x86_64" | "aarch64", true) => (
             if arch == "x86_64" {
@@ -368,18 +399,19 @@ fn diagnose(
             ));
         }
         _ => {
+            // Intel Macs can run property tests, but have no pinned proof tools.
+            let warning = if (os, arch) == ("macos", "x86_64") {
+                checks.compiler(os, "xcode-select --install")
+            } else {
+                ""
+            };
             return Err((
                 3,
                 format!(
-                    "{NO_PROOF}\nUnsupported proof host {os} {arch}. Use Linux GNU x86_64 or arm64, or macOS arm64."
+                    "{NO_PROOF}\nUnsupported proof host {os} {arch}. Use Linux GNU x86_64 or arm64, or macOS arm64.{warning}"
                 ),
             ));
         }
-    };
-    let mut checks = Checks {
-        probe,
-        problems: vec![],
-        fixes: vec![],
     };
     checks.check(
         "Git",
@@ -388,13 +420,7 @@ fn diagnose(
         |s| s.starts_with("git version "),
         native,
     );
-    checks.check(
-        "C compiler",
-        "cc",
-        &["--version"],
-        |s| !s.trim().is_empty(),
-        native,
-    );
+    let warning = checks.compiler(os, native);
     checks.check(
         "curl for the first Mathlib download",
         "curl",
@@ -404,8 +430,9 @@ fn diagnose(
     );
     checks.rust(host);
     checks.lean();
-    let summary =
-        format!("{NO_PROOF}\nHost {host}. Stable Rust 1.89+ is required. CI uses 1.100.1.");
+    let summary = format!(
+        "{NO_PROOF}\nHost {host}. Stable Rust 1.89+ is required. CI uses 1.100.1.{warning}"
+    );
     if !checks.problems.is_empty() {
         return Err((
             3,
@@ -527,7 +554,22 @@ mod tests {
         }
         assert!(message.contains(concat!("--version =", env!("CARGO_PKG_VERSION"))));
         assert_eq!(fail("linux", "x86_64", false).0, 3);
-        assert_eq!(fail("macos", "x86_64", false).0, 3);
+        assert_eq!(fail("macos", "unknown", false).0, 3);
+    }
+
+    #[test]
+    fn intel_macs_check_only_cc_and_still_refuse_proofs() {
+        for cc in ["cc (GCC) 15.2.0", "Apple clang version 21.0.0"] {
+            let (code, message) = diagnose("macos", "x86_64", false, |program, args| {
+                assert_eq!(program, "cc");
+                assert_eq!(args, ["--version"]);
+                Ok(cc.into())
+            })
+            .unwrap_err();
+            assert_eq!(code, 3);
+            assert!(message.contains("Unsupported proof host macos x86_64"));
+            assert_eq!(message.contains("warning: cc"), cc.contains("GCC"));
+        }
     }
 
     #[test]
@@ -601,7 +643,45 @@ mod tests {
             assert!(report.contains("No proof was run"));
             assert!(!report.contains("verified "));
             assert!(!report.contains("replayed "));
+            assert!(!report.contains("warning: cc"));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gcc_warns_only_on_macos_without_changing_the_result_or_printing_tool_output() {
+        let tmp = fixture();
+        let check = |os, cc: &str, missing_git| {
+            diagnose(os, "aarch64", os == "linux", |p, a| match (p, a) {
+                ("cc", ["--version"]) => Ok(format!("{cc}\nPRIVATE_VALUE")),
+                ("git", _) if missing_git => Err("not found"),
+                _ => installed_tools(tmp.path(), p, a),
+            })
+        };
+        for banner in [
+            "gcc (GCC) 15.2.0",
+            "gcc-16 (Homebrew GCC 16.2.0) 16.2.0",
+            "cc (Homebrew GCC 15.1.0) 15.1.0",
+            "cc (MacPorts gcc14 14.2.0_1) 14.2.0",
+        ] {
+            let report = check("macos", banner, false).unwrap();
+            assert!(report.contains("warning: cc on PATH is GCC"));
+            assert!(report.contains("/usr/bin/cc"));
+            assert!(report.contains("No proof was run"));
+            assert!(!report.contains("PRIVATE_VALUE"));
+            let linux = check("linux", banner, false).unwrap();
+            assert!(!linux.contains("warning: cc"));
+        }
+        let clang = "Apple clang version 21.0.0\nSelected GCC installation: /usr/lib/gcc";
+        assert!(
+            !check("macos", clang, false)
+                .unwrap()
+                .contains("warning: cc")
+        );
+        let (code, message) = check("macos", "gcc (GCC) 15.2.0", true).unwrap_err();
+        assert_eq!(code, 3);
+        assert!(message.contains("warning: cc") && message.contains("Git (not found)"));
+        assert!(!message.contains("PRIVATE_VALUE"));
     }
 
     #[cfg(unix)]

@@ -51,10 +51,8 @@ fn configure_extraction(command: &mut Command, root: &Path) {
         .env("CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS", "true")
         .env("RUSTFLAGS", "-Coverflow-checks=yes")
         .env("RUSTC_WRAPPER", "")
-        .env("RUSTC_WORKSPACE_WRAPPER", "");
-    if let Some(name) = settings::linker() {
-        command.env(name, "cc");
-    }
+        .env("RUSTC_WORKSPACE_WRAPPER", "")
+        .envs(settings::linker());
 }
 
 /// The caller's Miri flags could turn checks off, so none of them apply.
