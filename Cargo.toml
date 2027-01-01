@@ -1,6 +1,6 @@
 [package]
 name = "verificable"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 rust-version = "1.89"
 description = "Verify Rust contracts with Lean 4. Find bugs with property-based testing, deterministic simulation, mutation testing, and fault injection. Replay failing cases."

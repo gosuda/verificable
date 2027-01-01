@@ -27,7 +27,7 @@ def cargo(*args, expected=0):
     return result.stdout, result.stderr
 
 
-version = "0.7.0"
+version = "0.8.0"
 name = f"verificable-{version}"
 registry = os.environ["REGISTRY"]
 check(registry in ("true", "false"), "registry must be a boolean")
