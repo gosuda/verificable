@@ -377,6 +377,7 @@ with tarfile.open(archive, "r:gz") as package:
         (dest / "echo.rs").write_text(echo)
         (dest / "id.rs").write_text(identity)
         (dest / "tokio.rs").write_text(replies)
+        (dest / "turmoil.rs").write_bytes(read("examples/turmoil/refund.rs"))
         (dest / "src/main.rs").write_text(consumer)
 print("verified", len(names), "files at", vcs["git"]["sha1"])
 print("archive sha256", hashlib.sha256(archive.read_bytes()).hexdigest())

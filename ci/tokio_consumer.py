@@ -1,7 +1,9 @@
 """Run the packaged README samples after the ordinary consumer tests."""
 import json
+import os
 import shlex
 import subprocess
+from contextlib import ExitStack
 from pathlib import Path
 
 from results import require
@@ -37,24 +39,28 @@ def check_pbt(result, name, inputs):
 if __name__ == "__main__":
     # Cargo.lock alone can include Tokio for inactive targets.
     feature = ("--features", "verificable/tokio")
+    adapters = {"turmoil", "turmoil-net", "turmoil-fs", "turmoil-io-uring"}
+    supported = adapters if os.name == "posix" else {"turmoil", "turmoil-net"}
     for enabled, args in ((False, ()), (True, feature)):
         tree = cargo("tree", "--locked", "--edges", "normal", "--depth", "2", "--prefix", "none", *args)
         crates = {line.partition(" ")[0] for line in tree.splitlines()}
         require("verificable" in crates and ("tokio" in crates) == enabled, "Tokio must be opt-in")
+        require(crates & adapters == (supported if enabled else set()),
+                "consumer dependencies do not match the Tokio feature on this platform")
     check_pbt(json.loads(cargo("verificable", "test", "--json", "echo.rs", expected=6)), "echo", 2)
     call = "id::<u8>"
     check_pbt(json.loads(cargo("verificable", "test", "--json", "--function", call, "id.rs", expected=6)),
               call, 256)
 
     # Keep the default consumer and its existing registrations unchanged.
-    sample = Path("tokio.rs")
-    test = Path("tests/tokio.rs")
-    require(not test.exists(), "unexpected existing consumer test")
-    sample.rename(test)
-    try:
-        out = cargo("test", "--locked", *feature, "--test", "tokio")
-        for name in ("live_reply", "sim_reply"):
+    with ExitStack() as restore:
+        for name in ("tokio", "turmoil"):
+            sample = Path(f"{name}.rs")
+            test = Path("tests") / sample
+            require(not test.exists() and not test.is_symlink(), "unexpected existing consumer test")
+            sample.rename(test)
+            restore.callback(test.rename, sample)
+        out = cargo("test", "--locked", *feature, "--test", "tokio", "--test", "turmoil")
+        for name in ("live_reply", "sim_reply", "refund"):
             require(f"test {name}::__verificable_dst ... ok" in out, f"missing {name} test")
         print(out, end="")
-    finally:
-        test.rename(sample)
