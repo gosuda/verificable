@@ -3477,8 +3477,10 @@ an interruption. **Never delete the lock file.** Check that prior builds
 have stopped, set `XDG_CACHE_HOME` to a new absolute directory or run with
 `--no-cache`. The library equivalent is `Verifier::reuse_dependencies = false`.
 Cargo, hax, elan and Mathlib also maintain their own caches.
-See [setup and repeat verification costs](https://github.com/gosuda/verificable/issues/7)
-for measurements and remaining work.
+See [six installation and repeat proof trials](https://github.com/gosuda/verificable/tree/v0.8.0/benchmarks/setup)
+for time, network and disk measurements on Linux and macOS. Both proofs in
+each trial disabled result reuse. The second reused dependencies and still
+replayed all three subject modules.
 
 Verificable isolates Cargo build outputs, requests checked arithmetic and checks
 Charon's overflow settings and integer operations in the extracted LLBC before

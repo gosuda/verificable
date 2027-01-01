@@ -1,5 +1,43 @@
 # Measure the cost of the first and next packet proof
 
+In [six fresh jobs](https://github.com/gosuda/verificable/actions/runs/53167947502)
+at [39ae26f](https://github.com/gosuda/verificable/commit/39ae26fc7c366563362a1e9e2a34a52ff48c0bbd),
+each host proved both packet contracts twice. These are measurements of
+that development revision, before the additional expression semantics.
+Each cell lists trials 1 and 2. Installation includes both Rust toolchains,
+the proof tools and building the CLI. Received data includes installation
+through the first proof. Disk is cumulative through the second proof.
+
+| Host | Install (s) | First proof (s) | Next proof (s) | Received (MiB) | Disk (GiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Linux amd64 | 73.08, 71.54 | 177.58, 172.95 | 25.74, 25.75 | 1413, 1413 | 8.76, 8.76 |
+| Linux arm64 | 62.33, 63.24 | 202.18, 212.84 | 32.87, 35.46 | 1370, 1371 | 8.54, 8.54 |
+| macOS arm64 | 92.95, 92.67 | 316.67, 315.12 | 85.25, 83.29 | 1413, 1390 | 8.15, 8.15 |
+
+The proof used 1,515 downloaded and four locally built modules in each
+job. Restricting the 42 roots to 10 produced the same closure. Each time
+below is a median of three operations in one job, except for discovery,
+which ran once per job. The indexed column hashes installed files and
+the archives once the required file list is known.
+
+| Host | Normal lookup (s) | Fewer roots (s) | Discovery (s) | Indexed (s) |
+| --- | ---: | ---: | ---: | ---: |
+| Linux amd64 | 1.93, 1.81 | 1.93, 1.82 | 2.65, 2.62 | 0.80, 0.80 |
+| Linux arm64 | 2.66, 2.65 | 2.65, 2.61 | 3.77, 3.76 | 1.00, 1.04 |
+| macOS arm64 | 6.01, 6.30 | 5.99, 6.07 | 7.60, 7.88 | 1.05, 1.10 |
+
+Discovering the full set cost more than the lookup in every trial.
+An existing index could cut lookup time, provided a future checker can
+validate its completeness and provenance as the graph changes. The
+current verifier keeps the lookup. Installing Miri after both proofs
+took 0.33 to 0.43 seconds. Omitting it saves little for these jobs.
+
+Recompute the measurements from [stage records](trials.jsonl) and
+[closure samples](closures.jsonl) with
+`python3 -IB benchmarks/setup/summarize.py benchmarks/setup/trials.jsonl benchmarks/setup/closures.jsonl`.
+
+## Reproduce the trials
+
 Run the **Platforms** workflow manually on a trusted revision with
 `measure_setup` selected and `registry` off. Two fresh runners per host
 each install the tools once and verify the same two packet contracts twice.

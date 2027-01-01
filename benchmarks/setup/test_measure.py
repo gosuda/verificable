@@ -11,6 +11,24 @@ report = runpy.run_path(str(Path(__file__).with_name("summarize.py")))
 
 
 class Measurements(unittest.TestCase):
+    def test_committed_results_recompute_and_bind_to_their_trials(self):
+        base = Path(__file__).parent
+        trials = report["read"](base / "trials.jsonl")
+        probes = report["read"](base / "closures.jsonl")
+        compare = report["closure_summary"]
+        self.assertEqual(len(compare(trials, probes)), 6)
+        for invalid in (probes[:-1], probes + probes[:1]):
+            with self.assertRaises(ValueError):
+                compare(trials, invalid)
+        for edit in (lambda p: p.update(source_modified=True),
+                     lambda p: p.update(source="0" * 40),
+                     lambda p: p["samples"][0].update(cache_get_s=float("nan")),
+                     lambda p: p["median"].update(cache_get_s=0)):
+            broken = copy.deepcopy(probes)
+            edit(broken[0])
+            with self.assertRaises(ValueError):
+                compare(trials, broken)
+
     def test_each_non_loopback_link_is_counted_once(self):
         self.assertEqual(measure["linux_rx"]("one\ntwo\nlo: 900 3\neth0: 42 1\n"), {"eth0": 42})
         self.assertEqual(measure["darwin_rx"](
