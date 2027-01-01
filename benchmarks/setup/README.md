@@ -43,3 +43,12 @@ bytes in the trial directory before and after each stage, including
 retained builds and proof workspaces. They exclude temporary files
 elsewhere and do not measure peak space. The clock excludes counter and
 disk scans. The two observations per host describe these runs only.
+
+After the six stages, `ci/closure.py` uses the retained warm subject to
+compare the existing Mathlib lookup, a smaller set of roots with the same
+closure, and digest checks with and without the downloaded archives. Each
+`SETUP_CLOSURE` line identifies its host and trial, records discovery and
+initial hashing separately and includes three timings for each strategy.
+The timed operations exclude compiling the probe and waiting for the lock.
+A digest comparison assumes a trusted initial build. The verifier still
+runs its normal dependency lookup and checks fresh subject evidence.

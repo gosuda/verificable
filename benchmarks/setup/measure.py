@@ -149,6 +149,16 @@ def measure(base, trial):
                   packet=digest(ROOT / "cases/packet.rs"), run=os.environ.get("GITHUB_RUN_ID"),
                   attempt=os.environ.get("GITHUB_RUN_ATTEMPT"))
     print("SETUP_TRIAL", json.dumps(result, sort_keys=True), flush=True)
+    # Keep release test compilation and lock acquisition outside all six
+    # stages. The probe needs this exact XDG_CACHE_HOME and warm subject.
+    log = capture(sys.executable, "-B", "ci/closure.py", base / "warm", "--trials", "3")
+    lines, _, last = log.rpartition("\n")
+    print(lines, flush=True)
+    closure = json.loads(last)
+    if closure["source"] != revision or closure["source_modified"] or closure["trials"] != 3:
+        raise ValueError("closure probe used a different checkout or trial count")
+    print("SETUP_CLOSURE", json.dumps(dict(host=host, trial=int(trial), **closure),
+                                     sort_keys=True), flush=True)
 
 
 if __name__ == "__main__":
