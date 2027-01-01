@@ -1,0 +1,21 @@
+[package]
+name = "verificable-turmoil"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.89"
+publish = false
+license = "Apache-2.0"
+
+[workspace]
+
+[dependencies]
+serde_json = "1"
+tokio = { version = "1.26", features = ["io-util", "rt"] }
+turmoil-net = "=0.1.0"
+verificable = { path = "../..", features = ["tokio"] }
+
+[target.'cfg(unix)'.dependencies]
+turmoil-fs = "=0.1.0"
+
+[lints.rust]
+unsafe_code = "forbid"
