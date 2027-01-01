@@ -1,0 +1,401 @@
+{
+  "comparisons": [
+    {
+      "broken": true,
+      "limits": {
+        "paths": 64,
+        "samples": 16,
+        "steps": 16
+      },
+      "messages": {
+        "connect_timeouts": 0,
+        "coverage": "exhaustive",
+        "duplicate_refunds": 1,
+        "finished": 3,
+        "first_duplicate": {
+          "path": 3,
+          "steps": 7
+        },
+        "no_receipt": 0,
+        "pending_retries": 0,
+        "receipts": 2,
+        "samples": 0,
+        "seeded_samples": 0,
+        "started": 3,
+        "steps": 19
+      },
+      "scope": "FirstReply",
+      "tcp": {
+        "connect_timeouts": 0,
+        "coverage": "step_limit",
+        "duplicate_refunds": 0,
+        "finished": 0,
+        "first_duplicate": null,
+        "no_receipt": 0,
+        "pending_retries": 0,
+        "receipts": 0,
+        "samples": 0,
+        "seeded_samples": 0,
+        "started": 1,
+        "steps": 16
+      }
+    },
+    {
+      "broken": false,
+      "limits": {
+        "paths": 64,
+        "samples": 16,
+        "steps": 16
+      },
+      "messages": {
+        "connect_timeouts": 0,
+        "coverage": "exhaustive",
+        "duplicate_refunds": 0,
+        "finished": 3,
+        "first_duplicate": null,
+        "no_receipt": 0,
+        "pending_retries": 0,
+        "receipts": 3,
+        "samples": 0,
+        "seeded_samples": 0,
+        "started": 3,
+        "steps": 22
+      },
+      "scope": "FirstReply",
+      "tcp": {
+        "connect_timeouts": 0,
+        "coverage": "step_limit",
+        "duplicate_refunds": 0,
+        "finished": 0,
+        "first_duplicate": null,
+        "no_receipt": 0,
+        "pending_retries": 0,
+        "receipts": 0,
+        "samples": 0,
+        "seeded_samples": 0,
+        "started": 1,
+        "steps": 16
+      }
+    },
+    {
+      "broken": true,
+      "limits": {
+        "paths": 4,
+        "samples": 0,
+        "steps": 256
+      },
+      "messages": {
+        "connect_timeouts": 0,
+        "coverage": "exhaustive",
+        "duplicate_refunds": 1,
+        "finished": 3,
+        "first_duplicate": {
+          "path": 3,
+          "steps": 7
+        },
+        "no_receipt": 0,
+        "pending_retries": 0,
+        "receipts": 2,
+        "samples": 0,
+        "seeded_samples": 0,
+        "started": 3,
+        "steps": 19
+      },
+      "scope": "FirstReply",
+      "tcp": {
+        "connect_timeouts": 0,
+        "coverage": "path_limit",
+        "duplicate_refunds": 0,
+        "finished": 4,
+        "first_duplicate": null,
+        "no_receipt": 0,
+        "pending_retries": 0,
+        "receipts": 4,
+        "samples": 0,
+        "seeded_samples": 0,
+        "started": 4,
+        "steps": 142
+      }
+    },
+    {
+      "broken": false,
+      "limits": {
+        "paths": 4,
+        "samples": 0,
+        "steps": 256
+      },
+      "messages": {
+        "connect_timeouts": 0,
+        "coverage": "exhaustive",
+        "duplicate_refunds": 0,
+        "finished": 3,
+        "first_duplicate": null,
+        "no_receipt": 0,
+        "pending_retries": 0,
+        "receipts": 3,
+        "samples": 0,
+        "seeded_samples": 0,
+        "started": 3,
+        "steps": 22
+      },
+      "scope": "FirstReply",
+      "tcp": {
+        "connect_timeouts": 0,
+        "coverage": "path_limit",
+        "duplicate_refunds": 0,
+        "finished": 4,
+        "first_duplicate": null,
+        "no_receipt": 0,
+        "pending_retries": 0,
+        "receipts": 4,
+        "samples": 0,
+        "seeded_samples": 0,
+        "started": 4,
+        "steps": 142
+      }
+    },
+    {
+      "broken": true,
+      "limits": {
+        "paths": 4096,
+        "samples": 128,
+        "steps": 256
+      },
+      "messages": {
+        "connect_timeouts": 0,
+        "coverage": "exhaustive",
+        "duplicate_refunds": 1,
+        "finished": 3,
+        "first_duplicate": {
+          "path": 3,
+          "steps": 7
+        },
+        "no_receipt": 0,
+        "pending_retries": 0,
+        "receipts": 2,
+        "samples": 0,
+        "seeded_samples": 0,
+        "started": 3,
+        "steps": 19
+      },
+      "scope": "FirstReply",
+      "tcp": {
+        "connect_timeouts": 0,
+        "coverage": "exhaustive",
+        "duplicate_refunds": 90,
+        "finished": 114,
+        "first_duplicate": {
+          "path": 5,
+          "steps": 44
+        },
+        "no_receipt": 0,
+        "pending_retries": 0,
+        "receipts": 24,
+        "samples": 0,
+        "seeded_samples": 0,
+        "started": 114,
+        "steps": 4720
+      }
+    },
+    {
+      "broken": false,
+      "limits": {
+        "paths": 4096,
+        "samples": 128,
+        "steps": 256
+      },
+      "messages": {
+        "connect_timeouts": 0,
+        "coverage": "exhaustive",
+        "duplicate_refunds": 0,
+        "finished": 3,
+        "first_duplicate": null,
+        "no_receipt": 0,
+        "pending_retries": 0,
+        "receipts": 3,
+        "samples": 0,
+        "seeded_samples": 0,
+        "started": 3,
+        "steps": 22
+      },
+      "scope": "FirstReply",
+      "tcp": {
+        "connect_timeouts": 0,
+        "coverage": "exhaustive",
+        "duplicate_refunds": 0,
+        "finished": 114,
+        "first_duplicate": null,
+        "no_receipt": 0,
+        "pending_retries": 0,
+        "receipts": 114,
+        "samples": 0,
+        "seeded_samples": 0,
+        "started": 114,
+        "steps": 4990
+      }
+    },
+    {
+      "broken": true,
+      "limits": {
+        "paths": 64,
+        "samples": 16,
+        "steps": 256
+      },
+      "messages": {
+        "connect_timeouts": 0,
+        "coverage": "exhaustive",
+        "duplicate_refunds": 7,
+        "finished": 20,
+        "first_duplicate": {
+          "path": 3,
+          "steps": 7
+        },
+        "no_receipt": 6,
+        "pending_retries": 0,
+        "receipts": 7,
+        "samples": 0,
+        "seeded_samples": 0,
+        "started": 20,
+        "steps": 141
+      },
+      "scope": "EverySend",
+      "tcp": {
+        "connect_timeouts": 7,
+        "coverage": "sampled",
+        "duplicate_refunds": 49,
+        "finished": 80,
+        "first_duplicate": {
+          "path": 11,
+          "steps": 44
+        },
+        "no_receipt": 3,
+        "pending_retries": 10,
+        "receipts": 11,
+        "samples": 16,
+        "seeded_samples": 14,
+        "started": 80,
+        "steps": 3684
+      }
+    },
+    {
+      "broken": false,
+      "limits": {
+        "paths": 64,
+        "samples": 16,
+        "steps": 256
+      },
+      "messages": {
+        "connect_timeouts": 0,
+        "coverage": "exhaustive",
+        "duplicate_refunds": 0,
+        "finished": 34,
+        "first_duplicate": null,
+        "no_receipt": 12,
+        "pending_retries": 0,
+        "receipts": 22,
+        "samples": 0,
+        "seeded_samples": 0,
+        "started": 34,
+        "steps": 300
+      },
+      "scope": "EverySend",
+      "tcp": {
+        "connect_timeouts": 7,
+        "coverage": "sampled",
+        "duplicate_refunds": 0,
+        "finished": 80,
+        "first_duplicate": null,
+        "no_receipt": 3,
+        "pending_retries": 10,
+        "receipts": 60,
+        "samples": 16,
+        "seeded_samples": 14,
+        "started": 80,
+        "steps": 3877
+      }
+    }
+  ],
+  "default_retx": {
+    "broken": true,
+    "limits": {
+      "paths": 64,
+      "samples": 16,
+      "steps": 256
+    },
+    "passes": 3,
+    "tcp": {
+      "connect_timeouts": 0,
+      "coverage": "exhaustive",
+      "duplicate_refunds": 0,
+      "finished": 30,
+      "first_duplicate": null,
+      "no_receipt": 0,
+      "pending_retries": 0,
+      "receipts": 30,
+      "samples": 0,
+      "seeded_samples": 0,
+      "started": 30,
+      "steps": 1028
+    }
+  },
+  "delay_ticks": 2,
+  "filesystem": {
+    "controlled_writes": {
+      "contents": [
+        "AB",
+        "A",
+        "B",
+        ""
+      ],
+      "paths": 4
+    },
+    "limits": {
+      "paths": 64,
+      "samples": 16,
+      "steps": 256
+    },
+    "replaced_rng": {
+      "contents": [
+        "",
+        "A",
+        "AB"
+      ],
+      "paths": 3,
+      "seeds": [
+        0,
+        8,
+        1
+      ]
+    },
+    "status": "tested",
+    "torn_write": {
+      "contents": [
+        "",
+        "AB",
+        "AB",
+        "",
+        "AB",
+        "",
+        "AB",
+        "",
+        "A"
+      ],
+      "first_seed": 0,
+      "same_decisions": 1
+    }
+  },
+  "replay": {
+    "decisions": 44,
+    "failure": {
+      "Root": "duplicate refund"
+    },
+    "states": 46
+  },
+  "request": [
+    7,
+    30
+  ],
+  "retx_passes": 6,
+  "seed": 36,
+  "timeout_ticks": 5
+}
