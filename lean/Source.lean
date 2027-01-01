@@ -161,6 +161,13 @@ theorem same_branch {α : Type} {p : Prop} [Decidable p] {a b x y : RustM α}
     (if p then a else b) = (if p then x else y) := by
   rw [h₁, h₂]
 
+-- A checked addition in a guard can supply the next index too. Compare
+-- the full step on every state before using same_bind to justify reuse.
+theorem same_loop {α β : Type} {f g : α → RustM (ControlFlow α β)} {init : α}
+    (h : ∀ state, f state = g state) :
+    Aeneas.Std.loop f init = Aeneas.Std.loop g init := by
+  rw [funext h]
+
 open Lean Elab Tactic
 
 elab "relate_source " label:str " [" decls:ident,* "]" : tactic => do
@@ -183,6 +190,8 @@ elab "relate_source " label:str " [" decls:ident,* "]" : tactic => do
         | apply same_bind
           intro arg result
           try simp only [result, Aeneas.Std.bind_ok]
+        | apply same_loop
+          intro state
         | apply same_branch
       all_goals try simp only [ok_if]
       all_goals

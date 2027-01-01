@@ -2,6 +2,8 @@
 //! failure stops evaluation before any later computation or output. The
 //! environment maps source places to immutable Lean values, never textual
 //! Rust substitutions or identifiers from Funs.lean.
+mod balance;
+
 use super::{
     Model, Signatures, state,
     types::{Ty, Types},
@@ -390,6 +392,15 @@ impl<'a> Eval<'a> {
     // contract proof. In particular, the expected guard, direction, start
     // and checked step do not come from that plan or the extracted iterator.
     fn counter(&mut self, frame: &mut Frame, block: &Block) -> Result<Value> {
+        if let [
+            Stmt::Local(index),
+            Stmt::Local(balance),
+            Stmt::Expr(Expr::While(w), _),
+            Stmt::Expr(result, None),
+        ] = block.stmts.as_slice()
+        {
+            return self.balance(frame, index, balance, w, result);
+        }
         let [
             Stmt::Local(init),
             Stmt::Expr(Expr::While(w), _),
