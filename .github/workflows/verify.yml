@@ -30,7 +30,7 @@ jobs:
     timeout-minutes: 75
     outputs:
       rust: ${{ steps.msrv.outcome == 'success' && steps.bootstrap.outcome == 'success' && steps.tokio.outcome == 'success' && steps.registrations.outcome == 'success' }}
-      replay: &replayed ${{ steps.cold.outcome == 'success' && steps.spec.outcome == 'success' && steps.source.outcome == 'success' && steps.translation.outcome == 'success' }}
+      replay: &replayed ${{ steps.cold.outcome == 'success' && steps.diagnostics.outcome == 'success' && steps.spec.outcome == 'success' && steps.source.outcome == 'success' && steps.translation.outcome == 'success' }}
     steps: &verify
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -52,7 +52,7 @@ jobs:
       - name: Test the Cargo installer, cache filters and contract review decision
         if: &rust github.job == 'suites'
         run: |
-          for suite in install_cargo download_cache build_cache lean_objects lean_cache contract_review verify results records schedules; do
+          for suite in install_cargo download_cache build_cache lean_objects lean_cache contract_review verify results records schedules repository; do
             python3 -B "ci/test_$suite.py"
           done
       - name: Install the pinned Cargo fork
@@ -148,6 +148,15 @@ jobs:
       - name: Check the refund proof and PBT followed by exact result reuse
         if: *proof
         run: PATH="$RUNNER_TEMP/install/bin:$PATH" python3 -I ci/incremental.py
+      - name: Trace open declarations and inspect a corrected claim
+        if: *proof
+        id: diagnostics
+        run: |
+          export PATH="$RUNNER_TEMP/install/bin:$PATH"
+          source ci/official_cargo.sh
+          python3 -B ci/parallel.py \
+            python3 ci/proof_diagnostics.py -- \
+            python3 ci/proof_diagnostics.py --inventory
       # On a PR the Rust suites have their own private graph. They never warm
       # the proof runner or see the installed CLI during bootstrap.
       - name: Run the full suite and replay the repository contract on Rust 1.89

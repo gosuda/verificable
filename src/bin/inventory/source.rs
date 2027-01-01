@@ -53,6 +53,8 @@ pub(super) struct Row {
     pub requires: Option<bool>,
     pub precondition: Option<Value>,
     pub proof: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open_goals: Option<crate::output::goals::OpenGoals>,
 }
 
 #[derive(Serialize)]
@@ -534,6 +536,7 @@ impl Walk<'_> {
             requires: None,
             precondition: None,
             proof: None,
+            open_goals: None,
         });
         index
     }

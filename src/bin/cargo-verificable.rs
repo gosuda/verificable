@@ -24,7 +24,7 @@ use verificable::{CallGraph, Error, Scan, Scope, SelectionReport, Verifier, test
 
 const HELP: &str = concat!(
     "\
-cargo verificable [--json] [--strict|--function NAME] [--edition 2021|2024] [--keep NEW_DIR] [--timeout SECONDS] [--no-cache] [--verbose] [--] FILE.rs
+cargo verificable [--json] [--inspect] [--strict|--function NAME] [--edition 2021|2024] [--keep NEW_DIR] [--timeout SECONDS] [--no-cache] [--verbose] [--] FILE.rs
 cargo verificable doctor
 cargo verificable inventory --trusted [--package NAME] [--lib | --bin NAME] [--target TRIPLE] [--features LIST] [--no-default-features] [--all-features] [--release] [--prove [--timeout SECONDS]] [--required FILE] [--json]
 cargo verificable timeline [--scenario [PACKAGE::]NAME] [--format text|html] [--] FILE
@@ -33,7 +33,7 @@ cargo verificable corpus run --dir DIR TARGET [--json]
 cargo verificable generalize [--json] [--test NAME | --all-tests [--write | --replace]]
 cargo verificable mutate [--json] [--list | --suggest] [--package NAME | --workspace] [--file GLOB] [--in-diff FILE] [--lib | --test NAME] [--limit N] [--timeout SECONDS] [--pbt] [--lean] [--compare BEFORE.json] [--id ID]
 cargo verificable fault [--list | --run] [--file PATH | --in-diff FILE] [--package NAME] [--lib | --test NAME] [--limit N] [--timeout SECONDS] [--id ID] [--nth N] [--action ACTION] [--json]
-cargo verificable test [--json] [--prove | --pbt] [--function NAME] [--cases N] [--miri-cases N] [--seed N] [--edition YEAR] [--replay TOKEN] [--dst-replay TOKEN] [--timeout SECONDS] [--keep NEW_DIR] [--no-cache] [--verbose] [--] [FILE.rs]
+cargo verificable test [--json] [--prove | --pbt [--check-calls]] [--function NAME] [--cases N] [--miri-cases N] [--seed N] [--edition YEAR] [--replay TOKEN] [--dst-replay TOKEN] [--timeout SECONDS] [--keep NEW_DIR] [--no-cache] [--verbose] [--] [FILE.rs]
 cargo verificable scan [--json] [--function NAME] [--] FILE.rs
 cargo verificable compare --baseline OLD.rs [--json] [--recheck [--edition 2021|2024]] [--function NAME] [--] NEW.rs
 cargo verificable init [--test] [--function NAME] [--] [FILE.rs]
@@ -63,6 +63,8 @@ inventory runs Cargo for one trusted target. Use --help for build and proof scop
 Register named I/O failures, short writes and lost responses with testing::fault.
 test runs contracts as property-based tests on functions that cannot be proved.
 test --pbt --function NAME FILE.rs also samples a proof candidate. It never verifies it.
+Use test --pbt --check-calls --function NAME FILE.rs to test each reached
+helper precondition. Repeat with --replay TOKEN to check the same input.
 Use test --function 'id::<u8>' id.rs to test one concrete generic function.
 File tests using tokio::select! run on Tokio. --replay retries the input only.
 Shuttle still checks supported uses of tokio::sync::Mutex and yield_now.
@@ -87,6 +89,8 @@ Proofs with --function select one root and all its same-file scalar dependencies
 Calls in scalar expressions take and return bool, u8, u16, u32 or u64 by value.
 Each helper needs its own proof. Calls in contracts, recursion and imports are unsupported.
 For a same-file caller, --replay checks one recorded test. Run --prove separately.
+--inspect runs a fresh proof and shows checked Lean declarations, types, definitions
+and axioms for local review. The listing may contain private code and contracts.
 --strict requires a standalone file without helper calls.
 Automatic partial verification reports its exclusions and exits 4.
 Use - for stdin. Mixed and incomplete contracts are rejected.
@@ -217,13 +221,13 @@ fn dispatch(args: Vec<OsString>) -> Result<(), (u8, String)> {
             _ => {}
         }
     }
-    let inspect = args.peek().is_some_and(|s| s == "scan");
-    if inspect {
+    let scanning = args.peek().is_some_and(|s| s == "scan");
+    if scanning {
         args.next();
     }
     // A usage error can precede --json. Never interpret a literal path after -- as a flag.
     let args: Vec<_> = args.collect();
-    let requested_json = !inspect
+    let requested_json = !scanning
         && args
             .iter()
             .take_while(|a| *a != "--")
@@ -240,6 +244,7 @@ fn dispatch(args: Vec<OsString>) -> Result<(), (u8, String)> {
     let mut args = args.into_iter();
     let mut json = false;
     let mut strict = false;
+    let mut show_claims = false;
     let mut function = None;
     let mut edition = None;
     let mut verifier = Verifier::default();
@@ -251,17 +256,18 @@ fn dispatch(args: Vec<OsString>) -> Result<(), (u8, String)> {
                 break;
             }
             Some("--json") if !json => json = true,
-            Some("--strict") if !inspect && !strict && function.is_none() => strict = true,
+            Some("--inspect") if !scanning && !show_claims => show_claims = true,
+            Some("--strict") if !scanning && !strict && function.is_none() => strict = true,
             Some("--function") if !strict && function.is_none() => {
                 function = Some(function_name(args.next()).ok_or_else(request_usage)?);
             }
-            Some("--edition") if !inspect => {
+            Some("--edition") if !scanning => {
                 set_proof_edition(&mut edition, args.next())
                     .map_err(|reason| invalid(Some(reason)))?;
             }
-            Some("--verbose") if !inspect => verifier.verbose = true,
-            Some("--no-cache") if !inspect => verifier.reuse_dependencies = false,
-            Some("--keep") if !inspect => {
+            Some("--verbose") if !scanning => verifier.verbose = true,
+            Some("--no-cache") if !scanning => verifier.reuse_dependencies = false,
+            Some("--keep") if !scanning => {
                 // Never consume --edition as the directory and prove a file
                 // named after the year using the default edition.
                 let dir = args.next().ok_or_else(request_usage)?;
@@ -272,7 +278,7 @@ fn dispatch(args: Vec<OsString>) -> Result<(), (u8, String)> {
                 }
                 verifier.keep = Some(dir.into());
             }
-            Some("--timeout") if !inspect => {
+            Some("--timeout") if !scanning => {
                 let seconds = args
                     .next()
                     .and_then(|s| s.to_str()?.parse().ok())
@@ -294,13 +300,13 @@ fn dispatch(args: Vec<OsString>) -> Result<(), (u8, String)> {
         fs::read_to_string(&path)
     }
     .map_err(|error| {
-        if json && !inspect {
+        if json && !scanning {
             output::reject(strict, None, Failure::Read, Some(edition))
         } else {
             (2, format!("cannot read {path:?}: {error}"))
         }
     })?;
-    if inspect {
+    if scanning {
         inspect_source(&source, function.as_deref(), json)
     } else {
         verify_source(
@@ -310,6 +316,7 @@ fn dispatch(args: Vec<OsString>) -> Result<(), (u8, String)> {
             strict,
             json,
             edition,
+            show_claims,
         )
     }
 }
@@ -321,6 +328,7 @@ fn verify_source(
     strict: bool,
     json: bool,
     edition: Edition,
+    show_claims: bool,
 ) -> Result<(), (u8, String)> {
     // Preserve the inventory even when a later stage fails. On success use
     // the exact selection that was sent to the verifier.
@@ -331,43 +339,60 @@ fn verify_source(
     {
         diagnostics(scan);
     }
-    let selected = if strict {
-        // Strict verification does not return an inventory. Match the exact
-        // extracted names before associating any assumptions with theorems.
-        verifier
-            .verify_in_edition(source, edition)
-            .and_then(|report| {
-                let scan = inventory
-                    .as_ref()
-                    .filter(|s| {
-                        s.scope == Scope::File
-                            && s.blockers.is_empty()
-                            && s.targets
-                                .iter()
-                                .map(|t| format!("subject.{}.spec.proof", t.extracted))
-                                .eq(report.theorems.iter().map(|t| t.name.as_str()))
+    let verify = || {
+        if strict {
+            // Strict verification does not return an inventory. Match the exact
+            // extracted names before associating any assumptions with theorems.
+            verifier
+                .verify_in_edition(source, edition)
+                .and_then(|report| {
+                    let scan = inventory
+                        .as_ref()
+                        .filter(|s| {
+                            s.scope == Scope::File
+                                && s.blockers.is_empty()
+                                && s.targets
+                                    .iter()
+                                    .map(|t| format!("subject.{}.spec.proof", t.extracted))
+                                    .eq(report.theorems.iter().map(|t| t.name.as_str()))
+                        })
+                        .ok_or_else(|| Error::Evidence("verification inventory mismatch".into()))?;
+                    Ok(SelectionReport {
+                        scan: scan.scan.clone(),
+                        report,
                     })
-                    .ok_or_else(|| Error::Evidence("verification inventory mismatch".into()))?;
-                Ok(SelectionReport {
-                    scan: scan.scan.clone(),
-                    report,
                 })
-            })
-    } else {
-        verifier.verify_selected_in_edition(source, function, edition)
-    }
-    .map_err(|error| {
-        if json {
-            output::reject(
-                strict,
-                inventory.as_ref(),
-                Failure::Verify(&error),
-                Some(edition),
-            )
         } else {
-            failure(error)
+            verifier.verify_selected_in_edition(source, function, edition)
         }
-    })?;
+    };
+    let (result, listing) = if show_claims {
+        verificable::inspect::collect(verify)
+    } else {
+        (verify(), None)
+    };
+    let selected = result
+        .and_then(|selection| {
+            if show_claims {
+                output::claims::check(&selection, listing.as_ref())?;
+            }
+            Ok(selection)
+        })
+        .map_err(|error| {
+            if json {
+                output::reject(
+                    strict,
+                    inventory.as_ref(),
+                    Failure::Verify(&error),
+                    Some(edition),
+                )
+            } else {
+                if matches!(error, Error::OpenGoals { .. }) {
+                    eprintln!("{}", output::open_goals(inventory.as_ref(), &error));
+                }
+                failure(error)
+            }
+        })?;
     let Some(graph) = inventory.filter(|graph| graph.scan == selected.scan) else {
         let error = Error::Evidence("proof selection differs from the call inventory".into());
         return Err(if json {
@@ -377,7 +402,7 @@ fn verify_source(
         });
     };
     if json {
-        return output::verified(strict, &selected, &graph, edition);
+        return output::verified(strict, &selected, &graph, edition, listing.as_ref());
     }
     let SelectionReport { scan, report } = selected;
     let scope = scan.scope;
@@ -413,6 +438,9 @@ fn verify_source(
             report.rungs.join(",")
         }
     );
+    if let Some(inspection) = listing {
+        output::claims::show(&inspection);
+    }
     if scope == Scope::Partial {
         return Err((
             Failure::Partial.code(),

@@ -186,25 +186,26 @@ pub(super) fn print(
     };
 
     if json {
-        println!(
-            "{}",
-            json!({
-                "version": env!("CARGO_PKG_VERSION"),
-                "scope": "cargo-target", "proof_scope": "standalone-source",
-                "status": status, "exit_code": code,
-                "project_verified": false, "verified": verified, "inventory_complete": complete,
-                "replayed": proved,
-                "build": context, "fingerprints": fingerprints,
-                "modules": inventory.modules, "items": rows,
-                "unresolved": inventory.unresolved,
-                "summary": {
-                    "compiled": compiled, "excluded": excluded, "unsupported": unsupported,
-                    "unresolved": inventory.unresolved.len(), "selected": selected, "proved": proved,
-                },
-                "review": Review::proposed(&settings.identity, rows),
-                "required": checks, "required_met": required.map(|_| required_met),
-            })
-        );
+        let mut value = json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "scope": "cargo-target", "proof_scope": "standalone-source",
+            "status": status, "exit_code": code,
+            "project_verified": false, "verified": verified, "inventory_complete": complete,
+            "replayed": proved,
+            "build": context, "fingerprints": fingerprints,
+            "modules": inventory.modules, "items": rows,
+            "unresolved": inventory.unresolved,
+            "summary": {
+                "compiled": compiled, "excluded": excluded, "unsupported": unsupported,
+                "unresolved": inventory.unresolved.len(), "selected": selected, "proved": proved,
+            },
+            "review": Review::proposed(&settings.identity, rows),
+            "required": checks, "required_met": required.map(|_| required_met),
+        });
+        if prove {
+            verificable::incremental::annotate(&mut value);
+        }
+        println!("{value}");
     } else {
         let id = &settings.identity;
         println!(
@@ -232,6 +233,9 @@ pub(super) fn print(
             print!("{} {} {}:{}", row.status, row.name, row.file, row.line);
             if let Some(reason) = &row.reason {
                 print!(" {reason}");
+            }
+            if let Some(goals) = &row.open_goals {
+                print!(" {goals}");
             }
             if let Some(mode) = &row.mode {
                 print!(" mode={mode} requires={}", row.requires.unwrap_or_default());

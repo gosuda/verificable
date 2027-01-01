@@ -31,6 +31,9 @@ fn information_flags_only_succeed_alone() {
             assert!(stdout.contains("[--strict|--function NAME] [--edition 2021|2024]"));
             assert!(stdout.contains("[--recheck [--edition 2021|2024]] [--function NAME]"));
             assert!(stdout.contains("5 review required"));
+            for flag in ["--inspect", "--check-calls", "--incremental", "--fresh"] {
+                assert!(stdout.contains(flag), "missing {flag}");
+            }
         } else {
             assert_eq!(
                 stdout.trim(),
@@ -54,6 +57,9 @@ fn separator_treats_options_and_subcommands_as_literal_paths() {
         "--version",
         "--print-skill",
         "--edition",
+        "--inspect",
+        "--incremental",
+        "--fresh",
         "compare",
     ] {
         fs::write(
@@ -70,6 +76,39 @@ fn separator_treats_options_and_subcommands_as_literal_paths() {
         assert!(String::from_utf8_lossy(&output.stderr).contains("no_contract needs"));
         assert!(output.stdout.is_empty());
     }
+}
+
+#[test]
+fn inspecting_rejects_invalid_modes_and_never_leaks_unverified_code() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("private.rs"),
+        "pub fn PRIVATE(n: u8) -> u8 { n }",
+    )
+    .unwrap();
+    for args in [
+        &["scan", "--inspect", "private.rs"][..],
+        &["--inspect", "--inspect", "private.rs"],
+        &["test", "--inspect", "private.rs"],
+        &["--inspect", "--incremental", "--fresh", "private.rs"],
+        &["--inspect"],
+    ] {
+        let out = cli().current_dir(dir.path()).args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?} {out:?}");
+        assert!(out.stdout.is_empty());
+    }
+    let file = "private.rs";
+    let out = cli()
+        .current_dir(dir.path())
+        .args(["--inspect", "--json", "--function", "absent", file])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let row: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(row["verified"], false);
+    assert_eq!(row["replayed"], 0);
+    assert!(row.get("inspection").is_none());
+    assert!(!row.to_string().contains("n: u8"));
 }
 
 // Keep the subject manifest for inspection but never use installed proof tools.

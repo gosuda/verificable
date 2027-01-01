@@ -4,7 +4,10 @@ use super::{
     options::Options,
     source::{Inventory, Row},
 };
-use crate::output;
+use crate::output::{
+    self,
+    goals::{self, OpenGoals},
+};
 use serde_json::json;
 use verificable::{Error, Selected, SelectionReport, Theorem, Verifier, testing::Edition};
 
@@ -27,10 +30,12 @@ pub(super) fn prove(inventory: &mut Inventory, edition: &str, opts: &Options) {
             // A failed batch supplies no theorems. Retry each independently
             // selectable item rather than assigning the open goal to all of them.
             for entry in &plan.selected {
-                let result =
-                    verifier.verify_selected_in_edition(&plan.source, Some(&entry.1.name), edition);
+                let result = verificable::incremental::recheck(|| {
+                    verifier.verify_selected_in_edition(&plan.source, Some(&entry.1.name), edition)
+                });
                 record(
                     &mut inventory.items,
+                    plan,
                     std::slice::from_ref(entry),
                     result.and_then(|report| checked(plan, Some(&entry.1), report)),
                 );
@@ -38,6 +43,7 @@ pub(super) fn prove(inventory: &mut Inventory, edition: &str, opts: &Options) {
         } else {
             record(
                 &mut inventory.items,
+                plan,
                 &plan.selected,
                 result.and_then(|report| checked(plan, None, report)),
             );
@@ -87,7 +93,41 @@ fn checked(
     Ok(vec![result.theorems[index].clone()])
 }
 
-fn record(rows: &mut [Row], selected: &[(usize, Selected)], result: Result<Vec<Theorem>, Error>) {
+fn row_goals(
+    rows: &[Row],
+    plan: &Plan,
+    index: usize,
+    target: &Selected,
+    error: &Error,
+) -> Option<OpenGoals> {
+    let confirmed = error.open_obligations()?;
+    let graph = verificable::scan_with_calls(&plan.source, Some(&target.name)).ok()?;
+    let base = rows.get(index)?.end.checked_sub(target.end)?;
+    let expected = plan
+        .selected
+        .iter()
+        .map(|(i, t)| (&t.name, (*i, t)))
+        .collect::<std::collections::HashMap<_, _>>();
+    if expected.len() != plan.selected.len() || !graph.targets.contains(target) {
+        return None;
+    }
+    goals::identify(&graph, Some(confirmed), base, |candidate| {
+        let &(i, item) = expected.get(&candidate.name)?;
+        let row = rows.get(i)?;
+        (candidate == item
+            && row.file == rows[index].file
+            && candidate.end.checked_add(base)? == row.end
+            && candidate.start.checked_add(base)? >= row.start)
+            .then(|| row.name.clone())
+    })
+}
+
+fn record(
+    rows: &mut [Row],
+    plan: &Plan,
+    selected: &[(usize, Selected)],
+    result: Result<Vec<Theorem>, Error>,
+) {
     match result {
         Ok(theorems) => {
             for ((index, target), theorem) in selected.iter().zip(&theorems) {
@@ -114,8 +154,12 @@ fn record(rows: &mut [Row], selected: &[(usize, Selected)], result: Result<Vec<T
                 _ => "tool_error",
             };
             let info = output::diagnostic(&error);
-            for (index, _) in selected {
+            for (index, target) in selected {
+                let open_goals = matches!(error, Error::OpenGoals { .. }).then(|| {
+                    row_goals(rows, plan, *index, target, &error).unwrap_or_else(OpenGoals::unknown)
+                });
                 let row = &mut rows[*index];
+                row.open_goals = open_goals;
                 row.status = status;
                 row.reason = info["message"].as_str().map(str::to_owned);
             }

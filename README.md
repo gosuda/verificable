@@ -18,6 +18,7 @@
 - [Run with cargo test](#run-with-cargo-test)
 - [Use the library](#use-the-library)
 - [Read the result](#read-the-result)
+- [Incremental verification](#incremental-verification)
 - [Reuse dependencies](#reuse-dependencies)
 - [Scope and trust](#scope-and-trust)
 - [Protect contracts in GitHub Actions](#protect-contracts-in-github-actions)
@@ -987,7 +988,10 @@ impl Reading {
 
 For `Reading::get` the generated Rust wrapper builds a `Reading` and calls
 the original method. Lean can finish this proof during `hax_mvcgen`.
-Expect `goals=0`, `closed_by=hax_mvcgen` and `replayed 1 theorem(s) vrml=unused`.
+Expect `goals=0` and `closed_by=hax_mvcgen`. A fresh run prints
+`replayed 1 theorem(s) vrml=unused`. When a run reuses a checked theorem,
+the summary starts with `replay evidence for`. Pass `--fresh` to run the
+kernel again.
 
 For `&mut self`, the wrapper returns the method result and every field after
 the borrow ends. In a contract, `self.balance` refers to the initial field
@@ -1024,7 +1028,7 @@ Returning 2 for 0 would satisfy `result > x` alone. The precondition
 excludes 255 because its successor cannot fit in a `u8`.
 `valid_length` accepts exactly **1 through 4096** across all `u32` inputs.
 
-Expect `mode=contracts`, four goals for `increment`, three for `valid_length`
+On a fresh run expect `mode=contracts`, four goals for `increment`, three for `valid_length`
 and a final `replayed 2 theorem(s)` line listing seven Vermilion discharges.
 
 In a checkout, `cargo test --locked --test packet` runs the original Rust
@@ -1325,7 +1329,7 @@ jq '.review' build.json
 Inspect the active functions, excluded modules and unresolved items. Review
 the `review.targets` list and save the approved `review` object with at least
 one target as `required.json` outside the proposed changes. Then require
-fresh proofs in that configuration.
+proofs in that configuration. Add `--fresh` for new kernel replays.
 
 ```sh
 cargo verificable inventory --trusted --package shop --lib --features refunds \
@@ -1853,6 +1857,9 @@ The `failure` line names the part that went wrong.
 - `ensures_violated`: the result does not satisfy `ensures`.
 - `function_panicked`: the function panicked or an operation overflowed.
 - `requires_panicked`: `requires` panicked, so the function did not run.
+- `call_requires_violated`: a reached helper's precondition returned false
+  under `--check-calls`. The test stopped before entering the helper.
+- `call_requires_panicked`: evaluating that precondition panicked.
 - `ensures_panicked`: `ensures` panicked after the function returned.
 - `invariant_violated`: a registered scenario failed its check, or
   `cancel_invariant` does not hold after the calls ended or were dropped.
@@ -2515,10 +2522,10 @@ registration. `--function` stays focused on the named target.
 | The implementation, contract and registration change together | The updated test can pass. | Compare against the base commit and rerun its independent examples. |
 | The registration is deleted | Cargo may stop running the proof. | Fail the check for a missing required file. |
 
-A warm cache cannot restore a removed contract. The registration lives in
-`tests/verificable.rs`. The cache stores dependencies, while each proof
-uses fresh source. `update-reduced --apply` changes the local registration
-and never grants CI approval.
+Verificable checks the current source against `tests/verificable.rs` before
+looking up [previous results](#incremental-verification). A cache hit cannot
+restore a removed contract. `update-reduced --apply` changes the local
+registration and never grants CI approval.
 
 ### Review a registration warning
 
@@ -2594,7 +2601,8 @@ Lean toolchains and nightly components, then uses a temporary `cargo-hax`.
 The toolchains stay installed after the script exits.
 
 On supported Linux GNU and macOS hosts, look for `complete_records` (8 goals),
-`accumulate_goals` (4) and `complete_trace` (5), then `replayed 3 theorem(s)`.
+`accumulate_goals` (4) and `complete_trace` (5). A fresh run ends with
+`replayed 3 theorem(s)`.
 On native Windows, `cargo test --locked` runs `registration_requires_wsl`
 to check the registration and WSL diagnostic. Run the script in Linux
 under WSL for proofs. External registered tests still fail without a proof.
@@ -2768,6 +2776,171 @@ A successful `--json` result repeats the `precondition` next to each entry in
 A witness shows one input. It cannot justify excluding a boundary case the
 caller expects to work. These diagnostics do not prove existence in Lean.
 
+### Trace a failed call and inspect a proved claim
+
+A caller can return the right value while passing an invalid argument to
+a helper. Save this example as `calls.rs` in a scratch directory.
+
+```sh
+cat > calls.rs <<'RS'
+#[hax_lib::requires(x < 20)]
+#[hax_lib::ensures(|r| r == x)]
+fn keep(x: u8) -> u8 { x }
+
+#[hax_lib::ensures(|r| r == n)]
+pub fn route(n: u8) -> u8 {
+    if n < 12 { keep(n) } else if n < 21 { keep(n) } else { n }
+}
+RS
+```
+
+Run these commands separately. The exit codes are part of the example.
+
+| Command | What you learn |
+| --- | --- |
+| `cargo verificable test --pbt --function route calls.rs` | All 256 values return `n`. The caller's own property passes (6). |
+| `cargo verificable test --pbt --check-calls --function route --json calls.rs` | At `n = 20`, the second `keep(n)` breaks `x < 20` (7). `targets[0].failure.call` identifies the expression, arguments and requirement. |
+| `cargo verificable test --pbt --check-calls --function route --replay v1-14 calls.rs` | Rust reaches the same call with the same input (7). |
+| `cargo verificable --inspect --function route --json calls.rs` | Lean leaves `subject.route.calls.proof` open (1). Both calls are candidates. The Rust replay selects the second one. |
+
+Replace `n < 21` with `n < 20` and repeat the last command. The two
+theorems now pass a fresh audit and replay. Look in `inspection.declarations`
+for `subject.keep.pre`, `subject.route.calls.proof` and
+`Verificable.Source.route.correct`. Each row gives the target, name, role,
+type and dependencies. Definitions have values. Theorems list their axioms
+and omit proof bodies. Named verification keeps its selected scope. Failed
+verification returns no inspection. Treat these listings as private source.
+
+`--check-calls` needs `test --pbt`, one file and one named scalar root.
+It supports acyclic calls between same-file free functions passing and
+returning `bool`, `u8`, `u16`, `u32` or `u64` by value. The root's
+precondition filters inputs. Rust checks each reached helper before its
+body runs. A false precondition gives `call_requires_violated` and a panic
+in the condition gives `call_requires_panicked`. A short-circuited call
+can have zero visits. Prove the chain separately for all admitted inputs.
+
+On an open goal, read `open_goals.origin` for the selected root or the
+corresponding inventory row. `local` includes a goal on the target itself.
+`dependency` means the confirmed open declarations belong to helpers.
+`unknown` means the verifier could not establish an origin. A reported
+`path` and `via` describe one dependency chain. For `calls` obligations,
+`precondition_sites` lists candidate calls. An open goal alone cannot
+tell you which argument breaks a contract.
+
+For a precondition that panics during `scan --json`, pair `panics_on`
+with `targets[].precondition.panic`. Its `operation` names the arithmetic
+operator and `kind` distinguishes overflow, division by zero and remainder
+by zero. A range uses zero-based UTF-8 byte offsets in the original file,
+including the start and excluding the end. A missing location stays `null`.
+This describes the first failing operation for that concrete input.
+
+## Incremental verification
+
+Verificable 0.6.0 reuses matching successes by default. If you change a
+helper, Verificable rechecks the functions that depend on it. A separate
+function can keep its result. If you change a reviewed contract, the
+registration still stops for review before the proof can run.
+
+Try this with a trusted file and a private cache. Run the first command
+twice, edit one condition and run it again. Look at `incremental.units` to
+see what changed. The second command forces new proofs.
+
+```sh
+cargo verificable --json packet.rs
+cargo verificable --fresh --json packet.rs
+```
+
+| Check | What a previous success covers | What still runs |
+| --- | --- | --- |
+| Lean | A group of connected scalar functions, including their contracts and call obligations. A named check includes its dependencies. Strict checks, methods, shared types and large graphs can use one result for the whole selection. | Parsing, selection and any registration checks. A miss requires extraction, proof, correspondence, axiom audit and kernel replay. |
+| Property tests | One completed direct PBT run for the same function, dependencies, generation hints, edition, seed and input budget. | Analysis and selection. A changed sampling plan invalidates the affected samples. |
+| Deterministic simulation | One registered `model`, `threads` or `sim` scenario with a known seed and validated completion record. | Registration, workspace checks and receipt validation. Real Tokio retries and ambiguous seeds run again. |
+| Mutation testing | A specific edit caught by repeatable Cargo tests. | Discovery and selection. Missed edits run again. `--compare`, `--lean` and `--pbt` observers run fresh. Cached rows omit detector names. |
+| Fault injection | The paired baseline, observed calls and each confirmed injection from a completed, passing campaign. | Site discovery, selection and consistency checks. A new trial still needs two independent executions. |
+
+The key includes the verifier executable and relevant tools, platform and
+options. For Cargo scenarios, mutations and faults, Verificable hashes the
+locked workspace, including tests and declared local dependencies. It
+skips top-level `target` and `.git` outputs. Even an unrelated file in that
+tree can cause a miss. Keep reports outside the source tree. Selection by
+patch uses its contents, so moving an identical patch file preserves the
+result. Unsupported Cargo overrides, an incomplete snapshot or an invalid
+record cause fresh work. Failed, interrupted and unstable outcomes cannot
+supply a success.
+
+### Read the execution counts
+
+`--incremental` explicitly selects the default behavior. In JSON, compare
+`incremental.executed`, `reused` and `bypassed`. They count checks, not
+generated inputs. `stored` counts successful writes. The first 512 units
+include the method, name and status. Check `truncated` before listing all
+units. The historical `replayed` field counts theorem evidence in the
+report. Use `incremental.replayed_now` and `incremental.reused_theorems`
+to distinguish new kernel work from earlier replays. Retries can perform
+more work than the final report contains.
+
+New consumer registrations with Verificable 0.6.0 print separate `replayed`
+and `reused` lines. Older generated tests and the repository's pinned test
+keep their historical total. On a hit, read the library's incremental line
+for the split. Rust callers can wrap a check with
+`verificable::incremental::run` to obtain its summary.
+
+- `--fresh` or `VERIFICABLE_INCREMENTAL=fresh` reruns the selected checks and
+  updates successful records. `VERIFICABLE_INCREMENTAL=off` disables reading
+  and writing results, even with `--incremental`.
+- `--replay` and `--dst-replay` exercise the saved input again. `--inspect`,
+  `--check-calls`, `--keep` and `--no-cache` also bypass result reuse.
+  `--no-cache` additionally disables shared Lean dependencies.
+- Set `VERIFICABLE_INCREMENTAL_DIR` to an absolute, private directory
+  outside the checkout. The default is `$XDG_CACHE_HOME/verificable/incremental/v1`
+  or `~/.cache/verificable/incremental/v1`. Trust all writers. A checksum
+  detects accidental damage. A writer can replace the record and checksum
+  together.
+- Keep inputs stable during a check. Direct literal environment reads such
+  as `env!("STRICT")` contribute to Cargo snapshots. For external fixtures,
+  generated code, dynamic environment lookups or tool inputs outside the
+  snapshot, change `VERIFICABLE_CACHE_EPOCH` when those inputs change.
+  Disable reuse for live services, clocks and other uncontrolled inputs.
+
+### Share results in GitHub Actions
+
+For a trusted Linux or macOS job, put the two steps around your existing
+checks **after installing the pinned tools**. Replace `REVIEWED_SHA` in both
+steps with the same reviewed Verificable commit containing the action.
+Give each matrix configuration its own `scope`. The example runs a proof
+and treats exit 6 as the expected PBT result.
+
+```yaml
+- uses: gosuda/verificable/.github/actions/incremental@REVIEWED_SHA
+  with:
+    phase: restore
+    scope: packet
+- name: Check the packet contracts
+  shell: bash
+  run: |
+    cargo verificable packet.rs
+    status=0
+    cargo verificable test --pbt packet.rs || status=$?
+    test "$status" -eq 6
+- uses: gosuda/verificable/.github/actions/incremental@REVIEWED_SHA
+  with:
+    phase: save
+    scope: packet
+```
+
+The action isolates repository, job, platform, architecture and scope.
+Only successful default-branch pushes can publish trusted results.
+An import restores at most 512 entries and 16 MiB. Each record still has
+to match the current check. `imported` counts records available to inspect.
+`incremental.reused` counts actual hits.
+
+For advisory PR jobs only, set `advisory-pr: 'true'` on both steps. Reuse
+then stays within one same-repository PR and base commit. Forks start
+fresh. Keep mandatory review and release checks independent of PR caches.
+`cargo verificable init --automation --write` installs its own scoped
+mutation and fault jobs, with up to 256 records per check. It preserves
+existing workflows. Review the preview before updating an older workflow.
+
 ## Reuse dependencies
 
 Verificable caches Lake packages and Vermilion build outputs under
@@ -2781,9 +2954,10 @@ If the record or a tactic object is missing or damaged, it rebuilds the
 tactics privately and leaves the suspect cache intact. This detects accidental
 damage. It cannot authenticate an untrusted cache.
 
-The shared cache holds dependencies only. It never stores your Rust input,
-source model, proofs, verdicts or logs. Every run creates a fresh Rust crate,
-extraction, source model, proofs and audit, then replays successful proofs.
+The Lake cache holds dependencies only. On a result miss the verifier creates
+a fresh Rust crate, extraction, source model, proofs and audit, then replays
+successful proofs. The [incremental records](#incremental-verification) live
+separately.
 Verificable disables Lake's external artifact store for its child processes.
 Use trusted local caches and treat shared links in retained directories as
 read-only. On Unix a private process group and a pipe monitor the verifier
@@ -2943,7 +3117,7 @@ keys separate platforms, toolchains and the inputs to each build.
   archive leaves the job with a fresh build. The cache assumes a trusted
   producer. Checksums alone cannot establish the author's identity.
 
-CI saves new entries only on pushes to `main`, after the job's checks pass.
+CI saves these dependency entries on pushes to `main` after the job's checks pass.
 To check reuse, run the same workflow on `main` with `registry` set to
 `false`. Compare restore time, the number of files restored and the work
 Lake actually reused. A cache hit can still trigger compilation. Pull
@@ -2954,14 +3128,17 @@ On pull requests, Verify runs the Rust suites and proof regressions on
 separate runners. Pushes and manual runs use one runner for both. The
 integration job requires all scheduled checks to pass.
 
-A push to `main` always starts the proof job with an empty Verificable
-cache. Cross-run archives exclude path-dependent modules, native libraries
-and Vermilion. After checking first and repeated builds and recovery from
-damage, Verify can copy local Lake packages and checked Vermilion outputs
-to a second cache on the same runner. Separate locks allow parallel checks.
-Every verification generates its own extraction, source model, proofs and
-audit from the current Rust and repeats the kernel checks. No subject,
-proof result or compiled Verificable code travels between runs.
+The cold proof experiment in Verify disables result reuse. The dependency
+archives exclude path-dependent modules, native libraries and Vermilion.
+After comparing first and repeated builds and checking recovery from damage,
+Verify can copy local Lake packages and checked Vermilion outputs to a
+second directory on the same runner. Separate locks allow parallel checks.
+
+Verify and Platforms use the [incremental action](#share-results-in-github-actions)
+for successful checks on trusted pushes. PR mutation checks use an isolated
+advisory cache. Each run still evaluates the current diff, contract pins,
+scope and report consistency. The registry workflow starts without results
+from another run and checks both a fresh execution and a repeat.
 
 ## Scope and trust
 
@@ -3369,6 +3546,8 @@ let the store commit the debit and lose the reply.
 | **Verificable** | Rust | [Prove a contract](#scope-and-trust), vary inputs and schedules in a [registered scenario](#register-deterministic-simulations), and check how the same project handles faults and code changes. |
 | [hax](https://github.com/pereq-dev/hax) | Rust | Translate supported Rust into a proof language such as Lean, F\* or Rocq. |
 | [Vermilion](https://github.com/ilyasergey/vermilion) | Rust and Lean | Turn Verus verification conditions into Lean theorems and work on the proofs in Lean. |
+| [Rattle](https://github.com/anthropics/rattle/tree/main/rattle) | Rattle | Write systems code in a Rust-like language with contracts and proofs expressed in AnTT. |
+| [AnTT](https://github.com/anthropics/rattle/tree/main/antt) | AnTT | Write and check proofs directly, inspect individual declarations and recheck elaborated terms with the kernel. |
 | [Kani](https://github.com/model-checking/kani) | Rust | Check assertions over symbolic inputs within the bounds of a model checking harness. |
 | [Proptest](https://github.com/proptest-rs/proptest) | Rust | Define a strategy for generating values and shrinking a failing input. |
 | [Loom](https://github.com/tokio-rs/loom) | Rust | Explore how thread interleavings and atomic memory orderings affect a small concurrency test. |
@@ -3386,6 +3565,14 @@ explores overlapping calls in supported async tests.
 list changes, then reruns the selected checks in disposable copies.
 [Fault injection](#fault-injection) keeps the code under test fixed and
 changes what happens at a call you wrap, such as the first save.
+
+Rattle uses [AnTT for contracts and proofs](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/antt/README.md).
+Its [declaration reports](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/antt/docs/tooling.md#L111-L129)
+help you distinguish an unfinished proof from a check that depends on it.
+Verificable starts with existing Rust. For a refund that calls a helper,
+you can trace an open Lean goal to the helper, inspect a proved claim
+with `--inspect` and test the helper's precondition at each call with
+`test --pbt --check-calls`. These checks use Lean and Rust.
 
 For a Go service, Homun brings property tests and deterministic simulation
 to Go's test runner. In Rust, Verificable lets you register scenarios with

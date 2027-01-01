@@ -218,6 +218,33 @@ in a supported skills directory. The 0.6.0 CLI bundles this guidance.
 Older CLIs export their own snapshots. Use GitHub for the latest
 skill. Preserve existing files. Each Cargo package opts into tests separately.
 
+### Locate a broken precondition
+
+If `scan --json` reports `panics_on`, read `targets[].precondition.panic`.
+Check the indicated operation and kind against the concrete input. Slice
+the original UTF-8 bytes with `[start,end)`. Do not invent a position when
+`range` is `null`. Keep the independent satisfiability verdict.
+
+For a named scalar caller, run
+`cargo verificable test --pbt --check-calls --function route --json calls.rs`.
+This checks the helper's precondition when the caller reaches the call.
+An ordinary caller property can pass all 256 `u8` inputs while the second
+call passes 20 to a helper that requires `x < 20`. Report the arguments,
+caller, callee and byte range from `failure.call`. Reproduce with the same
+flags, edition and `--replay TOKEN`. Record unvisited sites separately.
+
+Run `cargo verificable --inspect --function route --json calls.rs` for new
+Lean evidence. With an open goal, check `open_goals.origin` and each
+obligation's declaration, kind, target and path. In an inventory, read
+the corresponding row. Distinguish a caller's `calls` goal from a helper's
+`spec` goal. `precondition_sites` lists candidates. Use a concrete execution
+to identify a failing call. Keep `unknown` when attribution is unavailable.
+
+On success, review `inspection.declarations` for the exact theorem types,
+definition values, dependencies and axioms. Compare the extracted precondition
+and the source-correctness statement to the reviewed requirement. Preserve
+named or partial scope. Keep listings local unless sharing source is approved.
+
 ## Verify the file
 
 Scan inputs up to 2 MiB and 262,144 tokens. Excessive nesting and reserved
@@ -1438,6 +1465,43 @@ Preserve `review_required` even on a proof failure. Exit 5 requires
 independent review even after a successful recheck. Local approval and
 `update-reduced --apply` cannot approve a CI change.
 
+## Reuse a verified result
+
+On Verificable 0.6.0 or newer, leave incremental checks on for trusted,
+deterministic work. A second `cargo verificable --json packet.rs` can
+reuse matching evidence. If the user asks for a new proof, run
+`cargo verificable --fresh --json packet.rs` and check `replayed_now`.
+Use `VERIFICABLE_INCREMENTAL=fresh cargo test --test verificable -- --show-output`
+for a registered proof. Preserve the exact registration and check its pins.
+Repeat an observed failure with `--replay` or `--dst-replay`. A replay always
+runs the relevant check again. Real Tokio can repeat the input only.
+
+- Read `incremental.executed`, `reused`, `bypassed` and `stored` for this run.
+  Check `units` and `truncated`. For Lean, report `replayed_now` and
+  `reused_theorems` separately. Older registrations print a historical
+  theorem total. Read the library's incremental log before claiming a new
+  replay. `--inspect`, `--check-calls` and `--keep` require new work.
+- A changed helper or contract can invalidate its callers. Freshly check
+  the inventory, required targets and selection even if a proof was reused.
+  Direct PBT also depends on sample hints, options and seed. Only registered
+  `model`, `threads` and `sim` scenarios with known seeds can reuse DST runs.
+- With mutations, distinguish a reused `caught` edit from fresh detection.
+  Use `--compare` for the before/after decision. With faults, a success
+  requires a complete campaign with repeatable observations and injections.
+  Preserve failures and incomplete reports for diagnosis.
+- Keep `VERIFICABLE_INCREMENTAL_DIR` absolute, private and outside the tree.
+  Include tests, fixtures, local dependencies and the lockfile in the review.
+  Change `VERIFICABLE_CACHE_EPOCH` when external inputs change. For unstable
+  or untracked inputs set `VERIFICABLE_INCREMENTAL=off`. Use `--no-cache` to
+  skip shared proof dependencies too.
+- For a trusted POSIX Actions job, pin both invocations of
+  `gosuda/verificable/.github/actions/incremental` to one reviewed commit.
+  Restore before checks, save after success and choose separate scopes for
+  matrix configurations. Trust every writer. Imported records still need
+  matching keys. Keep advisory PR results separate from trusted pushes and
+  independent review. `init --automation` previews the advisory workflow
+  for mutation and fault checks. Inspect the generated changes before writing.
+
 ## Interpret and report
 
 Report each rule and its source separately from what the contract permits,
@@ -1494,8 +1558,8 @@ did not receive. If exit 3 names a Cargo setting, prefer a `TMPDIR` outside the
 home directory over editing the user's file. If it names a crate archive or an
 extraction tool that differs from the official one, report it. With approval,
 delete exactly what the message names and rerun.
-The shared cache reuses dependencies only. Each run generates a fresh
-extraction, source model and proofs. Damaged shared tactic objects trigger
+The Lake dependency cache is separate from incremental results. On a
+miss, check the new extraction, source model and proofs. Damaged tactic objects trigger
 a private rebuild that leaves the cache intact.
 In this repository, Verify and Platforms can also restore common hax and
 Aeneas outputs from a passing main build. Compare the actual Lake rebuilds

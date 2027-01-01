@@ -80,7 +80,8 @@ pub(super) fn run(
                     },
                 ));
             }
-            "--no-cache" | "--keep" | "--replay" | "--dst-replay" => bypass = true,
+            "--no-cache" | "--keep" | "--replay" | "--dst-replay" | "--inspect"
+            | "--check-calls" => bypass = true,
             _ => {}
         }
         value = takes_value(arg);
@@ -115,8 +116,13 @@ pub(super) fn run(
     });
     if !json && stats.executed + stats.reused + stats.bypassed > 0 {
         eprintln!(
-            "incremental executed={} reused={} bypassed={} stored={}",
-            stats.executed, stats.reused, stats.bypassed, stats.stored
+            "incremental executed={} reused={} bypassed={} stored={} replayed_now={} reused_theorems={}",
+            stats.executed,
+            stats.reused,
+            stats.bypassed,
+            stats.stored,
+            stats.replayed_now,
+            stats.reused_theorems
         );
     }
     result

@@ -42,7 +42,9 @@ with tarfile.open(archive, "r:gz") as package:
     # An inventory derived only from HEAD cannot catch a module missing from
     # both the commit and the crate. Keep these proof inputs mandatory.
     correspondence = {
-        "lean/Source.lean", "lean/SpecAudit.lean", "lean/CorrespondenceAudit.lean",
+        "lean/Source.lean", "lean/SpecAudit.lean", "lean/CorrespondenceAudit.lean", "lean/Inspect.lean",
+        "src/inspect.rs", "src/bin/output/claims.rs", "src/bin/output/goals.rs",
+        "src/proof/open.rs", "src/preconditions/diagnostics.rs",
         "src/correspondence.rs", "src/correspondence/eval.rs", "src/correspondence/types.rs",
         "src/correspondence/state.rs", "src/correspondence/state/layout.rs",
         "src/correspondence/state/tests.rs", "src/selection/semantics.rs",
@@ -51,6 +53,10 @@ with tarfile.open(archive, "r:gz") as package:
     missing = correspondence - nonempty
     check(not missing, f"missing or empty source correspondence modules: {sorted(missing)}")
     testing = {
+        "src/incremental.rs", "src/incremental/lean.rs", "src/incremental/storage.rs",
+        "src/testing/incremental.rs", "src/testing/project/dst/cache.rs",
+        "src/bin/mutate/incremental.rs", "src/bin/fault/incremental.rs",
+        "src/testing/schedule/reduction.rs", "src/testing/calls.rs", "examples/schedule_cost.rs",
         "src/testing/harness/shuttle.lock", "src/testing/harness/tokio.rs",
         "src/testing/harness/tokio.lock", "src/testing/harness/tokio_pbt.rs",
         "src/testing/dst/runtime.rs", "src/testing/sim/mod.rs", "src/testing/sim/select.rs",
@@ -114,6 +120,10 @@ with tarfile.open(archive, "r:gz") as package:
           and manifest["dev-dependencies"]["proptest"]["features"] == ["std"],
           "expected proptest only as a minimal development dependency")
     readme = read("README.md").decode()
+    comparison = readme.partition("\n## References and comparisons with other testing libraries\n")[2]
+    for name in ("Rattle", "AnTT"):
+        check(any(line.startswith(f"| [{name}](https://github.com/anthropics/rattle/")
+                  for line in comparison.splitlines()), f"missing comparison row for {name}")
     intro, _, rest = readme.partition("## Why Verificable?")
     formula = ("Lean + Property Based Testing + Deterministic Simulation Testing "
                "+ Mutation Testing + Fault Injection == Verificable")
