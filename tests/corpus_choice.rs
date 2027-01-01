@@ -116,36 +116,39 @@ fn a_panic_in_the_guard_is_confirmed_without_an_admitted_input() {
     );
 }
 
+#[cfg(any(unix, windows))]
+fn recorded(home: &Path, source: &str, cases: &str) -> Value {
+    let project = home.join("project");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join("input.rs"), source).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_cargo-verificable"))
+        .current_dir(&project)
+        .args([
+            "verificable",
+            "test",
+            "--json",
+            "--pbt",
+            "--function",
+            "classify",
+        ])
+        .args(["--max-failures", "3", "--cases", cases, "--examples"])
+        .arg(home.join("history"))
+        .arg("input.rs")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(7), "{output:?}");
+    serde_json::from_slice::<Value>(&output.stdout).unwrap()
+}
+
 #[test]
 #[cfg(any(unix, windows))]
 fn a_saved_guard_panic_is_importable_even_when_no_new_draw_panics() {
     let home = verificable::Workspace::create(None).unwrap();
     let project = home.dir().join("project");
-    fs::create_dir(&project).unwrap();
     let source = "#[hax_lib::requires(1 / (x ^ 13) <= 1)] pub fn classify(x: i32) {}";
-    fs::write(project.join("input.rs"), source).unwrap();
-    let sample = |cases: &str| {
-        let output = Command::new(env!("CARGO_BIN_EXE_cargo-verificable"))
-            .current_dir(&project)
-            .args([
-                "verificable",
-                "test",
-                "--json",
-                "--pbt",
-                "--function",
-                "classify",
-            ])
-            .args(["--max-failures", "2", "--cases", cases, "--examples"])
-            .arg(home.dir().join("history"))
-            .arg("input.rs")
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(7), "{output:?}");
-        serde_json::from_slice::<Value>(&output.stdout).unwrap()
-    };
-    let original = sample("256");
+    let original = recorded(home.dir(), source, "256");
     assert_eq!(original["examples"]["saved"], 1);
-    let report = sample("1");
+    let report = recorded(home.dir(), source, "1");
     assert_eq!(report["failure_from_example"], true);
     let target = &report["targets"][0];
     let method = &target["methods"][0];
@@ -177,6 +180,45 @@ fn a_saved_guard_panic_is_importable_even_when_no_new_draw_panics() {
         *edit.pointer_mut(path).unwrap() = value;
         save(&edit, 2);
     }
+}
+
+#[test]
+#[cfg(any(unix, windows))]
+fn one_draw_and_two_recordings_give_three_importable_panic_sites() {
+    let home = verificable::Workspace::create(None).unwrap();
+    let project = home.dir().join("project");
+    let first = r#"pub fn classify(x: u8) {
+        if x == 200 {panic!("a")}
+        if x == 201 {panic!("b")}
+    }"#;
+    assert_eq!(recorded(home.dir(), first, "1")["examples"]["saved"], 2);
+    // The new input domain is sampled, so only the stored examples
+    // exercise the two old sites. A new panic is found in one draw.
+    let changed = r#"pub fn classify(x: u32) {
+        if x == 210-10 {panic!("a")}
+        if x == 211-10 {panic!("b")}
+        panic!("new")
+    }"#;
+    let report = recorded(home.dir(), changed, "1");
+    let target = &report["targets"][0];
+    assert!(report.get("failure_from_example").is_none());
+    assert_eq!(target["methods"][0]["inputs"], 1);
+    assert_eq!(target["failures"].as_array().unwrap().len(), 3);
+    assert!(
+        target["failure"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("new (line ")
+    );
+    assert_eq!(target["example_replays"].as_array().unwrap().len(), 2);
+    fs::write(project.join("report.json"), report.to_string()).unwrap();
+    for number in ["1", "2", "3"] {
+        cli(&project, &[SAVE, FILE, &["--failure", number]], 0);
+    }
+    let checked = cli(&project, &[&["run"], FILE], 7);
+    let cases = checked["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 3);
+    assert!(cases.iter().all(|case| case["outcome"] == "same_failure"));
 }
 
 #[test]
