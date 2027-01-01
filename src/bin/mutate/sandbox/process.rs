@@ -1,4 +1,4 @@
-use super::Run;
+use super::{Run, Storage};
 use std::{
     io::{self, Read},
     process::{Child, Command, Stdio},
@@ -36,8 +36,12 @@ fn pipe(stdout: bool, limit: usize, send: Sender<io::Result<Output>>) -> io::Res
     Ok(writer.into())
 }
 
-pub(super) fn run(command: Command, timeout: Duration) -> io::Result<Run> {
-    capture(command, timeout, STDOUT_LIMIT, STDERR_LIMIT)
+pub(crate) fn run(command: Command, timeout: Duration) -> io::Result<Run> {
+    capture(command, timeout, STDOUT_LIMIT, STDERR_LIMIT, None)
+}
+
+pub(super) fn in_copy(command: Command, timeout: Duration, storage: &Storage) -> io::Result<Run> {
+    capture(command, timeout, STDOUT_LIMIT, STDERR_LIMIT, Some(storage))
 }
 
 pub(super) fn capture(
@@ -45,6 +49,7 @@ pub(super) fn capture(
     timeout: Duration,
     stdout_limit: usize,
     stderr_limit: usize,
+    _storage: Option<&Storage>,
 ) -> io::Result<Run> {
     let start = Instant::now();
     let mut run = Run::default();
@@ -58,10 +63,7 @@ pub(super) fn capture(
         .stdout(pipe(true, stdout_limit, send.clone())?)
         .stderr(pipe(false, stderr_limit, send)?);
     #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
+    let group = super::guard::Group::start(&mut command, _storage.map(|s| &s.guard))?;
     if start.elapsed() >= timeout {
         run.timed_out = true;
         return Ok(run);
@@ -70,8 +72,16 @@ pub(super) fn capture(
     // Release the parent's writers before waiting for EOF.
     command.stdout(Stdio::null()).stderr(Stdio::null());
     let outcome = wait(&mut child, receive, start, timeout, &mut run);
+    #[cfg(unix)]
+    drop(group);
     if run.timed_out || run.truncated || outcome.is_err() {
+        #[cfg(not(unix))]
         stop(&mut child, &command);
+        // A command can leave its original process group.
+        #[cfg(unix)]
+        if matches!(child.try_wait(), Ok(None)) {
+            let _ = child.kill();
+        }
     }
     let status = child.wait();
     outcome?;
@@ -89,7 +99,6 @@ fn wait(
     timeout: Duration,
     run: &mut Run,
 ) -> io::Result<()> {
-    // Keep the group leader unreaped while any descendant holds a pipe.
     // The timeout covers both readers, including a silent, inherited pipe.
     for _ in 0..2 {
         let remaining = timeout.saturating_sub(start.elapsed());
@@ -124,25 +133,6 @@ fn wait(
             return Ok(());
         }
         thread::sleep(remaining.min(Duration::from_millis(10)));
-    }
-}
-
-#[cfg(unix)]
-fn stop(child: &mut Child, _: &Command) {
-    use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
-
-    // As in the proof runner, repeat KILL in case a descendant was forking.
-    // Never signal a group after losing ownership of its leader's PID.
-    let leader = Pid::from_child(child);
-    let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
-    for pause in [0, 5, 5] {
-        thread::sleep(Duration::from_millis(pause));
-        if rustix::io::retry_on_intr(|| waitid(WaitId::Pid(leader), options)).is_err() {
-            return;
-        }
-        if kill_process_group(leader, Signal::KILL).is_err() {
-            let _ = child.kill();
-        }
     }
 }
 

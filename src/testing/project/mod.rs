@@ -1,11 +1,13 @@
 //! Discover the files of the selected Cargo packages, then run the existing
 //! file checker sequentially with one time budget.
 mod cargo;
+mod check;
+pub use check::WorkspaceMethod;
 mod dst;
 mod modules;
 
 use super::{
-    TestReport, Tester, analyze,
+    TestReport, Tester, analyze, coverage,
     dst::{Options, Replay},
 };
 use crate::{Error, Scope, workspace::canonical};
@@ -55,12 +57,18 @@ impl Tester {
         }
         let dir = canonical(directory)?;
         let replay = options.replay.as_deref().map(Replay::decode).transpose()?;
-        let reusable =
-            replay.is_none() && self.replay.is_none() && self.verifier.reuse_dependencies;
+        let reusable = replay.is_none()
+            && self.replay.is_none()
+            && !self.coverage
+            && self.verifier.reuse_dependencies;
         let (project, snapshot) = crate::incremental::automatic(reusable, || {
             self.verifier.workspace(start, |runner| {
                 let project = cargo::roots(&dir, runner)?;
-                let snapshot = dst::snapshot(runner, &project.suites, self, &options);
+                let snapshot = if self.coverage {
+                    None
+                } else {
+                    dst::snapshot(runner, &project.suites, self, &options)
+                };
                 Ok((project, snapshot))
             })
         })?;
@@ -85,10 +93,13 @@ impl Tester {
                 .strip_prefix(&here)
                 .unwrap_or(&suite.path)
                 .to_owned();
-            let report = crate::incremental::automatic(reusable, || {
+            let mut report = crate::incremental::automatic(reusable, || {
                 suite.run(self, start, &options, replay.as_ref(), snapshot.as_ref())
             });
-            (path, report)
+            if self.coverage {
+                report.exclude_coverage("registered scenarios are outside native file coverage");
+            }
+            (path, report, None)
         });
         let sources = files.into_iter().map(move |source| {
             let tester = Self {
@@ -100,6 +111,7 @@ impl Tester {
                 .strip_prefix(&dir)
                 .unwrap_or(&source.path)
                 .to_owned();
+            let mut deferred = None;
             let test = || {
                 if start.elapsed() >= tester.verifier.timeout {
                     return Err(Error::Timeout("project"));
@@ -110,7 +122,23 @@ impl Tester {
                 if file.functions.is_empty() {
                     return Ok(None);
                 }
-                tester.test_file(&text, &file, None, start, false).map(Some)
+                if tester.coverage {
+                    let inputs = tester.prepare(&file, None, false)?;
+                    let session = coverage::Session::new(&file);
+                    let report = tester.run_required(
+                        &text,
+                        &file,
+                        None,
+                        start,
+                        false,
+                        inputs,
+                        Some(&session),
+                    );
+                    deferred = Some((text, session));
+                    Ok(Some(report))
+                } else {
+                    tester.test_file(&text, &file, None, start, false).map(Some)
+                }
             };
             let mut report = match test() {
                 Ok(Some(report)) => report,
@@ -121,14 +149,33 @@ impl Tester {
                     targets: Vec::new(),
                     error: other.err(),
                     file_verified: false,
+                    code_coverage: None,
                 },
             };
             if start.elapsed() >= tester.verifier.timeout && report.exit_code() != 124 {
                 report.error = Some(Error::Timeout("project"));
                 report.file_verified = false;
             }
-            (path, report)
+            (path, report, deferred)
         });
-        Ok(sources.chain(scenarios))
+        let mut checks = sources.chain(scenarios);
+        // Preserve streaming in ordinary mode. With coverage, no LLVM work
+        // can consume the budget of later files or registered scenarios.
+        let mut completed = Vec::new();
+        if self.coverage {
+            completed.extend(checks.by_ref());
+        }
+        Ok(completed
+            .into_iter()
+            .chain(checks)
+            .map(move |(path, mut report, deferred)| {
+                if let Some((source, session)) = deferred {
+                    session.measure(self, &source, start, None, &mut report);
+                }
+                if self.coverage && report.code_coverage.is_none() {
+                    report.finish_coverage();
+                }
+                (path, report)
+            }))
     }
 }

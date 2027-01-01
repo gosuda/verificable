@@ -1,6 +1,11 @@
 //! Select production code separately from the Cargo tests that exercise it.
 use serde::Serialize;
-use std::{ffi::OsString, path::PathBuf, process::Command, time::Duration};
+use std::{
+    ffi::OsString,
+    path::PathBuf,
+    process::Command,
+    time::{Duration, Instant},
+};
 
 pub(super) const HELP: &str = "\
 cargo verificable mutate [--json] [--list | --suggest] [--package NAME | --workspace]
@@ -55,6 +60,9 @@ pub(super) struct Options {
     pub compare: Option<PathBuf>,
     pub limit: Option<usize>,
     pub timeout: Duration,
+    // Keep the absolute deadline out of the incremental key.
+    #[serde(skip)]
+    pub deadline: Option<Instant>,
     pub id: Option<String>,
     pub file: Option<String>,
     // The result key binds the patch bytes. A runner's temporary file name
@@ -64,6 +72,13 @@ pub(super) struct Options {
 }
 
 impl Options {
+    pub fn remaining(&self) -> Duration {
+        self.deadline.map_or(self.timeout, |deadline| {
+            self.timeout
+                .min(deadline.saturating_duration_since(Instant::now()))
+        })
+    }
+
     pub fn parse(args: Vec<OsString>) -> Result<Self, String> {
         let mut opts = Self {
             scope: Scope::default(),
@@ -74,6 +89,7 @@ impl Options {
             compare: None,
             limit: None,
             timeout: Duration::from_secs(120),
+            deadline: None,
             id: None,
             file: None,
             diff: None,
@@ -167,6 +183,14 @@ impl Options {
     }
 }
 
+pub(crate) fn baseline(locked: bool) -> Command {
+    let scope = Scope {
+        workspace: true,
+        ..Scope::default()
+    };
+    scope.test(locked, false)
+}
+
 impl Scope {
     fn packages(&self, command: &mut Command) {
         if self.workspace {
@@ -189,10 +213,16 @@ impl Scope {
     }
 
     fn cargo_test(&self, locked: bool) -> Command {
+        self.test(locked, true)
+    }
+
+    fn test(&self, locked: bool, offline: bool) -> Command {
         let mut cmd = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+        cmd.arg("test");
+        if offline {
+            cmd.arg("--offline");
+        }
         cmd.args([
-            "test",
-            "--offline",
             "--color",
             "never",
             "--message-format=json",

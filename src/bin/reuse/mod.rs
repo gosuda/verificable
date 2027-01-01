@@ -24,6 +24,8 @@ fn takes_value(flag: &str) -> bool {
             | "--bin"
             | "--file"
             | "--in-diff"
+            | "--resume"
+            | "--lcov"
             | "--limit"
             | "--test"
             | "--compare"
@@ -35,7 +37,10 @@ fn takes_value(flag: &str) -> bool {
 }
 
 fn execution(arg: &str) -> bool {
-    matches!(arg, "test" | "mutate" | "fault" | "inventory" | "compare")
+    matches!(
+        arg,
+        "check" | "test" | "mutate" | "fault" | "inventory" | "compare"
+    )
 }
 
 fn reserved(arg: &str) -> bool {

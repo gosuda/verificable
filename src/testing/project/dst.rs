@@ -174,6 +174,7 @@ fn declarations(
             uses: vec![],
             notes: vec![],
             dst: None,
+            code_coverage: None,
         });
     }
     if scenarios.is_empty() {
@@ -261,6 +262,7 @@ impl Suite {
             targets: Vec::new(),
             error: None,
             file_verified: false,
+            code_coverage: None,
         };
         let declared = std::mem::replace(&mut self.declared, Ok(Vec::new()));
         let run = || {

@@ -1,74 +1,142 @@
 //! Use cargo-mutants for discovery, then test one edit at a time in fresh
 //! Cargo projects so every observer sees the same changed implementation.
 pub(super) mod cargo;
+#[cfg(test)]
+mod check_tests;
 mod discover;
 mod evidence;
 mod incremental;
 mod options;
+pub(crate) use options::baseline;
 mod report;
 pub(super) mod sandbox;
 mod suggest;
 
-use cargo::{Outcome, Trial};
+use cargo::{BuildFailure, Outcome, Trial};
 use discover::Mutation;
 use evidence::{Evidence, Observer};
 use options::Options;
 use report::{BACKEND, Observation, Report};
 use sandbox::{Sandbox, Work};
 use std::{
-    collections::BTreeMap, env, ffi::OsString, fs, path::Path, process::Command, time::Duration,
+    collections::BTreeMap,
+    env,
+    ffi::OsString,
+    fs,
+    path::Path,
+    process::Command,
+    time::{Duration, Instant},
 };
 
-type Failure = (u8, String);
-fn tool(reason: String) -> Failure {
-    (3, reason)
-}
-fn input(reason: String) -> Failure {
-    (2, reason)
+struct Failure {
+    code: u8,
+    reason: String,
+    build: Option<BuildFailure>,
 }
 
-pub(super) fn run(args: Vec<OsString>) -> Result<(), Failure> {
+impl Failure {
+    fn new(code: u8, reason: impl Into<String>) -> Self {
+        Self {
+            code,
+            reason: reason.into(),
+            build: None,
+        }
+    }
+
+    fn cargo(context: &'static str, stderr: &[u8]) -> Self {
+        let build = BuildFailure::from_stderr(stderr);
+        let reason = match build.cause {
+            cargo::Cause::Unknown => context.to_owned(),
+            _ => format!("{} {context}", build.message()),
+        };
+        Self {
+            code: 3,
+            reason,
+            build: Some(build),
+        }
+    }
+}
+
+fn tool(reason: String) -> Failure {
+    Failure::new(3, reason)
+}
+fn input(reason: String) -> Failure {
+    Failure::new(2, reason)
+}
+
+fn check_deadline(opts: &Options) -> Result<(), Failure> {
+    if opts.remaining().is_zero() {
+        Err(Failure::new(124, "mutation time limit reached"))
+    } else {
+        Ok(())
+    }
+}
+
+pub(super) fn run(args: Vec<OsString>) -> Result<(), (u8, String)> {
     if args.len() == 1 && matches!(args[0].to_str(), Some("-h" | "--help")) {
         println!("{}", options::HELP);
         return Ok(());
     }
     let json = args.iter().any(|s| s == "--json");
-    let mut report = Report::default();
-    let parsed = Options::parse(args);
-    let result = match &parsed {
-        Err(reason) => Err(input(format!("{reason}\n{}", options::HELP))),
-        Ok(options) => execute(options, &mut report),
-    };
-    let (status, code) = match &result {
-        Ok(verdict) => *verdict,
-        Err((2, _)) => ("input_error", 2),
-        Err((124, _)) => ("timeout", 124),
-        Err(_) => ("tool_error", 3),
-    };
-    report.print(
-        parsed.as_ref().ok(),
-        json,
-        status,
-        code,
-        result
-            .as_ref()
-            .err()
-            .and_then(|(_, reason)| reason.lines().next()),
-    );
-    result?;
-    if code == 0 {
+    let report = evaluate(args, None);
+    if json {
+        println!("{}", report.json());
+    } else {
+        report.print();
+    }
+    if let Some(failure) = report.failure {
+        Err((failure.code, failure.reason))
+    } else if report.exit_code == 0 {
         Ok(())
     } else {
-        Err((code, format!("mutation test {status}")))
+        Err((report.exit_code, format!("mutation test {}", report.status)))
     }
 }
 
-fn backend(work: &Work, cmd: Command, timeout: Duration) -> Result<sandbox::Run, Failure> {
-    let run = work.run(cmd, timeout).map_err(|e| tool(format!(
+/// Return the standalone command's JSON without writing to either stream.
+pub(crate) fn for_check(
+    args: Vec<OsString>,
+    deadline: Instant,
+) -> Result<serde_json::Value, (u8, String)> {
+    Ok(evaluate(args, Some(deadline)).json())
+}
+
+fn evaluate(args: Vec<OsString>, deadline: Option<Instant>) -> Report {
+    let mut report = Report::default();
+    let result = match Options::parse(args) {
+        Err(reason) => Err(input(format!("{reason}\n{}", options::HELP))),
+        Ok(mut options) => {
+            options.deadline = deadline;
+            let result = execute(&options, &mut report);
+            report.options = Some(options);
+            result
+        }
+    };
+    (report.status, report.exit_code) = match &result {
+        Ok(verdict) => *verdict,
+        Err(Failure { code: 2, .. }) => ("input_error", 2),
+        Err(Failure { code: 124, .. }) => ("timeout", 124),
+        Err(_) => ("tool_error", 3),
+    };
+    report.failure = result.err();
+    if deadline.is_some() && report.exit_code == 124 {
+        for row in &mut report.mutants {
+            if row.cargo.status == "not_run" {
+                row.cargo.reason = "a timeout stopped the campaign before this edit".into();
+            }
+        }
+    }
+    report
+}
+
+fn backend(sandbox: &Sandbox, cmd: Command, opts: &Options) -> Result<sandbox::Run, Failure> {
+    check_deadline(opts)?;
+    let work = sandbox.fresh().map_err(tool)?;
+    let run = work.run(cmd, opts.remaining()).map_err(|e| tool(format!(
         "cannot run cargo-mutants. Install with cargo install cargo-mutants --version '=27.1.0' --locked. {e}"
     )))?;
     if run.timed_out {
-        return Err((124, "cargo-mutants timed out".into()));
+        return Err(Failure::new(124, "cargo-mutants timed out"));
     }
     if run.truncated {
         return Err(tool(
@@ -76,12 +144,10 @@ fn backend(work: &Work, cmd: Command, timeout: Duration) -> Result<sandbox::Run,
         ));
     }
     if run.code != Some(0) {
-        let message = String::from_utf8_lossy(&run.stderr);
-        let hint = message
-            .lines()
-            .find(|line| !line.is_empty())
-            .unwrap_or("check the package and diff");
-        return Err(tool(format!("cargo-mutants discovery failed. {hint}")));
+        return Err(Failure::cargo(
+            "cargo-mutants discovery failed.",
+            &run.stderr,
+        ));
     }
     Ok(run)
 }
@@ -104,6 +170,7 @@ fn listing(run: sandbox::Run, in_diff: bool) -> Vec<u8> {
 }
 
 fn execute(opts: &Options, report: &mut Report) -> Result<(&'static str, u8), Failure> {
+    check_deadline(opts)?;
     let root = env::current_dir().map_err(|e| input(e.to_string()))?;
     if !root.join("Cargo.toml").is_file() {
         return Err(input(
@@ -113,18 +180,14 @@ fn execute(opts: &Options, report: &mut Report) -> Result<(&'static str, u8), Fa
     let sandbox = Sandbox::new(&root).map_err(input)?;
     let mut version = Command::new("cargo-mutants");
     version.args(["mutants", "--version"]);
-    let output = backend(&sandbox.fresh().map_err(tool)?, version, opts.timeout)?;
+    let output = backend(&sandbox, version, opts)?;
     if String::from_utf8_lossy(&output.stdout).trim() != BACKEND {
         return Err(tool(format!(
             "mutate requires {BACKEND} to interpret source spans"
         )));
     }
     report.backend = Some(BACKEND.to_owned());
-    let run = backend(
-        &sandbox.fresh().map_err(tool)?,
-        opts.discovery(),
-        opts.timeout,
-    )?;
+    let run = backend(&sandbox, opts.discovery(), opts)?;
     let raw = listing(run, opts.diff.is_some());
     let found = discover::discover(sandbox.pristine(), &raw).map_err(tool)?;
     drop(raw);
@@ -154,7 +217,9 @@ fn execute(opts: &Options, report: &mut Report) -> Result<(&'static str, u8), Fa
         return Ok(("empty", 8));
     }
 
+    check_deadline(opts)?;
     let mut campaign = incremental::Campaign::lookup(&sandbox, opts, &mutations);
+    check_deadline(opts)?;
     if !campaign.restore(report) {
         let original = trial(&sandbox, opts, None);
         let repeat = original.conclusive().then(|| trial(&sandbox, opts, None));
@@ -171,18 +236,19 @@ fn execute(opts: &Options, report: &mut Report) -> Result<(&'static str, u8), Fa
         }
         let mut cache = OriginalEvidence::default();
         if opts.pbt || opts.lean {
-            cache.editions = editions(&sandbox.fresh().map_err(tool)?, opts.timeout)?;
+            cache.editions = editions(&sandbox.fresh().map_err(tool)?, opts.remaining())?;
         }
         for (i, (m, row)) in mutations.iter().zip(&mut report.mutants).enumerate() {
+            check_deadline(opts)?;
             row.cargo = campaign.run(i, || test_mutant(&sandbox, opts, m, &original));
             if !matches!(row.cargo.status, "caught" | "missed") {
                 continue;
             }
             if opts.pbt {
-                row.pbt = Some(cache.observe(Observer::Pbt, &sandbox, m, opts.timeout));
+                row.pbt = Some(cache.observe(Observer::Pbt, &sandbox, m, opts.remaining()));
             }
             if opts.lean {
-                row.lean = Some(cache.observe(Observer::Lean, &sandbox, m, opts.timeout));
+                row.lean = Some(cache.observe(Observer::Lean, &sandbox, m, opts.remaining()));
             }
         }
     }
@@ -206,6 +272,9 @@ fn working_copy(sandbox: &Sandbox, edit: Option<&Mutation>) -> Result<Work, Stri
 }
 
 fn trial(sandbox: &Sandbox, opts: &Options, edit: Option<&Mutation>) -> Trial {
+    if opts.remaining().is_zero() {
+        return Trial::Timeout;
+    }
     match working_copy(sandbox, edit) {
         Ok(work) => cargo::run(&work, opts),
         Err(e) => Trial::Error(e),
@@ -253,13 +322,21 @@ fn metadata(work: &Work, timeout: Duration) -> Result<Metadata, Failure> {
     if work.root().join("Cargo.lock").is_file() {
         cmd.arg("--locked");
     }
-    let output = work.run(cmd, timeout).map_err(tool)?;
+    let output = work
+        .run(cmd, timeout)
+        .map_err(|message| Failure::cargo("Could not run cargo metadata.", message.as_bytes()))?;
     if output.timed_out {
-        return Err((124, "cargo metadata timed out".into()));
+        return Err(Failure::new(124, "cargo metadata timed out"));
     }
-    if output.code != Some(0) || output.truncated {
+    if output.truncated {
         return Err(tool(
-            "could not determine package editions with cargo metadata".into(),
+            "cargo metadata output exceeded the capture limit".into(),
+        ));
+    }
+    if output.code != Some(0) {
+        return Err(Failure::cargo(
+            "Could not determine package editions with cargo metadata.",
+            &output.stderr,
         ));
     }
     serde_json::from_slice(&output.stdout)

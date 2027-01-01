@@ -3,7 +3,7 @@ name: verificable
 description: Turn requirements and Rust examples into tests and contracts. Check panic freedom and hax_lib contracts with Lean, generate property tests from preconditions, test concrete generics and Tokio code, and replay controlled async, thread and network simulations with Cargo.
 ---
 
-# Check Rust with Verificable 0.6.0
+# Check Rust with Verificable 0.7.0
 
 For a Rust project or file, scan individual source files and select supported
 functions and methods in place. Report exclusions and avoid claiming whole-project
@@ -148,7 +148,7 @@ and the rest of the verifier outside the proof.
 
 ## Start with a scan
 
-Check `cargo verificable --version`. Expect `verificable 0.6.0` for this guide.
+Check `cargo verificable --version`. Expect `verificable 0.7.0` for this guide.
 The 0.3.0 verifier audited and replayed extracted contracts without the
 [source equalities](#check-source-correspondence). Use the project's pinned
 tools when compatible. Install missing tools only within the user's authorization.
@@ -176,14 +176,14 @@ On Windows x86-64 MSVC, scan and init work natively. Use the same version
 in Linux under WSL for proofs. Rerun the command or Cargo tests inside WSL.
 Never silently install WSL or forward code elsewhere.
 
-If 0.6.0 is not yet on crates.io, run the Verificable install command
+If 0.7.0 is not yet on crates.io, run the Verificable install command
 from this version's checkout with `--path .` in place of
-`--version '=0.6.0' verificable`.
+`--version '=0.7.0' verificable`.
 
 ```sh
 rustup toolchain install 1.100.1 --profile minimal
 cli=$(mktemp -d)
-cargo +1.100.1 install --locked --root "$cli" --version '=0.6.0' verificable
+cargo +1.100.1 install --locked --root "$cli" --version '=0.7.0' verificable
 export PATH="$cli/bin:$PATH"
 rustup toolchain install nightly-2026-11-25 --profile minimal --component rustc-dev,rust-src,llvm-tools,miri
 elan toolchain install leanprover/lean4:v4.36.0
@@ -214,7 +214,7 @@ In Windows PowerShell, set `$env:DISABLE_TELEMETRY = '1'` and run
 `npx.cmd skills add gosuda/verificable --skill verificable --global`.
 Choose compatible agents. Alternatively, save [the skill from GitHub](https://raw.githubusercontent.com/gosuda/verificable/main/skills/verificable/SKILL.md)
 or the output of `cargo verificable --print-skill` as `verificable/SKILL.md`
-in a supported skills directory. The 0.6.0 CLI bundles this guidance.
+in a supported skills directory. The 0.7.0 CLI bundles this guidance.
 Older CLIs export their own snapshots. Use GitHub for the latest
 skill. Preserve existing files. Each Cargo package opts into tests separately.
 
@@ -526,6 +526,27 @@ input does not test the function. Run the whole test again after the fix.
 Use another `--seed` to try other inputs, orders and dropped calls. Preserve
 the code, generator, limits and seed to repeat the same draws.
 
+### Measure generated code coverage
+
+Use `cargo verificable test --coverage --seed 82 --json FILE.rs` or
+omit the file for a project. Add `--lcov NEW_FILE` for line export and
+check `lcov.status`. Keep the normal exit policy. Read `code_coverage`
+at target, file and project level. Report `lines` and `regions` with
+denominators, `methods` and inclusive original `uncovered` ranges.
+Quote the reason for `incomplete`, `unavailable` or `not_run`. Never
+convert absent counts to zero. Use the active compiler's
+`rustup component add llvm-tools-preview` if the tools are missing.
+Measurements bypass reuse. After the requested checks, passing native
+tests run again with the same seed within the remaining time. Functions
+and contracts can repeat external effects. A mismatch in input events
+makes the measurement incomplete. LCOV can contain just the measured
+subset. Check the JSON status even after a successful export. Counts
+exclude contracts, the generated harness, Miri, replay, shrinking, call
+guards and registered scenarios. If a contract can reach the measured
+code, attribution can be incomplete. Use `cargo llvm-cov --tests` for
+ordinary tests and registered simulations.
+A hit shows execution only. Check assertions independently.
+
 ### Test a concrete generic function
 
 For a top-level `fn id<T: Copy + PartialEq>(x: T) -> T` in `id.rs`, use
@@ -670,7 +691,7 @@ runtime with one thread, a switch between two `.await`s cannot happen there.
 ## Explore schedules with the Rust library
 
 Shuttle file tests sample overlapping async calls. They reject `std::thread` and
-sockets. To model concurrency, use the 0.6.0 library in a Rust test or
+sockets. To model concurrency, use the 0.7.0 library in a Rust test or
 register a scenario below. The CLI never intercepts arbitrary threads
 or network traffic. Define the expected result independently and check
 both the return values and state after each step.
@@ -735,7 +756,7 @@ Keep real Tokio input retries separate.
 
 ### Reproduce a failure in a consumer project
 
-In a new Rust package, run `cargo add --dev 'verificable@=0.6.0'`. Save
+In a new Rust package, run `cargo add --dev 'verificable@=0.7.0'`. Save
 this test as `tests/retry.rs` and run `cargo test --test retry`. The first
 debit has already happened. If the timeout wins the race with the reply,
 this deliberately broken model pays again. The test passes when it
@@ -823,7 +844,7 @@ and states yourself. A matching interruption remains incomplete.
 
 ### Register simulations with Cargo
 
-In a trusted package with a direct Verificable 0.6.0 dev-dependency, put
+In a trusted package with a direct Verificable 0.7.0 dev-dependency, put
 one unconditional, top-level `verificable::dst_test!` per scenario in
 `tests/verificable_dst.rs`. Give each a unique simple name. Keep the
 standard Cargo test harness. If automatic test discovery is off, declare
@@ -839,7 +860,7 @@ toolchain's official Cargo for this build only. The fork can ignore
 private target directory.
 
 For a standalone example, start with an empty `src/lib.rs`. Copy
-[`mutex.rs`](https://github.com/gosuda/verificable/blob/v0.6.0/examples/refund_schedule/mutex.rs)
+[`mutex.rs`](https://github.com/gosuda/verificable/blob/v0.7.0/examples/refund_schedule/mutex.rs)
 from the checkout or unpacked crate to `tests/fixtures/withdraw.rs`.
 Save the following as `tests/verificable_dst.rs`. The network may lose a
 request but cannot charge it twice. Both threads ask for the same amount.
@@ -963,11 +984,11 @@ original test, input and seed.
 
 ### Register Tokio scenarios
 
-Enable the `tokio` feature on the package's direct Verificable 0.6.0
+Enable the `tokio` feature on the package's direct Verificable 0.7.0
 dev-dependency for these additional `dst_test!` engines. Use the same
 `tests/verificable_dst.rs` registration rules. The property takes an
 owned input and returns `()` or `Result<(), String>`. See the
-[two replies example](https://github.com/gosuda/verificable/blob/v0.6.0/README.md#register-tokio-scenarios).
+[two replies example](https://github.com/gosuda/verificable/blob/v0.7.0/README.md#register-tokio-scenarios).
 
 - With `tokio`, use `verificable::testing::dst::tokio` or the project's
   compatible Tokio 1.x dependency. Tokio time starts paused. Call
@@ -1081,7 +1102,7 @@ a delete and a second write.
 ### Run the packaged simulations
 
 `cargo install` provides the CLI. Run these examples from a Verificable
-0.6.0 Git checkout or an unpacked source crate. The network example needs
+0.7.0 Git checkout or an unpacked source crate. The network example needs
 Rust. The Lean and combined examples also need Lean 4.36.0 and Lake.
 Choose a new file for each recording. Only the Git checkout includes
 the double-refund GIF and asciicast.
@@ -1155,7 +1176,7 @@ instances and Tokio properties need version 0.3.1 or later. Confirm
 the CLI and resolved library with `cargo verificable --version` and
 `cargo tree --locked -i verificable`. When authorized, update an older
 pin in its existing dependency section and run
-`cargo update -p verificable --precise 0.6.0` if needed. Keep proof
+`cargo update -p verificable --precise 0.7.0` if needed. Keep proof
 registrations from 0.1.2 and property-based tests from 0.2.0. Both pin
 contract headers. Older generated tests still compile. Version 0.1.0
 checks the original file and 0.1.1 also pins
@@ -1164,7 +1185,7 @@ scope. Both need a one-time, reviewed re-registration to pin headers.
 Register one supported file once. Use bare `init` for `src/lib.rs`.
 
 ```sh
-cargo add --dev 'verificable@=0.6.0'
+cargo add --dev 'verificable@=0.7.0'
 cargo verificable init packet.rs
 cargo test --test verificable -- --list
 cargo test
@@ -1310,14 +1331,24 @@ and confirm it makes no further changes.
 
 ## Mutation testing
 
-Use `cargo verificable mutate` from a trusted Cargo root. Only this command
-requires `cargo install cargo-mutants --version '=27.1.0' --locked`.
+Use `cargo verificable mutate` from a trusted Cargo root. The mutation step of
+`check` uses the same backend. Install it with `cargo install cargo-mutants --version '=27.1.0' --locked`.
 Preview with `cargo verificable mutate --list --file src/lib.rs --json`.
 Check excluded candidates before running. Copies protect the working
 files, but Cargo, build scripts and tests execute with local permissions.
 Detached processes can outlive a timeout. On Windows this can include
 a descendant whose parent already exited.
 Cache dependencies first. Runs are offline and use the lockfile if present.
+When using the huacnlee fork, keep the selected toolchain's official
+Cargo installed for disposable builds. A custom `CARGO` wrapper selects
+its own backend. Direct it to the toolchain's Cargo to keep output in
+the copy and test binary names stable.
+
+A failed Cargo build in `mutate` or `fault --run` is a tool error (3).
+Read `cause` in JSON. For `disk_full` check free space, for
+`offline_dependency` prefetch dependencies, for `lockfile` check the
+locked graph, and for `unknown` inspect the bounded text diagnostic.
+Never count a build failure as a caught edit or injected test failure.
 
 1. Select implementations with `--file`, `--package` or `--workspace`.
    Use `--in-diff FILE` for changed implementation lines. Keep standard
@@ -1386,12 +1417,44 @@ Report failed assertions (7), tested cases (6), incomplete or unobserved
 calls (8), timeouts (124) and tool errors separately. Review incomplete
 counts even on exit 7. Use explicit plans for controlled path replay.
 
+Use `cargo verificable fault --run --workspace --timeout 3600 --json`
+for all supported actions on successful calls. The sample default caps
+sites and attempts at five each. `--workspace` and `--resume FILE`
+remove both caps unless you set `--limit N`. Use `--package NAME` in
+place of `--workspace` to select one member's definitions and tests.
+Save JSON outside the workspace. Continue a limited run with
+`cargo verificable fault --run --resume FILE --timeout 3600 --json`
+and repeat the original selectors, including any diff. Keep the same
+root, sources, lockfile, tests and private cache. Inspect `remaining`,
+`unobserved`, `summary.skipped_by_reason`, `resume.restored_attempts`
+and `timing.attempt_ms`. Use `--fresh` to repeat previous attempts.
+For an ambiguous caller, narrow the test scope. The runner uses Cargo's
+test binaries to distinguish repeated names across suites. Count natural
+errors toward the journal limit of 16,384 calls per site per test run.
+Narrow the selection if the report exceeds 16 MiB.
+Preserve confirmed failures (7) even if the run also timed out.
+
 For PR automation, preview `cargo verificable init --automation --json`
 in the Git and Cargo root. With approval, add `--write` and inspect
 `.github/workflows/verificable-checks.yml`. Preserve other workflows and
 registrations. The two advisory jobs check changed Rust lines under
 `src/` against existing tests with a committed lockfile, read-only access
 and public dependencies. Keep secrets and shared writable caches separate.
+
+Use `cargo verificable check --json` at a trusted workspace root to
+run all five methods. Use `--in-diff changes.diff --limit 5 --timeout 900`
+for a bounded PR run. The default budget is 2,700 seconds. The diff
+keeps full workspace tests and scenarios. Source checks can follow
+same-file callers. Use a full run for deleted or cross-file dependencies.
+Install cargo-mutants 27.1.0 for edits. Run check outside Cargo tests.
+The initial Cargo suite has to pass, including registered proofs.
+After that, missing proof tools and open goals allow other checks to run.
+Report `cargo` and each of the five `methods` in `verificable.check.v1`
+separately with counts, elapsed time, omissions and evidence. A failed
+test or missed edit (7) takes priority over a timeout. A tested result
+(6) is finite. Never call the whole workspace verified. Preview
+`cargo verificable init --automation --check` for one advisory job with
+the same PR limits. It does not install the proof tools.
 
 Run `cargo run --locked --features tokio --example fault_refund` from a
 checkout. Verify 100 cents once per ID and 200 for the broken store.
@@ -1467,6 +1530,18 @@ The default is 2024. Add
 Preserve `review_required` even on a proof failure. Exit 5 requires
 independent review even after a successful recheck. Local approval and
 `update-reduced --apply` cannot approve a CI change.
+
+When asked whether the same inputs still produce the same outputs,
+run `cargo verificable compare --baseline OLD.rs --behavior --json NEW.rs`
+on trusted files. Review `changes` separately. Both preconditions must
+admit an input. Check `behavior.targets[].inputs`, `filtered`, `status`,
+`reason` and `witness`. Check `requires_difference` for an input that only
+one side accepted, even if the contract text stayed the same. Use
+`--function NAME --replay TOKEN` separately for a change in acceptance
+and a difference in return, panic or `&mut` state. Review stable differences
+(5) against the intent. Identify unstable or skipped cases separately.
+Only claim agreement on the tested inputs (6). The comparison runs fresh,
+does not check `ensures` and cannot replace a separate `--recheck`.
 
 ## Reuse a verified result
 

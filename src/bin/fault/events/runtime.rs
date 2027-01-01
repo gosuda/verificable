@@ -1,7 +1,8 @@
 use ::std::{
     env,
-    io::{Seek, SeekFrom, Write},
+    io::{Read, Seek, SeekFrom, Write},
     path::PathBuf,
+    sync::{Mutex, OnceLock},
     thread,
 };
 
@@ -11,10 +12,37 @@ pub struct Attempt {
 }
 
 struct Recording {
+    dir: PathBuf,
     starts: JournalLock,
     finishes: File,
     prefix: String,
     len: Option<usize>,
+}
+
+// Reuse at most one unlocked pair. Each concurrent attempt must open an
+// independent handle to contend for the process lock. Always reopen the
+// separate policy file so its count cannot go stale along with both copies.
+struct Journals {
+    process: u32,
+    dir: PathBuf,
+    starts: File,
+    finishes: File,
+}
+
+static IDLE: Mutex<Option<Journals>> = Mutex::new(None);
+
+fn journals(dir: &Path) -> Option<Journals> {
+    let process = ::std::process::id();
+    let idle = IDLE.try_lock().ok().and_then(|mut pair| pair.take());
+    if let Some(pair) = idle.filter(|p| p.process == process && p.dir == dir) {
+        return Some(pair);
+    }
+    Some(Journals {
+        process,
+        dir: dir.to_owned(),
+        starts: open(&dir.join("starts")).ok()?,
+        finishes: open(&dir.join("finishes")).ok()?,
+    })
 }
 
 fn inactive() -> Attempt {
@@ -38,7 +66,13 @@ fn configured(point: &str, len: Option<usize>) -> Option<Attempt> {
     let dir = PathBuf::from(env::var_os(DIRECTORY)?);
     let name = capture_name(&dir)?;
     let mut policy = open(&dir.join("policy")).ok()?;
-    let state = bounded(&policy, SLOT + MAX_CALLS).ok()?;
+    // Only the host needs to verify every reservation byte. Re-reading the
+    // entire growing history on every call would make observation quadratic.
+    let mut state = String::new();
+    (&policy)
+        .take(POLICY_BYTES as u64)
+        .read_to_string(&mut state)
+        .ok()?;
     // Do not change any files at an unrelated path inherited from the shell.
     if state.split_once(' ')?.0 != name {
         return None;
@@ -66,7 +100,7 @@ fn reserve(
     len: Option<usize>,
 ) -> Option<Attempt> {
     let expected = env::var(POLICY).ok()?;
-    let count = reservations(state, &expected)?;
+    reservations(state, &expected)?;
     let (_, target) = expected.split_once(' ')?;
     let (id, rule) = target.split_once(' ')?;
     if id != point {
@@ -75,15 +109,23 @@ fn reserve(
 
     // Keep the nonblocking process lock until finish, including while the
     // operation runs. Overlap has no reproducible serial call number.
-    let starts = match JournalLock::acquire(open(&dir.join("starts")).ok()?) {
+    let pair = journals(dir)?;
+    let starts = match JournalLock::acquire(pair.starts) {
         Ok(lock) => lock,
         Err(fs::TryLockError::WouldBlock) => return reject(policy, BUSY),
         Err(fs::TryLockError::Error(_)) => return None,
     };
-    if count == MAX_CALLS {
+    // The independent count also detects losing both copies of the last
+    // record. Read the length under the lock and leave the handle at EOF.
+    let count = policy
+        .seek(SeekFrom::End(0))
+        .ok()?
+        .checked_sub(expected.len() as u64 + 1)?;
+    if count >= MAX_CALLS as u64 {
         return reject(policy, LIMIT);
     }
-    let mut finishes = open(&dir.join("finishes")).ok()?;
+    let count = count as usize;
+    let mut finishes = pair.finishes;
     let bytes = (count * SLOT) as u64;
     if starts.file().seek(SeekFrom::End(0)).ok()? != bytes
         || finishes.seek(SeekFrom::End(0)).ok()? != bytes
@@ -108,14 +150,13 @@ fn reserve(
         }
     };
 
-    // The independent count also detects losing both copies of the last
-    // record. The bounded read left this handle at the end of the policy.
     policy.write_all(b".").ok()?;
     let prefix = prefix(nth, len);
     starts.file().write_all(prefix.as_bytes()).ok()?;
     Some(Attempt {
         action,
         recording: Some(Recording {
+            dir: pair.dir,
             starts,
             finishes,
             prefix,
@@ -125,19 +166,31 @@ fn reserve(
 }
 
 fn prefix(nth: usize, len: Option<usize>) -> String {
+    static SERIAL: OnceLock<bool> = OnceLock::new();
+    static BINARY: OnceLock<Option<String>> = OnceLock::new();
     let current = thread::current();
-    let test = current
-        .name()
-        .filter(|name| test_label(name))
-        .filter(|_| {
+    let test = current.name().filter(|name| test_label(name)).filter(|_| {
+        *SERIAL.get_or_init(|| {
             env::args_os()
                 .skip(1)
                 .take(128)
                 .any(|arg| arg == "--test-threads=1")
         })
+    });
+    let binary = test
+        .and_then(|_| {
+            BINARY
+                .get_or_init(|| {
+                    let exe = env::current_exe().ok()?;
+                    let name = exe.file_name()?.to_str()?;
+                    binary_name(name).then(|| name.to_owned())
+                })
+                .as_deref()
+        })
         .unwrap_or("-");
+    let test = test.unwrap_or("-");
     let size = len.map_or_else(|| "-".to_owned(), |n| n.to_string());
-    ::std::format!("{nth} {size} {test} ")
+    ::std::format!("{nth} {size} {test} {binary} ")
 }
 
 impl Attempt {
@@ -155,8 +208,21 @@ impl Attempt {
         let bytes = padded.as_bytes();
         // Never repair a partial write. A missing suffix or a different
         // second copy makes the host reject the entire run.
-        if active.starts.file().write_all(&bytes[start..]).is_ok() {
-            let _ = active.finishes.write_all(bytes);
+        if active.starts.file().write_all(&bytes[start..]).is_err()
+            || active.finishes.write_all(bytes).is_err()
+        {
+            return;
+        }
+        let Ok(starts) = active.starts.release() else {
+            return;
+        };
+        if let Ok(mut idle) = IDLE.try_lock() {
+            *idle = Some(Journals {
+                process: ::std::process::id(),
+                dir: active.dir,
+                starts,
+                finishes: active.finishes,
+            });
         }
     }
 }

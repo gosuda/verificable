@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       registry:
-        description: Verify Verificable 0.6.0 from crates.io after publication
+        description: Verify Verificable 0.7.0 from crates.io after publication
         type: boolean
         default: false
 permissions:
@@ -15,7 +15,9 @@ permissions:
 jobs:
   windows:
     runs-on: depot-windows-2025-4
-    timeout-minutes: 25
+    # The full suite also builds disposable workspaces to check resume,
+    # repeated fault observations and old/new behavior.
+    timeout-minutes: 45
     defaults:
       run:
         shell: pwsh
@@ -82,7 +84,7 @@ jobs:
       - name: Package the candidate
         run: cargo package --locked
       - name: Compare archive contents with the Git tree
-        run: python ci/package.py target/package/verificable-0.6.0.crate "$env:RUNNER_TEMP\consumer"
+        run: python ci/package.py target/package/verificable-0.7.0.crate "$env:RUNNER_TEMP\consumer"
       - name: Test installed CLI, library, registration and failure propagation
         run: python ci/windows/consumer.py
       - name: Save dependency downloads

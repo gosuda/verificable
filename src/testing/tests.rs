@@ -487,6 +487,7 @@ fn explore(script: &str) -> super::run::Finding {
             overlapping: false,
             seed: 0,
             lines: 1,
+            coverage: None,
             miri: Default::default(),
         };
         Ok(executable.explore(Method::Pbt, 0, 1000))

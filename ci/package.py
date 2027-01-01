@@ -19,7 +19,7 @@ def check(condition, reason):
 
 
 archive = Path(sys.argv[1])
-release = "0.6.0"
+release = "0.7.0"
 prefix = f"verificable-{release}/"
 tracked = git("ls-tree", "-r", "--name-only", "HEAD", "--", "src", "tests", "lean",
               "cases", "examples/network.rs", "examples/lean_schedule",
@@ -53,6 +53,19 @@ with tarfile.open(archive, "r:gz") as package:
     missing = correspondence - nonempty
     check(not missing, f"missing or empty source correspondence modules: {sorted(missing)}")
     testing = {
+        "src/testing/coverage.rs", "src/testing/coverage/llvm.rs",
+        "src/testing/coverage/mapping.rs", "src/testing/coverage/contracts.rs", "src/bin/testing/coverage.rs",
+        "tests/coverage/helper.rs", "tests/fault_resume_inputs.rs",
+        "tests/coverage_cli.rs", "tests/coverage/branch.rs", "tests/coverage/mixed.rs",
+        "src/testing/behavior.rs", "src/testing/behavior/events.rs", "tests/behavior.rs",
+        "src/bin/mutate/sandbox/toolchain.rs", "src/bin/mutate/sandbox/guard.rs",
+        "tests/fork_sandbox.rs", "tests/cargo_build_failures.rs",
+        "src/bin/mutate/cargo/diagnostic.rs",
+        "src/bin/check/mod.rs", "src/bin/check/report.rs", "src/bin/check/options.rs",
+        "src/testing/project/check.rs", "tests/check.rs", "tests/fault_workspace.rs",
+        "src/bin/fault/members.rs", "src/bin/fault/report.rs", "src/bin/fault/resume.rs",
+        "src/bin/fault/runner/binaries.rs", "tests/fault_observations.rs",
+        "src/bin/init/automation/workflow/check.rs", "src/bin/init/automation/workflow/fault.rs",
         "src/incremental.rs", "src/incremental/lean.rs", "src/incremental/storage.rs",
         "src/testing/incremental.rs", "src/testing/project/dst/cache.rs",
         "src/bin/mutate/incremental.rs", "src/bin/fault/incremental.rs",
@@ -120,10 +133,15 @@ with tarfile.open(archive, "r:gz") as package:
           and manifest["dev-dependencies"]["proptest"]["features"] == ["std"],
           "expected proptest only as a minimal development dependency")
     readme = read("README.md").decode()
+    check(not re.search(r"[\u2013\u2014]|&(?:[mn]dash|#821[12]|#x201[34]);", readme, re.I),
+          "use plain hyphens in the README")
     comparison = readme.partition("\n## References and comparisons with other testing libraries\n")[2]
     for name in ("Rattle", "AnTT"):
         check(any(line.startswith(f"| [{name}](https://github.com/anthropics/rattle/")
                   for line in comparison.splitlines()), f"missing comparison row for {name}")
+    for name in ("QuickCheck", "Hypothesis", "turmoil"):
+        check(comparison.count(f"| [{name}](https://github.com/") == 1,
+              f"missing comparison row for {name}")
     intro, _, rest = readme.partition("## Why Verificable?")
     formula = ("Lean + Property Based Testing + Deterministic Simulation Testing "
                "+ Mutation Testing + Fault Injection == Verificable")
@@ -159,43 +177,63 @@ with tarfile.open(archive, "r:gz") as package:
                   for panel in re.findall(r"<details>(.*?)</details>", why, re.S)),
           "missing seller balance proof or collapsed tactic comparison")
     # The packaged README must work without a checkout. Keep the recordings in Git.
-    refunds = "demo/asciinema/refunds/"
     repo = "https://github.com/gosuda/verificable"
     checkout = f"{repo}/tree/v{release}"
     raw = "https://raw.githubusercontent.com/gosuda/verificable"
-    gif_revision = "c545775c66f3c7c4ef406a907fb951b7f9d8d12f"
-    alt = ("Both buyers read ₩10,000 and write ₩3,000. Four split schedules approve both "
-           "₩7,000 requests. All CAS and mutex schedules approve just one.")
-    image = f'<img src="{raw}/{gif_revision}/{refunds}refunds.gif" alt="{alt}">'
-    check(readme.count("refunds.gif") == 1 and "<details" not in badge_block.lower()
-          and re.match(r'\n+<p align="center">\s*' + re.escape(image)
-                       + r"\s*</p>\n+Two buyers\b", after_badges),
-          "expected one visible, centered refund GIF between the badges and Two buyers")
+    gif_revision = "8b5b785871b85590de841f66dec432a98409b16f"
     panels = re.findall(r"<details>(.*?)</details>", intro, re.S)
-    summary = "<summary>Replay the double refund locally (24 seconds)</summary>"
-    replay = next((p for p in panels if p.lstrip().startswith(summary)), "")
-    check(f"]({raw}/v{release}/{refunds}refunds.cast)" in replay and "Git checkout only" in replay
-          and f"asciinema play {refunds}refunds.cast" in replay
-          and f"]({repo}/blob/v{release}/{refunds}README.md)" in intro
-          and f"]({refunds}" not in intro
+    balance = readme.partition("### When the balance looks right after two refunds")[2].split("### ", 1)[0]
+    check("<details" not in badge_block.lower()
+          and "](#inject-faults-into-ordinary-cargo-tests)" in intro
           and not any(path.startswith("demo/asciinema/") for path in names),
-          "expected a tag-pinned, Git-only refund recording and local replay command")
+          "expected a visible fault demo with Git-only recordings")
+
+    def recording(name, section, alt, first, title, duration, size, digest, cast_digest):
+        folder = f"demo/asciinema/{name}/"
+        image = f'<img src="{raw}/{gif_revision}/{folder}{name}.gif" alt="{alt}">'
+        check(readme.count(f"{name}.gif") == 1 and
+              re.match(r'\s*<p align="center">\s*' + re.escape(image)
+                       + r"\s*</p>\s*" + re.escape(first), section),
+              f"expected one visible centered {name} GIF before {first}")
+        check(f"<summary>Replay the {title} locally ({duration} seconds)</summary>" in section
+              and f"]({raw}/v{release}/{folder}{name}.cast)" in section
+              and f"asciinema play {folder}{name}.cast" in section
+              and "Git checkout only" in section
+              and f"]({repo}/blob/v{release}/{folder}README.md)" in readme,
+              f"missing instructions for {name}")
+        # Shallow CI checkouts have only HEAD. Hash both artifacts before
+        # checking the frame delays and the exact asciicast timeline.
+        gif = git("show", f"HEAD:{folder}{name}.gif")
+        cast = git("show", f"HEAD:{folder}{name}.cast")
+        check(gif.startswith(b"GIF89a") and hashlib.sha256(gif).hexdigest() == digest
+              and hashlib.sha256(cast).hexdigest() == cast_digest,
+              f"{name} differs from the pinned recording")
+        delays = re.findall(rb"\x21\xf9\x04.(..).\x00", gif, re.S)
+        check(sum(int.from_bytes(d, "little") for d in delays) == 100 * duration,
+              f"wrong {name} playback length")
+        header, *events = map(json.loads, cast.splitlines())
+        check(header["version"] == 2 and header["duration"] == duration
+              and (header["width"], header["height"]) == size
+              and events and events[0][0] == 0 and events[-1][0] == duration
+              and all(event[1] == "o" for event in events), f"invalid {name} recording")
+
+    recording("lost-reply", after_badges,
+              "The test passes. A lost reply makes a retry pay 200 cents for one 100-cent refund. "
+              "Paying only on the first use of the ID keeps the total at 100 cents.",
+              "The refund test passed.", "lost reply", 30, (54, 15),
+              "9aa10ec4ddec6700de7e486498959f16ec75637db699225db9aa93700924fc7b",
+              "3a1069d082c9d5d5af63c184abd45cf723ffc1867f2cf262380135acfc3652d1")
+    recording("refunds", balance,
+              "Both buyers read ₩10,000 and write ₩3,000. Four split schedules approve both "
+              "₩7,000 requests. All CAS and mutex schedules approve just one.",
+              "Two buyers", "double refund", 24, (56, 13),
+              "5729e277f7e089830b7fa2713eb0a47e7931faafb28b55863ede03624a0f2860",
+              "460ef77e3d8648bd2b910352cbcce44625526db747088678d9753a7e40c65897")
     command = "cargo run --locked --quiet --example refund_schedule"
     check(any(f"]({checkout})" in p and f"]({checkout}/examples/refund_schedule)" in p
               and "3 fixed and 32 generated inputs" in p
               and all(f"{command} -- {op} refunds.json" in p for op in ("record", "replay"))
               for p in panels), "missing tagged checkout or refund replay commands")
-    # Shallow CI checkouts need only HEAD to compare the GIF with the pinned revision.
-    gif = git("show", f"HEAD:{refunds}refunds.gif")
-    gif_sha256 = "30c3c8667a3b6e0f6afbf9188a946acc2311867ce0efdabba1a536397011f068"
-    check(hashlib.sha256(gif).hexdigest() == gif_sha256,
-          "refund GIF differs from the pinned preview")
-    check(gif.startswith(b"GIF89a")
-          and b"refunds.cast" in git("show", f"HEAD:{refunds}README.md"),
-          "missing refund GIF or replay guide")
-    header, *events = map(json.loads, git("show", f"HEAD:{refunds}refunds.cast").splitlines())
-    check(header["version"] == 2 and header["duration"] == 24 and events and events[-1][0] == 24
-          and all(event[1] == "o" for event in events), "invalid refund recording")
     recordings = "2f41826cf48676cb6b28eedaf51b62e52efe866c/demo/asciinema/reservations/"
     inline = f"https://raw.githubusercontent.com/gosuda/verificable/{recordings}comparison.gif"
     viewer = f"https://github.com/gosuda/verificable/blob/{recordings}"
@@ -265,7 +303,14 @@ with tarfile.open(archive, "r:gz") as package:
             "cargo verificable mutate --list --file src/lib.rs",
             "cargo run --locked --features tokio --example fault_refund",
             "cargo verificable test --pbt --function NAME FILE.rs",
-        )), "missing generalization, mutation, sampling or lost response guidance")
+            "cargo verificable check", "verificable.check.v1",
+            "cargo verificable init --automation --check",
+            "cargo verificable fault --run --workspace",
+            "cargo verificable fault --run --resume",
+            "cargo verificable test --coverage", "code_coverage",
+        )), "missing guidance on a packaged CLI command")
+        check("cargo verificable compare --baseline old.rs --behavior" in guide.lower(),
+              "missing behavior comparison guidance")
     verified, invariant, retry, registered = re.findall(
         r"^```rust\n(.*?)^```$", skill, flags=re.S | re.M)
     check(verified == sample and invariant in bank, "Agent Skill example drifted from tested source")

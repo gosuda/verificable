@@ -1,5 +1,8 @@
 //! Preserve evidence from libtest separately from compiler and tool failures.
+mod diagnostic;
+
 use super::{options::Options, sandbox::Work};
+pub(crate) use diagnostic::{BuildFailure, Cause};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -8,6 +11,7 @@ pub(crate) enum Trial {
     Tests(Vec<Suite>),
     Unviable,
     Timeout,
+    BuildFailed(BuildFailure),
     Error(String),
 }
 
@@ -17,6 +21,8 @@ pub(super) struct Outcome {
     pub reason: String,
     pub tests: usize,
     pub failed_tests: Vec<String>,
+    #[serde(flatten)]
+    pub build: Option<BuildFailure>,
 }
 
 impl Outcome {
@@ -26,13 +32,14 @@ impl Outcome {
             reason: reason.into(),
             tests: 0,
             failed_tests: Vec::new(),
+            build: None,
         }
     }
 }
 
 pub(super) fn run(work: &Work, options: &Options) -> Trial {
     let command = options.cargo_test(work.root().join("Cargo.lock").is_file());
-    run_command(work, command, options.timeout)
+    run_command(work, command, options.remaining())
 }
 
 pub(crate) fn run_command(
@@ -42,10 +49,19 @@ pub(crate) fn run_command(
 ) -> Trial {
     command.env_remove("RUST_TEST_NOCAPTURE");
     match work.run(command, timeout) {
-        Err(message) => Trial::Error(message),
-        Ok(run) if run.timed_out => Trial::Timeout,
-        Ok(run) if run.truncated => Trial::Error("Cargo output exceeded the capture limit".into()),
-        Ok(run) => parse(run.code, &run.stdout),
+        Err(message) => Trial::BuildFailed(BuildFailure::from_stderr(message.as_bytes())),
+        Ok(run) => from_run(run),
+    }
+}
+
+/// Interpret a captured Cargo baseline or trial using the same evidence rules.
+pub(crate) fn from_run(run: super::sandbox::Run) -> Trial {
+    if run.timed_out {
+        Trial::Timeout
+    } else if run.truncated {
+        Trial::Error("Cargo output exceeded the capture limit".into())
+    } else {
+        parse(run.code, &run.stdout, &run.stderr)
     }
 }
 
@@ -141,7 +157,7 @@ impl Suite {
     }
 }
 
-fn parse(code: Option<i32>, stdout: &[u8]) -> Trial {
+fn parse(code: Option<i32>, stdout: &[u8], stderr: &[u8]) -> Trial {
     let Ok(text) = std::str::from_utf8(stdout) else {
         return Trial::Error("Cargo output is not valid UTF-8".into());
     };
@@ -166,11 +182,16 @@ fn parse(code: Option<i32>, stdout: &[u8]) -> Trial {
             }
         }
     }
-    if compiled == Some(false) && code == Some(101) && rust_error {
-        return Trial::Unviable;
-    }
     if compiled != Some(true) {
-        return Trial::Error("Cargo did not complete the build. Check offline dependencies, Cargo.lock and the selected targets".into());
+        let failure = BuildFailure::from_stderr(stderr);
+        if compiled == Some(false)
+            && code == Some(101)
+            && rust_error
+            && failure.cause == Cause::Unknown
+        {
+            return Trial::Unviable;
+        }
+        return Trial::BuildFailed(failure);
     }
     let mut suites = Vec::new();
     while let Some(header) = lines.next() {
@@ -198,6 +219,12 @@ impl Trial {
         for trial in std::iter::once(self).chain(repeat) {
             match trial {
                 Self::Timeout => return Outcome::new("timeout", "Cargo exceeded the time limit"),
+                Self::BuildFailed(failure) => {
+                    return Outcome {
+                        build: Some(failure.clone()),
+                        ..Outcome::new("error", failure.message())
+                    };
+                }
                 Self::Error(reason) => return Outcome::new("error", reason),
                 _ => {}
             }
@@ -239,6 +266,7 @@ impl Trial {
             reason: reason.into(),
             tests,
             failed_tests,
+            build: None,
         }
     }
 }
@@ -246,6 +274,7 @@ impl Trial {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mutate::sandbox::Run;
     const BUILD: &str = "{\"reason\":\"build-finished\",\"success\":true}\n";
     const OK: &str =
         "running 1 test\ntest cap ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored;\n";
@@ -264,7 +293,56 @@ test result: FAILED. 0 passed; 1 failed; 0 ignored;
     const EMPTY: &str = "running 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored;\n";
 
     fn suites(code: i32, runs: &[&str]) -> Trial {
-        parse(Some(code), format!("{BUILD}{}", runs.concat()).as_bytes())
+        parse(
+            Some(code),
+            format!("{BUILD}{}", runs.concat()).as_bytes(),
+            b"",
+        )
+    }
+
+    #[test]
+    fn incomplete_capture_takes_priority_over_any_output() {
+        let run = || Run {
+            code: Some(101),
+            stdout: format!("{BUILD}{FAIL}").into_bytes(),
+            stderr: b"No space left on device".to_vec(),
+            ..Run::default()
+        };
+        assert_eq!(from_run(run()), suites(101, &[FAIL]));
+        assert_eq!(
+            from_run(Run {
+                truncated: true,
+                ..run()
+            }),
+            Trial::Error("Cargo output exceeded the capture limit".into())
+        );
+        assert_eq!(
+            from_run(Run {
+                timed_out: true,
+                truncated: true,
+                ..run()
+            }),
+            Trial::Timeout
+        );
+    }
+
+    #[test]
+    fn a_failed_build_on_the_repeat_discards_the_first_test_failure() {
+        let pass = suites(0, &[OK]);
+        let fail = suites(101, &[FAIL]);
+        let repeat = from_run(Run {
+            code: Some(101),
+            stderr: b"cannot write /PRIVATE: No space left on device".to_vec(),
+            ..Run::default()
+        });
+        assert!(!repeat.conclusive());
+        for original in [None, Some(&pass)] {
+            let outcome = fail.classify(Some(&repeat), original);
+            assert_eq!(outcome.status, "error");
+            assert_eq!(outcome.tests, 0);
+            assert!(outcome.failed_tests.is_empty());
+            assert_eq!(outcome.build.unwrap().cause, Cause::DiskFull);
+        }
     }
 
     #[test]
@@ -376,10 +454,22 @@ test result: FAILED. 1 passed; 1 failed; 0 ignored;
     #[test]
     fn infrastructure_failures_cannot_kill_a_mutant() {
         let rust = b"{\"reason\":\"compiler-message\",\"message\":{\"level\":\"error\",\"spans\":[{\"is_primary\":true}]}}\n{\"reason\":\"build-finished\",\"success\":false}\n";
-        assert_eq!(parse(Some(101), rust), Trial::Unviable);
+        assert_eq!(parse(Some(101), rust, b""), Trial::Unviable);
+        assert!(matches!(
+            parse(Some(101), rust, b"No space left on device"),
+            Trial::BuildFailed(failure) if failure.cause == Cause::DiskFull
+        ));
+        for stdout in [
+            b"".as_slice(),
+            b"{\"reason\":\"build-finished\",\"success\":false}",
+        ] {
+            assert!(matches!(
+                parse(Some(101), stdout, b""),
+                Trial::BuildFailed(_)
+            ));
+        }
         for run in [
-            parse(None, format!("{BUILD}{FAIL}").as_bytes()),
-            parse(Some(101), b""),
+            parse(None, format!("{BUILD}{FAIL}").as_bytes(), b""),
             suites(0, &[FAIL]),
             suites(101, &[OK]),
             suites(0, &[&OK.replace("1 passed", "2 passed")]),
@@ -396,10 +486,6 @@ test result: FAILED. 1 passed; 1 failed; 0 ignored;
             suites(
                 101,
                 &[&FAIL.replace("test result:", "test result: ok.\ntest result:")],
-            ),
-            parse(
-                Some(101),
-                b"{\"reason\":\"build-finished\",\"success\":false}",
             ),
         ] {
             assert!(matches!(run, Trial::Error(_)));

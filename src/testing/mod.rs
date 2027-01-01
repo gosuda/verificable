@@ -28,10 +28,12 @@
 //! Unlike a proof, a test executes the code. Only test sources you trust.
 mod analyze;
 mod asynchronous;
+pub mod behavior;
 mod calls;
 pub mod cases;
 mod contract;
 pub mod corpus;
+mod coverage;
 pub mod dst;
 mod edition;
 mod execute;
@@ -75,7 +77,10 @@ mod harness {
 }
 
 pub use calls::{CallFailure, CallObservation, CallTestReport};
+pub use coverage::CodeCoverage;
 pub use generation::Generation;
+#[doc(hidden)]
+pub use project::WorkspaceMethod;
 pub use report::{
     Class, Edition, Failure, Kind, Method, MethodRun, MethodStatus, Status, TestReport, TestTarget,
 };
@@ -106,6 +111,11 @@ pub struct Tester {
     pub replay: Option<String>,
     /// Prove the functions that Lean can check, after the tests pass.
     pub prove: bool,
+    /// Measure native generated inputs using the active compiler's LLVM tools.
+    /// After required checks, repeat successful native explorations within
+    /// the remaining time. Subject and contract side effects can repeat.
+    /// Excludes Miri, replays, shrinking, call guards and registered scenarios.
+    pub coverage: bool,
     /// Time limit, workspace and verbosity, with the same meaning as for proofs.
     pub verifier: Verifier,
 }
@@ -119,6 +129,7 @@ impl Default for Tester {
             edition: Edition::default(),
             replay: None,
             prove: false,
+            coverage: false,
             verifier: Verifier::default(),
         }
     }
@@ -200,6 +211,7 @@ impl Tester {
                 .collect(),
             error: None,
             file_verified: false,
+            code_coverage: None,
         };
         Ok((report, selected))
     }
@@ -262,56 +274,111 @@ impl Tester {
         sample: bool,
     ) -> Result<TestReport, Error> {
         let reusable = self.replay.is_none()
+            && !self.coverage
             && self.verifier.keep.is_none()
             && self.verifier.reuse_dependencies;
         crate::incremental::automatic(reusable, || {
-            let (mut report, selected) = self.prepare(file, function, sample)?;
-            let with = |report: &TestReport, status| -> Vec<usize> {
-                let targets = report.targets.iter().enumerate();
-                targets
-                    .filter(|(_, t)| t.status == status)
-                    .map(|(i, _)| i)
-                    .collect()
-            };
-            let runnable = with(&report, Status::Incomplete);
-            let tested = !runnable.is_empty();
-            if tested {
-                let work = incremental::Work::new(
-                    self,
-                    source,
-                    file,
-                    &selected,
-                    runnable,
-                    &mut report,
-                    sample,
-                );
-                if !work.is_empty() {
-                    let result = self.verifier.workspace(start, |runner| {
-                        self.execute(source, file, runner, &selected, &work, &mut report)
-                    });
-                    if let Err(error) = result {
-                        report.error = Some(error);
-                    }
-                }
-                generic::finish(&mut report);
+            let inputs = self.prepare(file, function, sample)?;
+            Ok(self.run_prepared(source, file, function, start, sample, inputs))
+        })
+    }
+
+    fn run_prepared(
+        &self,
+        source: &str,
+        file: &analyze::File,
+        function: Option<&str>,
+        start: Instant,
+        sample: bool,
+        inputs: (TestReport, Vec<&analyze::Function>),
+    ) -> TestReport {
+        self.run_required(source, file, function, start, sample, inputs, None)
+    }
+
+    // A project defers all optional work until every file, proof and
+    // registered scenario has had its share of the single deadline.
+    #[allow(clippy::too_many_arguments)]
+    fn run_required(
+        &self,
+        source: &str,
+        file: &analyze::File,
+        function: Option<&str>,
+        start: Instant,
+        sample: bool,
+        (mut report, selected): (TestReport, Vec<&analyze::Function>),
+        deferred: Option<&coverage::Session>,
+    ) -> TestReport {
+        let with = |report: &TestReport, status| -> Vec<usize> {
+            let targets = report.targets.iter().enumerate();
+            targets
+                .filter(|(_, t)| t.status == status)
+                .map(|(i, _)| i)
+                .collect()
+        };
+        let runnable = with(&report, Status::Incomplete);
+        let work = (!runnable.is_empty()).then(|| {
+            incremental::Work::new(self, source, file, &selected, runnable, &mut report, sample)
+        });
+        let finish = |report: &mut TestReport| {
+            if let Some(work) = &work {
+                generic::finish(report);
                 if report.error.is_none() {
-                    work.store(&report);
+                    work.store(report);
                 }
             }
-            let provable = with(&report, Status::ProofRequired);
+            let provable = with(report, Status::ProofRequired);
             if !provable.is_empty() {
                 self.prove(
                     source,
                     file,
                     function,
                     start,
-                    tested,
-                    &mut report,
+                    work.is_some(),
+                    report,
                     &provable,
                 );
             }
-            Ok(report)
-        })
+        };
+        let immediate = self.coverage && deferred.is_none();
+        if let Some(work) = work.as_ref().filter(|w| !w.is_empty()) {
+            let result = self.verifier.workspace(start, |runner| {
+                let coverage =
+                    (immediate && self.replay.is_none()).then(|| coverage::Session::new(file));
+                if let Err(error) = self.execute(
+                    source,
+                    file,
+                    runner,
+                    &selected,
+                    (work, deferred.or(coverage.as_ref())),
+                    &mut report,
+                ) {
+                    report.error = Some(error);
+                }
+                let Some(session) = coverage else {
+                    return Ok(false);
+                };
+                // Settle the original test and proof results before even
+                // looking for LLVM. A file can reuse its private build here.
+                finish(&mut report);
+                session.measure(self, source, start, Some(runner), &mut report);
+                report.finish_coverage();
+                Ok(true)
+            });
+            match result {
+                Ok(true) => return report,
+                Ok(false) => {}
+                Err(error) => report.error = Some(error),
+            }
+        }
+        finish(&mut report);
+        if immediate {
+            if self.replay.is_some() {
+                report.exclude_coverage("replay does not generate inputs");
+            } else {
+                report.finish_coverage();
+            }
+        }
+        report
     }
 
     /// Check that the source still matches the registration, then test and

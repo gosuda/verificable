@@ -361,3 +361,42 @@ fn a_failed_unstable_unreached_or_unconfirmed_run_never_supplies_a_hit() {
         assert_eq!(timed["status"], "timeout");
     }
 }
+
+#[test]
+fn checkpoints_only_save_work_on_explicit_resume_and_do_not_publish_partial_pairs() {
+    let p = Project::new(r#"let _ = write(b"input");"#);
+    let home = p.temp.path().join("cargo");
+    let env = [("CARGO_HOME", home.as_os_str())];
+    let limited = p.run_with("", &["--run", "--workspace", "--limit", "1"], 8, 6, &env);
+    assert_eq!(limited["incremental"]["stored"], 0);
+    assert_eq!(limited["resume"]["checkpointed"], true);
+    let mut records = fs::read_dir(p.temp.path().join("cache")).unwrap();
+    let marker = fs::read(records.next().unwrap().unwrap().path()).unwrap();
+    assert!(records.next().is_none());
+    let receipt: Value = serde_json::from_slice(&marker).unwrap();
+    assert_eq!(
+        receipt["result"],
+        serde_json::json!({"fault_checkpoint": 1})
+    );
+    let prior = p.temp.path().join("request.json");
+    fs::write(&prior, limited.to_string()).unwrap();
+    let args = ["--run", "--resume", prior.to_str().unwrap()];
+    // Fresh original, fresh observation and the two outstanding injection pairs.
+    let resumed = p.run_with("", &args, 6, 8, &env);
+    assert_eq!(resumed["resume"]["restored_attempts"], 1);
+    assert_eq!(resumed["incremental"]["bypassed"], 4);
+    assert_eq!(resumed["incremental"]["stored"], 0);
+    let full = ["--run", "--workspace"];
+    let first = p.run_with("", &full, 6, 10, &env);
+    assert_eq!(first["incremental"]["stored"], 5);
+    assert_eq!(first["attempts"], resumed["attempts"]);
+    let hit = p.run_with("--incremental", &full, 6, 0, &env);
+    assert_eq!(hit["incremental"]["reused"], 5);
+    assert_eq!(
+        hit["timing"]["attempt_ms"],
+        serde_json::json!([null, null, null])
+    );
+    let fresh = p.run_with("--fresh", &args, 6, 10, &env);
+    assert_eq!(fresh["resume"]["restored_attempts"], 0);
+    assert_eq!(fresh["attempts"], resumed["attempts"]);
+}

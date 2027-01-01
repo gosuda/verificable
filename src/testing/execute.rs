@@ -4,6 +4,7 @@ use super::{
     analyze::{File, Function},
     asynchronous,
     calls::Events,
+    coverage,
     incremental::Work,
     program::{self, Flavor, Program},
     report::Method,
@@ -24,10 +25,15 @@ impl Tester {
         file: &File,
         runner: &Runner<'_>,
         selected: &[&Function],
-        work: &Work,
+        (work, coverage): (&Work, Option<&coverage::Session>),
         report: &mut TestReport,
     ) -> Result<(), Error> {
         fs::create_dir(runner.dir.join("run"))?;
+        let compile = |program: Program, indices: &[usize]| -> Result<Executable<'_>, Error> {
+            let mut native = self.executable(runner, &program, program.compile(runner)?);
+            native.coverage = coverage.map(|session| session.register(program, indices));
+            Ok(native)
+        };
         let (tokio, tasks): (Vec<usize>, Vec<usize>) = work
             .tasks
             .iter()
@@ -49,7 +55,8 @@ impl Tester {
         };
         if !work.direct.is_empty() {
             let program = generate(&work.direct, Flavor::Direct)?;
-            let native = self.direct(runner, &program)?;
+            confirm(program.prepare(runner)?)?;
+            let native = compile(program, &work.direct)?;
             for (index, &i) in work.direct.iter().enumerate() {
                 self.check(&mut report.targets[i], index, &native, &native)?;
             }
@@ -71,12 +78,11 @@ impl Tester {
                     // A build error can come from any of the functions in
                     // this program. Preserve the tool error and keep its
                     // private output out of the machine-readable reason.
-                    let compiled = program.compile(runner).inspect_err(|error| {
+                    let native = compile(program, &tokio).inspect_err(|error| {
                         if matches!(error, Error::Tool { .. }) {
                             unavailable("the isolated Tokio test program did not compile. Check the build diagnostics for the source and contracts".into());
                         }
                     })?;
-                    let native = self.executable(runner, &program, compiled);
                     for (index, &i) in tokio.iter().enumerate() {
                         self.check(&mut report.targets[i], index, &native, &native)?;
                     }
@@ -100,9 +106,7 @@ impl Tester {
         if needs(report, &[Method::Schedules, Method::Cancellation]) {
             let program = generate(&tasks, Flavor::Shuttle)?;
             match program.prepare(runner)? {
-                Ok(()) => {
-                    native = Some(self.executable(runner, &program, program.compile(runner)?))
-                }
+                Ok(()) => native = Some(compile(program, &tasks)?),
                 // Single calls still run. Never claim that the order varied.
                 Err(reason) => {
                     for &i in &tasks {
@@ -125,11 +129,10 @@ impl Tester {
             confirm(program.prepare(runner)?)?;
             // Miri compiles it itself. Only the names and values of a
             // failing input come from a native program.
-            let compiled = match &native {
-                None => program.compile(runner)?,
-                Some(native) => native.program.clone(),
-            };
-            plain = Some(self.executable(runner, &program, compiled));
+            plain = Some(match &native {
+                None => compile(program, &tasks)?,
+                Some(native) => self.executable(runner, &program, native.program.clone()),
+            });
         }
         let Some(first) = native.as_ref().or(plain.as_ref()) else {
             return Ok(());
@@ -156,7 +159,7 @@ impl Tester {
         Ok(self.executable(runner, program, program.compile(runner)?))
     }
 
-    fn executable<'a>(
+    pub(super) fn executable<'a>(
         &self,
         runner: &'a Runner<'a>,
         program: &Program,
@@ -169,6 +172,7 @@ impl Tester {
             overlapping: program.overlapping(),
             seed: self.seed,
             lines: program.lines,
+            coverage: None,
             miri: Default::default(),
         }
     }

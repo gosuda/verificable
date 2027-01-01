@@ -11,7 +11,10 @@ const MANIFEST: &str =
 const LOCK: &str = "version = 4\n\n[[package]]\nname = \"refund\"\nversion = \"0.1.0\"\n";
 
 fn project() -> TempDir {
-    let dir = tempfile::tempdir().unwrap();
+    populate(tempfile::tempdir().unwrap())
+}
+
+fn populate(dir: TempDir) -> TempDir {
     fs::create_dir(dir.path().join("src")).unwrap();
     fs::write(dir.path().join("Cargo.toml"), MANIFEST).unwrap();
     fs::write(dir.path().join("Cargo.lock"), LOCK).unwrap();
@@ -162,9 +165,10 @@ fn only_a_cargo_project_root_is_accepted() {
 #[test]
 fn links_special_files_and_ambiguous_names_are_rejected() {
     use std::os::unix::{ffi::OsStrExt, fs::symlink, net::UnixListener};
-    let original = project();
+    // Keep the socket path short even when the outer test set a long TMPDIR.
+    let original = populate(tempfile::tempdir_in("/tmp").unwrap());
     let root = original.path();
-    let outside = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir_in("/tmp").unwrap();
     let alias = outside.path().join("alias");
     symlink(root, &alias).unwrap();
     assert!(Sandbox::new(&alias).is_err());
@@ -233,6 +237,8 @@ fn commands_use_the_copy_and_an_external_offline_build_cache() {
         r#"
         set -eu
         [ "$CARGO_NET_OFFLINE" = true ]
+        [ "$VERIFICABLE_INCREMENTAL" = off ]
+        [ "$VERIFICABLE_CHECK_ACTIVE" = 1 ]
         [ "$CARGO_TARGET_DIR" = "$CARGO_BUILD_TARGET_DIR" ]
         [ "$CARGO_TARGET_DIR" = "$CARGO_BUILD_BUILD_DIR" ]
         [ "$PWD" = "$(pwd -P)" ]
@@ -285,6 +291,29 @@ fn commands_use_the_copy_and_an_external_offline_build_cache() {
 
 #[cfg(unix)]
 #[test]
+fn a_previous_test_cannot_redirect_the_next_build_through_a_target_link() {
+    use std::os::unix::fs::symlink;
+    let original = project();
+    let sandbox = Sandbox::new(original.path()).unwrap();
+    let target = sandbox.storage.dir.path().join("target");
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(outside.path().join("keep"), "unrelated").unwrap();
+    fs::remove_dir(&target).unwrap();
+    symlink(outside.path(), target).unwrap();
+    let work = sandbox.fresh().unwrap();
+    let command = shell(r#"echo compiled > "$CARGO_TARGET_DIR/artifact""#);
+    assert_eq!(
+        work.run(command, Duration::from_secs(5)).unwrap().code,
+        Some(0)
+    );
+    drop(work);
+    drop(sandbox);
+    assert!(!outside.path().join("artifact").exists());
+    assert_eq!(fs::read(outside.path().join("keep")).unwrap(), b"unrelated");
+}
+
+#[cfg(unix)]
+#[test]
 fn both_streams_have_independent_byte_limits() {
     let original = project();
     let sandbox = Sandbox::new(original.path()).unwrap();
@@ -292,7 +321,7 @@ fn both_streams_have_independent_byte_limits() {
     let capture = |script| {
         let mut command = shell(script);
         command.current_dir(work.root());
-        process::capture(command, Duration::from_secs(5), 4, 3).unwrap()
+        process::capture(command, Duration::from_secs(5), 4, 3, Some(&work.storage)).unwrap()
     };
     let exact = capture(r"printf 'a\000b\377'; printf 'err' >&2");
     assert_eq!(exact.code, Some(0));

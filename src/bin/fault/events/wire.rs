@@ -1,7 +1,7 @@
 // Shared by the host and the local module in the instrumented function.
 use ::std::{
     fs::{self, File},
-    io::{self, Read},
+    io,
     path::Path,
 };
 
@@ -9,13 +9,16 @@ pub(super) const DIRECTORY: &str = "VERIFICABLE_FAULT_CAPTURE";
 pub(super) const POLICY: &str = "VERIFICABLE_FAULT_POLICY";
 pub(super) const BUILD_CFG: &str = "CARGO_CFG_TARGET_ARCH";
 pub(super) const PREFIX: &str = "verificable-fault-";
-pub(super) const MAX_CALLS: usize = 1024;
+// Two 7 MiB journals at the limit. Even three plans per successful write
+// fit in a 16 MiB report for a single site, subject to failure diagnostics.
+pub const MAX_CALLS: usize = 16 * 1024;
+pub(super) const POLICY_BYTES: usize = 160;
 pub(super) const BUSY: &str = "overlapping fault calls";
 pub(super) const LIMIT: &str = "too many fault calls";
 pub(super) const INCOMPATIBLE: &str = "partial write requires a strict, nonempty prefix";
 const MAX_LABEL: usize = 128;
-// Four digits, a usize length, a 128-byte test path, an outcome and spaces.
-pub(super) const SLOT: usize = 192;
+// Ordinal, usize length, test path, executable basename, outcome and spaces.
+pub(super) const SLOT: usize = 448;
 
 pub(super) fn capture_name(dir: &Path) -> Option<&str> {
     let name = dir.file_name()?.to_str()?;
@@ -30,33 +33,31 @@ pub(super) fn open(path: &Path) -> io::Result<File> {
     File::options().read(true).write(true).open(path)
 }
 
-pub(super) struct JournalLock(File);
+pub(super) struct JournalLock(Option<File>);
 
 impl JournalLock {
     pub(super) fn acquire(file: File) -> Result<Self, fs::TryLockError> {
         file.try_lock()?;
-        Ok(Self(file))
+        Ok(Self(Some(file)))
     }
 
     pub(super) fn file(&self) -> &File {
-        &self.0
+        self.0.as_ref().unwrap()
+    }
+
+    pub(super) fn release(mut self) -> io::Result<File> {
+        self.file().unlock()?;
+        Ok(self.0.take().unwrap())
     }
 }
 
 impl Drop for JournalLock {
     fn drop(&mut self) {
         // A concurrent spawn can keep a duplicate descriptor alive past close.
-        let _ = self.0.unlock();
+        if let Some(file) = &self.0 {
+            let _ = file.unlock();
+        }
     }
-}
-
-pub(super) fn bounded(file: &File, limit: usize) -> io::Result<String> {
-    let mut text = String::new();
-    file.take(limit as u64 + 1).read_to_string(&mut text)?;
-    if text.len() > limit {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    Ok(text)
 }
 
 pub(super) fn reservations(state: &str, policy: &str) -> Option<usize> {
@@ -81,6 +82,15 @@ pub(super) fn test_path(name: &str) -> bool {
 // candidates against the actual libtest inventory before accepting a run.
 pub(super) fn test_label(name: &str) -> bool {
     test_path(name) || (name.len() <= MAX_LABEL && identifier(name))
+}
+
+pub(super) fn binary_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 255
+        && !::std::matches!(name, "-" | "." | "..")
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || ::std::matches!(b, b'_' | b'-' | b'.'))
 }
 
 #[derive(Clone, Copy)]

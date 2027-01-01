@@ -36,6 +36,8 @@ pub(super) struct Executable<'a> {
     pub seed: u64,
     /// Length of the user's file. Later lines hold generated checks.
     pub lines: usize,
+    /// Collect event digests only for ordinary explorations that may be measured.
+    pub coverage: Option<super::coverage::Build<'a>>,
     /// Why Miri cannot run, or None when it can.
     pub miri: OnceCell<Option<String>>,
 }
@@ -180,6 +182,16 @@ fn sample(accepted: &[String], count: usize) -> Vec<String> {
 }
 
 impl Executable<'_> {
+    fn fresh_events(&self, name: &str) -> Result<PathBuf, Error> {
+        let path = self.runner.dir.join(name);
+        if let Err(error) = fs::remove_file(&path)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(error.into());
+        }
+        Ok(path)
+    }
+
     fn start(
         &self,
         method: Method,
@@ -192,19 +204,20 @@ impl Executable<'_> {
         } else {
             MARK.trim()
         };
-        let (index, seed) = (index.to_string(), self.seed.to_string());
-        let mut all = vec![index.as_str(), sink, seed.as_str()];
+        let (number, seed) = (index.to_string(), self.seed.to_string());
+        let mut all = vec![number.as_str(), sink, seed.as_str()];
         all.extend(arguments);
         let (result, output) = if native {
-            let path = self.runner.dir.join("events.jsonl");
-            match fs::remove_file(&path) {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                    return Err((error.into(), None));
-                }
-                _ => {}
-            }
+            let path = self.fresh_events("events.jsonl").map_err(|e| (e, None))?;
             let result = self.runner.run_subject("test", &self.program, &all);
-            (result, fs::read_to_string(&path).unwrap_or_default())
+            let output = fs::read_to_string(&path).unwrap_or_default();
+            if let Some(build) = &self.coverage
+                && arguments.first() == Some(&"explore")
+                && result.is_ok()
+            {
+                build.record(index, method, &output);
+            }
+            (result, output)
         } else {
             let mut command = vec!["run", "--locked", "--offline", "--"];
             command.extend(all);
@@ -432,14 +445,40 @@ impl Executable<'_> {
         }
     }
 
-    pub fn explore(&self, method: Method, index: usize, cases: usize) -> Finding {
-        let mut finding = Finding::new(method);
-        let (fixed, limit, order) = match method {
+    fn exploration(&self, method: Method) -> (&'static str, &'static str, &'static str) {
+        match method {
             Method::Schedules => ("v1-01", "0", "scheduled"),
             Method::Cancellation => ("v1-02", "0", "scheduled"),
             _ if self.overlapping => ("v1-00", "65536", "single"),
             _ => ("v1-", "65536", "single"),
-        };
+        }
+    }
+
+    /// Repeat the generator in a fresh process. Keep both the original log
+    /// and the original outcome, even if the instrumented program fails.
+    pub fn measure(&self, method: Method, index: usize, cases: usize) -> Result<String, Error> {
+        let (fixed, limit, order) = self.exploration(method);
+        let path = self.fresh_events("coverage-events.jsonl")?;
+        self.runner.run_subject(
+            "coverage-test",
+            &self.program,
+            &[
+                &index.to_string(),
+                "../coverage-events.jsonl",
+                &self.seed.to_string(),
+                "measure",
+                &cases.to_string(),
+                limit,
+                fixed,
+                order,
+            ],
+        )?;
+        Ok(dependencies::sha256(&fs::read(path)?))
+    }
+
+    pub fn explore(&self, method: Method, index: usize, cases: usize) -> Finding {
+        let mut finding = Finding::new(method);
+        let (fixed, limit, order) = self.exploration(method);
         let arguments = ["explore", &cases.to_string(), limit, fixed, order];
         self.conclude(index, &arguments, true, &mut finding);
         let run = &finding.run;

@@ -210,6 +210,33 @@ fn unpacked(name: &str) -> Value {
 }
 
 #[test]
+fn extraction_overrides_only_the_host_linker_and_drops_cc() {
+    let tools = Tools::new();
+    let message = tools.run(&[
+        ("CC", "/nonexistent/cc"),
+        (
+            "CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER",
+            "/nonexistent/arm",
+        ),
+        (
+            "CARGO_TARGET_X86_64_APPLE_DARWIN_LINKER",
+            "/nonexistent/intel",
+        ),
+        ("CARGO_TARGET_UNKNOWN_LINKER", "/nonexistent/other"),
+    ]);
+    assert!(message.contains("overflow-checks=true"), "{message}");
+    let expected = crate::settings::linker().map(|(name, driver)| format!("{name}={driver}"));
+    for file in RECORDS {
+        let seen: Vec<_> = tools
+            .variables(file)
+            .into_iter()
+            .filter(|line| line.starts_with("CC=") || line.contains("_LINKER="))
+            .collect();
+        assert_eq!(seen, expected.as_slice(), "{file}");
+    }
+}
+
+#[test]
 fn caller_settings_never_reach_any_cargo_that_checks_or_extracts() {
     let tools = Tools::new();
     let off = "-Coverflow-checks=off";
@@ -366,7 +393,7 @@ fn a_command_gets_only_listed_variables_and_a_failure_names_the_others() {
     let message = tools.run(&settings);
     assert!(!message.contains("A_LATER_SETTING"), "{message}");
     // The shell adds the first three itself, and the linker depends on the host.
-    let linker = crate::settings::linker().unwrap_or("_");
+    let linker = crate::settings::linker().map_or("_", |(name, _)| name);
     let mut seen = tools.variables("hax---version.env");
     seen.retain(|line| !["PWD", "SHLVL", "_", linker].contains(&line.split('=').next().unwrap()));
     let mut names: Vec<_> = seen

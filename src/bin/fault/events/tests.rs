@@ -92,12 +92,19 @@ fn exercise() {
             let first = begin(ID, None);
             let retained = rt::duplicate_starts(&first);
             first.finish("returned");
+            // An idle handle can reacquire its own lock on some systems.
+            // Check from an independent open while the duplicate is alive.
+            let path = Path::new(&env::var_os(DIRECTORY).unwrap()).join("starts");
+            drop(wire::JournalLock::acquire(open(&path).unwrap()).unwrap());
             let second = begin(ID, None);
             assert!(matches!(second.action, Fail));
             second.finish("injected");
             drop(retained);
         }
-        "overlap" => {
+        "overlap" | "warm_overlap" => {
+            if case == "warm_overlap" {
+                begin(ID, None).finish("returned");
+            }
             let first = begin(ID, None);
             std::thread::spawn(|| begin(ID, None).finish("returned"))
                 .join()
@@ -143,7 +150,13 @@ fn shares_numbers_across_binaries_and_children_but_resets_for_each_run() {
             ]
         );
         assert_eq!(calls[0].test, Some(child_name()));
+        let exe = env::current_exe().unwrap();
+        assert_eq!(
+            calls[0].binary.as_deref(),
+            exe.file_name().unwrap().to_str()
+        );
         assert_eq!(calls[4].test, None);
+        assert_eq!(calls[4].binary, None);
     }
 }
 
@@ -199,7 +212,7 @@ fn a_duplicate_descriptor_does_not_extend_an_attempt_past_finish() {
 
 #[test]
 fn interrupted_overlapping_and_unexpected_events_invalidate_the_run() {
-    for case in ["unfinished", "overlap", "unknown"] {
+    for case in ["unfinished", "overlap", "warm_overlap", "unknown"] {
         let capture = Capture::new(ID, None).unwrap();
         run(&capture, case);
         assert!(capture.read().is_err());
@@ -231,12 +244,16 @@ fn never_accepts_a_truncated_or_corrupt_history() {
     fs::write(dir.join("starts"), "").unwrap();
     assert!(capture.read().is_err());
     for row in [
-        "2 - - returned",
-        "1 01 - returned",
-        "1 - - injected",
-        "1 - bad::1 returned",
-        "1 - - unexpected",
-        "1 - - returned extra",
+        "1 - - returned", // Old format, missing the executable field.
+        "2 - - - returned",
+        "1 01 - - returned",
+        "1 - - - injected",
+        "1 - bad::1 - returned",
+        "1 - - - unexpected",
+        "1 - - - returned extra",
+        "1 - - unknown returned",
+        "1 - t ../target returned",
+        "1 - t .. returned",
     ] {
         for file in ["starts", "finishes"] {
             fs::write(dir.join(file), format!("{row:<SLOT$}")).unwrap();
@@ -247,6 +264,61 @@ fn never_accepts_a_truncated_or_corrupt_history() {
     assert!(capture.read().is_err());
     drop(capture);
     assert!(!dir.exists());
+}
+
+#[test]
+fn verifies_reservation_bytes_beyond_the_runtime_header_and_rejects_oversized_files() {
+    let capture = Capture::new(ID, None).unwrap();
+    let dir = capture.dir.path();
+    let count = POLICY_BYTES + 1;
+    let records: String = (1..=count)
+        .map(|i| {
+            let row = format!("{i} - t test-binary returned");
+            format!("{row:<SLOT$}")
+        })
+        .collect();
+    for file in ["starts", "finishes"] {
+        fs::write(dir.join(file), &records).unwrap();
+    }
+    let policy = dir.join("policy");
+    let state = format!("{}\n{}", capture.policy, ".".repeat(count));
+    fs::write(&policy, &state).unwrap();
+    assert_eq!(capture.read().unwrap().len(), count);
+    let mut corrupt = state.clone().into_bytes();
+    *corrupt.last_mut().unwrap() = b'x';
+    fs::write(&policy, corrupt).unwrap();
+    assert!(capture.read().is_err());
+    fs::write(&policy, &state).unwrap();
+    let finishes = open(&dir.join("finishes")).unwrap();
+    finishes.set_len((MAX_CALLS * SLOT + 1) as u64).unwrap();
+    assert!(capture.read().is_err());
+    finishes.set_len(records.len() as u64).unwrap();
+    fs::write(
+        &policy,
+        format!("{}\n{}", capture.policy, ".".repeat(MAX_CALLS + 1)),
+    )
+    .unwrap();
+    assert!(capture.read().is_err());
+}
+
+#[test]
+fn maximum_length_labels_and_lengths_fit_the_last_slot() {
+    let capture = Capture::new(ID, None).unwrap();
+    let label = "t".repeat(128);
+    let binary = "x".repeat(255);
+    let text = format!(
+        "{MAX_CALLS} {} {label} {binary} operation_error",
+        usize::MAX
+    );
+    assert!(text.len() <= SLOT);
+    let call = capture
+        .decode(MAX_CALLS, format!("{text:<SLOT$}").as_bytes())
+        .unwrap();
+    assert_eq!(call.nth, MAX_CALLS);
+    assert_eq!(call.len, Some(usize::MAX));
+    assert_eq!(call.test, Some(label));
+    assert_eq!(call.binary, Some(binary));
+    assert!(!wire::binary_name(&"x".repeat(256)));
 }
 
 #[test]

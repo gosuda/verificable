@@ -132,10 +132,25 @@ impl Snapshot {
             };
             for member in members.as_array()? {
                 let name = member.as_str()?;
-                let glob = name.strip_suffix("/*");
-                let path = self.local(root, dir, glob.unwrap_or(name))?;
-                if glob.is_some() {
-                    (path != root && ordinary(&path)?.is_dir()).then_some(())?;
+                let path = self.local(root, dir, name)?;
+                let glob = name.strip_suffix('*');
+                if glob.unwrap_or(name).contains(['*', '?', '[', ']']) {
+                    return None;
+                }
+                if let Some(stem) = glob {
+                    // Cargo chooses the matches. The entire literal parent
+                    // must be a covered subdirectory, even for "crates/*".
+                    let (_, prefix) = stem.rsplit_once(std::path::is_separator)?;
+                    portable(prefix)?;
+                    let parent = path.parent()?;
+                    if parent == dir
+                        || Path::new(name)
+                            .components()
+                            .any(|part| !matches!(part, Component::Normal(_) | Component::CurDir))
+                        || !ordinary(parent)?.is_dir()
+                    {
+                        return None;
+                    }
                 } else {
                     regular(&path.join("Cargo.toml"))?;
                 }

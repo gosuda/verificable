@@ -1,8 +1,12 @@
+mod binaries;
+
 use super::{
-    Attempt, Failure, Observation, Report, Site,
+    Attempt, Failure, Observation, Report, Site, Target,
     events::{Call, Capture, RUNTIME},
     incremental::{self, Campaign, Original},
     options::Options,
+    report::MAX_BYTES,
+    resume,
     select::source_text,
     tool,
 };
@@ -10,6 +14,7 @@ use crate::mutate::{
     cargo::{self, Suite, Trial},
     sandbox::Sandbox,
 };
+use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, time::Instant};
 use verificable::{incremental::Key, testing::fault::Action};
 
@@ -18,6 +23,7 @@ struct Session<'a> {
     sandbox: &'a Sandbox,
     deadline: Instant,
     cache: &'a mut Campaign,
+    row_bytes_left: usize,
 }
 
 struct Probe<'a> {
@@ -29,6 +35,7 @@ struct Probe<'a> {
 #[derive(PartialEq, Eq)]
 struct Run {
     suites: Vec<Suite>,
+    binaries: Option<Vec<String>>,
     calls: Vec<Call>,
 }
 
@@ -39,20 +46,30 @@ impl Run {
         if self.calls.is_empty() || self.suites.iter().map(Suite::ran).sum::<usize>() == 1 {
             return true;
         }
-        // Keep the map bounded by the capture limit. The same test name
-        // can occur in several binaries, but the label has no suite number.
+        // Keep the map bounded by the capture limit. Without an exact
+        // executable-to-suite mapping a label must still be unique globally.
         let mut counts = BTreeMap::new();
         for call in &self.calls {
             let Some(name) = call.test.as_deref() else {
                 return false;
             };
-            counts.insert(name, 0);
+            let binary = self.binaries.as_ref().and(call.binary.as_deref());
+            counts.insert((binary, name), 0);
         }
-        for (names, ignored) in self.suites.iter().map(Suite::inventory) {
+        for (i, (names, ignored)) in self.suites.iter().map(Suite::inventory).enumerate() {
+            let binary = self.binaries.as_ref().map(|names| names[i].as_str());
             for name in names {
                 let label = name.strip_suffix(" - should panic").unwrap_or(name);
-                if let Some(count) = counts.get_mut(label)
-                    && ignored.binary_search(name).is_err()
+                if ignored.binary_search(name).is_ok() {
+                    continue;
+                }
+                if let Some(count) = counts.get_mut(&(binary, label)) {
+                    *count += 1;
+                }
+                // An executable name can fall outside the journal alphabet.
+                // A globally unique label still has its original meaning.
+                if binary.is_some()
+                    && let Some(count) = counts.get_mut(&(None, label))
                 {
                     *count += 1;
                 }
@@ -65,18 +82,28 @@ impl Run {
         self.suites.iter().all(|s| s.failures().is_empty())
     }
 
-    fn failures(&self) -> Vec<String> {
+    fn failures(&self, row_bytes_left: &mut usize) -> Result<Vec<String>, Failure> {
         self.suites
             .iter()
             .enumerate()
-            .flat_map(|(i, s)| {
-                s.failures()
-                    .iter()
-                    .map(move |name| format!("suite {}: {name}", i + 1))
-            })
+            .flat_map(|(i, s)| s.failures().iter().map(move |name| (i, name)))
             .take(32)
+            .map(|(i, name)| {
+                reserve_row_bytes(row_bytes_left, name.len())?;
+                Ok(format!("suite {}: {name}", i + 1))
+            })
             .collect()
     }
+}
+
+// A site bounds its own journal, but a campaign accumulates rows across
+// sites. Account for a lower bound (IDs and failure names) before retaining
+// them. Report::json still checks the exact serialized size.
+fn reserve_row_bytes(left: &mut usize, bytes: usize) -> Result<(), Failure> {
+    *left = left
+        .checked_sub(bytes)
+        .ok_or_else(|| tool("fault report exceeds 16 MiB. Narrow the scope"))?;
+    Ok(())
 }
 
 impl Session<'_> {
@@ -91,6 +118,7 @@ impl Session<'_> {
         &self,
         probe: Option<&Probe<'_>>,
         plan: Option<(usize, Action)>,
+        report: &mut Report,
     ) -> Result<Option<Run>, Failure> {
         self.check()?;
         let work = self.sandbox.fresh().map_err(tool)?;
@@ -98,16 +126,36 @@ impl Session<'_> {
         let capture = if let Some(probe) = probe {
             fs::write(work.root().join(&probe.site.file), &probe.body)
                 .map_err(|e| tool(e.to_string()))?;
-            let capture = Capture::new(&probe.site.id, plan).map_err(tool)?;
+            let capture = Capture::new_in(work.scratch(), &probe.site.id, plan).map_err(tool)?;
             capture.configure(&mut cmd);
             Some(capture)
         } else {
             None
         };
-        let suites = match cargo::run_command(&work, cmd, self.check()?) {
+        // Keep Cargo's existing build and libtest checks authoritative. The
+        // optional binary mapping only disambiguates the inventory it accepts.
+        cmd.env_remove("RUST_TEST_NOCAPTURE");
+        let mut binaries = None;
+        let trial = match work.run(cmd, self.check()?) {
+            Ok(output) => {
+                if !output.timed_out && !output.truncated {
+                    binaries = binaries::order(&output.stdout, &output.stderr);
+                }
+                cargo::from_run(output)
+            }
+            Err(message) => {
+                Trial::BuildFailed(cargo::BuildFailure::from_stderr(message.as_bytes()))
+            }
+        };
+        let suites = match trial {
             Trial::Tests(suites) => suites,
             Trial::Unviable if probe.is_some() => return Ok(None),
             Trial::Unviable => return Err(tool("original Cargo project failed to compile")),
+            Trial::BuildFailed(failure) => {
+                let reason = failure.message();
+                report.build = Some(failure);
+                return Err(tool(reason));
+            }
             Trial::Error(reason) => return Err(tool(reason)),
             Trial::Timeout => return Err(timeout()),
         };
@@ -116,24 +164,28 @@ impl Session<'_> {
             None => vec![],
         };
         self.check()?;
-        Ok(Some(Run { suites, calls }))
+        let binaries = binaries.filter(|names| names.len() == suites.len());
+        Ok(Some(Run {
+            suites,
+            binaries,
+            calls,
+        }))
     }
 
     fn pair(
         &self,
         probe: Option<&Probe<'_>>,
         plan: Option<(usize, Action)>,
+        report: &mut Report,
     ) -> Result<Result<Run, &'static str>, Failure> {
-        let Some(mut first) = self.once(probe, plan)? else {
+        let Some(mut first) = self.once(probe, plan, report)? else {
             return Ok(Err("unviable"));
         };
-        let Some(second) = self.once(probe, plan)? else {
+        let Some(second) = self.once(probe, plan, report)? else {
             return Ok(Err("unstable"));
         };
         Ok(if first == second && first.unambiguous_callers() {
-            if self.cache.key.is_some() {
-                incremental::redact(&mut first.calls);
-            }
+            incremental::redact(&mut first.calls);
             Ok(first)
         } else {
             Err("unstable")
@@ -157,6 +209,18 @@ impl Plan {
             Action::Fail => "fail",
             Action::LoseResponse => "lose-response",
             Action::PartialWrite(_) => "partial-write",
+        }
+    }
+
+    fn target(self, site: &Site) -> Target {
+        Target {
+            id: site.id.clone(),
+            nth: self.nth,
+            action: self.label().into(),
+            prefix_bytes: match self.action {
+                Action::PartialWrite(n) => Some(n),
+                _ => None,
+            },
         }
     }
 
@@ -225,61 +289,55 @@ fn attempt(
     probe: &Probe<'_>,
     original: &Original,
     baseline: &[Call],
+    prefix: &mut incremental::Prefix,
     plan: Plan,
     report: &mut Report,
 ) -> Result<(), Failure> {
     session.check()?;
     let mut entry = Attempt {
-        id: probe.site.id.clone(),
-        nth: plan.nth,
-        action: plan.label(),
-        prefix_bytes: match plan.action {
-            Action::PartialWrite(n) => Some(n),
-            _ => None,
-        },
-        status: "passed",
+        target: plan.target(probe.site),
+        status: "passed".into(),
         failed_tests: vec![],
     };
-    report.summary.attempted += 1;
     let mut key = probe.key.clone();
     if let Some(key) = &mut key {
         key.add("inject").add(serde_json::to_vec(&entry).unwrap());
     }
-    let name = format!("{} {} {}", entry.id, entry.nth, entry.action);
+    let name = format!("{} {} {}", probe.site.id, plan.nth, plan.label());
     let i = plan.nth - 1;
     let (saved, hit) = incremental::lookup(&name, key, |value| {
         let expected = plan.expected(baseline)?;
-        (*value == incremental::injection(&entry, &baseline[..i], &expected)).then_some(())
+        (*value == incremental::injection(&entry, prefix.digest(&baseline[..i]), &expected))
+            .then_some(())
     });
     let mut result = Ok(());
+    let mut elapsed = None;
     if hit.is_none() {
-        let trials = session.pair(Some(probe), Some((plan.nth, plan.action)));
+        let start = Instant::now();
+        let trials = session.pair(Some(probe), Some((plan.nth, plan.action)), report);
+        elapsed = Some(start.elapsed().as_millis() as u64);
         entry.status = match &trials {
             Err(_) => "interrupted",
             Ok(Err(status)) => status,
-            Ok(Ok(run)) if !original.matches(&run.suites) => "inventory_changed",
+            Ok(Ok(run)) if !original.matches(&run.suites, run.binaries.as_deref()) => {
+                "inventory_changed"
+            }
             Ok(Ok(run)) if !plan.observed(baseline, &run.calls) => "unconfirmed",
             Ok(Ok(run)) if !run.succeeded() => {
-                entry.failed_tests = run.failures();
+                entry.failed_tests = run.failures(&mut session.row_bytes_left)?;
                 "failed"
             }
             Ok(Ok(run)) => {
                 session.cache.stage(saved, || {
-                    incremental::injection(&entry, &run.calls[..i], &run.calls[i])
+                    incremental::injection(&entry, prefix.digest(&run.calls[..i]), &run.calls[i])
                 });
                 "passed"
             }
-        };
+        }
+        .to_owned();
         result = trials.map(|_| ());
     }
-    match entry.status {
-        "failed" => report.summary.failed += 1,
-        "passed" => report.summary.passed += 1,
-        _ => report.summary.incomplete += 1,
-    }
-    if matches!(entry.status, "failed" | "passed") {
-        report.summary.injected += 1;
-    }
+    report.timing.attempt_ms.push(elapsed);
     report.attempts.push(entry);
     result
 }
@@ -288,7 +346,8 @@ impl Observation {
     pub(super) fn observed(id: &str, calls: &[Call]) -> Self {
         Self {
             id: id.to_owned(),
-            status: "observed",
+            status: "observed".into(),
+            calls_sha256: resume::hex(&Sha256::digest(serde_json::to_vec(calls).unwrap())),
             calls: calls.len(),
             successful: calls.iter().filter(|c| c.outcome == "returned").count(),
         }
@@ -300,7 +359,7 @@ fn observe(
     original: &Original,
     probe: &Probe<'_>,
     report: &mut Report,
-) -> Result<Option<Vec<Call>>, Failure> {
+) -> Result<(Observation, Option<Vec<Call>>), Failure> {
     session.check()?;
     let site = probe.site;
     let (saved, hit) = incremental::lookup(
@@ -309,22 +368,15 @@ fn observe(
         |value| incremental::restore_observation(value, site, original.tests),
     );
     if let Some(calls) = hit {
-        report
-            .observations
-            .push(Observation::observed(&site.id, &calls));
-        return Ok(Some(calls));
+        return Ok((Observation::observed(&site.id, &calls), Some(calls)));
     }
     let mut entry = Observation::observed(&site.id, &[]);
-    let result = session.pair(Some(probe), None)?;
-    match &result {
-        Err(status) => entry.status = status,
-        Ok(run) if !run.succeeded() || !original.matches(&run.suites) => {
-            entry.status = "baseline_changed"
+    entry.status = match session.pair(Some(probe), None, report)? {
+        Err(status) => status,
+        Ok(run) if !run.succeeded() || !original.matches(&run.suites, run.binaries.as_deref()) => {
+            "baseline_changed"
         }
-        Ok(run) if run.calls.is_empty() => {
-            report.summary.not_reached += 1;
-            entry.status = "not_reached";
-        }
+        Ok(run) if run.calls.is_empty() => "not_reached",
         Ok(run) => {
             if !run.calls.iter().enumerate().all(|(i, call)| {
                 call.nth == i + 1 && matches!(call.outcome.as_str(), "returned" | "operation_error")
@@ -332,41 +384,44 @@ fn observe(
                 return Err(tool("inconsistent calls in fault observation"));
             }
             entry = Observation::observed(&site.id, &run.calls);
-            if entry.successful == 0 {
-                entry.status = "operation_error";
-            } else {
+            if entry.successful > 0 {
                 session
                     .cache
                     .stage(saved, || incremental::observation(&entry, &run.calls));
+                return Ok((entry, Some(run.calls)));
             }
+            "operation_error"
         }
     }
-    let observed = entry.status == "observed";
-    report.observations.push(entry);
-    if !observed {
-        report.summary.incomplete += 1;
-        return Ok(None);
-    }
-    Ok(result.ok().map(|run| run.calls))
+    .into();
+    Ok((entry, None))
 }
 
-fn original(session: &mut Session<'_>, report: &mut Report) -> Result<Option<Original>, Failure> {
+fn original(
+    session: &mut Session<'_>,
+    report: &mut Report,
+    prior: Option<&resume::Previous>,
+) -> Result<Option<Original>, Failure> {
+    session.check()?;
     let (saved, hit) =
         incremental::lookup("original", session.cache.key.clone(), Original::restore);
     if let Some(original) = hit {
         report.original_tests = original.tests;
+        resume::inventory(report, prior, &original.inventory)?;
         return Ok(Some(original));
     }
-    let Ok(original) = session.pair(None, None)? else {
+    let Ok(original) = session.pair(None, None, report)? else {
         report.incomplete("original Cargo results were unstable");
         return Ok(None);
     };
     report.original_tests = original.suites.iter().map(Suite::ran).sum();
-    if !original.succeeded() || report.original_tests == 0 {
+    let succeeded = original.succeeded();
+    let tests = Original::new(report.original_tests, original.suites, original.binaries);
+    resume::inventory(report, prior, &tests.inventory)?;
+    if !succeeded || report.original_tests == 0 {
         report.incomplete("original Cargo tests failed or none ran");
         return Ok(None);
     }
-    let tests = Original::new(report.original_tests, original.suites);
     session.cache.stage(saved, || tests.value());
     Ok(Some(tests))
 }
@@ -375,7 +430,7 @@ pub(super) fn campaign(
     options: &Options,
     sandbox: &Sandbox,
     deadline: Instant,
-    sites: &[Site],
+    prior: Option<resume::Previous>,
     report: &mut Report,
     cache: &mut Campaign,
 ) -> Result<(), Failure> {
@@ -384,16 +439,49 @@ pub(super) fn campaign(
         sandbox,
         deadline,
         cache,
+        row_bytes_left: MAX_BYTES,
     };
-    session.check()?;
-    let Some(original) = original(&mut session, report)? else {
-        return Ok(());
+    let first = prior.as_ref().map_or(0, resume::Previous::first_site);
+    let original = match original(&mut session, report, prior.as_ref()) {
+        Ok(Some(original)) => original,
+        Ok(None) => return Ok(()),
+        Err(error) => {
+            if error.0 == 124
+                && let Some(prior) = prior
+            {
+                prior.restore(report);
+            }
+            return Err(error);
+        }
     };
     if let Some(key) = &mut session.cache.key {
         key.add(serde_json::to_vec(&original).unwrap());
     }
-    for site in sites {
-        if report.summary.attempted == options.limit {
+    if let Some(prior) = prior {
+        prior.restore(report);
+        for row in &report.attempts {
+            reserve_row_bytes(&mut session.row_bytes_left, row.target.id.len())?;
+            for name in &row.failed_tests {
+                reserve_row_bytes(&mut session.row_bytes_left, name.len())?;
+            }
+        }
+        for target in &report.remaining {
+            reserve_row_bytes(&mut session.row_bytes_left, target.id.len())?;
+        }
+    }
+    // Completed sites need no more work. If the last site had outstanding
+    // plans, observe it again before starting with its first unfinished plan.
+    let selected: Vec<_> = report
+        .sites
+        .iter()
+        .filter(|s| s.reason.is_none())
+        .take(report.summary.selected)
+        .skip(first)
+        .cloned()
+        .collect();
+    let mut left = options.limit;
+    for site in &selected {
+        if left == 0 {
             report.incomplete("fault limit reached before all selected sites were observed");
             break;
         }
@@ -404,23 +492,61 @@ pub(super) fn campaign(
             key.add("observe").add(&site.id).add(&body);
         }
         let mut probe = Probe { site, body, key };
-        let Some(baseline) = observe(&mut session, &original, &probe, report)? else {
+        let (observation, baseline) = observe(&mut session, &original, &probe, report)?;
+        if !report.remaining.is_empty() && report.observations.last() != Some(&observation) {
+            return Err((2, "observed calls changed since the saved run".into()));
+        }
+        let Some(baseline) = baseline else {
+            report.observations.push(observation);
             continue;
         };
         if let Some(key) = &mut probe.key {
             key.add(serde_json::to_vec(&baseline).unwrap());
         }
         let plans = plans(&baseline, site.write, options);
-        if plans.is_empty() {
-            report.incomplete(format!("no matching successful call at {}", site.id));
-        }
-        for plan in plans {
-            if report.summary.attempted == options.limit {
-                report.incomplete("fault limit reached. Narrow --id, --nth or --action");
+        let offset = if report.remaining.is_empty() {
+            reserve_row_bytes(&mut session.row_bytes_left, plans.len() * site.id.len())?;
+            report.observations.push(observation);
+            report.remaining = plans.iter().map(|plan| plan.target(site)).collect();
+            0
+        } else {
+            let changed = || (2, "fault plans changed since the saved run".into());
+            let offset = plans
+                .len()
+                .checked_sub(report.remaining.len())
+                .ok_or_else(changed)?;
+            if plans[offset..]
+                .iter()
+                .zip(&report.remaining)
+                .any(|(plan, saved)| plan.target(site) != *saved)
+            {
+                return Err(changed());
+            }
+            offset
+        };
+        let mut prefix = incremental::Prefix::new();
+        for &plan in &plans[offset..] {
+            if left == 0 {
+                report.incomplete(
+                    "fault limit reached. Continue with --resume or narrow --id, --nth or --action",
+                );
                 return Ok(());
             }
-            attempt(&mut session, &probe, &original, &baseline, plan, report)?;
+            attempt(
+                &mut session,
+                &probe,
+                &original,
+                &baseline,
+                &mut prefix,
+                plan,
+                report,
+            )?;
+            report.remaining.pop_front();
+            left -= 1;
         }
     }
     session.check().map(|_| ())
 }
+
+#[cfg(test)]
+mod tests;

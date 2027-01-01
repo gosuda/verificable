@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       registry:
-        description: Verify Verificable 0.6.0 from crates.io after publication
+        description: Verify Verificable 0.7.0 from crates.io after publication
         type: boolean
         default: false
 permissions:
@@ -71,6 +71,16 @@ jobs:
         run: |
           bash ci/bootstrap.sh | tee "$RUNNER_TEMP/stable.log"
           python3 ci/repository.py "$RUNNER_TEMP/stable.log"
+      - name: Catch Rust panics when cc on PATH is GNU GCC
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          if ! compgen -G '/opt/homebrew/bin/gcc-[0-9]*' > /dev/null; then
+            brew install gcc
+          fi
+          bash ci/macos_linker.sh
       - name: Test Tokio properties and replay the refund simulation
         run: |
           cargo test --locked --features tokio --lib -- testing::sim:: testing::dst:: testing::fault::
