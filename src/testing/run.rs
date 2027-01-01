@@ -154,6 +154,7 @@ fn fatal(log: &str) -> Option<(Option<Kind>, String)> {
 }
 
 const LOST: &str = "the test program ended before it ran an input";
+pub(super) const MISSED_PROBES: &str = "the attempt budget ended before all requires boundary probes ran. Increase the number of cases";
 
 /// Split arguments that do not fit in one command line.
 fn batches(tokens: &[String]) -> Vec<&[String]> {
@@ -445,7 +446,7 @@ impl Executable<'_> {
         }
     }
 
-    fn exploration(&self, method: Method) -> (&'static str, &'static str, &'static str) {
+    pub(super) fn exploration(&self, method: Method) -> (&'static str, &'static str, &'static str) {
         match method {
             Method::Schedules => ("v1-01", "0", "scheduled"),
             Method::Cancellation => ("v1-02", "0", "scheduled"),
@@ -481,11 +482,17 @@ impl Executable<'_> {
         let (fixed, limit, order) = self.exploration(method);
         let arguments = ["explore", &cases.to_string(), limit, fixed, order];
         self.conclude(index, &arguments, true, &mut finding);
-        let run = &finding.run;
-        let (inputs, filtered) = (run.inputs, run.filtered);
-        if run.status != MethodStatus::Passed {
-            return finding;
+        if finding.run.status == MethodStatus::Passed
+            && let Some(reason) = Self::shortfall(&finding.run, cases, finding.idle)
+        {
+            finding.missing(reason);
         }
+        finding
+    }
+
+    pub(super) fn shortfall(run: &MethodRun, cases: usize, idle: u64) -> Option<String> {
+        let method = run.method;
+        let (inputs, filtered) = (run.inputs, run.filtered);
         let what = match method {
             Method::Schedules => "had overlapping calls and a checked contract",
             Method::Cancellation => "dropped a call before it finished",
@@ -496,7 +503,7 @@ impl Executable<'_> {
                 "only {inputs} of {cases} required inputs {what}. requires rejected {filtered} others"
             );
             if method != Method::Pbt {
-                reason.push_str(&format!(" and {} ran without it", finding.idle));
+                reason.push_str(&format!(" and {idle} ran without it"));
             }
             if run.unchecked > 0 {
                 reason.push_str(&format!(
@@ -504,13 +511,14 @@ impl Executable<'_> {
                     run.unchecked
                 ));
             }
-            finding.missing(reason);
+            Some(reason)
         } else if inputs == 0 {
-            finding.missing(format!("requires rejected all {filtered} possible inputs"));
+            Some(format!("requires rejected all {filtered} possible inputs"))
         } else if method == Method::Schedules && run.orders < Some(2) {
-            finding.missing("the calls overlapped in one order only".into());
+            Some("the calls overlapped in one order only".into())
+        } else {
+            None
         }
-        finding
     }
 
     /// Repeat inputs that passed natively, under Miri.
@@ -677,9 +685,7 @@ impl Executable<'_> {
                 match event["event"].as_str() {
                     Some("unavailable") => return finding.missing(text(&event, "reason")),
                     Some("done") if event["missed_probes"] == true => {
-                        return finding.missing(
-                            "the attempt budget ended before all requires boundary probes ran. Increase the number of cases".into(),
-                        );
+                        return finding.missing(MISSED_PROBES.into());
                     }
                     Some("done") => {
                         finding.run.status = MethodStatus::Passed;
