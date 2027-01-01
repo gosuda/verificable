@@ -67,6 +67,7 @@ impl Workspace {
     /// Apply fixed output directories and offline requirements afterwards.
     #[doc(hidden)]
     pub fn campaign_environment(command: &mut Command) -> io::Result<()> {
+        Self::check_project_home()?;
         let edits: Vec<_> = command
             .get_envs()
             .map(|(key, value)| (key.to_owned(), value.map(OsString::from)))
