@@ -28,6 +28,14 @@ const MAX_DEPTH: usize = 64;
 /// 32 MiB per file and 128 MiB total. Parse at most 4 MiB of Cargo TOML
 /// (256 KiB each), lex 8 MiB of Rust and check 1,024 declared paths.
 pub fn workspace(root: &Path) -> Option<[u8; 32]> {
+    snapshot(root, false)
+}
+
+pub(crate) fn registered_workspace(root: &Path) -> Option<[u8; 32]> {
+    snapshot(root, true)
+}
+
+fn snapshot(root: &Path, registered: bool) -> Option<[u8; 32]> {
     let root = directory(root)?;
     regular(&root.join("Cargo.toml"))?;
     regular(&root.join("Cargo.lock"))?;
@@ -35,6 +43,7 @@ pub fn workspace(root: &Path) -> Option<[u8; 32]> {
         hash: Sha256::new_with_prefix(b"verificable.workspace.v1\0"),
         roots: vec![root],
         local_workspace: false,
+        reads_location: false,
         entries: 20_000,
         bytes: 128 * 1024 * 1024,
         toml_bytes: 4 * 1024 * 1024,
@@ -42,15 +51,26 @@ pub fn workspace(root: &Path) -> Option<[u8; 32]> {
         references: 1024,
         env: Default::default(),
     };
-    // Number trees in discovery order. No temporary absolute path enters
-    // the digest unless it was written into an input file itself.
+    // Campaigns run on private copies. Only registered DST can observe
+    // the path of the actual checkout or a local dependency at build time.
     let mut index = 0;
     while let Some(root) = snapshot.roots.get(index).cloned() {
+        snapshot.reads_location = false;
         snapshot.tree(&root)?;
+        if registered && snapshot.reads_location {
+            snapshot.record(b'P', &root)?;
+        }
         index += 1;
     }
     let mut env = super::Key::new();
     for name in snapshot.env {
+        // The CLI keeps its result directory private. The DST build and
+        // test use a clean environment and campaign subprocesses remove
+        // this variable. A path dependency on Verificable itself contains
+        // the lookup, even when the checked code cannot observe its value.
+        if name == "VERIFICABLE_INCREMENTAL_DIR" {
+            continue;
+        }
         env.add(&name);
         if let Some(value) = std::env::var_os(name) {
             env.add([1]).add(value.as_encoded_bytes());
@@ -66,6 +86,7 @@ struct Snapshot {
     hash: Sha256,
     roots: Vec<PathBuf>,
     local_workspace: bool,
+    reads_location: bool,
     entries: usize,
     bytes: u64,
     toml_bytes: usize,

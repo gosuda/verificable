@@ -25,9 +25,19 @@ fn candidate(text: &str) -> bool {
 }
 
 impl Snapshot {
-    fn environment(&mut self, name: String) -> Option<()> {
+    fn environment(&mut self, name: String, root: &Path, dir: &Path, template: bool) -> Option<()> {
         if name.is_empty() || name.contains(['\0', '=']) {
             return None;
+        }
+        // Cargo supplies these values independently of the parent process.
+        // A dependency's own integration tests do not run. Macro templates
+        // (such as dst_test!) expand in the caller, outside this lexical scan.
+        if matches!(
+            name.as_str(),
+            "CARGO_MANIFEST_DIR" | "CARGO_MANIFEST_PATH" | "OUT_DIR" | "CARGO_TARGET_TMPDIR"
+        ) && (root == self.roots[0] || (!template && !dir.starts_with(root.join("tests"))))
+        {
+            self.reads_location = true;
         }
         self.env.insert(name);
         (self.env.len() <= 1024).then_some(())
@@ -58,7 +68,7 @@ impl Snapshot {
                     && args.delimiter() == Delimiter::Parenthesis
                     && let Ok(name) = syn::parse2::<syn::LitStr>(args.stream())
                 {
-                    self.environment(name.value())?;
+                    self.environment(name.value(), root, dir, template)?;
                 }
                 let Some(TokenTree::Punct(op)) = tokens.peek() else {
                     continue;
@@ -71,7 +81,7 @@ impl Snapshot {
                         };
                         let mut args = args.stream().into_iter();
                         let name = syn::parse2::<syn::LitStr>(args.next()?.into()).ok()?;
-                        self.environment(name.value())?;
+                        self.environment(name.value(), root, dir, template)?;
                         if args.next().is_some() {
                             // env! can include a custom diagnostic.
                             pending.push((args.collect(), false, template));

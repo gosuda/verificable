@@ -2877,6 +2877,13 @@ result. Unsupported Cargo overrides, an incomplete snapshot or an invalid
 record cause fresh work. Failed, interrupted and unstable outcomes cannot
 supply a success.
 
+Registered DST results can move between CI checkouts. Verificable checks
+the current Cargo target and keys the package by its name, version and
+relative manifest path. Direct reads of Cargo paths such as
+`env!("CARGO_MANIFEST_DIR")` also bind the corresponding tree to its location.
+If macros or generated code depend on the checkout path, run with `--fresh`
+after moving it.
+
 ### Read the execution counts
 
 `--incremental` explicitly selects the default behavior. In JSON, compare

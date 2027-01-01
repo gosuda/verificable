@@ -49,6 +49,49 @@ fn fresh_pristine_copies_ignore_location_order_timestamps_and_outputs() {
 }
 
 #[test]
+fn registered_checkout_paths_matter_only_when_the_program_reads_them() {
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let digest =
+        |dir: &tempfile::TempDir| super::registered_workspace(&dir.path().join("app")).unwrap();
+    for dir in [&a, &b] {
+        let root = dir.path();
+        project(
+            &root.join("app"),
+            "[dependencies]\nhelper={path='../helper'}\n",
+        );
+        put(root, "helper/Cargo.toml", PACKAGE.replace("app", "helper"));
+        put(root, "helper/src/lib.rs", LIB);
+        put(
+            root,
+            "helper/tests/unused.rs",
+            r#"const ROOT: &str = env!("CARGO_MANIFEST_DIR");"#,
+        );
+    }
+    let portable = digest(&a);
+    assert_eq!(portable, digest(&b));
+    for (path, source) in [
+        (
+            "app/tests/verificable_dst.rs",
+            r#"const HERE: &str = env!("CARGO_MANIFEST_DIR");"#,
+        ),
+        (
+            "helper/src/lib.rs",
+            r#"pub const FILE: Option<&str> = option_env!("CARGO_MANIFEST_PATH");"#,
+        ),
+    ] {
+        for dir in [&a, &b] {
+            put(dir.path(), path, source);
+        }
+        assert_ne!(digest(&a), digest(&b), "{path}");
+        for dir in [&a, &b] {
+            put(dir.path(), path, LIB);
+        }
+        assert_eq!(digest(&a), digest(&b));
+    }
+}
+
+#[test]
 fn same_size_backdated_inputs_still_invalidate() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

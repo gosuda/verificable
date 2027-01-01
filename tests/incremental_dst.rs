@@ -1,7 +1,7 @@
 //! A real registered consumer. Its execution log and cache live outside
 //! both the project and its path dependencies.
 use serde_json::Value;
-use std::{fs, process::Command};
+use std::{fs, path::Path, process::Command};
 
 const SOURCE: &str = r#"
 use std::{fs::OpenOptions, io::Write};
@@ -94,13 +94,13 @@ fn registered_scenarios_reuse_only_confirmed_controlled_successes() {
             .success()
     );
 
-    let run = |args: &[&str], code: i32, expected: &str| {
+    let run_at = |project: &Path, results: &Path, args: &[&str], code: i32, expected: &str| {
         fs::write(&log, "").unwrap();
         let output = Command::new(env!("CARGO_BIN_EXE_cargo-verificable"))
             .args(["test", "--json", "--verbose"])
             .args(args)
-            .env("VERIFICABLE_INCREMENTAL_DIR", &cache)
-            .current_dir(&root)
+            .env("VERIFICABLE_INCREMENTAL_DIR", results)
+            .current_dir(project)
             .output()
             .unwrap();
         let trace = String::from_utf8_lossy(&output.stderr);
@@ -112,6 +112,7 @@ fn registered_scenarios_reuse_only_confirmed_controlled_successes() {
         }
         serde_json::from_slice::<Value>(&output.stdout).unwrap()
     };
+    let run = |args: &[&str], code, expected: &str| run_at(&root, &cache, args, code, expected);
     let reuse = &["--incremental"];
     let cold = run(reuse, 6, controlled);
     assert_eq!(cold["incremental"]["executed"], controlled.len());
@@ -123,6 +124,18 @@ fn registered_scenarios_reuse_only_confirmed_controlled_successes() {
         controlled.len()
     );
     assert_eq!(run(reuse, 6, "")["files"], cold["files"]);
+
+    // A new CI runner can restore these records at different absolute
+    // checkout and cache paths. Cargo still validates the current target.
+    let relocated = dir.path().join("other checkout");
+    let restored = dir.path().join("restored");
+    fs::rename(&root, &relocated).unwrap();
+    fs::rename(&cache, &restored).unwrap();
+    let moved = run_at(&relocated, &restored, &[], 6, "");
+    assert_eq!(moved["incremental"]["reused"], controlled.len());
+    assert_eq!(moved["files"], cold["files"]);
+    fs::rename(&relocated, &root).unwrap();
+    fs::rename(&restored, &cache).unwrap();
 
     let override_seed = run(
         &["--incremental", "--seed", "0", "--cases", "3"],

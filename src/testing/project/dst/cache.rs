@@ -17,7 +17,7 @@ pub(in crate::testing::project) struct Snapshot {
 
 impl Snapshot {
     fn current(&self) -> bool {
-        incremental::workspace(&self.root) == Some(self.digest)
+        incremental::registered_workspace(&self.root) == Some(self.digest)
     }
 }
 
@@ -50,7 +50,7 @@ pub(in crate::testing::project) fn snapshot(
     if !root.is_absolute() || suites.iter().any(|s| !s.path.starts_with(&root)) {
         return None;
     }
-    let digest = incremental::workspace(&root)?;
+    let digest = incremental::registered_workspace(&root)?;
     Some(Snapshot { root, digest })
 }
 
@@ -61,15 +61,21 @@ pub(super) struct Inputs {
 
 impl Inputs {
     pub(super) fn new(package: &Value, source: &str) -> Option<Self> {
-        incremental::active().then(|| {
-            let mut key = Key::new();
-            key.add("registered-dst-v1")
-                .add(package.to_string())
-                .add(source);
-            Self {
-                key,
-                seeds: BTreeMap::new(),
-            }
+        if !incremental::active() {
+            return None;
+        }
+        // Cargo's package ID, targets and local dependency paths contain
+        // the absolute checkout path. Discovery checks the current target
+        // every time. The snapshot binds the actual manifests, lockfile,
+        // sources and local dependencies, including any literal paths.
+        let mut key = Key::new();
+        key.add("registered-dst-v2")
+            .add(package["name"].as_str()?)
+            .add(package["version"].as_str()?)
+            .add(source);
+        Some(Self {
+            key,
+            seeds: BTreeMap::new(),
         })
     }
 
@@ -191,10 +197,11 @@ impl Suite {
         };
         let snapshot = snapshot
             .filter(|s| targets.iter().any(|t| self.seed(t, options).is_some()) && s.current());
-        let base = snapshot.map(|s| {
+        let base = snapshot.and_then(|s| {
+            let manifest = self.manifest.strip_prefix(&s.root).ok()?;
             let mut key = inputs.key.clone();
             key.add(s.digest)
-                .add(&self.id)
+                .add(manifest.as_os_str().as_encoded_bytes())
                 .add(self.edition.as_str())
                 .add(tester.edition.as_str())
                 .add(tester.seed.to_le_bytes())
@@ -203,7 +210,7 @@ impl Suite {
                 .add([u8::from(tester.prove)])
                 .add(tester.verifier.timeout.as_nanos().to_le_bytes())
                 .add(serde_json::json!([options.seed, options.cases]).to_string());
-            key
+            Some(key)
         });
         let units = targets
             .iter()

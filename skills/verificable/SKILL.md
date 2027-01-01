@@ -1494,6 +1494,9 @@ runs the relevant check again. Real Tokio can repeat the input only.
   Preserve failures and incomplete reports for diagnosis.
 - Keep `VERIFICABLE_INCREMENTAL_DIR` absolute, private and outside the tree.
   Include tests, fixtures, local dependencies and the lockfile in the review.
+  Registered DST can reuse identical checkouts on different CI runners.
+  Direct reads of Cargo manifest paths tie the corresponding tree to its
+  location. Use `--fresh` for path-dependent macros or generated code.
   Change `VERIFICABLE_CACHE_EPOCH` when external inputs change. For unstable
   or untracked inputs set `VERIFICABLE_INCREMENTAL=off`. Use `--no-cache` to
   skip shared proof dependencies too.

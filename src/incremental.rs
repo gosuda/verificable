@@ -35,6 +35,7 @@ use std::{
 };
 
 #[doc(hidden)]
+pub(crate) use snapshot::registered_workspace;
 pub use snapshot::workspace;
 
 /// Whether a previous successful result can satisfy a check.
