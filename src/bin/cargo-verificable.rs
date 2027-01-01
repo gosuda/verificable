@@ -103,7 +103,7 @@ Use native Linux GNU x86-64/arm64 or macOS arm64 for proofs. On Windows use WSL.
 Proofs with --function select one root and all its same-file scalar dependencies.
 Calls in scalar expressions take and return bool, u8, u16, u32 or u64 by value.
 Each helper needs its own proof. Calls in contracts, recursion and imports are unsupported.
-For a same-file caller, --replay checks one recorded test. Run --prove separately.
+For a proof target, --replay checks one recorded test. Run --prove separately.
 --inspect runs a fresh proof and shows checked Lean declarations, types, definitions
 and axioms. Look for semantic_correct on supported unsigned and Boolean expressions.
 The listing may contain private code and contracts.

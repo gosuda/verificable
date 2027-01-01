@@ -922,7 +922,7 @@ A passing test is not a proof.
 | Loops | Limited | Supported | Lean checks a [counter](https://github.com/gosuda/verificable/blob/main/ci/loops.sh) or a [counter and balance](https://github.com/gosuda/verificable/blob/v0.8.0/tests/balance/count_on.rs) in a bounded `while`, including termination. A test runs [any loop](#test-code-that-lean-cannot-check). |
 | Slices, vectors and strings | Unsupported | Supported | A test uses at most 300 elements or characters. |
 | Mutable state and structs | Limited | Supported subset | [`&mut self` methods](https://github.com/gosuda/verificable/blob/main/cases/account.rs) can check the result, changed fields and preserved fields. A test builds any struct or enum of the same file that has no generic parameters. |
-| References | Limited | Supported subset | A proof covers one leading scalar [`&T` or `&mut T`](https://github.com/gosuda/verificable/blob/main/cases/references.rs), with `future(x)` for the final state. A test accepts several, also to structs and slices. |
+| References | Limited | Supported subset | A proof can track [several leading scalar borrows](https://github.com/gosuda/verificable/blob/v0.8.0/tests/borrow/amount.rs), including the final value of each `&mut T`. Tests also accept references to structs and slices. |
 | Generics | Unsupported | Supported subset | [Select a concrete instantiation](#test-a-concrete-generic-function) such as `'id::<u8>'`. The result covers only that choice of arguments. |
 | Async Rust | Unsupported | Supported subset | [Test inputs on Tokio](#test-a-tokio-function), [check overlapping and dropped calls](#test-an-async-function) with Shuttle or [control a simulation](#register-tokio-scenarios). A synchronous helper can be proved separately. |
 | Unsafe Rust | Unsupported | Supported subset | A test also runs in [Miri](#test-code-that-lean-cannot-check) to find undefined behavior. It refuses raw pointer arguments and foreign functions. |
@@ -992,6 +992,14 @@ run `cargo verificable cases/references.rs`. In the contract for
 `replace(x: &mut u16, next: u16)`, `*x` is the old value and `*future(x)`
 is the value after the borrow ends. The proof checks both the returned
 old value and the final value stored at `x`.
+
+For [two slots and a shared source](https://github.com/gosuda/verificable/blob/v0.8.0/tests/borrow/amount.rs),
+run `cargo verificable --fresh --inspect tests/borrow/amount.rs` from a checkout.
+`copy_amount(dst: &mut u8, src: &u8)` must return `*src` and leave
+`*future(dst) == *src`. Returning the right value without writing to
+`dst` fails on `(1, 0)`. In `Batch::replace`, the contract also requires
+`future(self).other.value == self.other.value`. The two paths end in
+the same field name, so the check follows each projection from its parent.
 
 For an [unsigned counter loop](https://github.com/gosuda/verificable/blob/main/ci/loops.sh),
 use a free function such as
@@ -3684,10 +3692,13 @@ from another run and checks both a fresh execution and a repeat.
   or `subject`. Methods and struct fields cannot be called `mk` or `rec`, nor
   enum variants `core` or `rec`. Types cannot be called `Bool`, `Unit`, `True`,
   `Nat`, `Array` or `Slice`. The error names the declaration to rename.
-- Arguments pass by value, with one optional `&T` or `&mut T` in first
-  position. This form supports reads and direct writes through the borrow.
-  It excludes explicit lifetimes, reborrowing, `requires` and helper calls.
+- Free functions may take up to 128 leading `&T` or `&mut T` scalar
+  parameters before scalar values. Read and write through each reference
+  directly. Mutable references require exclusive access. Shared inputs
+  may coincide. Explicit lifetimes, reborrows, local aliases, escaping
+  references, `requires` and helper calls are outside this form.
 - Use inherent methods on same-file named structs with scalar fields.
+  Nested structs can have up to 16 levels and 128 scalar leaves in total.
   Supported forms include `&self`, updates through `&mut self` and simple
   associated functions. Some direct getters also accept complete receivers
   containing same-file enums. The report lists included types and any
@@ -3697,10 +3708,9 @@ from another run and checks both a fresh execution and a repeat.
   block selection. A private inline `#[cfg(test)] mod tests` may remain.
 - Apart from the [same-file calls](#check-a-function-in-place) described above,
   targets must be self-contained. Test cross-module interactions with Cargo.
-  Cover [nested fields and multiple borrows](https://github.com/gosuda/verificable/issues/5)
-  with state assertions and [loops with multiple changing values](https://github.com/gosuda/verificable/issues/6)
-  with property tests. External constants, macro expansion, conditional
-  definitions, unsafe code, generics, escaping borrows, aliasing, iterators
+  Use property tests for other loops and state layouts.
+  External constants, macro expansion, conditional
+  definitions, unsafe code, generics, escaping borrows, mutable aliasing, iterators
   and other loops are unsupported. Keep ordinary build and concurrency
   tests in CI.
 

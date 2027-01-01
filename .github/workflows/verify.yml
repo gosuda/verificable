@@ -303,7 +303,7 @@ jobs:
         if: *proof
         run: |
           bash ci/loops.sh "$RUNNER_TEMP/loops"
-          cargo test --locked --test balance --test minmax -- --ignored --test-threads=1
+          cargo test --locked --test balance --test minmax --test borrow -- --ignored --test-threads=1
       - name: Challenge refund contracts against reviewed examples and replay the stronger rules
         if: *proof
         run: python3 -IB demo/challenge/reproduce.py --proofs

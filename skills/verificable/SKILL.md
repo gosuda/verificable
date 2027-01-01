@@ -288,13 +288,17 @@ a hand-written model needs a separate check against production behavior.
 
 Use lowercase ASCII function names and scalar `u8`, `u16`,
 `u32`, `u64` or `bool` values. Free functions need at least one parameter
-and a scalar return. Parameters pass by value except for an optional first
-[`&T` or `&mut T`](https://github.com/gosuda/verificable/blob/main/cases/references.rs).
-For a mutable borrow, check both the return value and `*future(x)` after
-the borrow ends. In the postcondition `*x` is the input value. This form
-excludes lifetimes, reborrowing, explicit `requires` and helper calls.
-Keep expressions simple. Supported
-inherent methods can read or update named scalar fields, or act as
+and a scalar return. Put up to 128 scalar references before any by-value
+inputs. Mutable borrows must be exclusive. Shared inputs may coincide.
+Check the result and each `*future(x)` after the borrow ends. In the
+postcondition `*x` is the input value. Access each place directly.
+Exclude explicit lifetimes, reborrows, local aliases, escaping references,
+explicit `requires` and helper calls. Replay earlier failures with
+`test --function NAME --replay TOKEN FILE.rs` even after a function
+becomes eligible for proof. Run the proof separately.
+For [nested receivers](https://github.com/gosuda/verificable/blob/v0.8.0/tests/borrow/amount.rs),
+use same-file named structs up to 16 levels with at most 128 scalar leaves.
+Inherent methods can read or update named scalar fields, or act as
 associated functions. Some getters also support same-file enum fields.
 For `&mut self` inspect the returned value and every field after the
 borrow ends. Use `#[hax_lib::attributes]` on a contracted impl.

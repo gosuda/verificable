@@ -53,6 +53,10 @@ with tarfile.open(archive, "r:gz") as package:
         "src/correspondence.rs", "src/correspondence/eval.rs", "src/correspondence/types.rs",
         "src/correspondence/state.rs", "src/correspondence/state/layout.rs",
         "src/correspondence/state/tests.rs", "src/selection/semantics.rs",
+        "src/correspondence/borrow.rs", "src/input/borrow.rs", "src/methods/fields.rs",
+        "tests/borrow.rs", "tests/borrow/amount.rs",
+        "src/input/minmax.rs", "src/project/minmax.rs", "lean/MinMax.lean",
+        "src/loops/balance.rs", "src/correspondence/eval/balance.rs", "tests/balance.rs",
     }
     nonempty = {m.name[len(prefix):] for m in members if m.size}
     missing = correspondence - nonempty

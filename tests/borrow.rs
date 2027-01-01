@@ -74,14 +74,32 @@ fn recorded_counterexamples_still_fail_each_contract() {
             replay: Some(token.into()),
             ..Tester::default()
         }
-        .sample(&source, name)
+        .test(&source, Some(name))
         .unwrap();
+        assert_eq!(report.exit_code(), 7);
+        assert_eq!(report.targets.len(), 1);
         assert_eq!(report.targets[0].status, Status::Failed, "{report:?}");
         let failure = report.targets[0].failure.as_ref().unwrap();
         assert_eq!(failure.kind, Kind::EnsuresViolated);
         assert_eq!(failure.replay, token);
         assert_eq!(failure.result.as_deref(), Some("0"));
     }
+}
+
+#[test]
+fn replay_of_a_fixed_method_does_not_claim_a_proof() {
+    use verificable::testing::{Status, Tester};
+    let mut tester = Tester {
+        replay: Some("v1-0100".into()),
+        ..Tester::default()
+    };
+    let name = Some("Batch::amount");
+    let report = tester.test(CONTRACTS, name).unwrap();
+    assert_eq!(report.exit_code(), 8, "{report:?}");
+    assert_eq!(report.targets[0].status, Status::Incomplete);
+    assert!(!report.file_verified);
+    tester.prove = true;
+    assert!(matches!(tester.test(CONTRACTS, name), Err(Error::Input(_))));
 }
 
 #[test]
