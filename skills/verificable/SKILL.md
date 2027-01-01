@@ -676,8 +676,9 @@ Keep this separate from LLVM source coverage.
 
 `--target 'x+y'` steers draws toward higher scores after mandatory probes.
 Read `search.best.score` as decimal and keep its replay token. Use by-value
-Boolean or integer inputs up to 64 bits, comparisons and checked i128
-arithmetic. Undefined scores or labels make a pass incomplete. Never
+Boolean or integer inputs up to 64 bits with unshadowed primitive names,
+comparisons and checked i128 arithmetic. Undefined scores or labels make
+a pass incomplete. Never
 infer an optimum or an unbiased probability from this search.
 
 Use `--max-failures N` (1 to 16) for separate failure kinds and panic

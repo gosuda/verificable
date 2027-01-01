@@ -5,7 +5,7 @@ use crate::{
     Error,
     testing::{
         distribution,
-        types::{Param, Pass},
+        types::{Param, Pass, Types},
     },
 };
 use std::collections::BTreeSet;
@@ -136,14 +136,26 @@ impl Objectives {
         Ok(())
     }
 
-    pub(super) fn compile(&self, params: &[Param]) -> Result<Option<String>, Error> {
+    pub(super) fn compile(&self, params: &[Param], types: &Types) -> Result<Option<String>, Error> {
         if self.labels.is_empty() && self.target.is_none() {
             return Ok(None);
         }
         // Measuring reconstructs only primitive values from the observed
         // choices. It cannot invoke the subject or a user-defined conversion.
+        let mut tuple = String::new();
         for p in params {
             ty(p)?;
+            if types.declared.contains(&p.storage) || types.imports.contains_key(&p.storage) {
+                return Err(Error::Input(format!(
+                    "input expressions require an unshadowed primitive type for {}",
+                    p.name
+                )));
+            }
+            // Check the actual Rust tuple too, before widening to i128.
+            // This also excludes a different type from a wildcard import.
+            tuple.push_str("::std::primitive::");
+            tuple.push_str(&p.storage);
+            tuple.push(',');
         }
         let labels = self
             .labels
@@ -156,7 +168,7 @@ impl Objectives {
             Some(text) => expression(text, params, Type::Int)?,
         };
         Ok(Some(format!(
-            "pub fn observations() -> crate::rt::Observer {{ crate::rt::Observer {{ labels: {}, target: {}, measure: |s| {{ let args = make_0(s); (::std::vec![{labels}], {score}) }} }} }}\n",
+            "crate::rt::Observer {{ labels: {}, target: {}, measure: |s| {{ let args: ({tuple}) = crate::subject::verificable_tests::make_0(s); (::std::vec![{labels}], {score}) }} }}",
             self.labels.len(),
             self.target.is_some()
         )))

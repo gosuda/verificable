@@ -1378,8 +1378,9 @@ cargo verificable test --no-examples --pbt --function classify --max-failures 3 
 
 Use these options with one synchronous `--pbt --function NAME FILE.rs`.
 They bypass result reuse and exclude Miri, explicit replay, call guards
-and LLVM coverage. Label conditions and scores use by-value Boolean or
-integer arguments up to 64 bits, unsuffixed integers, comparisons,
+and LLVM coverage. Label conditions and scores accept by-value primitive
+Boolean or integer arguments up to 64 bits. Use their built-in names
+without aliases or shadowing. Expressions support unsuffixed integers, comparisons,
 `&&`, `||`, `!` and checked `i128` arithmetic (`+`, `-`, `*`, `/`, `%`).
 Undefined arithmetic makes a successful test incomplete. The Rust API is
 `Tester::sample_with_objectives`, or `Tester::sample_many` for failures alone.

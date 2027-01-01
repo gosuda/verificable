@@ -246,7 +246,7 @@ pub(super) fn inputs(index: usize, name: &str, plan: &Plan, objects: &Objects) -
     };
     format!(
         "type Args{index} = ({types});\n\
-         fn make_{index}(s: &mut crate::choices::Source) -> Args{index} {{ ({build}) }}\n\
+         pub(crate) fn make_{index}(s: &mut crate::choices::Source) -> Args{index} {{ ({build}) }}\n\
          pub fn input_{index}(s: &mut crate::choices::Source) -> crate::rt::Input {{\n\
          let mut verificable_args = make_{index}(s);\nlet mut verificable_input = ::std::vec![{shown}];\n\
          {}{forget}verificable_input\n}}\n",
@@ -648,11 +648,7 @@ pub(super) fn generate_observed(
             );
         }
         let text = module(file, group, calls, |index, name, plan| {
-            let mut body = checker(index, name, plan, calls.is_some())?;
-            if let Some(observer) = observer {
-                body.push_str(observer);
-            }
-            Ok(body)
+            checker(index, name, plan, calls.is_some())
         })?;
         files.push((path, text));
     }
@@ -663,11 +659,9 @@ pub(super) fn generate_observed(
     let start = calls.map_or_else(String::new, |p| {
         format!("rt::calls::start({});\n    ", p.len())
     });
-    let measurement = if observer.is_some() {
-        "Some(subject::verificable_tests::observations())"
-    } else {
-        "None"
-    };
+    // Keep the observer out of the scope where contracts resolve names
+    // through `use super::*`. A helper there can mask a user function.
+    let measurement = observer.map_or_else(|| "None".to_owned(), |expr| format!("Some({expr})"));
     let main = format!(
         "#![allow(warnings, clippy::all)]\nextern crate verificable_std as std;\n\
          extern crate verificable_std as core;\nuse verificable_runtime::{{choices, rt}};\n{modules}\n\

@@ -7,9 +7,13 @@ use verificable::testing::{Tester, multiple::Objectives};
 const SOURCE: &str = include_str!("objectives/inputs.rs");
 
 fn check(name: &str, flags: &[&str], exit: i32) -> Value {
+    run(SOURCE, name, flags, exit)
+}
+
+fn run(source: &str, name: &str, flags: &[&str], exit: i32) -> Value {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("unit.rs");
-    fs::write(&file, SOURCE).unwrap();
+    fs::write(&file, source).unwrap();
     let result = Command::new(env!("CARGO_BIN_EXE_cargo-verificable"))
         .args([
             "verificable",
@@ -35,6 +39,55 @@ fn check(name: &str, flags: &[&str], exit: i32) -> Value {
     assert_eq!(value["verified"], false);
     assert_ne!(value["file_verified"], true);
     value
+}
+
+#[test]
+fn enabling_measurement_never_changes_the_function_used_in_a_contract() {
+    let input = r"
+struct S { target: bool }
+fn observations() -> S { S { target: false } }
+#[hax_lib::ensures(|r| r == observations().target)]
+pub fn f(x: u8) -> bool { true }
+";
+    let plain = run(input, "f", &[], 7);
+    let first = &plain["targets"][0]["failure"];
+    assert_eq!(first["kind"], "ensures_violated");
+    for flags in [["--target", "x"], ["--classify", "small=x<3"]] {
+        let measured = run(input, "f", &flags, 7);
+        let failure = &measured["targets"][0]["failure"];
+        for key in ["kind", "input", "result", "replay", "reproduced"] {
+            assert_eq!(failure[key], first[key], "{key}");
+        }
+    }
+}
+
+#[test]
+fn a_shadowed_primitive_cannot_turn_u128_max_into_a_negative_score() {
+    let input = r"
+type i32 = u128;
+#[hax_lib::requires(x == u128::MAX)]
+pub fn f(x: i32) {}
+";
+    let invalid = run(
+        input,
+        "f",
+        &[
+            "--classify",
+            "negative=x<0",
+            "--cover",
+            "negative:1",
+            "--target",
+            "x",
+        ],
+        2,
+    );
+    assert!(
+        invalid["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("unshadowed")
+    );
+    assert!(invalid["targets"].as_array().unwrap().is_empty());
 }
 
 #[test]

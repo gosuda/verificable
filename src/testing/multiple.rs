@@ -367,7 +367,7 @@ impl Tester {
             ));
         }
         let plan = program::check(root).map_err(Error::Input)?;
-        let observation = objectives.compile(&plan.params)?;
+        let observation = objectives.compile(&plan.params, &file.types)?;
         let _entry = Entry::new(Check::Pbt, &target.name, None);
         let mut history = None;
         if let Some(db) = database {
