@@ -104,6 +104,37 @@ fn a_missing_metadata_command_cannot_publish_a_private_path() {
     assert_eq!(data["cause"], "unknown");
 }
 
+#[test]
+fn check_validates_the_default_home_when_cargo_home_is_empty_or_absent() {
+    let dir = project();
+    let user = dir.path().join("PRIVATE-user");
+    fs::create_dir_all(user.join(".cargo")).unwrap();
+    fs::write(
+        user.join(".cargo/config.toml"),
+        "[profile.test.package.PRIVATE]\noverflow-checks=false",
+    )
+    .unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_cargo-verificable"));
+    cmd.current_dir(dir.path().join("project"))
+        .env("HOME", &user)
+        .env("USERPROFILE", &user)
+        .env_remove("CARGO_HOME")
+        .env("CARGO", user.join("PRIVATE-missing"))
+        .args(["check", "--json"]);
+    for empty in [false, true] {
+        if empty {
+            cmd.env("CARGO_HOME", "");
+        }
+        let output = cmd.output().unwrap();
+        assert_eq!(output.status.code(), Some(3), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let reason = report["cargo"]["reason"].as_str().unwrap();
+        assert!(reason.contains("CARGO_HOME/config.toml"), "{report}");
+        assert!(reason.contains("profile"), "{report}");
+        assert!(!report.to_string().contains("PRIVATE"), "{report}");
+    }
+}
+
 fn failure(cmd: &mut Command, cause: &str, detail: &str) -> Value {
     let text = cmd.output().unwrap();
     assert_eq!(text.status.code(), Some(3), "{text:?}");
@@ -191,6 +222,75 @@ mod unix {
             .env("VERIFICABLE_INCREMENTAL_DIR", dir.path().join("results"))
             .arg("--json");
         cmd
+    }
+
+    #[test]
+    fn campaigns_check_the_selected_home_and_keep_project_and_test_inputs() {
+        let dir = project();
+        let root = dir.path().join("project");
+        let home = dir.path().join("PRIVATE-home");
+        let user = dir.path().join("user");
+        fs::create_dir_all(user.join(".cargo")).unwrap();
+        fs::write(user.join(".cargo/config"), "build.rustc='PRIVATE'").unwrap();
+        fs::create_dir(&home).unwrap();
+        fs::create_dir(root.join(".cargo")).unwrap();
+        fs::write(root.join(".cargo/config"), "[env]\nLOCAL='yes'").unwrap();
+        fs::write(
+            root.join("src/lib.rs"),
+            SOURCE.replace(
+                "assert!(load().is_ok());",
+                r#"assert_eq!(env!("LOCAL"), "yes"); let _ = load();"#,
+            ),
+        )
+        .unwrap();
+        let wrapper = dir.path().join("selected");
+        executable(
+            &wrapper,
+            r#"#!/bin/sh
+set -eu
+case "$CARGO_HOME" in /*) ;; *) exit 1 ;; esac
+test "$CARGO_HOME" -ef "$(dirname "$0")/PRIVATE-home"
+echo "$1" >> "$0.log"
+exec "$REAL_CARGO" "$@"
+"#,
+        );
+        let mut command = wrapped_fault(&dir, &wrapper);
+        command
+            .env("HOME", &user)
+            .env("CARGO_HOME", "../PRIVATE-home")
+            .arg("--action")
+            .arg("fail");
+        let run = command.output().unwrap();
+        assert_eq!(run.status.code(), Some(6), "{run:?}");
+        let log = wrapper.with_extension("log");
+        assert!(fs::read_to_string(&log).unwrap().contains("test"));
+        fs::remove_file(&log).unwrap();
+
+        fs::write(home.join("config"), "build.rustflags=['PRIVATE-flag']").unwrap();
+        for method in ["fault", "mutate"] {
+            let mut cmd = cli(&dir, method);
+            cmd.env("HOME", &user)
+                .env("CARGO_HOME", "../PRIVATE-home")
+                .env("CARGO", &wrapper);
+            let plain = cmd.output().unwrap();
+            assert_eq!(plain.status.code(), Some(3), "{plain:?}");
+            let text = String::from_utf8([plain.stdout, plain.stderr].concat()).unwrap();
+            for detail in [
+                "CARGO_HOME/config",
+                "build.rustflags",
+                "separate CARGO_HOME",
+            ] {
+                assert!(text.contains(detail), "{text}");
+            }
+            assert!(!text.contains("PRIVATE-flag"), "{text}");
+            let json = cmd.arg("--json").output().unwrap();
+            assert_eq!(json.status.code(), Some(3), "{json:?}");
+            let report: Value = serde_json::from_slice(&json.stdout).unwrap();
+            assert_eq!(report["summary"]["attempted"], 0, "{report}");
+            assert!(!String::from_utf8_lossy(&json.stdout).contains("PRIVATE"));
+            assert!(!String::from_utf8_lossy(&json.stderr).contains("PRIVATE"));
+            assert!(!log.exists());
+        }
     }
 
     #[test]

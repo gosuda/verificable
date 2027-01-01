@@ -157,6 +157,7 @@ fn cargo(dir: &Path, out: &Path, subcommand: &str) -> Command {
 }
 
 fn output(cmd: &mut Command, stage: &'static str) -> Result<Vec<u8>, Failure> {
+    Workspace::check_project_home().map_err(|e| tool(&e.to_string()))?;
     let output = cmd
         .output()
         .map_err(|_| tool("Cannot launch Cargo or rustc."))?;

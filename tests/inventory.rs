@@ -196,6 +196,91 @@ fn trusted_inventory_keeps_project_settings_but_drops_unrelated_variables() {
 }
 
 #[test]
+fn inventory_checks_both_home_files_before_metadata_without_disclosing_settings() {
+    let tmp = project(BOUNDED);
+    let home = tempfile::tempdir().unwrap();
+    let private = home.path().join("PRIVATE-home");
+    let safe = "[build]\njobs=2\n[net]\noffline=true\n";
+    for name in ["config", "config.toml"] {
+        put(&private, "config", safe);
+        put(&private, "config.toml", safe);
+        for (setting, key) in [
+            ("[env]\nINPUT={value='PRIVATE',force=true}", "env"),
+            ("include=['PRIVATE.toml']", "include"),
+            ("build.rustc='PRIVATE'", "build.rustc"),
+            (
+                "build.jobs=1\nbuild.rustc-wrapper='PRIVATE'",
+                "build.rustc-wrapper",
+            ),
+            (
+                "build.rustc-workspace-wrapper='PRIVATE'",
+                "build.rustc-workspace-wrapper",
+            ),
+            ("build.rustflags=['PRIVATE']", "build.rustflags"),
+            ("build.rustdoc='PRIVATE'", "build.rustdoc"),
+            ("build.rustdocflags=['PRIVATE']", "build.rustdocflags"),
+            ("build.target='PRIVATE'", "build.target"),
+            ("build.target-dir='PRIVATE'", "build.target-dir"),
+            ("build.build-dir='PRIVATE'", "build.build-dir"),
+            ("build.incremental=true", "build.incremental"),
+            ("[target.'cfg(x=\"PRIVATE\")']\nlinker='PRIVATE'", "target"),
+            ("[target.PRIVATE]\nrunner='PRIVATE'", "target"),
+            ("[target.PRIVATE]\nrustflags=['PRIVATE']", "target"),
+            ("[profile.dev.package.PRIVATE]\ndebug=false", "profile"),
+            ("[profile.test]\noverflow-checks=false", "profile"),
+            ("[unstable]\nbuild-std=['PRIVATE']", "unstable"),
+            ("[host]\nrustflags=['PRIVATE']", "host"),
+            ("token = PRIVATE", "TOML"),
+        ] {
+            put(&private, name, setting);
+            let mut cmd = command(tmp.path(), &[]);
+            // Even an unavailable Cargo should never be reached.
+            cmd.env("CARGO_HOME", &private)
+                .env("CARGO", private.join("PRIVATE-cargo"));
+            let data = check(&mut cmd, 3);
+            let error = data["error"].as_str().unwrap();
+            assert!(error.contains(&format!("CARGO_HOME/{name}")), "{data}");
+            assert!(error.contains(key), "{setting}: {data}");
+            assert!(error.contains("separate CARGO_HOME"), "{data}");
+            assert!(!data.to_string().contains("PRIVATE"), "{data}");
+            assert!(data["build"].is_null());
+            assert_eq!(data["items"], json!([]));
+        }
+    }
+    let config = private.join("config");
+    fs::remove_file(&config).unwrap();
+    fs::create_dir(config).unwrap();
+    let data = check(command(tmp.path(), &[]).env("CARGO_HOME", &private), 3);
+    let error = data["error"].as_str().unwrap();
+    assert!(
+        error.contains("CARGO_HOME/config") && error.contains("readable"),
+        "{data}"
+    );
+    assert!(!error.contains("PRIVATE"));
+}
+
+#[test]
+fn inventory_checks_for_new_home_flags_between_the_probe_and_compilation() {
+    let tmp = project(BOUNDED);
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("config.toml");
+    put(
+        tmp.path(),
+        "build.rs",
+        &format!(
+            r#"fn main() {{
+                std::fs::write({config:?}, "build.rustflags=['--cfg','PRIVATE']").unwrap();
+            }}"#,
+        ),
+    );
+    let data = check(command(tmp.path(), &[]).env("CARGO_HOME", home.path()), 3);
+    assert!(config.is_file());
+    assert!(data["error"].as_str().unwrap().contains("build.rustflags"));
+    assert!(!data.to_string().contains("PRIVATE"));
+    assert!(data["build"].is_null());
+}
+
+#[test]
 fn rustc_environment_records_are_private_and_outside_the_module_inventory() {
     let tmp = project("pub const LABEL: &str = env!(\"INVENTORY_LABEL\");");
     let root = tmp.path();

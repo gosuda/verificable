@@ -1,8 +1,7 @@
 //! Cargo settings outside a workspace.
 //!
-//! Cargo reads ancestors even with a private CARGO_HOME. The workspace's own file
-//! and the fixed environment of each command replace some settings. Stop at
-//! any other, because it could change the extracted model.
+//! Cargo reads ancestors even with a private CARGO_HOME. A pinned build
+//! replaces compiler settings that can still affect a trusted project.
 use crate::{Error, workspace::canonical};
 use std::{
     fs, io,
@@ -16,6 +15,99 @@ fn read(path: &Path) -> Result<Table, Error> {
     // The parser's message can quote a line with a credential.
     text.parse()
         .map_err(|_| Error::Evidence(format!("{} is not valid TOML", path.display())))
+}
+
+impl crate::Workspace {
+    /// Check the settings that can affect Cargo metadata without compilation.
+    #[doc(hidden)]
+    pub fn check_metadata_home() -> io::Result<()> {
+        check_project_configs(metadata_setting)
+    }
+
+    /// Check the same home that `project_environment` passes to a project build.
+    #[doc(hidden)]
+    pub fn check_project_home() -> io::Result<()> {
+        check_project_configs(|config| {
+            metadata_setting(config).or_else(|| compiler_setting(config))
+        })
+    }
+}
+
+// This diagnostic can appear in JSON. Never quote paths, TOML parser errors
+// or user-defined names such as a target predicate or package.
+fn check_project_configs(setting: fn(&Table) -> Option<&'static str>) -> io::Result<()> {
+    let home = crate::process::cargo_home()
+        .filter(|home| home.is_absolute())
+        .ok_or_else(|| io::Error::other("Cannot resolve Cargo home. Set an absolute CARGO_HOME"))?;
+    for name in ["config", "config.toml"] {
+        let path = home.join(name);
+        let reject = |reason: &str| {
+            io::Error::other(format!(
+                "$CARGO_HOME/{name} {reason}. Use a separate CARGO_HOME with the required \
+                 offline dependencies and no such setting"
+            ))
+        };
+        match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Ok(meta) if meta.is_file() || meta.is_symlink() && path.is_file() => {}
+            _ => return Err(reject("is not a readable file")),
+        }
+        let text = fs::read_to_string(&path).map_err(|_| reject("cannot be read"))?;
+        let config = text.parse().map_err(|_| reject("is not valid TOML"))?;
+        if let Some(key) = setting(&config) {
+            return Err(reject(&format!(
+                "sets `{key}`, which can affect this Cargo command"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn metadata_setting(config: &Table) -> Option<&'static str> {
+    for name in ["env", "include"] {
+        if config.contains_key(name) {
+            return Some(name);
+        }
+    }
+    let build = config.get("build")?;
+    if build.get("target-dir").is_some() {
+        return Some("build.target-dir");
+    }
+    build.get("build-dir").map(|_| "build.build-dir")
+}
+
+// Trusted projects can resolve dependencies through the user's sources and
+// patches. Unlike an isolated build they do not override flags and wrappers.
+fn compiler_setting(config: &Table) -> Option<&'static str> {
+    for name in [
+        "target",
+        "profile",
+        "host",
+        "target-applies-to-host",
+        "unstable",
+    ] {
+        if config.contains_key(name) {
+            return Some(name);
+        }
+    }
+    let build = config.get("build")?;
+    let Some(build) = build.as_table() else {
+        return Some("build");
+    };
+    build.iter().find_map(|(key, value)| {
+        Some(match key.as_str() {
+            "jobs" if !value.is_table() => return None,
+            "rustc" => "build.rustc",
+            "rustc-wrapper" => "build.rustc-wrapper",
+            "rustc-workspace-wrapper" => "build.rustc-workspace-wrapper",
+            "rustflags" => "build.rustflags",
+            "rustdoc" => "build.rustdoc",
+            "rustdocflags" => "build.rustdocflags",
+            "target" => "build.target",
+            "incremental" => "build.incremental",
+            _ => "build",
+        })
+    })
 }
 
 /// A download or a frozen DST build uses the caller's cache. Cargo reads
