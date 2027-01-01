@@ -171,3 +171,24 @@ fn a_named_retry_after_an_open_batch_cannot_hide_behind_a_prior_success() {
     assert_eq!(stats.mode, Mode::Reuse);
     assert_eq!(stats.reused, 1);
 }
+
+#[test]
+fn checkpoints_inherit_tool_selection_and_bypass_without_counting_as_test_runs() {
+    let root = crate::Workspace::create(None).unwrap();
+    let (_, summary) = scope(root.dir(), Mode::Reuse, || {
+        bind(b"selected Cargo");
+        let (_, saved) = checkpoint(|| entry("prior", "run").store(&json!(true)));
+        assert_eq!(saved.stored, 1);
+        let read = || checkpoint(|| entry("prior", "run").lookup(Value::as_bool));
+        assert_eq!(read().0, Some(true));
+        bind(b"changed");
+        assert_eq!(read().0, None);
+        bypass();
+        let (value, skipped) = read();
+        assert_eq!(value, None);
+        assert_eq!(skipped.bypassed, 1);
+    });
+    assert!(summary.units.is_empty());
+    assert_eq!(summary.stored, 0);
+    assert_eq!(summary.reused, 0);
+}

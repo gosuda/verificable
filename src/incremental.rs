@@ -189,6 +189,30 @@ pub(crate) fn theorems(count: usize, reused: bool) {
     });
 }
 
+/// Keep checkpoint I/O separate from measured trials without losing a
+/// selected Cargo toolchain or re-enabling a disabled parent cache.
+#[doc(hidden)]
+pub fn checkpoint<T>(check: impl FnOnce() -> T) -> (T, Summary) {
+    let parent = SESSION.with_borrow(|outer| {
+        outer
+            .as_ref()
+            .map(|s| (s.context.clone(), s.directory.clone(), s.identities.clone()))
+    });
+    run(Mode::Reuse, || {
+        if let Some((context, directory, identities)) = parent {
+            SESSION.with_borrow_mut(|inner| {
+                let session = inner.as_mut().expect("active checkpoint scope");
+                session.context = context;
+                session.directory = directory;
+                session.identities = identities;
+            });
+        } else {
+            bypass();
+        }
+        check()
+    })
+}
+
 #[doc(hidden)]
 pub fn reused_theorems() -> bool {
     SESSION.with_borrow(|s| {

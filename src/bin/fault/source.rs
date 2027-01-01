@@ -12,7 +12,7 @@ mod signature;
 mod tests;
 
 use names::{Names, ident};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use signature::attribute_hold;
 use std::{collections::BTreeMap, fmt::Write, ops::Range};
@@ -23,7 +23,8 @@ use syn::{
 
 /// A location is only eligible when `reason` is absent. Offsets used for
 /// editing stay private and refer to exactly the bytes hashed at discovery.
-#[derive(Clone, Debug, Serialize)]
+/// A deserialized site can be reported but has no edit to apply.
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct Site {
     pub id: String,
     pub file: String,
