@@ -125,9 +125,18 @@ with tarfile.open(archive, "r:gz") as package:
           "the evidence contracts require the pinned hax-lib dependency")
     features = manifest.get("features", {})
     tokio = manifest["dependencies"].get("tokio", {})
-    check(features.get("tokio") == ["dep:tokio"] and "tokio" not in features.get("default", [])
+    adapters = ("turmoil", "turmoil-net", "turmoil-fs", "turmoil-io-uring")
+    check(set(features.get("tokio", [])) == {f"dep:{name}" for name in ("tokio", *adapters)}
+          and "tokio" not in features.get("default", [])
           and tokio.get("optional") is True and tokio.get("version") == "1.26",
           "expected Tokio 1.26 or compatible as an opt-in dependency")
+    unix = manifest["target"]["cfg(unix)"]["dependencies"]
+    for name in adapters:
+        unix_only = name in ("turmoil-fs", "turmoil-io-uring")
+        dep = (unix if unix_only else manifest["dependencies"])[name]
+        check(dep.get("optional") is True and (not unix_only or name not in manifest["dependencies"]),
+              f"unexpected scope for {name}")
+    check("fs" in unix["turmoil-io-uring"]["features"], "ring runtime needs the fs feature")
     check("proptest" not in manifest["dependencies"]
           and manifest["dev-dependencies"]["proptest"]["default-features"] is False
           and manifest["dev-dependencies"]["proptest"]["features"] == ["std"],

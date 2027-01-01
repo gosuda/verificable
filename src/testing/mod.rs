@@ -58,6 +58,8 @@ pub mod schedule;
 pub mod sim;
 pub mod storage;
 pub mod threads;
+#[cfg(feature = "tokio")]
+pub mod turmoil;
 mod types;
 
 #[cfg(test)]
