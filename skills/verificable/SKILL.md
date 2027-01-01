@@ -1118,6 +1118,23 @@ Never infer a Tokio schedule from a seed or from the failure recurring.
 
 ### Keep regression inputs
 
+Local Unix file checks retry private examples before reusing successful
+results for eligible safe, synchronous PBT targets. Inspect `examples`
+for stale inputs, changed failures and unsaved cases. A historical failure
+can override a passing new sample. Check `failure_from_example` on a
+multi-failure or measured search. Only fresh draws contribute to labels.
+
+The canonical path, concrete function and edition identify up to 16 recent
+inputs per target. A run selects at most 128 and shares one timeout.
+Keep tapes private. They can reveal values and replays repeat side effects.
+Automatic history lives under `$XDG_CACHE_HOME/verificable/examples/v1`
+or `~/.cache/verificable/examples/v1` when trusted. CI, nested checks and
+Windows skip it by default. Use `--examples DIR` only with an absolute
+private directory outside a checkout. Use `--no-examples` for a clean
+sample. Both `--fresh` and `VERIFICABLE_INCREMENTAL=off` retain history.
+Project tests, stdin, explicit replay, retained workspaces, `--coverage`,
+`--check-calls` and `--no-cache` bypass it.
+
 Inspect a complete failure from `cargo verificable test --json` before
 saving it. Keep reports and cases private until you have checked their
 arguments, tokens and messages. Use a separate directory for each target.

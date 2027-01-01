@@ -129,7 +129,9 @@ fn sampling_uses_the_full_direct_program_even_after_a_hit() {
     let source = r"fn spare(x:i32)->i32{x.min(200)}
 #[hax_lib::requires(x>=100)] #[hax_lib::ensures(|r| r!=210-10)] fn signed(x:i32)->i32{x}";
     fs::write(p.dir.join("input.rs"), source).unwrap();
-    let args = ["--cases", "6", "input.rs"];
+    // Isolate the generator. Historical replay would correctly carry the
+    // first file-wide failure into the later function-only invocation.
+    let args = ["--no-examples", "--cases", "6", "input.rs"];
     let off = p.run_mode(&args, 7, Some("off"));
     assert!(off.get("incremental").is_none());
     let signed = &off["targets"][1];
@@ -143,7 +145,14 @@ fn sampling_uses_the_full_direct_program_even_after_a_hit() {
 
     // Alone, signed does not draw 200. Its pass must not mask the failure
     // when spare contributes 200, including when spare itself is reused.
-    let alone = ["--function", "signed", "--cases", "6", "input.rs"];
+    let alone = [
+        "--no-examples",
+        "--function",
+        "signed",
+        "--cases",
+        "6",
+        "input.rs",
+    ];
     assert_eq!(unit(&p.run(&alone, 6), "signed"), "executed");
     let cold = p.run(&args, 7);
     assert_eq!(cold["incremental"]["executed"], 2);

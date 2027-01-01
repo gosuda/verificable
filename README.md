@@ -1351,10 +1351,10 @@ finds two panic sites and one broken postcondition.
 
 ```sh
 file=tests/objectives/inputs.rs
-cargo verificable test --pbt --function next --classify 'even=x%2==0' \
+cargo verificable test --no-examples --pbt --function next --classify 'even=x%2==0' \
   --classify 'last=x==255' --cover even:1/3 --cover last:1 --json "$file"
-cargo verificable test --pbt --function load --target 'x+y' --seed 42 --cases 32 "$file"
-cargo verificable test --pbt --function classify --max-failures 3 --json "$file"
+cargo verificable test --no-examples --pbt --function load --target 'x+y' --seed 42 --cases 32 "$file"
+cargo verificable test --no-examples --pbt --function classify --max-failures 3 --json "$file"
 ```
 
 - **Distribution.** Of 256 byte values, one fails `requires`. Of the
@@ -2098,6 +2098,47 @@ again. Changing argument types can change the input those choices produce.
 default to seed 0. Try a new seed in CI, such as `--seed "$GITHUB_RUN_ID"`.
 For registered scenarios, `--seed` overrides each seed and `--cases`
 overrides the generated count. Fixed lists stay intact.
+
+### Retry local counterexamples
+
+When a file test finds a reproducible failure, Verificable remembers the
+input locally. Run the same command after editing the function. It tries
+saved inputs before new draws and before accepting a cached success.
+A passing replay does not use up a new draw. A recurring failure can stop
+ordinary sampling even when the current seed would miss it.
+
+```sh
+cargo verificable test --json --function fee src/lib.rs
+cargo verificable test --no-examples --function fee src/lib.rs
+cargo verificable test --examples "$HOME/.cache/fee-cases" --function fee src/lib.rs
+```
+
+- **Scope.** Only unambiguous safe, synchronous direct PBT targets in
+  a named file participate. The canonical file path, function name
+  (including concrete type arguments) and edition identify a history.
+  Changing the seed or the function body keeps it. Moving the file starts
+  another history. Test only trusted code. Replays can repeat side effects.
+- **Storage.** Local Unix runs use `$XDG_CACHE_HOME/verificable/examples/v1`
+  or `~/.cache/verificable/examples/v1` when the directory is trusted.
+  CI, nested checks and Windows skip automatic storage. Use `--examples DIR`
+  to opt in with an absolute private directory outside a checkout. Protect
+  its permissions, including inherited ACLs on Windows. Choice tapes can
+  reveal arguments. Do not share this directory as a CI cache.
+- **Limits.** Each target retains up to 16 distinct cases. Select at most
+  128 saved inputs per command. Replay, generation and confirmation share
+  the timeout. Corrupt records stop the check. Review them or use
+  `--no-examples` to skip reading and writing history. `--fresh` and
+  `VERIFICABLE_INCREMENTAL=off` still check saved examples. Standard input,
+  project tests, `--no-cache`, `--keep`, `--coverage`, `--replay` and
+  `--check-calls` skip this feature.
+- **Results.** The optional JSON `examples` object separates replays,
+  passes, stale inputs, same or different failures, unconfirmed outcomes
+  and storage counts. Check `not_saved` before relying on a future replay.
+  With labels, a score or `--max-failures`, the new search still runs.
+  Only its draws contribute to measurements. If it misses every failure,
+  `failure_from_example: true` identifies a confirmed historical failure
+  that still fails the command. After edits, several tapes can lead to one
+  site. Use the reviewed corpus below for permanent regression tests.
 
 ### Keep a failure as a regression test
 
@@ -3488,7 +3529,8 @@ for the split. Rust callers can wrap a check with
   and writing results, even with `--incremental`.
 - `--replay` and `--dst-replay` exercise the saved input again. `--inspect`,
   `--check-calls`, `--keep` and `--no-cache` also bypass result reuse.
-  `--no-cache` additionally disables shared Lean dependencies.
+  `--no-cache` additionally disables shared Lean dependencies and
+  [local counterexample history](#retry-local-counterexamples).
 - Set `VERIFICABLE_INCREMENTAL_DIR` to an absolute, private directory
   outside the checkout. The default is `$XDG_CACHE_HOME/verificable/incremental/v1`
   or `~/.cache/verificable/incremental/v1`. Trust all writers. A checksum

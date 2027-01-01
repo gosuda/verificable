@@ -37,7 +37,7 @@ cargo verificable corpus run --dir DIR TARGET [--json]
 cargo verificable generalize [--json] [--test NAME | --all-tests [--write | --replace]]
 cargo verificable mutate [--json] [--list | --suggest] [--package NAME | --workspace] [--file GLOB] [--in-diff FILE] [--lib | --test NAME] [--limit N] [--timeout SECONDS] [--pbt] [--lean] [--compare BEFORE.json] [--id ID]
 cargo verificable fault [--list | --run] [--file PATH | --in-diff FILE] [--workspace | --package NAME] [--resume FILE] [--lib | --test NAME] [--limit N] [--timeout SECONDS] [--id ID] [--nth N] [--action ACTION] [--json]
-cargo verificable test [--json] [--coverage [--lcov NEW_FILE]] [--prove | --pbt [--check-calls]] [--function NAME] [--cases N] [--miri-cases N] [--seed N] [--edition YEAR] [--replay TOKEN] [--dst-replay TOKEN] [--timeout SECONDS] [--keep NEW_DIR] [--no-cache] [--verbose] [--] [FILE.rs]
+cargo verificable test [--json] [--examples DIR | --no-examples] [--coverage [--lcov NEW_FILE]] [--prove | --pbt [--check-calls]] [--function NAME] [--cases N] [--miri-cases N] [--seed N] [--edition YEAR] [--replay TOKEN] [--dst-replay TOKEN] [--timeout SECONDS] [--keep NEW_DIR] [--no-cache] [--verbose] [--] [FILE.rs]
 cargo verificable scan [--json] [--function NAME] [--] FILE.rs
 cargo verificable evidence [--json] [--context FILE] [--include-private] [--] REPORT
 cargo verificable challenge [--function NAME] [--examples FILE.json] [--timeout SECONDS] [--json] [--] FILE.rs
@@ -74,6 +74,8 @@ inventory runs Cargo for one trusted target. Use --help for build and proof scop
 Register named I/O failures, short writes and lost responses with testing::fault.
 test runs contracts as property-based tests on functions that cannot be proved.
 test --pbt --function NAME FILE.rs also samples a proof candidate. It never verifies it.
+File tests retry private counterexamples before sampling locally. Use --no-examples
+to skip history or --examples DIR for an absolute private directory outside a checkout.
 For one synchronous sample, --max-failures N confirms up to 16 distinct failures.
 Use --classify LABEL=EXPR and --cover LABEL:COUNT or LABEL:N/D on scalar inputs.
 Use --target EXPR to maximize an observed integer score on passing inputs.

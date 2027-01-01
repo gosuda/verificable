@@ -1,6 +1,7 @@
 //! `cargo verificable test`. Output never uses the words of a proof result
 //! for a function that was only tested.
 mod coverage;
+mod examples;
 mod project;
 mod search;
 
@@ -18,11 +19,13 @@ use verificable::testing::{
     multiple::MultipleReport,
 };
 
-const USAGE: &str = "usage: cargo verificable test [--json] [--coverage [--lcov NEW_FILE]] [--prove | --pbt] [--function NAME] [--cases N] [--miri-cases N] [--seed N] [--edition YEAR] [--replay TOKEN] [--dst-replay TOKEN] [--timeout SECONDS] [--keep NEW_DIR] [--no-cache] [--verbose] [--] [FILE.rs]\n       cargo verificable test --pbt --check-calls --function NAME [--json] [--replay TOKEN] [--] FILE.rs\n       cargo verificable test --pbt --function NAME [--max-failures N] [--classify LABEL=EXPR] [--cover LABEL:COUNT|LABEL:N/D] [--target EXPR] FILE.rs";
+const USAGE: &str = "usage: cargo verificable test [--json] [--examples DIR | --no-examples] [--coverage [--lcov NEW_FILE]] [--prove | --pbt] [--function NAME] [--cases N] [--miri-cases N] [--seed N] [--edition YEAR] [--replay TOKEN] [--dst-replay TOKEN] [--timeout SECONDS] [--keep NEW_DIR] [--no-cache] [--verbose] [--] [FILE.rs]\n       cargo verificable test --pbt --check-calls --function NAME [--json] [--replay TOKEN] [--] FILE.rs\n       cargo verificable test --pbt --function NAME [--max-failures N] [--classify LABEL=EXPR] [--cover LABEL:COUNT|LABEL:N/D] [--target EXPR] FILE.rs";
 
 struct Request {
     tester: Tester,
     search: search::Search,
+    examples: bool,
+    directory: Option<PathBuf>,
     pbt: bool,
     check_calls: bool,
     dst: Options,
@@ -46,6 +49,8 @@ pub(super) fn function_name(arg: Option<OsString>) -> Option<String> {
 fn parse(args: Vec<OsString>) -> Option<Request> {
     let mut tester = Tester::default();
     let mut search = search::Search::default();
+    let mut directory = None;
+    let mut examples = true;
     let mut pbt = false;
     let mut check_calls = false;
     let mut dst = Options::default();
@@ -69,6 +74,14 @@ fn parse(args: Vec<OsString>) -> Option<Request> {
                 break;
             }
             Some("--json") => {}
+            Some("--no-examples") => examples = false,
+            Some("--examples") => {
+                let path = PathBuf::from(args.next()?);
+                if !path.is_absolute() {
+                    return None;
+                }
+                directory = Some(path);
+            }
             Some(flag @ ("--max-failures" | "--classify" | "--cover" | "--target")) => {
                 search.option(flag, args.next()?.to_str()?)?;
             }
@@ -147,7 +160,20 @@ fn parse(args: Vec<OsString>) -> Option<Request> {
     {
         return None;
     }
+    let eligible = path.as_ref().is_some_and(|path| path != "-")
+        && !check_calls
+        && !tester.coverage
+        && tester.replay.is_none()
+        && tester.verifier.keep.is_none()
+        && tester.verifier.reuse_dependencies;
+    if directory.is_some() && (!eligible || !examples) || (!examples && path.is_none()) {
+        return None;
+    }
+    let local =
+        std::env::var_os("CI").is_none() && std::env::var_os("VERIFICABLE_CHECK_ACTIVE").is_none();
     Some(Request {
+        examples: eligible && examples && (directory.is_some() || local),
+        directory,
         search,
         tester,
         pbt,
@@ -195,6 +221,8 @@ pub(super) fn run(args: Vec<OsString>) -> Result<(), (u8, String)> {
         Err((2, message))
     };
     let Some(Request {
+        examples,
+        directory,
         search,
         tester,
         pbt,
@@ -237,8 +265,35 @@ pub(super) fn run(args: Vec<OsString>) -> Result<(), (u8, String)> {
     if search.active()
         && let Some(name) = function.as_deref()
     {
-        return match search.run(&tester, &source, name) {
+        let database = if examples {
+            match verificable::testing::corpus::examples::Database::open(
+                Path::new(&file),
+                tester.edition,
+                directory.as_deref(),
+            ) {
+                Ok(db) => db,
+                Err(error) => return reject("input", error.to_string()),
+            }
+        } else {
+            None
+        };
+        return match search.run(&tester, &source, name, database.as_ref()) {
             Ok(report) => finish(&report.report, Details::Search(&report), &file, json, None),
+            Err(error) => reject("input", error.to_string()),
+        };
+    }
+    if examples {
+        return match examples::run(
+            &tester,
+            &source,
+            Path::new(&file),
+            function.as_deref(),
+            pbt,
+            directory.as_deref(),
+        ) {
+            Ok((report, summary)) => {
+                finish(&report, Details::Examples(&summary), &file, json, None)
+            }
             Err(error) => reject("input", error.to_string()),
         };
     }
@@ -254,6 +309,7 @@ pub(super) fn run(args: Vec<OsString>) -> Result<(), (u8, String)> {
 
 enum Details<'a> {
     Plain,
+    Examples(&'a examples::Summary),
     Calls(&'a CallTestReport),
     Search(&'a MultipleReport),
 }
@@ -275,10 +331,15 @@ fn finish(
     });
     if json {
         let mut value = match details {
-            Details::Plain => report.json(),
+            Details::Plain | Details::Examples(_) => report.json(),
             Details::Calls(calls) => calls.json(),
             Details::Search(search) => search.json(),
         };
+        if let Details::Examples(summary) = details
+            && !summary.is_empty()
+        {
+            value["examples"] = summary.json();
+        }
         if let Some(error) = &report.error {
             value["error"] = output::diagnostic(error);
         }
@@ -290,11 +351,16 @@ fn finish(
     } else {
         let path = file.to_string_lossy();
         let text = match details {
-            Details::Plain => report.text(&path),
+            Details::Plain | Details::Examples(_) => report.text(&path),
             Details::Calls(calls) => calls.text(&path),
             Details::Search(search) => search.text(&path),
         };
         print!("{text}");
+        if let Details::Examples(summary) = details
+            && !summary.is_empty()
+        {
+            println!("{summary}");
+        }
     }
     if !json && let Some(export) = export {
         println!("{export}");

@@ -1,6 +1,7 @@
 //! Options specific to one synchronous, directly sampled function.
 use verificable::testing::{
     Tester,
+    corpus::examples::Database,
     distribution::Requirement,
     multiple::{MAX_FAILURES, MultipleReport, Objectives},
 };
@@ -56,15 +57,9 @@ impl Search {
         tester: &Tester,
         source: &str,
         name: &str,
+        database: Option<&Database>,
     ) -> Result<MultipleReport, verificable::Error> {
         let limit = self.limit.unwrap_or(1);
-        if self.objectives.target.is_none()
-            && self.objectives.labels.is_empty()
-            && self.objectives.requirements.is_empty()
-        {
-            tester.sample_many(source, name, limit)
-        } else {
-            tester.sample_with_objectives(source, name, limit, &self.objectives)
-        }
+        tester.sample_recorded(source, name, limit, &self.objectives, database)
     }
 }

@@ -11,7 +11,9 @@ pub use objectives::{Objectives, Score};
 
 use super::{
     Class, Edition, Failure, Generation, Method, MethodStatus, Status, TestReport, Tester, analyze,
-    generic, program, run::Executable,
+    corpus::examples::{Database, Prime, Summary},
+    generic, program,
+    run::Executable,
 };
 use crate::{
     Error,
@@ -43,6 +45,10 @@ pub struct MultipleReport {
     pub undefined_labels: u64,
     /// Best observed score and proposal counters when targeting was requested.
     pub score: Option<Score>,
+    /// Counts of stored inputs, separate from all measurements of fresh draws.
+    pub examples: Summary,
+    /// The primary failure came from history and was missed by the new draws.
+    pub from_example: bool,
 }
 
 impl Deref for MultipleReport {
@@ -60,6 +66,12 @@ impl MultipleReport {
     pub fn json(&self) -> Value {
         let mut value = self.report.json();
         value["max_failures"] = self.limit.into();
+        if !self.examples.is_empty() {
+            value["examples"] = self.examples.json();
+        }
+        if self.from_example {
+            value["failure_from_example"] = true.into();
+        }
         if let Some(target) = value["targets"].get_mut(0) {
             target["failures"] = self.failures.iter().map(Failure::json).collect();
             target["unstable"] = self.unstable.iter().map(Failure::json).collect();
@@ -105,6 +117,12 @@ impl MultipleReport {
                 let _ = writeln!(out, "undefined label inputs={}", self.undefined_labels);
             }
         }
+        if !self.examples.is_empty() {
+            let _ = writeln!(out, "{}", self.examples);
+        }
+        if self.from_example {
+            out.push_str("primary failure reproduced from a saved input\n");
+        }
         if let Some(score) = &self.score {
             let _ = write!(
                 out,
@@ -117,6 +135,60 @@ impl MultipleReport {
             out.push('\n');
         }
         out
+    }
+
+    // Never merge historical inputs into a sample's frequencies or claim
+    // that two old recordings still reach distinct sites after an edit.
+    fn history(&mut self, mut prime: Prime) {
+        let mut may_save = self.report.error.is_none();
+        if may_save && let Err(error) = prime.validate() {
+            may_save = false;
+            if self.failures.is_empty() && prime.failures.is_empty() {
+                self.error(error);
+            }
+        }
+        for failure in &self.failures {
+            if may_save {
+                match prime.save(&failure.replay, &failure.json()) {
+                    Ok(saved) => prime.summary.saved += usize::from(saved),
+                    Err(_) => prime.summary.not_saved += 1,
+                }
+            } else {
+                prime.summary.not_saved += 1;
+            }
+        }
+        self.examples = prime.summary;
+        let (confirmed, mut unstable) = prime
+            .failures
+            .into_iter()
+            .partition::<Vec<_>, _>(|f| f.reproduced);
+        if self.failures.is_empty()
+            && let Some(failure) = confirmed.into_iter().next()
+        {
+            self.from_example = true;
+            self.report.targets[0].failure = Some(failure.clone());
+            self.failures.push(failure);
+            if self.report.error.is_none() {
+                self.report.targets[0].status = Status::Failed;
+                self.report.targets[0].methods[0].status = MethodStatus::Failed;
+            }
+        }
+        if !unstable.is_empty() {
+            self.unstable.append(&mut unstable);
+            let target = &mut self.report.targets[0];
+            if target.status == Status::Tested {
+                target.status = Status::Incomplete;
+                target.methods[0].status = MethodStatus::Missing;
+                target.methods[0].reason = Some("a saved failure did not reproduce".into());
+            }
+        }
+    }
+
+    fn error(&mut self, error: Error) {
+        self.report.error = Some(error);
+        let target = &mut self.report.targets[0];
+        target.status = Status::Incomplete;
+        target.methods[0].status = MethodStatus::Missing;
     }
 
     fn finish(&mut self, cases: usize, outcome: Result<(), Error>) {
@@ -233,6 +305,21 @@ impl Tester {
         limit: usize,
         objectives: &Objectives,
     ) -> Result<MultipleReport, Error> {
+        self.sample_recorded(source, function, limit, objectives, None)
+    }
+
+    /// Like [`Self::sample_with_objectives`], with an optional private
+    /// database. Check stored inputs before drawing fresh ones under one
+    /// timeout. If the new search misses every failure, a confirmed old
+    /// input still fails the run. Do not count it toward a distribution.
+    pub fn sample_recorded(
+        &self,
+        source: &str,
+        function: &str,
+        limit: usize,
+        objectives: &Objectives,
+        database: Option<&Database>,
+    ) -> Result<MultipleReport, Error> {
         let start = Instant::now();
         objectives.validate()?;
         if !(1..=MAX_FAILURES).contains(&limit) {
@@ -261,6 +348,8 @@ impl Tester {
             distribution: None,
             undefined_labels: 0,
             score: None,
+            examples: Summary::default(),
+            from_example: false,
         };
         let target = &result.targets[0];
         if target.status == Status::Unsupported {
@@ -280,6 +369,22 @@ impl Tester {
         let plan = program::check(root).map_err(Error::Input)?;
         let observation = objectives.compile(&plan.params)?;
         let _entry = Entry::new(Check::Pbt, &target.name, None);
+        let mut history = None;
+        if let Some(db) = database {
+            match db.prime(self, source, function, start) {
+                Ok(prime) if prime.report.error.is_some() => {
+                    result.report = prime.report;
+                    result.examples = prime.summary;
+                    result.unconfirmed = prime.failures;
+                    return Ok(result);
+                }
+                Ok(prime) => history = Some(prime),
+                Err(error) => {
+                    result.error(error);
+                    return Ok(result);
+                }
+            }
+        }
         let mut measurements = None;
         let outcome = self.verifier.workspace(start, |runner| {
             fs::create_dir(runner.dir.join("run"))?;
@@ -298,13 +403,13 @@ impl Tester {
             Ok(())
         });
         result.finish(self.cases, outcome);
+        if let Some(prime) = history {
+            result.history(prime);
+        }
         if result.report.error.is_none()
             && let Err(error) = objectives.attach(&mut result, measurements)
         {
-            result.report.error = Some(error);
-            let target = &mut result.report.targets[0];
-            target.status = Status::Incomplete;
-            target.methods[0].status = MethodStatus::Missing;
+            result.error(error);
         }
         Ok(result)
     }
