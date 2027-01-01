@@ -1,12 +1,22 @@
 //! Project paths are compared as labels only. No report field is followed
 //! as a path, passed to a shell or copied as an executable command.
+// Share the evidence reader's size limits and duplicate-key checks.
+#[path = "../../bin/evidence/input.rs"]
+mod input;
+
 use super::{
-    Error, Selection, digest, input_digest, invalid,
-    store::{Case, Test},
+    Error, Saved, Selection, Target, digest, input_digest, invalid,
+    store::{self, Case, Test},
 };
-use crate::testing::{Edition, Kind, dst::Replay};
-use serde_json::{Value, json};
-use std::path::{Component, Path};
+use crate::testing::{Edition, Kind, dst::Replay, harness::choices, multiple::MAX_FAILURES};
+use serde_json::Value;
+use std::{
+    collections::HashSet,
+    path::{Component, Path},
+};
+
+const INVALID: &str = "invalid test report JSON";
+type Result<T, E = &'static str> = std::result::Result<T, E>;
 
 pub(super) fn bad_report() -> Error {
     invalid("expected one matching counterexample with complete replay data")
@@ -14,6 +24,13 @@ pub(super) fn bad_report() -> Error {
 
 fn text<'a>(value: &'a Value, name: &str) -> Result<&'a str, Error> {
     value[name].as_str().ok_or_else(bad_report)
+}
+
+fn list<'a>(value: &'a Value, name: &str) -> Result<&'a [Value], Error> {
+    value[name]
+        .as_array()
+        .map(Vec::as_slice)
+        .ok_or_else(bad_report)
 }
 
 fn failed(value: &Value) -> bool {
@@ -36,10 +53,7 @@ fn complete(value: &Value) -> bool {
 fn target<'a>(wanted: Selection<'_>, report: &'a Value) -> Result<(&'a Value, &'a Value), Error> {
     let project = report["scope"] == "project";
     let files = if project {
-        report["files"]
-            .as_array()
-            .ok_or_else(bad_report)?
-            .as_slice()
+        list(report, "files")?
     } else if matches!(report["scope"].as_str(), Some("file" | "function")) {
         std::slice::from_ref(report)
     } else {
@@ -47,7 +61,7 @@ fn target<'a>(wanted: Selection<'_>, report: &'a Value) -> Result<(&'a Value, &'
     };
     let mut found = None;
     for file in files {
-        for item in file["targets"].as_array().ok_or_else(bad_report)? {
+        for item in list(file, "targets")? {
             let matches = match wanted {
                 Selection::File {
                     file: path,
@@ -70,30 +84,192 @@ fn target<'a>(wanted: Selection<'_>, report: &'a Value) -> Result<(&'a Value, &'
     found.ok_or_else(bad_report)
 }
 
+fn file_failure(failure: &Value, confirmed: bool) -> Result<Kind, Error> {
+    let kind = Kind::parse(text(failure, "kind")?).ok_or_else(bad_report)?;
+    let result = failure.get("result").ok_or_else(bad_report)?;
+    let valid = match kind {
+        Kind::FunctionPanicked | Kind::RequiresPanicked => result.is_null(),
+        Kind::EnsuresViolated
+        | Kind::EnsuresPanicked
+        | Kind::InvariantViolated
+        | Kind::InvariantPanicked => result.is_null() || result.is_string(),
+        _ => false,
+    };
+    if !valid
+        || !complete(failure)
+        || failure["method"] != "pbt"
+        || failure["reproduced"] != confirmed
+        || !failure["shrunk"].is_boolean()
+        || !confirmed && failure["shrunk"] != false
+        || !list(failure, "order")?.is_empty()
+        || !failure["message"].is_string()
+        || !failure["input"]
+            .as_object()
+            .is_some_and(|v| v.values().all(Value::is_string))
+    {
+        return Err(bad_report());
+    }
+    Ok(kind)
+}
+
+// A panic in requires consumes an attempt but never enters the function.
+// The report omits the panic count, so recover it from the other counters.
+fn check_counts(method: &Value, observations: u64, guards: u64) -> Result<(), Error> {
+    let count = |key: &str| method[key].as_u64().ok_or_else(bad_report);
+    let attempts = count("attempts")?;
+    let inputs = count("inputs")?;
+    let panics = ["inputs", "filtered", "duplicates"]
+        .into_iter()
+        .try_fold(attempts, |left, key| {
+            left.checked_sub(count(key)?).ok_or_else(bad_report)
+        })?;
+    if !complete(method)
+        || method["name"] != "pbt"
+        || count("guided")? > attempts
+        || method["unchecked"] != 0
+        || !method["exhaustive"].is_boolean()
+        || ["orders", "waits", "dropped_waits"]
+            .iter()
+            .any(|k| !method[*k].is_null())
+        || panics < guards
+        || (panics > 0 && guards == 0)
+        || inputs < observations - guards
+    {
+        return Err(bad_report());
+    }
+    Ok(())
+}
+
+// Validate the whole list before choosing a row. The other two lists are
+// observations only, even when a run also contains confirmed failures.
+fn multiple<'a>(
+    report: &Value,
+    item: &'a Value,
+    number: Option<usize>,
+) -> Result<&'a Value, Error> {
+    let failures = list(item, "failures")?;
+    let limit = report["max_failures"].as_u64().ok_or_else(bad_report)?;
+    let [method] = list(item, "methods")? else {
+        return Err(bad_report());
+    };
+    if report["scope"] != "function"
+        || report.get("files").is_some()
+        || report["file_verified"] != false
+        || !report["seed"].is_u64()
+        || text(report, "version")?.is_empty()
+        || list(report, "targets")?.len() != 1
+        || report.get("code_coverage").is_some()
+        || item.get("code_coverage").is_some()
+        || item.get("calls").is_some()
+        || item.get("dst").is_some()
+        || !list(item, "missing")?.is_empty()
+        || !matches!(list(item, "classes")?, [c] if c == "loop" || c == "other")
+        || failures.is_empty()
+        || failures.len() as u64 > limit
+        || limit > MAX_FAILURES as u64
+    {
+        return Err(bad_report());
+    }
+    let function = text(item, "name")?;
+    let mut seen = HashSet::new();
+    let mut guards = 0;
+    for (rows, confirmed) in [
+        (failures, true),
+        (list(item, "unstable")?, false),
+        (list(item, "unconfirmed")?, false),
+    ] {
+        for row in rows {
+            match file_failure(row, confirmed)? {
+                Kind::RequiresPanicked if item["requires"] == true => guards += 1,
+                Kind::FunctionPanicked | Kind::EnsuresPanicked => {}
+                Kind::EnsuresViolated if row["message"] == "" => {}
+                _ => return Err(bad_report()),
+            }
+            let replay = text(row, "replay")?;
+            let token = store::arguments(function, replay)?;
+            if replay.len() > 24_000
+                || !seen.insert(replay)
+                || !choices::decode(token).is_some_and(|words| choices::encode(&words) == token)
+            {
+                return Err(bad_report());
+            }
+        }
+    }
+    check_counts(method, seen.len() as u64, guards)?;
+    let primary = &item["failure"];
+    match number {
+        Some(n) if failures.first() == Some(primary) => {
+            failures.get(n.checked_sub(1).ok_or_else(bad_report)?)
+        }
+        // Target::save also accepts a caller-promoted confirmed witness.
+        None if failures.contains(primary) => Some(primary),
+        _ => None,
+    }
+    .ok_or_else(bad_report)
+}
+
+impl Target<'_> {
+    /// Import a CLI report, optionally selecting a one-based confirmed failure.
+    #[doc(hidden)]
+    pub fn save_report(
+        &self,
+        directory: impl AsRef<Path>,
+        path: &str,
+        number: Option<usize>,
+    ) -> Result<Saved, Error> {
+        // Corpus imports always use a regular file, even if it is named "-".
+        let path = if path == "-" { "./-" } else { path };
+        let bytes = input::read(path.as_ref(), 16 * 1024 * 1024)
+            .map_err(|_| invalid("expected a regular UTF-8 test report of at most 16 MiB"))?;
+        let report = input::parse(&bytes).map_err(invalid)?;
+        let number = number.or_else(|| report.get("max_failures").map(|_| 1));
+        let case = select_report(self.0, &report, number)?;
+        store::save(directory.as_ref(), case)
+    }
+}
+
 pub(super) fn select(wanted: Selection<'_>, json: &str) -> Result<Case, Error> {
-    let report: Value =
-        serde_json::from_str(json).map_err(|_| invalid("invalid test report JSON"))?;
-    let (file, item) = target(wanted, &report)?;
-    let failure = &item["failure"];
-    let method = text(failure, "method")?;
-    let replay = text(failure, "replay")?;
+    let report = input::parse(json.as_bytes()).map_err(invalid)?;
+    select_report(wanted, &report, None)
+}
+
+fn select_report(
+    wanted: Selection<'_>,
+    report: &Value,
+    number: Option<usize>,
+) -> Result<Case, Error> {
+    let (file, item) = target(wanted, report)?;
+    let primary = &item["failure"];
+    let method = text(primary, "method")?;
     let edition = text(file, "edition")?;
-    let mut methods = item["methods"]
-        .as_array()
-        .ok_or_else(bad_report)?
+    let mut methods = list(item, "methods")?
         .iter()
         .filter(|m| m["name"] == method);
-    if !failed(&report)
+    if !failed(report)
         || !failed(file)
         || item["status"] != "failed"
-        || ![&report, file, item, failure].into_iter().all(complete)
-        || replay.is_empty()
+        || ![report, file, item, primary].into_iter().all(complete)
+        || text(primary, "replay")?.is_empty()
         || Edition::named(edition).is_none()
         || !methods.next().is_some_and(|m| m["status"] == "failed")
         || methods.next().is_some()
     {
         return Err(bad_report());
     }
+    let failure = if number.is_some()
+        || file.get("max_failures").is_some()
+        || ["failures", "unstable", "unconfirmed"]
+            .iter()
+            .any(|k| item.get(k).is_some())
+    {
+        multiple(report, item, number)?
+    } else {
+        if matches!(wanted, Selection::File { .. }) {
+            file_failure(primary, true)?;
+        }
+        primary
+    };
+    let replay = text(failure, "replay")?;
     match wanted {
         Selection::File {
             file,
@@ -110,30 +286,13 @@ pub(super) fn select(wanted: Selection<'_>, json: &str) -> Result<Case, Error> {
             if edition != expected.as_str() {
                 return Err(invalid("Rust edition does not match the selected report"));
             }
-            let classes = item["classes"].as_array().ok_or_else(bad_report)?;
+            let classes = list(item, "classes")?;
             if method != "pbt" || classes.iter().any(|c| c == "unsafe") {
                 return Err(invalid(
                     "file regressions support safe, single-call PBT failures",
                 ));
             }
             let kind = text(failure, "kind")?;
-            if !matches!(
-                Kind::parse(kind),
-                Some(
-                    Kind::EnsuresViolated
-                        | Kind::FunctionPanicked
-                        | Kind::RequiresPanicked
-                        | Kind::EnsuresPanicked
-                        | Kind::InvariantViolated
-                        | Kind::InvariantPanicked
-                )
-            ) || failure["order"] != json!([])
-                || !failure
-                    .get("result")
-                    .is_some_and(|v| v.is_null() || v.is_string())
-            {
-                return Err(bad_report());
-            }
             let test = Test::File {
                 file: file.into(),
                 function: function.into(),
