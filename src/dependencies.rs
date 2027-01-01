@@ -1,10 +1,10 @@
 //! The crates that the extracted source depends on.
 //!
 //! hax-lib's macros receive every contracted function, so a different copy can
-//! rewrite its body. Only `cargo fetch` uses the caller's Cargo settings and
-//! credentials, for example for a private mirror. Every archive must then
-//! match Cargo.lock. Later commands work offline with a Cargo home that has
-//! nothing but fresh copies of those archives.
+//! rewrite its body. For missing archives, `cargo fetch` can use the caller's
+//! registry settings and credentials. Every archive, including one from a
+//! local registry, must match Cargo.lock. Later commands work offline with
+//! a private Cargo home and fresh copies of the pinned crates.
 use crate::{Error, process::Runner};
 use flate2::read::GzDecoder;
 use sha2::{Digest, Sha256};
@@ -43,14 +43,13 @@ pub(crate) fn pin(
     let lock: Table = lock
         .parse()
         .map_err(|_| Error::Evidence("invalid pinned Cargo.lock".into()))?;
-    let packages = packages(&lock);
-    // Cargo resolves a relative home against its working directory.
-    let home = cargo_home.map(|home| root.join(home));
-    let archives = match find(&packages, home.as_deref())? {
+    let packages = packages(&lock)?;
+    let home = cargo_home.as_deref();
+    let archives = match find(&packages, home)? {
         Ok(archives) => archives,
         Err(_) => {
             runner.fetch(root)?;
-            find(&packages, home.as_deref())?.map_err(Error::Evidence)?
+            find(&packages, home)?.map_err(Error::Evidence)?
         }
     };
     let vendor = root.join(HOME).join("vendor");
@@ -71,29 +70,38 @@ pub(crate) fn pin(
     Ok(())
 }
 
-// Only the subject itself has no checksum.
-fn packages(lock: &Table) -> Vec<Package<'_>> {
-    let packages = lock.get("package").and_then(|p| p.as_array());
-    packages
-        .into_iter()
-        .flatten()
-        .filter_map(|package| {
-            let field = |name| package.get(name)?.as_str();
-            Some(Package {
-                id: format!("{}-{}", field("name")?, field("version")?),
-                checksum: field("checksum")?,
-            })
-        })
-        .collect()
+// Only local packages, including the generated test harnesses, have no source.
+fn packages(lock: &Table) -> Result<Vec<Package<'_>>, Error> {
+    let invalid = || Error::Evidence("invalid pinned Cargo.lock".into());
+    let entries = lock
+        .get("package")
+        .and_then(|p| p.as_array())
+        .ok_or_else(invalid)?;
+    let mut packages = Vec::new();
+    for entry in entries {
+        if entry.get("source").is_none() && entry.get("checksum").is_none() {
+            continue;
+        }
+        let field = |key: &str| entry.get(key).and_then(|v| v.as_str()).ok_or_else(invalid);
+        let id = format!("{}-{}", field("name")?, field("version")?);
+        let checksum = field("checksum")?;
+        if checksum.len() != 64 || !checksum.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return Err(invalid());
+        }
+        packages.push(Package { id, checksum });
+    }
+    Ok(packages)
 }
 
 type Found = Result<Vec<Vec<u8>>, String>;
 
 // The checksum decides, so it doesn't matter which registry or mirror an
-// archive came from. Explain the first one that is missing.
-fn find(packages: &[Package<'_>], home: Option<&Path>) -> io::Result<Found> {
+// archive came from. Only a missing archive warrants a download. A mismatch
+// must name the changed file even if fetching would fail or replace it.
+fn find(packages: &[Package<'_>], home: Option<&Path>) -> Result<Found, Error> {
     let directories = directories(home)?;
     let mut archives = Vec::new();
+    let mut missing = None;
     for Package { id, checksum } in packages {
         let mut changed = None;
         let mut found = None;
@@ -106,26 +114,29 @@ fn find(packages: &[Package<'_>], home: Option<&Path>) -> io::Result<Found> {
                 }
                 Ok(_) => changed = Some(path),
                 Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-                Err(err) => return Err(err),
+                Err(err) => return Err(err.into()),
             }
         }
         match (found, changed) {
             (Some(bytes), _) => archives.push(bytes),
             (None, Some(path)) => {
-                return Ok(Err(format!(
+                return Err(Error::Evidence(format!(
                     "{} does not match the pinned checksum of {id}. Delete this file, so that \
                      Cargo downloads it again",
                     path.display()
                 )));
             }
             (None, None) => {
-                return Ok(Err(format!(
-                    "cannot find the archive of {id} after cargo fetch. Paths overrides and \
-                     vendored directory sources have no archives. Remove them from the Cargo \
-                     configuration. Registry mirrors and local registries are supported"
-                )));
+                missing.get_or_insert(id);
             }
         }
+    }
+    if let Some(id) = missing {
+        return Ok(Err(format!(
+            "cannot find the archive of {id} after cargo fetch. Paths overrides and \
+             vendored directory sources have no archives. Remove them from the Cargo \
+             configuration. Registry mirrors and local registries are supported"
+        )));
     }
     Ok(Ok(archives))
 }
@@ -189,10 +200,10 @@ mod tests {
              [[package]]\nname = 'a'\nversion = '1.0.0'\nchecksum = '{good}'\n"
         );
         let lock = lock.parse().unwrap();
-        let packages = packages(&lock);
-        let find = |home: &Path| find(&packages, Some(home)).unwrap();
+        let packages = packages(&lock).unwrap();
+        let find = |home: &Path| find(&packages, Some(home));
         let missing = "cannot find the archive of a-1.0.0";
-        assert!(find(&home).unwrap_err().contains(missing));
+        assert!(find(&home).unwrap().unwrap_err().contains(missing));
         assert!(super::find(&packages, None).unwrap().is_err());
 
         let put = |dir: &str, bytes: &[u8]| {
@@ -201,19 +212,34 @@ mod tests {
             fs::write(dir.join("a-1.0.0.crate"), bytes).unwrap();
         };
         put("home/registry/cache/first", b"changed");
-        let changed = find(&home).unwrap_err();
+        let changed = find(&home).unwrap_err().to_string();
         assert!(changed.contains("first/a-1.0.0.crate does not match") || cfg!(windows));
         // The same archive from another registry or mirror is as good.
         put("home/registry/cache/second", b"good");
-        assert_eq!(find(&home).unwrap(), [b"good"]);
+        assert_eq!(find(&home).unwrap().unwrap(), [b"good"]);
         fs::remove_dir_all(home.join("registry")).unwrap();
 
         // Cargo reads a local registry in place.
         put("local", b"good");
         let config = "[source.crates-io]\nreplace-with = 'l'\n[source.l]\nlocal-registry = 'local'";
         fs::write(home.join("config.toml"), config).unwrap();
-        assert_eq!(find(&home).unwrap(), [b"good"]);
+        assert_eq!(find(&home).unwrap().unwrap(), [b"good"]);
         put("local", b"changed");
-        assert!(find(&home).unwrap_err().contains("does not match"));
+        assert!(
+            find(&home)
+                .unwrap_err()
+                .to_string()
+                .contains("does not match")
+        );
+    }
+
+    #[test]
+    fn a_registry_dependency_without_a_pin_is_never_skipped() {
+        for extra in ["", "checksum = 'incomplete'"] {
+            let lock = format!(
+                "[[package]]\nname='a'\nversion='1.0.0'\nsource='registry+https://mirror.invalid'\n{extra}"
+            );
+            assert!(packages(&lock.parse().unwrap()).is_err());
+        }
     }
 }

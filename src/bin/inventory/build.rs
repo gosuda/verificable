@@ -121,25 +121,37 @@ fn path_in(root: &Path, path: &Path) -> Result<String, Failure> {
 
 fn command(dir: &Path, out: &Path, program: OsString) -> Command {
     let mut cmd = Command::new(program);
+    Workspace::project_environment(&mut cmd);
     cmd.current_dir(dir)
         .stdin(Stdio::null())
         .env("PWD", dir)
         .env("CARGO_TARGET_DIR", out)
         .env("CARGO_BUILD_TARGET_DIR", out)
         .env("CARGO_BUILD_BUILD_DIR", out)
-        .env("CARGO_NET_OFFLINE", "true")
-        .env("CARGO_FORK_AUTO_UPDATE", "0")
         .env("CARGO_SHARED_DEPS", "0")
-        .env("CARGO_SHARE_WORKSPACE_UNITS", "0")
-        .env("RUSTUP_AUTO_INSTALL", "0")
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE");
+        .env("CARGO_SHARE_WORKSPACE_UNITS", "0");
     cmd
 }
 
 fn cargo(dir: &Path, out: &Path, subcommand: &str) -> Command {
     let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let mut cmd = command(dir, out, cargo);
+    // --trusted measures the selected project's build, including explicit
+    // compiler wrappers. These do not apply to metadata or standalone proofs.
+    if subcommand == "rustc" {
+        for key in [
+            "RUSTC",
+            "CARGO_BUILD_RUSTC",
+            "RUSTC_WRAPPER",
+            "CARGO_BUILD_RUSTC_WRAPPER",
+            "RUSTC_WORKSPACE_WRAPPER",
+            "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
+        ] {
+            if let Some(value) = env::var_os(key) {
+                cmd.env(key, value);
+            }
+        }
+    }
     cmd.arg(subcommand).args(["--locked", "--offline"]);
     cmd
 }

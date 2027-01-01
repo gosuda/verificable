@@ -248,6 +248,8 @@ fn caller_settings_never_reach_any_cargo_that_checks_or_extracts() {
         ("CARGO_PROFILE_DEV_BUILD_OVERRIDE_OVERFLOW_CHECKS", "false"),
         ("CARGO_PROFILE_DEV_PACKAGE_SUBJECT_OVERFLOW_CHECKS", "false"),
         ("CARGO_BUILD_RUSTFLAGS", off),
+        ("CARGO_BUILD_RUSTC_WRAPPER", "/nonexistent"),
+        ("CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER", "/nonexistent"),
         ("CARGO_ENCODED_RUSTFLAGS", off),
         ("CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS", off),
         ("RUSTFLAGS", off),
@@ -265,6 +267,7 @@ fn caller_settings_never_reach_any_cargo_that_checks_or_extracts() {
         let mut seen = tools.variables(file);
         seen.retain(|line| {
             line.starts_with("CARGO_PROFILE_")
+                || line.starts_with("CARGO_BUILD_RUSTC")
                 || line.starts_with("RUSTC")
                 || line.split('=').next().unwrap().ends_with("RUSTFLAGS")
         });
@@ -272,6 +275,8 @@ fn caller_settings_never_reach_any_cargo_that_checks_or_extracts() {
         assert_eq!(
             seen,
             [
+                "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER=",
+                "CARGO_BUILD_RUSTC_WRAPPER=",
                 "CARGO_PROFILE_DEV_OVERFLOW_CHECKS=true",
                 "CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true",
                 "RUSTC_WORKSPACE_WRAPPER=",
@@ -367,7 +372,11 @@ fn caller_settings_never_choose_the_extraction_tools() {
     for file in [&RECORDS[..], &["hax-tools.env"]].concat() {
         let seen = tools.variables(file);
         for (name, value) in kept {
-            assert!(seen.contains(&format!("{name}={value}")), "{file}: {name}");
+            assert_eq!(
+                seen.contains(&format!("{name}={value}")),
+                file == "hax-tools.env" || name == "XDG_CACHE_HOME",
+                "{file}: {name}"
+            );
         }
         for (name, _) in dropped {
             assert!(!seen.iter().any(|v| v.contains(name)), "{file}: {name}");
@@ -388,7 +397,7 @@ fn a_command_gets_only_listed_variables_and_a_failure_names_the_others() {
         ("LD_PRELOAD_LATER", "private-value"),
         ("RUSTC", "private-value"),
     ];
-    let left_out = "A_LATER_SETTING, CARGO_BUILD_TARGET, LD_PRELOAD_LATER, RUSTC";
+    let left_out = "A_LATER_SETTING, CARGO_BUILD_TARGET, CARGO_HOME, LD_PRELOAD_LATER, RUSTC, RUSTUP_DIST_SERVER";
     let tools = Tools::new();
     let message = tools.run(&settings);
     assert!(!message.contains("A_LATER_SETTING"), "{message}");
@@ -405,6 +414,8 @@ fn a_command_gets_only_listed_variables_and_a_failure_names_the_others() {
         names,
         [
             "CARGO_BUILD_BUILD_DIR",
+            "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
+            "CARGO_BUILD_RUSTC_WRAPPER",
             "CARGO_HOME",
             "CARGO_NET_OFFLINE",
             "CARGO_PROFILE_DEV_OVERFLOW_CHECKS",
@@ -424,7 +435,6 @@ fn a_command_gets_only_listed_variables_and_a_failure_names_the_others() {
             "RUSTC_WORKSPACE_WRAPPER",
             "RUSTC_WRAPPER",
             "RUSTFLAGS",
-            "RUSTUP_DIST_SERVER",
             "TMPDIR",
             "XDG_CACHE_HOME",
         ]
@@ -464,13 +474,36 @@ fn a_replaced_contract_macro_is_refused_before_reading_the_extraction() {
 fn credentials_reach_only_the_download_and_never_the_output() {
     let tools = Tools::new();
     let dir = tools.root.dir();
-    let settings = [
+    let download = [
         ("CARGO_REGISTRIES_PRIVATE_TOKEN", "private-value"),
         ("CARGO_REGISTRY_TOKEN", "private-value"),
         ("CARGO_HTTP_PROXY", "http://proxy.invalid"),
+        ("CARGO_HTTP_CAINFO", "/tmp/test-ca"),
+        ("CARGO_NET_OFFLINE", "false"),
+        (
+            "CARGO_REGISTRIES_PRIVATE_INDEX",
+            "sparse+https://mirror.invalid/",
+        ),
+        ("CARGO_REGISTRIES_CRATES_IO_PROTOCOL", "sparse"),
+        ("HTTPS_PROXY", "https://proxy.invalid"),
+        ("SSL_CERT_FILE", "/tmp/test-ca"),
+    ];
+    let blocked = [
         ("CARGO_LOG", "trace"),
         ("CARGO_HTTP_DEBUG", "true"),
+        ("CARGO_HTTP_LATER", "unlisted"),
+        ("CARGO_NET_LATER", "unlisted"),
+        ("CARGO_REGISTRIES_PRIVATE_CREDENTIAL_PROVIDER", "unlisted"),
+        ("CARGO_REGISTRIES_PRIVATE_TOKEN_LATER", "unlisted"),
+        ("CARGO_PROFILE_DEV_DEBUG_ASSERTIONS", "false"),
+        ("CARGO_BUILD_RUSTC", "/nonexistent"),
+        ("CARGO_ENCODED_RUSTFLAGS", "unlisted"),
+        ("RUSTFLAGS", "unlisted"),
+        ("RUSTC_WRAPPER", "/nonexistent"),
+        ("GIT_CONFIG_COUNT", "1"),
+        ("PRIVATE_BUILD_VALUE", "unlisted"),
     ];
+    let settings = [&download[..], &blocked[..]].concat();
     let cached = tools.run(&settings);
     assert!(cached.contains("overflow-checks"), "{cached}");
     assert!(!cached.contains("[fetch]"), "{cached}");
@@ -481,6 +514,14 @@ fn credentials_reach_only_the_download_and_never_the_output() {
         let path = entry.unwrap().path();
         fs::rename(&path, dir.join("mirror").join(path.file_name().unwrap())).unwrap();
     }
+    fs::write(
+        dir.join("home/config.toml"),
+        "[source.crates-io]\nreplace-with = 'mirror'\n[source.mirror]\n\
+         registry = 'sparse+https://mirror.invalid/'\n[registry]\n\
+         global-credential-providers = ['cargo:token', 'cargo:macos-keychain']\n\
+         [build]\nrustc-wrapper = '/nonexistent'\nrustflags = ['ignored']",
+    )
+    .unwrap();
     let message = tools.run(&settings);
     assert!(message.contains("overflow-checks"), "{message}");
     assert!(
@@ -488,8 +529,14 @@ fn credentials_reach_only_the_download_and_never_the_output() {
         "{message}"
     );
     let fetch = tools.variables("fetch---locked.env");
-    for (name, value) in &settings[..3] {
+    assert!(fetch.contains(&"RUSTC_WRAPPER=".into()));
+    assert!(fetch.contains(&"RUSTC_WORKSPACE_WRAPPER=".into()));
+    assert!(fetch.contains(&"RUSTFLAGS=-Coverflow-checks=yes".into()));
+    for (name, value) in download {
         assert!(fetch.contains(&format!("{name}={value}")), "{name}");
+    }
+    for (name, value) in blocked {
+        assert!(!fetch.contains(&format!("{name}={value}")), "{name}");
     }
     assert!(fetch.contains(&format!("CARGO_HOME={}", dir.join("home").display())));
     // These would add the credentials to the output of Cargo.
@@ -503,8 +550,8 @@ fn credentials_reach_only_the_download_and_never_the_output() {
         assert!(seen.contains(&"CARGO_NET_OFFLINE=true".into()), "{file}");
         let home = seen.iter().find(|v| v.starts_with("CARGO_HOME=")).unwrap();
         assert!(home.ends_with("/cargo-home"), "{file}: {home}");
-        for (name, _) in settings {
-            assert!(!seen.iter().any(|v| v.starts_with(name)), "{file}: {name}");
+        for (name, value) in &settings {
+            assert!(!seen.contains(&format!("{name}={value}")), "{file}: {name}");
         }
         assert!(!seen.iter().any(|v| v.contains("private-value")), "{file}");
     }
@@ -523,6 +570,71 @@ fn credentials_reach_only_the_download_and_never_the_output() {
     for message in [cached, message, failed] {
         assert!(!message.contains("private-value"), "{message}");
     }
+
+    // The start of the token falls just before the 16 KiB diagnostic tail.
+    fs::remove_file(dir.join(ARCHIVES).join("hax-lib-0.5.1.crate")).unwrap();
+    executable(
+        &dir.join("bin/cargo"),
+        "#!/bin/sh\nprintf '%s%16376s' \"$CARGO_REGISTRIES_PRIVATE_TOKEN\" end\nexit 1\n",
+    );
+    let failed = tools.run(&settings);
+    assert!(failed.contains("[fetch] cargo fetch --locked"));
+    assert!(failed.contains("end"));
+    assert!(!failed.contains("value"));
+    assert!(tools.read("record/fetch.log").starts_with("[removed]"));
+}
+
+#[test]
+fn a_download_cannot_use_build_settings_in_the_callers_cargo_home() {
+    let tools = Tools::new();
+    let dir = tools.root.dir();
+    let config = dir.join("home/config.toml");
+    fs::write(&config, "[env]\nRUSTFLAGS = 'private-value'").unwrap();
+    // A cache hit never asks Cargo to read this file.
+    let cached = tools.run(&[]);
+    assert!(cached.contains("overflow-checks"), "{cached}");
+    fs::remove_file(dir.join(ARCHIVES).join("hax-lib-0.5.1.crate")).unwrap();
+    for (setting, text) in [
+        ("env", "[env]\nRUSTFLAGS = 'private-value'"),
+        ("build.rustc", "[build]\nrustc = 'private-value'"),
+        ("paths", "paths = ['private-value']"),
+        ("include", "include = 'private-value'"),
+        ("http.debug", "[http]\ndebug = true"),
+        (
+            "registry.credential-provider",
+            "[registry]\ncredential-provider = 'private-value'",
+        ),
+        (
+            "registry.credential-provider",
+            "[registry]\ncredential-provider = ['cargo:token-from-stdout', 'private-value']",
+        ),
+        (
+            "registries.mirror.credential-provider",
+            "[registries.mirror]\ncredential-provider = ['private-value']",
+        ),
+        (
+            "registry.global-credential-providers",
+            "[registry]\nglobal-credential-providers = ['cargo:token', 'private-value']",
+        ),
+        (
+            "credential-alias",
+            "[credential-alias]\n'cargo:token' = 'private-value'",
+        ),
+        (
+            "source.vendor.directory",
+            "[source.crates-io]\nreplace-with = 'mirror'\n[source.mirror]\nreplace-with = 'vendor'\n\
+             [source.vendor]\ndirectory = 'private-value'",
+        ),
+    ] {
+        fs::write(&config, text).unwrap();
+        let error = tools.run(&[]);
+        assert!(
+            error.contains(&format!("{} sets `{setting}`", config.display())),
+            "{error}"
+        );
+        assert!(!error.contains("private-value"), "{error}");
+        assert!(!dir.join("record/fetch---locked.env").exists());
+    }
 }
 
 #[test]
@@ -537,6 +649,23 @@ fn an_archive_that_differs_from_the_lock_never_reaches_a_compiler() {
     let expected = format!("{} does not match the pinned checksum", path.display());
     assert!(message.contains(&expected), "{message}");
     assert!(message.contains("Delete this file"), "{message}");
+    // Another missing archive must not hide a mismatch later in the lock.
+    let first = "hax-lib-0.5.1.crate";
+    fs::rename(
+        dir.join(ARCHIVES).join(first),
+        dir.join("mirror").join(first),
+    )
+    .unwrap();
+    let message = tools.run(&[]);
+    assert!(message.contains(&expected), "{message}");
+    assert!(!dir.join("record/fetch---locked.env").exists());
+    // Now only the mirror has the changed archive. A successful fetch
+    // must pass the same check before the directory source is configured.
+    fs::remove_file(&path).unwrap();
+    let message = tools.run(&[]);
+    assert!(message.contains(&expected), "{message}");
+    assert!(dir.join("record/fetch---locked.env").exists());
+    assert!(!dir.join("record/source").exists());
     for file in &RECORDS[1..] {
         assert!(!dir.join("record").join(file).exists(), "{file}");
     }

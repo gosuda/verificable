@@ -1,6 +1,6 @@
-//! Cargo settings that apply to a workspace from the directories above it.
+//! Cargo settings outside a workspace.
 //!
-//! Cargo always reads them, whatever CARGO_HOME is. The workspace's own file
+//! Cargo reads ancestors even with a private CARGO_HOME. The workspace's own file
 //! and the fixed environment of each command replace some settings. Stop at
 //! any other, because it could change the extracted model.
 use crate::{Error, workspace::canonical};
@@ -9,6 +9,106 @@ use std::{
     path::{Path, PathBuf},
 };
 use toml::{Table, Value};
+
+fn read(path: &Path) -> Result<Table, Error> {
+    let text = fs::read_to_string(path)
+        .map_err(|e| Error::Evidence(format!("cannot read {}: {e}", path.display())))?;
+    // The parser's message can quote a line with a credential.
+    text.parse()
+        .map_err(|_| Error::Evidence(format!("{} is not valid TOML", path.display())))
+}
+
+/// A download or a frozen DST build uses the caller's cache. Cargo reads
+/// its configuration even if it is nowhere near the private workspace.
+pub(crate) fn check_home(home: Option<&Path>, downloading: bool) -> Result<(), Error> {
+    let Some(home) = home else {
+        return Ok(());
+    };
+    for name in ["config", "config.toml"] {
+        let path = home.join(name);
+        match fs::symlink_metadata(&path) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(err.into()),
+            Ok(_) => {}
+        }
+        let config = read(&path)?;
+        let setting = effective(&config).or_else(|| {
+            if downloading {
+                download_setting(&config)
+            } else {
+                None
+            }
+        });
+        if let Some(setting) = setting {
+            return Err(Error::Evidence(format!(
+                "{} sets `{setting}`, which can affect this Cargo command. Remove this setting \
+                 or use a separate CARGO_HOME with the required archives and no such setting",
+                path.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+// Do not let a download start arbitrary credential helpers or log requests.
+// Built-in stores can still supply tokens for authenticated mirrors.
+fn download_setting(config: &Table) -> Option<String> {
+    if config
+        .get("http")
+        .and_then(|v| v.get("debug"))
+        .is_some_and(|v| v.as_bool() != Some(false))
+    {
+        return Some("http.debug".into());
+    }
+    let builtin = |v: &Value| {
+        matches!(
+            v.as_str(),
+            Some("cargo:token" | "cargo:libsecret" | "cargo:macos-keychain" | "cargo:wincred")
+        )
+    };
+    if config
+        .get("credential-alias")
+        .and_then(Value::as_table)
+        .is_some_and(|aliases| aliases.keys().any(|key| key.starts_with("cargo:")))
+    {
+        return Some("credential-alias".into());
+    }
+    let external = |registry: &Value| {
+        registry.get("credential-provider").is_some_and(|provider| {
+            !builtin(provider)
+                && !matches!(provider.as_array().map(Vec::as_slice), Some([name]) if builtin(name))
+        })
+    };
+    if let Some(registry) = config.get("registry") {
+        if external(registry) {
+            return Some("registry.credential-provider".into());
+        }
+        if let Some(list) = registry.get("global-credential-providers")
+            && !list
+                .as_array()
+                .is_some_and(|providers| providers.iter().all(builtin))
+        {
+            return Some("registry.global-credential-providers".into());
+        }
+    }
+    if let Some(registries) = config.get("registries").and_then(Value::as_table)
+        && let Some((name, _)) = registries.iter().find(|(_, registry)| external(registry))
+    {
+        return Some(format!("registries.{name}.credential-provider"));
+    }
+    // A directory source cannot supply the archive needed for the pinned
+    // digest. Follow only the active crates.io replacement, even in a cycle.
+    let sources = config.get("source")?.as_table()?;
+    let mut name = "crates-io";
+    for _ in 0..sources.len() {
+        let source = sources.get(name)?;
+        if source.get("directory").is_some() {
+            return Some(format!("source.{name}.directory"));
+        }
+        name = source.get("replace-with")?.as_str()?;
+    }
+    None
+}
 
 /// Refuse settings above `root`, except for harmless ones in the user's own
 /// Cargo home. That directory is above the workspace if a shared temporary
@@ -39,12 +139,13 @@ pub(crate) fn check_parents(root: &Path, cargo_home: Option<&Path>) -> Result<()
                     path.display()
                 )));
             }
-            let text = fs::read_to_string(&path)?;
-            // The parser's message can quote a line with a credential.
-            let config = text
-                .parse::<Table>()
-                .map_err(|_| Error::Evidence(format!("{} is not valid TOML", path.display())))?;
-            if let Some(setting) = effective(&config) {
+            let config = read(&path)?;
+            // Cargo merges tables from different files. Even a private
+            // source can inherit an extra replacement from an ancestor.
+            let source = config.get("source").and_then(|v| v.get("verificable"));
+            if let Some(setting) =
+                effective(&config).or_else(|| source.map(|_| "source.verificable".into()))
+            {
                 return Err(Error::Evidence(format!(
                     "{} sets `{setting}`, which Cargo also applies to a workspace in {}. Remove \
                      this setting, or choose a TMPDIR or --keep path that only you can write to \
@@ -73,8 +174,8 @@ fn effective(config: &Table) -> Option<String> {
     };
     config.iter().find_map(|(section, value)| {
         match section.as_str() {
-            // Downloads, messages and commands that Verificable doesn't use.
-            // Dependencies come from the workspace's own source.
+            // Proof dependencies come from the workspace's own source.
+            // Check download settings separately when an archive is missing.
             "alias"
             | "cache"
             | "cargo-new"
@@ -108,6 +209,7 @@ fn effective(config: &Table) -> Option<String> {
                     "target-dir",
                 ],
             ),
+            "target" | "profile" if !value.is_table() => Some(section.clone()),
             // A table replaces the build script of a native library.
             "target" => value.as_table()?.iter().find_map(|(name, value)| {
                 let mut known = vec!["runner", "rustdocflags", "rustflags"];
@@ -202,6 +304,9 @@ mod tests {
         assert!(other.contains(&expected), "{other}");
         assert!(check(Path::new(".cargo")).contains(&expected));
 
+        fs::write(&config, "[source.verificable]\nreplace-with = 'mirror'").unwrap();
+        assert!(check(&home).contains("sets `source.verificable`"));
+
         fs::write(&config, "[env]\nCHARON_ARGS = 'private-value'").unwrap();
         let error = check(&home);
         assert!(
@@ -262,6 +367,8 @@ mod tests {
             ("include = 'other.toml'", "include"),
             ("[unstable]\nbuild-std = ['core']", "unstable"),
             ("build = 1", "build"),
+            ("target = 1", "target"),
+            ("profile = 1", "profile"),
             ("[build]\ntarget = 'wasm32-unknown-unknown'", "build.target"),
             ("[build]\nrustc = '/other/rustc'", "build.rustc"),
             (
