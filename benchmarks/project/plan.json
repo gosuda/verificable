@@ -1,0 +1,178 @@
+{
+  "project": "fancy-regex",
+  "version": "0.20.0",
+  "revision": "031e5e569ab9f142abb466dfd51a5230c398bf9d",
+  "archive_sha256": "20ed7f62ce0ae0da1a8b93c3c7104ab7e0760a74491e097c701fff966e945390",
+  "license": "MIT, Copyright 2015 The Fancy Regex Authors. Keep LICENSE with copies and substantial portions. Publish only measurements, reference locations and new test code.",
+  "license_sha256": "3bc70e239e91272782006c638fc0452a714d384224f11f0923036b7be07cf9b5",
+  "lock_sha256": "deac712ea4586f238beb3e85491c11d14dfe1794e3bacfe13022d6ae3bd524a7",
+  "verificable": {
+    "version": "0.7.0",
+    "package_revision": "8414ca2ea395cace5d743ab0e47403aaabc15258"
+  },
+  "environment": {
+    "system": "macOS 26.5.1 (25F80)",
+    "rustc": "1.100.1 (20ddd0171 2026-11-25)",
+    "cargo": "1.100.1 (3acc79c0c 2026-11-05)",
+    "edition": 2021,
+    "features": [
+      "unicode",
+      "perf",
+      "std",
+      "variable-lookbehinds"
+    ],
+    "nightly": "nightly-2026-11-25",
+    "cargo_hax": "0.5.1",
+    "lean": "leanprover/lean4:v4.36.0"
+  },
+  "before_conversion": {
+    "host": "aarch64-apple-darwin",
+    "setup_ms": 3610.196,
+    "rust_files": 36,
+    "rust_lines": 29474,
+    "suites": {
+      "src/lib.rs": {
+        "passed": 362,
+        "failed": 0,
+        "ignored": 0
+      },
+      "tests/bytes/main.rs": {
+        "passed": 51,
+        "failed": 0,
+        "ignored": 0
+      },
+      "tests/captures.rs": {
+        "passed": 57,
+        "failed": 0,
+        "ignored": 0
+      },
+      "tests/finding.rs": {
+        "passed": 93,
+        "failed": 0,
+        "ignored": 0
+      },
+      "tests/leftmost_longest.rs": {
+        "passed": 0,
+        "failed": 0,
+        "ignored": 0
+      },
+      "tests/matching.rs": {
+        "passed": 62,
+        "failed": 0,
+        "ignored": 0
+      },
+      "tests/oniguruma.rs": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "tests/regex_options.rs": {
+        "passed": 45,
+        "failed": 0,
+        "ignored": 0
+      },
+      "tests/replace.rs": {
+        "passed": 7,
+        "failed": 0,
+        "ignored": 0
+      },
+      "tests/send_sync.rs": {
+        "passed": 9,
+        "failed": 0,
+        "ignored": 0
+      },
+      "tests/splitting.rs": {
+        "passed": 17,
+        "failed": 0,
+        "ignored": 0
+      }
+    },
+    "metrics": {
+      "download": {
+        "exit": 0,
+        "wall_ms": 499.808,
+        "max_rss_bytes": 18989056
+      },
+      "fetch": {
+        "exit": 0,
+        "wall_ms": 3068.487,
+        "max_rss_bytes": 109281280
+      },
+      "cold_build": {
+        "exit": 0,
+        "wall_ms": 22486.63,
+        "max_rss_bytes": 433553408
+      },
+      "warm_build": {
+        "exit": 0,
+        "wall_ms": 110.972,
+        "max_rss_bytes": 52166656
+      },
+      "original": {
+        "exit": 0,
+        "wall_ms": 9729.637,
+        "max_rss_bytes": 630341632
+      }
+    }
+  },
+  "sampling": {
+    "discovery": "Count libtest functions in the locked default-feature library and ten integration targets. Omit docs, examples, benches and other feature sets. The published Cargo archive is the source boundary.",
+    "eligible": "All tests in tests/regex_options.rs. This integration target exercises builder options through the public API.",
+    "rule": "Select every eligible test whose name starts with check_ and contains casing. This is a purposive slice covering both settings, scoped overrides and lookbehind. Do not substitute other examples, generalize to other options or extrapolate a success rate.",
+    "tests": {
+      "check_casing_option": [
+        15,
+        21
+      ],
+      "check_override_casing_option": [
+        23,
+        36
+      ],
+      "check_casing_insensitive_option": [
+        38,
+        43
+      ],
+      "check_casing_insensitive_option_hard": [
+        86,
+        93
+      ]
+    },
+    "functions_in_src_lib_rs": {
+      "RegexBuilder::case_insensitive": [
+        1137,
+        1141
+      ],
+      "RegexOptions::compute_flags": [
+        631,
+        656
+      ],
+      "RegexOptions::get_flag_value": [
+        623,
+        629
+      ],
+      "Regex::is_match": [
+        1453,
+        1455
+      ]
+    },
+    "reason": "Choose the setter, flag assembly, receiver-free flag contribution and generic matcher on the common path. Attempt all four in context even when the struct, calls or generics may block verification. No other callee is a proof target.",
+    "isolated_item_sha256": "d4f9273a9c62c813c0bf38505b9b1e941a9566702f63c899068c91c3b9f1e4ac"
+  },
+  "limits": {
+    "elapsed_minutes": 90,
+    "confirmation_runs": 2,
+    "tests": 4,
+    "functions": 4,
+    "mutants": 1,
+    "proof_timeout_seconds": 300,
+    "pbt_seed": 23,
+    "pbt_cases": 512,
+    "review": "One agent. Record time for selection, adaptation and review. Allow instrumentation pilots before two clean runs. Report failed attempts and keep the selection, contract and mutant fixed.",
+    "automation": "Preview generalize --test regex_options. Keep every original example. Count an automatic conversion only for an applied, built and executed new property. Record agent additions separately.",
+    "bounded": "Check every ASCII case variant of each literal skeleton, including both scoped overrides. For the lookbehind use every single ASCII character, accepting letters except f and F. Treat a matching error as a failure. No concurrency, DST, Tokio or model proof.",
+    "link": "Compare the isolated bytes with the actual associated function on both booleans for all eight masks from compute_flags, zero and u32::MAX. Check the assembled flags for every combination of eight boolean settings on the string path.",
+    "proof": "Extract only the receiver-free item, preserving its signature and body byte for byte. Attach an unconditional contract. Enabled contributes the supplied mask and disabled contributes zero, the identity for OR. Use fresh hax and Lean runs against this one item and require source correspondence, audit and kernel replay. Never promote this to a caller or test proof.",
+    "negative_control": "In a second copy only, replace the disabled branch literal 0 with 1 at src/lib.rs:627. This leaks FLAG_CASEI. Check the same contract, selected regressions, generated cases, and replay any PBT witness. Count the injected fault once and separately from real defects.",
+    "triage": "Use builder documentation, parser flag meanings and upstream assertions independently. Check witness inputs on the untouched release before reporting a distinct defect. Classify pre-existing failures, harness mistakes, open goals and unsupported code separately."
+  }
+}
