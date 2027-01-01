@@ -2,7 +2,9 @@
 //! Every response and the observed final state must match in the **same**
 //! order. A call that returned before another began must come first. Calls
 //! that overlap can take effect in either order.
-//! This is a bounded linearizability check for complete histories.
+//! This bounded linearizability check also enforces real-time order when
+//! one operation represents an entire transaction. Snapshot isolation
+//! needs a different check because two writers can read the same snapshot.
 //!
 //! ```
 //! use verificable::testing::history::{History, Verdict};
@@ -24,31 +26,64 @@
 //!
 //! Record all calls at their boundaries in one log. Use a fresh ID for
 //! each attempt, including retries. Put a business key used for deduplication
-//! in the input. Capture state before the first call and after all replies.
+//! in the input. Capture state before the first call and after all outcomes.
 //! With the `tokio` feature, `History::simulated()` records each event with
 //! `sim::observe` for case replay. Also observe the application state and
 //! build a fresh history inside each simulated path.
+//!
+//! Use [`History::unknown`] for a recorded end with an unknown result.
+//! The operation may have run once or never. Leaving out the end entirely
+//! gives [`Verdict::Pending`], for example when a task was cancelled.
+//!
+//! ```
+//! use verificable::testing::history::{History, Resolution, Verdict};
+//!
+//! let mut log = History::new();
+//! log.invoke(1, 70);
+//! log.unknown(1);
+//! log.invoke(2, 70);
+//! log.respond(2, ());
+//! let report = log.check(0, 70, 3, |paid, amount| {
+//!     *paid += amount;
+//!     Ok(())
+//! });
+//! assert_eq!(report.verdict, Verdict::Witness(vec![2]));
+//! assert_eq!(log.resolutions(&report.verdict), Some(vec![Resolution::Skipped(1)]));
+//! ```
 //!
 //! A witness explains only this log. The checker cannot detect omitted
 //! calls, establish progress or prove an implementation correct.
 
 mod search;
-use std::fmt;
+use std::{collections::BTreeSet, fmt};
 
 #[cfg(feature = "tokio")]
 type Observer<I, R> = fn(usize, &Event<I, R>);
 
-/// The zero-based position in [the log](History::events) is the logical time.
+/// The zero-based position in [the timeline](History::timeline) is the logical time.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event<I, R> {
     Invoke { id: u64, input: I },
     Respond { id: u64, response: R },
 }
 
-/// An append-only log of invocations and responses for one execution.
+/// How one witness explained an unknown result. Another witness could
+/// make a different choice if both explain the observations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Resolution {
+    /// The model ran once for this call ID. Its reply is unconstrained.
+    Applied(u64),
+    /// This call ID was omitted from the order and had no effect.
+    Skipped(u64),
+}
+
+/// An append-only log of invocations and outcomes for one execution.
 #[derive(Debug)]
 pub struct History<I, R> {
     events: Vec<Event<I, R>>,
+    // (timeline position, ID). Keep the two-variant Event API and the
+    // original event slice for callers that only record actual replies.
+    unknowns: Vec<(usize, u64)>,
     #[cfg(feature = "tokio")]
     observe: Option<Observer<I, R>>,
 }
@@ -63,6 +98,7 @@ impl<I, R> History<I, R> {
     pub fn new() -> Self {
         Self {
             events: Vec::new(),
+            unknowns: Vec::new(),
             #[cfg(feature = "tokio")]
             observe: None,
         }
@@ -82,8 +118,8 @@ impl<I, R> History<I, R> {
         R: fmt::Debug,
     {
         Self {
-            events: Vec::new(),
             observe: Some(|time, event| super::sim::observe(format!("history {time} {event:?}"))),
+            ..Self::new()
         }
     }
 
@@ -98,17 +134,73 @@ impl<I, R> History<I, R> {
         self.record(Event::Respond { id, response });
     }
 
+    /// End a call that either took effect once by this point or never did.
+    /// Use a fresh ID for the next attempt. If the call might still take
+    /// effect later, leave it pending until that possibility is resolved.
+    pub fn unknown(&mut self, id: u64) {
+        let time = self.events.len() + self.unknowns.len();
+        #[cfg(feature = "tokio")]
+        if self.observe.is_some() {
+            super::sim::observe(format!("history {time} Unknown {{ id: {id} }}"));
+        }
+        self.unknowns.push((time, id));
+    }
+
     fn record(&mut self, event: Event<I, R>) {
         #[cfg(feature = "tokio")]
         if let Some(observe) = self.observe {
-            observe(self.events.len(), &event);
+            observe(self.events.len() + self.unknowns.len(), &event);
         }
         self.events.push(event);
     }
 
-    /// All events in recording order, including invalid and pending calls.
+    /// Invocations and actual replies in recording order. Use [`Self::timeline`]
+    /// to include explicit unknown outcomes and resolve error positions.
     pub fn events(&self) -> &[Event<I, R>] {
         &self.events
+    }
+
+    /// The complete log. An explicit unknown is a response with `None`.
+    /// A recorded response, even an optional one, is always wrapped in `Some`.
+    pub fn timeline(&self) -> impl Iterator<Item = Event<&I, Option<&R>>> {
+        let mut unknowns = self.unknowns.iter().peekable();
+        let mut events = self.events.iter();
+        let mut position = 0;
+        std::iter::from_fn(move || {
+            let time = position;
+            position += 1;
+            if let Some(&(_, id)) = unknowns.next_if(|&&(at, _)| at == time) {
+                return Some(Event::Respond { id, response: None });
+            }
+            Some(match events.next()? {
+                Event::Invoke { id, input } => Event::Invoke { id: *id, input },
+                Event::Respond { id, response } => Event::Respond {
+                    id: *id,
+                    response: Some(response),
+                },
+            })
+        })
+    }
+
+    /// Explain each unknown in marker order for a witness from this log.
+    /// Returns `None` for any other verdict.
+    pub fn resolutions<S>(&self, verdict: &Verdict<S, R>) -> Option<Vec<Resolution>> {
+        let Verdict::Witness(order) = verdict else {
+            return None;
+        };
+        let applied: BTreeSet<_> = order.iter().copied().collect();
+        Some(
+            self.unknowns
+                .iter()
+                .map(|&(_, id)| {
+                    if applied.contains(&id) {
+                        Resolution::Applied(id)
+                    } else {
+                        Resolution::Skipped(id)
+                    }
+                })
+                .collect(),
+        )
     }
 
     /// Try at most `budget` sequential transitions, in invocation order
@@ -120,7 +212,10 @@ impl<I, R> History<I, R> {
     /// rejection. An `Err` or unwinding panic stops the search immediately.
     /// Use a deterministic model that returns promptly, clones with no
     /// shared mutable state, and equality covering all relevant fields.
-    /// The budget cannot interrupt a call. Worst-case search is factorial.
+    /// For an unknown, try the transition first, accepting any predicted
+    /// reply. On backtracking try omitting it without another model call.
+    /// The budget cannot interrupt a call. Worst-case search is factorial
+    /// in the number of calls with two choices for each unknown.
     pub fn check<S: Clone + Eq>(
         &self,
         initial: S,
@@ -132,7 +227,7 @@ impl<I, R> History<I, R> {
         R: Clone + Eq,
     {
         let mut attempts = 0;
-        let verdict = match search::validate(&self.events) {
+        let verdict = match search::validate(self) {
             Ok(calls) => search::check(&calls, initial, observed, budget, model, &mut attempts),
             Err(reason) => reason,
         };
@@ -151,7 +246,8 @@ pub struct Report<S, R> {
 /// Only a witness or an exhaustive violation gives a definite answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verdict<S, R> {
-    /// One legal sequential order of the operation IDs.
+    /// One legal sequential order. Each unknown appears once if applied
+    /// and is absent if skipped. See [`History::resolutions`].
     Witness(Vec<u64>),
     /// No order matches. The conflict explains one dead end.
     Violation(Conflict<S, R>),
