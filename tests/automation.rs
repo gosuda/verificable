@@ -540,9 +540,8 @@ mod script {
             }
         }
 
-        // Use the same diff and limits as the job, but run the local CLI
-        // against a locked, dependency-free Cargo project.
-        fn campaign(&mut self, source: &str, code: i32) -> Value {
+        // Build the job's diff for local checks in a locked, dependency-free project.
+        fn prepare_campaign(&mut self, source: &str) {
             let root = self.repo.path();
             fs::write(root.join("src/lib.rs"), source).unwrap();
             fs::write(
@@ -564,6 +563,10 @@ mod script {
                 ],
             );
             fs::write(&patch, diff).unwrap();
+        }
+
+        fn campaign(&mut self, source: &str, code: i32) -> Value {
+            self.prepare_campaign(source);
             self.fault_report(code, &self.runner.path().join("receipts"))
         }
 

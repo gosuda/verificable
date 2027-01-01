@@ -86,7 +86,8 @@ def fault_inventory(data, s, eligible, observations, attempts, interrupted):
                        ("remaining", len(remaining)), ("unobserved", len(unobserved))):
         require(number(summary[key]) and summary[key] == value)
         s[key] = value
-    if "planned" in summary or "interrupted" in summary:
+    # Only standalone reports can predate the combined check's plan counts.
+    if check == "check" or "planned" in summary or "interrupted" in summary:
         require(number(summary["interrupted"]) and summary["interrupted"] == int(interrupted))
         require(number(summary["planned"]) and summary["planned"] == len(attempts) - int(interrupted) + len(remaining))
         s.update(planned=summary["planned"], interrupted=summary["interrupted"])
@@ -111,6 +112,8 @@ def fault_inventory(data, s, eligible, observations, attempts, interrupted):
     return remaining[int(interrupted):]
 
 def fault(data, code):
+    # A fault report has no command envelope. Its resume record has its own schema.
+    require(not any(k in data for k in ("schema", "command", "version")))
     require(data.get("error") is None and data.get("verified", False) is False and data.get("file_verified", False) is False)
     s = counts(data, code, scope + ("held", "injected", "passed", "failed", "not_reached", "incomplete"))
     eligible, selected = fault_selection(data, s, code)
