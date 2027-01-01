@@ -23,7 +23,7 @@ fn failed(value: &Value) -> bool {
         && value.get("error") == Some(&Value::Null)
 }
 
-fn complete(value: &Value) -> bool {
+pub(super) fn complete(value: &Value) -> bool {
     value.as_object().is_some_and(|fields| {
         !fields
             .keys()
@@ -31,6 +31,36 @@ fn complete(value: &Value) -> bool {
     }) && value.get("replay_unavailable").is_none()
         && value.get("replay_available").is_none_or(|v| v == true)
         && value["input_encoding"] != "json-prefix"
+}
+
+pub(super) fn file_kind(kind: &str) -> Option<Kind> {
+    Kind::parse(kind).filter(|kind| {
+        matches!(
+            kind,
+            Kind::EnsuresViolated
+                | Kind::FunctionPanicked
+                | Kind::RequiresPanicked
+                | Kind::EnsuresPanicked
+                | Kind::InvariantViolated
+                | Kind::InvariantPanicked
+        )
+    })
+}
+
+pub(super) fn file_digests(failure: &Value) -> Result<(String, String), Error> {
+    let kind = text(failure, "kind")?;
+    if file_kind(kind).is_none()
+        || failure["order"] != json!([])
+        || !failure
+            .get("result")
+            .is_some_and(|v| v.is_null() || v.is_string())
+    {
+        return Err(bad_report());
+    }
+    Ok((
+        input_digest(&failure["input"]).ok_or_else(bad_report)?,
+        digest(&(kind, text(failure, "message")?, &failure["result"])),
+    ))
 }
 
 fn target<'a>(wanted: Selection<'_>, report: &'a Value) -> Result<(&'a Value, &'a Value), Error> {
@@ -116,24 +146,7 @@ pub(super) fn select(wanted: Selection<'_>, json: &str) -> Result<Case, Error> {
                     "file regressions support safe, single-call PBT failures",
                 ));
             }
-            let kind = text(failure, "kind")?;
-            if !matches!(
-                Kind::parse(kind),
-                Some(
-                    Kind::EnsuresViolated
-                        | Kind::FunctionPanicked
-                        | Kind::RequiresPanicked
-                        | Kind::EnsuresPanicked
-                        | Kind::InvariantViolated
-                        | Kind::InvariantPanicked
-                )
-            ) || failure["order"] != json!([])
-                || !failure
-                    .get("result")
-                    .is_some_and(|v| v.is_null() || v.is_string())
-            {
-                return Err(bad_report());
-            }
+            let (observations, failure) = file_digests(failure)?;
             let test = Test::File {
                 file: file.into(),
                 function: function.into(),
@@ -145,8 +158,8 @@ pub(super) fn select(wanted: Selection<'_>, json: &str) -> Result<Case, Error> {
             Ok(Case {
                 test,
                 replay: replay.into(),
-                observations: input_digest(&failure["input"]).ok_or_else(bad_report)?,
-                failure: digest(&(kind, text(failure, "message")?, &failure["result"])),
+                observations,
+                failure,
             })
         }
         Selection::Scenario { package, name } => {
