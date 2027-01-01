@@ -63,7 +63,7 @@ jobs:
           # runs and two independent runs of each runnable mutant.
           "${clean[@]}" CARGO_NET_OFFLINE=true VERIFICABLE_INCREMENTAL_DIR="$VERIFICABLE_INCREMENTAL_DIR" timeout -k 10s 900s cargo verificable mutate --incremental \
             --in-diff "$patch" --limit 5 --lib --timeout 180 --json >"$result" 2>/dev/null || code=$?
-          python3 -I ci/mutation.py report "$code" "$result" >> "$GITHUB_STEP_SUMMARY"
+          python3 -I ci/mutation.py report "$code" "$result" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: ./.github/actions/incremental
         with:
           phase: save

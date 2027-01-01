@@ -14,7 +14,7 @@ use std::{
     io::Read,
     os::unix::fs::{MetadataExt, PermissionsExt, symlink},
     path::PathBuf,
-    process::Command,
+    process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
@@ -387,7 +387,9 @@ exit 23
         .env("PATH", &home)
         .env("VERIFICABLE_CACHE_FIXTURE", &home);
     let second = tempfile::tempdir_in(&home).unwrap();
-    let mut owner = child.spawn().unwrap();
+    // The interrupted libtest never prints a summary. Keep its partial
+    // header out of the parent suite that mutation and fault trials read.
+    let mut owner = child.stdout(Stdio::null()).spawn().unwrap();
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(10)
         && fs::read(&partial).as_deref().ok() != Some(b"partial")
@@ -409,7 +411,7 @@ exit 23
     assert!(!second.path().join(".lake").exists());
     let next = Runner::for_test(second.path());
     assert!(snapshot(&next, &[archive]).is_err());
-    let retry = child.output().unwrap();
+    let retry = child.stdout(Stdio::piped()).output().unwrap();
     assert!(retry.status.success(), "{retry:?}");
     assert_eq!(fs::read(partial).unwrap(), b"partial");
     assert_eq!(lock.metadata().unwrap().ino(), inode.unwrap());
