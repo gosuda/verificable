@@ -704,7 +704,7 @@ impl TestReport {
     }
 }
 
-fn replay_path(path: &str) -> String {
+pub(super) fn replay_path(path: &str) -> String {
     if path
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || b"/_-.+:".contains(&b))

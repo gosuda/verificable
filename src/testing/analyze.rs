@@ -348,6 +348,8 @@ struct Site<'a> {
 }
 
 struct Analysis<'a> {
+    /// Differential testing checks repeats on each side in the same process.
+    behavior: bool,
     calls: &'a generic::Calls,
     original: &'a str,
     /// The original text without contracts.
@@ -524,8 +526,15 @@ impl Analysis<'_> {
                 .imports
                 .iter()
                 .any(|import| import.path.first().is_some_and(|name| name == "tokio"));
-        let real_tokio = names::refuse(code, &reached.imports, self.macros, self.types, tasks)
-            .map_err(advise)?;
+        let real_tokio = names::refuse(
+            code,
+            &reached.imports,
+            self.macros,
+            self.types,
+            tasks,
+            self.behavior,
+        )
+        .map_err(advise)?;
         if !asynchronous && let Some(operation) = &real_tokio {
             return Err(format!("{operation} requires an async fn for Tokio PBT"));
         }
@@ -976,24 +985,34 @@ pub(super) fn analyze(source: &str) -> Result<File, Error> {
 
 pub(super) fn selected(source: &str, selection: &generic::Selection<'_>) -> Result<File, Error> {
     let scan = crate::scan_with_calls(source, None)?;
-    with_scan(source, selection, scan)
+    with_scan(source, selection, scan, false)
+}
+
+pub(super) fn behavior(source: &str, selection: &generic::Selection<'_>) -> Result<File, Error> {
+    let scan = crate::scan_with_calls(source, None)?;
+    with_scan(source, selection, scan, true)
 }
 
 /// Keep the scalar call inventory limited to the requested root and its helpers.
 pub(super) fn for_calls(source: &str, root: &str) -> Result<File, Error> {
     let scan = crate::scan_with_calls(source, Some(root))?;
-    with_scan(source, &generic::Selection::Named(root), scan)
+    with_scan(source, &generic::Selection::Named(root), scan, false)
 }
 
 fn with_scan(
     source: &str,
     selection: &generic::Selection<'_>,
     scan: crate::CallGraph,
+    behavior: bool,
 ) -> Result<File, Error> {
     let original = source.strip_prefix('\u{feff}').unwrap_or(source);
     let offset = source.len() - original.len();
     let file = syn::parse_file(original)?;
-    let calls = selection.calls(&file.items)?;
+    let calls = if behavior {
+        selection.behavior_calls(&file.items)?
+    } else {
+        selection.calls(&file.items)?
+    };
     if file.shebang.is_some() {
         return Err(Error::Input(
             "a script with a shebang cannot be tested".into(),
@@ -1043,6 +1062,7 @@ fn with_scan(
         .map(|item| (!crate::input::test_module(item)).then(|| reader.node(item)))
         .collect();
     let analysis = Analysis {
+        behavior,
         calls: &calls,
         original,
         text: &text,

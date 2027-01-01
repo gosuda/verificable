@@ -71,7 +71,7 @@ pub(super) struct Types {
     pub values: HashSet<String>,
 }
 
-const ATOMICS: [&str; 11] = [
+pub(super) const ATOMICS: [&str; 11] = [
     "AtomicBool",
     "AtomicU8",
     "AtomicU16",
@@ -512,6 +512,26 @@ impl Types {
         matches!(ty, Type::Path(p) if self.path(&p.path) == ["std", "sync", "Arc"])
     }
 
+    /// Match arms for a generated record or enum with a custom field printer.
+    pub fn field_arms(&self, name: &str, show: fn(&str) -> String) -> Option<String> {
+        let shape = self.shapes.get(name)?;
+        self.named(name, &mut Vec::new()).ok()?;
+        let arm = |path: &str, fields| {
+            let (pattern, text) = pieces(path, fields, show);
+            format!("{pattern} => {text},")
+        };
+        match shape {
+            Shape::Struct(fields) => Some(arm(name, fields)),
+            Shape::Enum(variants) => Some(
+                variants
+                    .iter()
+                    .map(|(variant, fields)| arm(&format!("{name}::{variant}"), fields))
+                    .collect(),
+            ),
+            _ => None,
+        }
+    }
+
     /// Local types with a generator, ready to be implemented once each.
     pub fn implementations(&self, kept: &HashSet<String>) -> String {
         let mut out = String::new();
@@ -524,7 +544,7 @@ impl Types {
         for name in names {
             let (build, show, copy) = match self.shapes.get(name) {
                 Some(Shape::Struct(fields)) if self.named(name, &mut Vec::new()).is_ok() => {
-                    let (pattern, text) = pieces(name, name, fields);
+                    let (pattern, text) = pieces(name, fields, shown);
                     (
                         construct(name, fields, &built),
                         format!("{pattern} => {text},"),
@@ -539,7 +559,7 @@ impl Types {
                         let path = format!("{name}::{variant}");
                         let arm = if i == last { "_".into() } else { i.to_string() };
                         build.push_str(&format!("{arm} => {},", construct(&path, fields, &built)));
-                        let (pattern, text) = pieces(&path, &path, fields);
+                        let (pattern, text) = pieces(&path, fields, shown);
                         show.push_str(&format!("{pattern} => {text},"));
                         let copied = construct(&path, fields, &copied);
                         copy.push_str(&format!("{pattern} => {copied},"));
@@ -584,16 +604,15 @@ fn construct(path: &str, fields: &Fields, value: &dyn Fn(usize) -> String) -> St
 }
 
 /// A match pattern and the expression that prints what it binds.
-fn pieces(path: &str, label: &str, fields: &Fields) -> (String, String) {
+fn pieces(path: &str, fields: &Fields, show: impl Fn(&str) -> String) -> (String, String) {
     let bound: Vec<_> = (0..fields.len())
         .map(|i| format!("verificable_{i}"))
         .collect();
-    let shown = |name: &String| format!("crate::rt::Arb::show({name})");
     let (pattern, template) = match fields {
-        Fields::Unit => (path.to_owned(), label.to_owned()),
+        Fields::Unit => (path.to_owned(), path.to_owned()),
         Fields::Unnamed(_) => (
             format!("{path}({})", bound.join(", ")),
-            format!("{label}({})", vec!["{}"; bound.len()].join(", ")),
+            format!("{path}({})", vec!["{}"; bound.len()].join(", ")),
         ),
         Fields::Named(f) => {
             let ids: Vec<_> = f.named.iter().filter_map(|f| f.ident.as_ref()).collect();
@@ -605,12 +624,16 @@ fn pieces(path: &str, label: &str, fields: &Fields) -> (String, String) {
             let text: Vec<_> = ids.iter().map(|id| format!("{id}: {{}}")).collect();
             (
                 format!("{path} {{ {} }}", pattern.join(", ")),
-                format!("{label} {{{{ {} }}}}", text.join(", ")),
+                format!("{path} {{{{ {} }}}}", text.join(", ")),
             )
         }
     };
-    let arguments: String = bound.iter().map(|b| format!(", {}", shown(b))).collect();
+    let arguments: String = bound.iter().map(|b| format!(", {}", show(b))).collect();
     (pattern, format!("::std::format!({template:?}{arguments})"))
+}
+
+fn shown(field: &str) -> String {
+    format!("crate::rt::Arb::show({field})")
 }
 
 pub(super) fn opaque(ty: &Type) -> bool {
