@@ -60,7 +60,17 @@ fn model<'a>(
     {
         state::reference(f)
     } else {
-        state::scalar_function(f)
+        let mut model = state::scalar_function(f)?;
+        if let Some(plan) = crate::input::minmax::analyze(f).map_err(|e| e.to_string())? {
+            let width = plan.lean_width();
+            for method in plan.methods() {
+                let hint = format!("_root_.Verificable.MinMax.{width}_{method}_eq");
+                if !model.unfold.contains(&hint) {
+                    model.unfold.push(hint);
+                }
+            }
+        }
+        Ok(model)
     }
 }
 

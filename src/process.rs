@@ -484,6 +484,7 @@ impl Runner<'_> {
             | "replay"
             | "correspondence"
             | "correspondence-replay"
+            | "minmax-replay"
             | "spec-replay" => {
                 if file.metadata()?.len() > 4 * 1024 * 1024 {
                     return Err(Error::Evidence(format!("oversized {log} transcript")));

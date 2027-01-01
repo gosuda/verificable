@@ -72,7 +72,8 @@ fn scalar(ty: &Type) -> Result<&'static str, String> {
         Some("u16") => Ok("Aeneas.Std.U16"),
         Some("u32") => Ok("Aeneas.Std.U32"),
         Some("u64") => Ok("Aeneas.Std.U64"),
-        _ => Err("expected an unsigned scalar or bool in source state".into()),
+        Some("i8") => Ok("Aeneas.Std.I8"),
+        _ => Err("expected a supported scalar in source state".into()),
     }
 }
 
