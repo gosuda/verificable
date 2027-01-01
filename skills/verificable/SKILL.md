@@ -1019,6 +1019,16 @@ owned input and return `()` or `Result<(), String>`. See the
   explicitly after closing open files. See the
   [refund scenario](https://github.com/gosuda/verificable/blob/v0.8.0/examples/turmoil/refund.rs).
 
+For framing and retry tests, run
+`cargo run --locked --features tokio --example allocation`. Share the
+controller, codec and expected outcomes across Tokio and `sim`. Use
+`sim::stream::listen` for bounded byte streams. Offer short reads,
+short writes, half-closes, reset, stall and resume at a few explicit
+`Stream::choose` sites. Check queued bytes and the full commit history.
+Use the [reference recordings](https://github.com/gosuda/verificable/tree/v0.8.0/benchmarks/allocation)
+for exact simulation replay and input-only Tokio retries. Keep application
+recordings private.
+
 For each engine run `cargo test --test verificable_dst -- --show-output`
 and `cargo verificable test --json`. With a token, run
 `cargo verificable test --dst-replay TOKEN --json`.

@@ -27,7 +27,7 @@ tracked = git("ls-tree", "-r", "--name-only", "HEAD", "--", "src", "tests", "lea
               "examples/minimal_scenario.rs", "examples/refund_history.rs",
               "examples/refund_recovery.rs", "examples/schedule_cost.rs", "examples/schedule_cost",
               "examples/storage_crash.rs", "examples/storage_crash_paths.rs",
-              "examples/transactions.rs", "examples/transactions",
+              "examples/transactions.rs", "examples/transactions", "examples/allocation",
               "skills/verificable",
               "demo/quota/quota.rs", "demo/quota/reproduce.sh",
               "demo/check.sh", "demo/grid", "demo/packet", "demo/refund", "demo/seller-balance",
@@ -124,6 +124,9 @@ with tarfile.open(archive, "r:gz") as package:
         check(any(e["name"] == name and e["path"] == f"examples/{name}.rs"
                   and e.get("required-features") == ["tokio"] for e in manifest["example"]),
               f"expected {name} behind the tokio feature")
+    check(any(e["name"] == "allocation" and e["path"] == "examples/allocation/main.rs"
+              and e.get("required-features") == ["tokio"] for e in manifest["example"]),
+          "expected the allocation service behind the tokio feature")
     check(manifest["dependencies"]["hax-lib"]["version"] == "=0.5.1",
           "the evidence contracts require the pinned hax-lib dependency")
     features = manifest.get("features", {})
@@ -131,6 +134,7 @@ with tarfile.open(archive, "r:gz") as package:
     adapters = ("turmoil", "turmoil-net", "turmoil-fs", "turmoil-io-uring")
     check(set(features.get("tokio", [])) == {f"dep:{name}" for name in ("tokio", *adapters)}
           and "tokio" not in features.get("default", [])
+          and {"net", "io-util"}.issubset(tokio.get("features", []))
           and tokio.get("optional") is True and tokio.get("version") == "1.26",
           "expected Tokio 1.26 or compatible as an opt-in dependency")
     unix = manifest["target"]["cfg(unix)"]["dependencies"]

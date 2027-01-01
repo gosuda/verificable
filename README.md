@@ -1707,6 +1707,29 @@ refund. The example checks this expected failure and replays it in the
 simulator. It then retries the input on Tokio with duplicate protection.
 The example exits 0 when these checks pass. It uses library replay.
 
+### Use the same retry code on Tokio and controlled streams
+
+Run `cargo run --locked --features tokio --example allocation`. Two
+workers see the same free slot. One commits and loses the reply. A
+version check must reject the stale write and an old release must
+leave the new owner's grant intact. The [controller and frame parser](https://github.com/gosuda/verificable/tree/v0.8.0/examples/allocation)
+run on a real Tokio loopback service and on the controlled runtime.
+The example checks replies and each committed state. The final owner
+alone can hide a second grant.
+
+Use `testing::sim::stream::listen` to make bounded in-memory connections.
+At selected operations, call `Stream::choose` with a short list of actions.
+Limit a read or write, close one direction, reset the connection, or stall
+and resume it with queued bytes intact. The scheduler records the choices.
+Use small private test payloads because observations include the bytes.
+OS I/O, TCP retransmission and blocking calls remain outside this model.
+
+For one lost reply, whole messages took 36 paths. Allowing one possible
+cut each on a read and a write took 864 stream paths. The shortest
+failure of a server that assumes one read fills a frame took 16 decisions.
+[Reproduce the searches and replay both failures](https://github.com/gosuda/verificable/tree/v0.8.0/benchmarks/allocation).
+Real Tokio retries the same input. The OS chooses how the stream splits.
+
 ### Test a service on simulated hosts
 
 Enable the same `tokio` feature and copy the [refund scenario](https://github.com/gosuda/verificable/blob/v0.8.0/examples/turmoil/refund.rs)

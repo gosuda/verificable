@@ -108,6 +108,7 @@ jobs:
           python3 -IB ci/tokio_tree.py
           cargo test --locked --features tokio --lib -- testing::sim:: testing::dst:: testing::fault:: testing::transaction::
           cargo test --locked --features tokio --test fault_refund --test history --test recovery \
+            --test sim_stream --test sim_stream_allocation \
             --test transactions --test transactions_history --test transactions_refunds --test transactions_sqlite \
             --test storage_crash --test storage_crash_disk --test storage_crash_node --test storage_crash_refund --test turmoil_disk --test turmoil_network
           cargo run --locked --features tokio --example tokio_refund
