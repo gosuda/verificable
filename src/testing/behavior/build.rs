@@ -1,4 +1,4 @@
-//! Emit two private modules and one PBT target per matched declaration.
+//! Emit two private modules and paired PBT checks per matched declaration.
 //! Only the comparison harness can see both versions. The user's names,
 //! helper calls, imports and local statics resolve in their original module.
 use super::super::{
@@ -8,17 +8,42 @@ use super::super::{
     objects::Objects,
     program::{self, Flavor, Group, Hints, Program},
 };
+use super::select::Row;
 use crate::Error;
 use std::{collections::BTreeSet, fmt::Write};
 
-fn checker(index: usize, name: &str, plan: &Plan) -> Result<String, String> {
+fn checker(
+    file: &File,
+    index: usize,
+    name: &str,
+    plan: &Plan,
+    globals: Option<&[String]>,
+) -> Result<String, String> {
     let objects = Objects::new(&plan.params, true);
     let mut out = program::inputs(index, name, plan, &objects);
+    let state = globals.map_or_else(
+        || "::std::option::Option::None".to_owned(),
+        |names| {
+            let mut reads = String::new();
+            for name in names {
+                let _ = write!(
+                    reads,
+                    "crate::behavior::State(&super::{name}).read(&mut crate::behavior::Aliases::new())?, "
+                );
+            }
+            format!("::std::option::Option::Some(::std::vec![{reads}])")
+        },
+    );
     let _ = writeln!(
         out,
-        "pub fn accepts_{index}(tape: &[u64]) -> ::std::result::Result<bool, ::std::string::String> {{"
+        "pub fn globals_{index}() -> ::std::option::Option<::std::vec::Vec<::std::string::String>> {{\n\
+         use crate::behavior::UnsupportedState as _;\n{state}\n}}"
     );
     if let Some(requires) = &plan.contracts.requires {
+        let _ = writeln!(
+            out,
+            "pub fn accepts_{index}(tape: &[u64]) -> ::std::result::Result<bool, ::std::string::String> {{"
+        );
         let guard =
             contract::rewrite(requires.clone(), &plan.params, plan.owner.as_deref(), false)?;
         let _ = write!(
@@ -29,27 +54,46 @@ fn checker(index: usize, name: &str, plan: &Plan) -> Result<String, String> {
             calls::GUARD_LINTS,
             program::bindings(&plan.params, &objects, false),
         );
-    } else {
-        out.push_str("::std::result::Result::Ok(true)\n");
+        out.push_str("}\n");
     }
     let (clones, call) = program::invocation(name, plan, &objects);
+    let mut owners = String::new();
+    for (i, param) in plan.params.iter().enumerate() {
+        if param.shared() {
+            // Immutable plain values such as slices of bytes have no shared
+            // allocation to register. Avoid formatting them on every call.
+            if syn::parse_str(&param.storage).is_ok_and(|ty| file.types.constant(&ty)) {
+                continue;
+            }
+            let _ = writeln!(
+                owners,
+                "crate::behavior::State(&verificable_live.{i}).remember(&mut verificable_aliases);"
+            );
+        } else if param.counted {
+            let _ = writeln!(
+                owners,
+                "if let ::std::option::Option::Some(verificable_owner) = &verificable_kept_{i} {{ crate::behavior::State(verificable_owner).remember(&mut verificable_aliases); }}"
+            );
+        }
+    }
     let _ = write!(
         out,
-        "}}\npub fn observe_{index}(tape: &[u64]) -> ::std::option::Option<crate::behavior::Observation> {{\n\
+        "pub fn observe_{index}(tape: &[u64]) -> ::std::option::Option<crate::behavior::Observation> {{\n\
          use crate::behavior::{{Unsupported as _, UnsupportedState as _}};\n\
          let mut verificable_live = make_{index}(&mut crate::choices::Source::replay(tape.to_vec()));\n\
-         {clones}let result = crate::behavior::Call(|| {call}).observe()?;\n\
+         {clones}let mut verificable_aliases = crate::behavior::Aliases::new();\n\
+         {owners}let (result_type, result) = crate::behavior::Call(|| {call}).observe(&mut verificable_aliases)?;\n\
          let after = ::std::vec!["
     );
     for (i, param) in plan.params.iter().enumerate().filter(|(_, p)| p.mutable()) {
         let _ = write!(
             out,
-            "({:?}.into(), crate::behavior::State(&verificable_live.{i}).read()?), ",
+            "({:?}.into(), crate::behavior::State(&verificable_live.{i}).read(&mut verificable_aliases)?), ",
             param.name
         );
     }
     out.push_str(
-        "];\n::std::option::Option::Some(crate::behavior::Observation { result, after })\n}\n",
+        "];\n::std::option::Option::Some(crate::behavior::Observation { result_type, result, after })\n}\n",
     );
     Ok(out)
 }
@@ -77,20 +121,23 @@ fn merge<T: Ord>(a: Vec<T>, b: Vec<T>) -> Vec<T> {
     hints.into_iter().take(256).collect()
 }
 
-fn module(file: &File, group: &Group<'_>) -> Result<String, Error> {
-    let mut module = program::module(file, group, None, checker)?;
+fn module(file: &File, group: &Group<'_>, rows: &[Row], side: usize) -> Result<String, Error> {
+    let mut module = program::module(file, group, None, |i, name, plan| {
+        checker(file, i, name, plan, rows[i].globals[side].as_deref())
+    })?;
     let declared: BTreeSet<_> = group
         .iter()
         .flat_map(|(_, _, plan)| plan.kept.keys())
         .filter_map(|&index| file.declares[index].as_deref())
         .collect();
     for name in declared {
-        let show = |field: &str| format!("crate::behavior::State({field}).read()?");
+        let show =
+            |field: &str| format!("crate::behavior::State({field}).read(verificable_aliases)?");
         if let Some(arms) = file.types.field_arms(name, show) {
             let _ = writeln!(
                 module,
                 "impl crate::behavior::Snapshot for {name} {{\n\
-                 fn snapshot(&self) -> ::std::option::Option<::std::string::String> {{\n\
+                 fn snapshot(&self, verificable_aliases: &mut crate::behavior::Aliases) -> ::std::option::Option<::std::string::String> {{\n\
                  use crate::behavior::UnsupportedState as _;\n\
                  ::std::option::Option::Some(match self {{ {arms} }}) }}\n}}"
             );
@@ -102,6 +149,7 @@ fn module(file: &File, group: &Group<'_>) -> Result<String, Error> {
 pub(super) fn generate(
     old: (&str, &File, &Group<'_>),
     new: (&str, &File, &Group<'_>),
+    rows: &[Row],
     edition: Edition,
 ) -> Result<Program, Error> {
     let hints = |(source, file, group): (&str, &File, &Group<'_>)| {
@@ -120,23 +168,38 @@ pub(super) fn generate(
     );
     let mut targets = String::new();
     for ((i, _, a), (_, _, b)) in old.2.iter().zip(new.2) {
-        let side = |name| {
+        let side = |name, p: &Plan| {
+            let guard = if p.contracts.requires.is_some() {
+                format!("Some({name}::verificable_tests::accepts_{i})")
+            } else {
+                "None".to_owned()
+            };
             format!(
                 "behavior::Side {{ input: {name}::verificable_tests::input_{i}, \
-             accepts: {name}::verificable_tests::accepts_{i}, observe: {name}::verificable_tests::observe_{i} }}"
+                 accepts: {guard}, globals: {name}::verificable_tests::globals_{i}, \
+                 observe: {name}::verificable_tests::observe_{i} }}"
             )
         };
         let _ = writeln!(
             main,
-            "fn compare_{i}(s: &mut choices::Source) -> rt::Verdict {{ behavior::compare(s, {}, {}) }}",
-            side("old"),
-            side("new")
+            "fn compare_{i}(s: &mut choices::Source, mode: behavior::Mode) -> rt::Verdict {{ behavior::compare(s, {}, {}, mode) }}",
+            side("old", a),
+            side("new", b)
         );
         let generation = program::generation(combined(a, b).as_ref());
-        let _ = writeln!(
-            targets,
-            "rt::Target {{ input: old::verificable_tests::input_{i}, run: compare_{i}, generation: {generation}, shared: &[] }},"
-        );
+        // Slot 2*i runs the two versions. The other slot either checks the
+        // predicates alone or generates tapes for process-isolated calls.
+        let modes = if rows[*i].isolated() {
+            ["Isolated", "Inputs"]
+        } else {
+            ["Common", "Guards"]
+        };
+        for mode in modes {
+            let _ = writeln!(
+                targets,
+                "rt::Target {{ input: old::verificable_tests::input_{i}, run: |s| compare_{i}(s, behavior::Mode::{mode}), generation: {generation}, shared: &[] }},"
+            );
+        }
     }
     let _ = writeln!(
         main,
@@ -148,8 +211,8 @@ pub(super) fn generate(
         files: vec![
             ("main.rs", main),
             ("behavior.rs", include_str!("harness.rs").into()),
-            ("old.rs", module(old.1, old.2)?),
-            ("new.rs", module(new.1, new.2)?),
+            ("old.rs", module(old.1, old.2, rows, 0)?),
+            ("new.rs", module(new.1, new.2, rows, 1)?),
         ],
         lines,
     })

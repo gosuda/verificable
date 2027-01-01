@@ -159,6 +159,10 @@ impl<'a> Source<'a> {
         }
         if let Some((targets, baseline)) = behavior {
             for target in targets {
+                for (name, [old, new]) in &target.changed_types {
+                    let range = if baseline { old } else { new };
+                    definitions.insert(name.clone(), text.get(range.clone()).ok_or(RANGE)?);
+                }
                 let range = if baseline {
                     &target.baseline
                 } else {

@@ -200,12 +200,24 @@ impl Comparison {
         // Preserve evidence of removed targets even if selection is now empty.
         self.changes = old.changes(&new);
         if let Some((report, _, _)) = &self.behavior {
+            for target in &report.targets {
+                if let Some(diff) = &target.requires_difference {
+                    self.changes.push(json!({
+                        "target": target.name, "kind": "requires_acceptance",
+                        "before": diff.old, "after": diff.new, "input": diff.input,
+                    }));
+                }
+            }
             let result = match report.status() {
                 behavior::Status::Timeout => (124, "behavior comparison timed out"),
                 behavior::Status::ToolError => (3, "behavior comparison could not finish"),
                 behavior::Status::Changed => {
                     (5, "independent review required for changed behavior")
                 }
+                _ if report.requires_changed() => (
+                    5,
+                    "independent review required for changed precondition acceptance",
+                ),
                 _ if !self.changes.is_empty() => (
                     5,
                     "independent review required for changed declarations or coverage",
