@@ -94,10 +94,14 @@ fn run_methods(root: &Path, opts: &Options, deadline: Instant, methods: &mut Met
         replay: None,
     };
     let mut bad_patch = false;
+    let mut pending = opts.changed_sources();
     if let Err(error) = tester.check_workspace(
         root,
         options,
-        |path, text| opts.select(path, text).inspect_err(|_| bad_patch = true),
+        |path, text| {
+            opts.select(path, text, &mut pending)
+                .inspect_err(|_| bad_patch = true)
+        },
         |kind, path, report, elapsed| methods.record(kind, path, report, elapsed),
     ) {
         methods.discovery_error(&error);
@@ -106,6 +110,10 @@ fn run_methods(root: &Path, opts: &Options, deadline: Instant, methods: &mut Met
                 method.note(2, "patch does not match current source");
             }
             return;
+        }
+    } else {
+        for path in pending {
+            methods.unvisited(path);
         }
     }
     for (is_fault, method) in [(true, &mut methods.fault), (false, &mut methods.mutation)] {

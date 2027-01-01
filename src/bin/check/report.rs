@@ -87,6 +87,19 @@ impl Method {
             self.note(8, "no targets in the reported suite");
         }
         for target in &report.targets {
+            // A native counterexample can be fully reproduced before the
+            // follow-up Miri run hits the shared deadline. Preserve both.
+            if target.status == Status::TimedOut
+                && target
+                    .failure
+                    .as_ref()
+                    .is_some_and(|failure| failure.reproduced)
+            {
+                self.failed += 1;
+                self.note(7, "counterexample in the test report");
+                self.note(124, "time limit");
+                continue;
+            }
             match target.status {
                 Status::Verified if kind == WorkspaceMethod::Proof => self.passed += 1,
                 Status::Tested if kind != WorkspaceMethod::Proof => self.passed += 1,
@@ -232,6 +245,19 @@ pub(super) struct Methods {
 }
 
 impl Methods {
+    // A changed file behind cfg or another unresolved declaration is not
+    // necessarily a Cargo root. Never read a path supplied by the patch.
+    pub fn unvisited(&mut self, path: &str) {
+        const WHY: &str = "changed Rust source outside project discovery";
+        for method in [&mut self.proof, &mut self.property] {
+            method.skipped += 1;
+            method.note(8, WHY);
+            method.evidence.push(json!({
+                "path": path, "status": "skipped", "reason": WHY, "elapsed_ms": 0
+            }));
+        }
+    }
+
     fn all(&mut self) -> [&mut Method; 5] {
         [
             &mut self.proof,
@@ -335,6 +361,45 @@ impl Methods {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_miri_timeout_preserves_an_already_reproduced_native_failure() {
+        use verificable::testing::{Failure, Kind, Method as TestMethod, Tester};
+        for reproduced in [true, false] {
+            let mut report = Tester::default()
+                .plan("pub unsafe fn inc(n:i8)->i8{n+1}", None)
+                .unwrap();
+            report.error = Some(Error::Timeout("miri"));
+            let target = &mut report.targets[0];
+            target.status = Status::TimedOut;
+            target.failure = Some(Failure {
+                kind: Kind::FunctionPanicked,
+                method: TestMethod::Pbt,
+                message: "attempt to add with overflow".into(),
+                input: vec![("n".into(), "127".into())],
+                result: None,
+                order: Vec::new(),
+                replay: "v1-fe01".into(),
+                shrunk: false,
+                reproduced,
+            });
+            let mut method = Method::default();
+            method.record(
+                WorkspaceMethod::Property,
+                Path::new("src/lib.rs"),
+                report,
+                Duration::from_secs(1),
+            );
+            method.finish("property");
+            assert!(method.timed_out);
+            assert_eq!(method.evidence[0]["exit_code"], 124);
+            assert_eq!(method.exit_code, if reproduced { 7 } else { 124 });
+            assert_eq!(
+                (method.failed, method.incomplete),
+                if reproduced { (1, 0) } else { (0, 1) }
+            );
+        }
+    }
 
     #[test]
     fn a_later_timeout_cannot_erase_a_counterexample_or_a_missed_edit() {

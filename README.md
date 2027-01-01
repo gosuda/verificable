@@ -2580,7 +2580,10 @@ The default covers all members and shares 2,700 seconds across the run.
 Source checks include callers in the same file and expand to the file
 when changed lines fall outside functions. They do not infer callers in
 other files. The Cargo baseline and registered scenarios still cover all
-members. Use the whole workspace for changes to dependencies or deletions.
+members. A changed Rust file under `src/` that discovery cannot reach
+counts as a skipped file in both proof and property results. Check the
+path in each method's evidence. Use the whole workspace for changes to
+dependencies or deletions.
 
 If the initial workspace tests fail, the command stops. A later open
 proof or missing proof tool leaves the other methods free to run within
@@ -2596,6 +2599,8 @@ within each method. A caught mutation counts as a pass. A missed edit
 or a failing test takes priority (7), followed by timeout (124), tool
 error (3), invalid input (2), open goals (1), incomplete or skipped
 work (8), then tested (6). A tested result never earns exit 0.
+If Miri times out after a native test reproduced a failure, the method
+keeps the failure and sets `timed_out`.
 The combined report never claims to have proved the workspace.
 
 In the [registered example](https://github.com/gosuda/verificable/blob/v0.7.0/ci/check_registered.py),

@@ -187,6 +187,41 @@ fn a_counterexample_survives_a_missing_prover_and_does_not_skip_the_campaigns() 
 
 #[cfg(unix)]
 #[test]
+fn a_changed_conditional_module_cannot_disappear_from_a_partial_check() {
+    let p = Project::new(
+        "#[cfg(unix)] pub mod platform;\npub mod plain;\n#[test] fn t(){ assert_eq!(plain::id(1),1); }\n",
+    );
+    let diff = p.dir.path().join("proposal.diff");
+    let mut patch = String::new();
+    for (name, line) in [
+        ("platform", "pub fn inc(n:i8)->i8 { n+1 }"),
+        ("plain", "pub fn id(n:i8)->i8 { n }"),
+    ] {
+        let path = format!("src/{name}.rs");
+        fs::write(p.root.join(&path), format!("{line}\n")).unwrap();
+        patch.push_str(&format!(
+            "--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-old\n+{line}\n"
+        ));
+    }
+    fs::write(&diff, patch).unwrap();
+    let data = report(p.without_proof_tools().arg("--in-diff").arg(&diff), 8);
+    let methods = &data["methods"];
+    assert_eq!(methods["property"]["passed"], 1, "{methods}");
+    for method in ["proof", "property"] {
+        let m = &methods[method];
+        assert_eq!(m["skipped"], 1, "{m}");
+        let row = m["evidence"].as_array().unwrap().last().unwrap();
+        assert_eq!(row["path"], "src/platform.rs");
+        assert_eq!(row["status"], "skipped");
+        assert_eq!(
+            row["reason"],
+            "changed Rust source outside project discovery"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn a_changed_helper_includes_callers_across_the_same_file_in_a_non_default_member() {
     let p = Project::new("pub fn other(n:u8)->u8{ n }\n");
     fs::write(p.root.join("Cargo.toml"),"[package]\nname='sample'\nversion='0.1.0'\nedition='2021'\n[workspace]\nmembers=['sub']\ndefault-members=['.']\n").unwrap();

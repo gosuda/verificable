@@ -156,7 +156,18 @@ impl Tester {
                 } else if method == Proof && !whole {
                     // A selected caller's original proof includes the full
                     // transitive closure, even if its helpers did not change.
-                    for f in selected {
+                    for (i, f) in selected.into_iter().enumerate() {
+                        if start.elapsed() >= self.verifier.timeout {
+                            // Previous roots have already emitted their own evidence.
+                            report.targets.drain(..i);
+                            report.error = Some(Error::Timeout("project"));
+                            for t in &mut report.targets {
+                                t.status = Status::TimedOut;
+                                t.reason = Some("no time left in the shared budget".into());
+                            }
+                            record(Proof, path, report, Duration::ZERO);
+                            break;
+                        }
                         let began = Instant::now();
                         let mut result =
                             tester.test_file(&text, &file, Some(&f.name), start, false)?;

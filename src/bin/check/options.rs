@@ -142,17 +142,29 @@ impl Options {
         }
     }
 
-    pub fn select(&self, path: &Path, text: &str) -> Result<Option<BTreeSet<usize>>, Error> {
+    pub fn changed_sources(&self) -> BTreeSet<&str> {
+        self.diff
+            .iter()
+            .flat_map(|d| d.changes.keys())
+            .map(String::as_str)
+            .filter(|p| p.ends_with(".rs") && p.split('/').any(|part| part == "src"))
+            .collect()
+    }
+
+    pub fn select(
+        &self,
+        path: &Path,
+        text: &str,
+        pending: &mut BTreeSet<&str>,
+    ) -> Result<Option<BTreeSet<usize>>, Error> {
         let Some(diff) = &self.diff else {
             return Ok(None);
         };
         let path = path
             .to_str()
             .ok_or_else(|| Error::Input("expected a UTF-8 source path".into()))?;
-        let Some(lines) = diff
-            .changes
-            .get(&path.replace(std::path::MAIN_SEPARATOR, "/"))
-        else {
+        let path = path.replace(std::path::MAIN_SEPARATOR, "/");
+        let Some(lines) = diff.changes.get(&path) else {
             return Ok(Some(BTreeSet::new()));
         };
         if !matches_source(lines, text) {
@@ -160,6 +172,7 @@ impl Options {
                 "patch does not match the current source".into(),
             ));
         }
+        pending.remove(path.as_str());
         Ok(Some(lines.keys().copied().collect()))
     }
 
