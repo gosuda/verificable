@@ -49,12 +49,18 @@ the repeat. The table above uses only the first collection.
 
 ## Inspect the evidence
 
-Run these commands from the repository root with Python 3.10 or newer and
-`patch`. They work offline without Lean, Cargo or third-party Python packages.
-The checker rejects changes to pinned inputs. For a later revision, use the
-`git archive` and `cp` steps below and run the checks from that archive.
+Use Python 3.10 or newer and `patch`. The checker rejects changes to pinned
+inputs. In a checkout with the benchmark's base commit, prepare the small
+set of original files in a temporary directory. The following commands work
+offline without Lean, Cargo or third-party Python packages.
 
 ```sh
+work=$(mktemp -d)
+git archive 8ba22e10e3b30c829585f93a29449095299ed982 \
+  lean cases/packet.rs demo/grid/grid.rs ci/controls.sh ci/heuristics.patch | tar -x -C "$work"
+mkdir "$work/benchmarks"
+cp -R benchmarks/order "$work/benchmarks/"
+cd "$work"
 python3 -B benchmarks/order/check.py
 python3 -B benchmarks/order/check.py --trace spare_capacity/5
 python3 -B benchmarks/order/check.py --pairs

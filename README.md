@@ -4115,6 +4115,15 @@ with `clip_nlinarith` in the fixed order and with `nlinarith` in Verificable.
 The extra combinations prove two more of these contracts. This comparison
 does not measure full Vermilion with SMT or establish a speedup.
 
+A [separate experiment](https://github.com/gosuda/verificable/tree/v0.8.0/benchmarks/order)
+kept the tactics and budgets fixed and changed only their order. Across
+388 paired goals in four rounds, both orders replayed the same five
+tuning contracts and two of three held-out contracts. Goal 7 of
+`square_growth` stayed open. Adaptive ordering used 9.4% fewer Lean
+heartbeats on the tuning set and 1.2% more on the held-out set
+(1.3% more after a clean rebuild). This small sample shows why fewer
+tactic attempts need not mean less work.
+
 ## Evidence
 
 The earlier packet example required only a larger result for `increment`.
