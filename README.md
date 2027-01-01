@@ -392,10 +392,14 @@ tests and proofs. Report the policy, confirmed counterexamples, test
 results, proved claims and remaining uncertainties separately.
 ```
 
-**Agent** — Three refunds of 3,333 won leave one won unpaid. Which
+**Agent**
+
+Three refunds of 3,333 won leave one won unpaid. Which
 return gets it? What if someone requests zero items or too many?
 
-**Merchant** — Round down the **cumulative** refund after each return.
+**Merchant**
+
+Round down the **cumulative** refund after each return.
 For `k` items returned so far, it is `floor(paid × k / purchased)`.
 Pay the difference from the previous total. The last return must bring
 the total to exactly what the shopper paid. Reject invalid requests
