@@ -688,9 +688,34 @@ impl Program {
 
     /// Compile it with the user's Cargo and return the executable.
     pub fn compile(&self, runner: &Runner<'_>) -> Result<PathBuf, Error> {
+        self.build(runner, "test-build", &["build", "--locked", "--offline"])
+    }
+
+    /// Instrument only the binary crate, leaving its runtime and dependencies
+    /// on the ordinary build path. A failed coverage build can retry that path.
+    pub fn instrument(&self, runner: &Runner<'_>) -> Result<PathBuf, Error> {
+        self.build(
+            runner,
+            "coverage-build",
+            &[
+                "rustc",
+                "--locked",
+                "--offline",
+                "--",
+                "-C",
+                "instrument-coverage",
+            ],
+        )
+    }
+
+    fn build(
+        &self,
+        runner: &Runner<'_>,
+        stage: &'static str,
+        arguments: &[&str],
+    ) -> Result<PathBuf, Error> {
         let dir = self.dir(runner);
-        let arguments = ["build", "--locked", "--offline"];
-        runner.run(&dir, "test-build", "cargo", &arguments)?;
+        runner.run(&dir, stage, "cargo", arguments)?;
         let binary = format!("target/debug/{NAME}{}", std::env::consts::EXE_SUFFIX);
         let program = dir.join(binary);
         if !program.is_file() {

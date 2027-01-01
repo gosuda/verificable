@@ -36,6 +36,8 @@ pub(super) struct Executable<'a> {
     pub seed: u64,
     /// Length of the user's file. Later lines hold generated checks.
     pub lines: usize,
+    /// Present only when measuring native exploration in this program.
+    pub coverage: Option<super::coverage::Build<'a>>,
     /// Why Miri cannot run, or None when it can.
     pub miri: OnceCell<Option<String>>,
 }

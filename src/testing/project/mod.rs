@@ -55,12 +55,18 @@ impl Tester {
         }
         let dir = canonical(directory)?;
         let replay = options.replay.as_deref().map(Replay::decode).transpose()?;
-        let reusable =
-            replay.is_none() && self.replay.is_none() && self.verifier.reuse_dependencies;
+        let reusable = replay.is_none()
+            && self.replay.is_none()
+            && !self.coverage
+            && self.verifier.reuse_dependencies;
         let (project, snapshot) = crate::incremental::automatic(reusable, || {
             self.verifier.workspace(start, |runner| {
                 let project = cargo::roots(&dir, runner)?;
-                let snapshot = dst::snapshot(runner, &project.suites, self, &options);
+                let snapshot = if self.coverage {
+                    None
+                } else {
+                    dst::snapshot(runner, &project.suites, self, &options)
+                };
                 Ok((project, snapshot))
             })
         })?;
@@ -85,9 +91,12 @@ impl Tester {
                 .strip_prefix(&here)
                 .unwrap_or(&suite.path)
                 .to_owned();
-            let report = crate::incremental::automatic(reusable, || {
+            let mut report = crate::incremental::automatic(reusable, || {
                 suite.run(self, start, &options, replay.as_ref(), snapshot.as_ref())
             });
+            if self.coverage {
+                report.exclude_coverage("registered scenarios are outside native file coverage");
+            }
             (path, report)
         });
         let sources = files.into_iter().map(move |source| {
@@ -121,11 +130,15 @@ impl Tester {
                     targets: Vec::new(),
                     error: other.err(),
                     file_verified: false,
+                    code_coverage: None,
                 },
             };
             if start.elapsed() >= tester.verifier.timeout && report.exit_code() != 124 {
                 report.error = Some(Error::Timeout("project"));
                 report.file_verified = false;
+            }
+            if tester.coverage && report.code_coverage.is_none() {
+                report.finish_coverage();
             }
             (path, report)
         });

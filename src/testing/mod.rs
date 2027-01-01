@@ -32,6 +32,7 @@ mod calls;
 pub mod cases;
 mod contract;
 pub mod corpus;
+mod coverage;
 pub mod dst;
 mod edition;
 mod execute;
@@ -75,6 +76,7 @@ mod harness {
 }
 
 pub use calls::{CallFailure, CallObservation, CallTestReport};
+pub use coverage::CodeCoverage;
 pub use generation::Generation;
 pub use report::{
     Class, Edition, Failure, Kind, Method, MethodRun, MethodStatus, Status, TestReport, TestTarget,
@@ -106,6 +108,9 @@ pub struct Tester {
     pub replay: Option<String>,
     /// Prove the functions that Lean can check, after the tests pass.
     pub prove: bool,
+    /// Measure native generated inputs using the active compiler's LLVM tools.
+    /// Excludes Miri, replays, shrinking, call guards and registered scenarios.
+    pub coverage: bool,
     /// Time limit, workspace and verbosity, with the same meaning as for proofs.
     pub verifier: Verifier,
 }
@@ -119,6 +124,7 @@ impl Default for Tester {
             edition: Edition::default(),
             replay: None,
             prove: false,
+            coverage: false,
             verifier: Verifier::default(),
         }
     }
@@ -200,6 +206,7 @@ impl Tester {
                 .collect(),
             error: None,
             file_verified: false,
+            code_coverage: None,
         };
         Ok((report, selected))
     }
@@ -262,6 +269,7 @@ impl Tester {
         sample: bool,
     ) -> Result<TestReport, Error> {
         let reusable = self.replay.is_none()
+            && !self.coverage
             && self.verifier.keep.is_none()
             && self.verifier.reuse_dependencies;
         crate::incremental::automatic(reusable, || {
@@ -309,6 +317,13 @@ impl Tester {
                     &mut report,
                     &provable,
                 );
+            }
+            if self.coverage {
+                if self.replay.is_some() {
+                    report.exclude_coverage("replay does not generate inputs");
+                } else {
+                    report.finish_coverage();
+                }
             }
             Ok(report)
         })
