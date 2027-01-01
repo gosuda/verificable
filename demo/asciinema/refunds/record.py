@@ -1,6 +1,8 @@
 """Build an edited, output-only asciicast from fresh refund checks."""
 import argparse
+import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -21,7 +23,8 @@ def check(ok, reason):
 
 
 def run(*args, expect=0):
-    result = subprocess.run(args, cwd=ROOT, stdout=subprocess.PIPE, text=True)
+    result = subprocess.run(args, cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8",
+                            env=dict(os.environ, VERIFICABLE_INCREMENTAL="off"))
     check(result.returncode == expect, f"{args[0]} exited {result.returncode}, expected {expect}")
     return result.stdout
 
@@ -146,7 +149,18 @@ def make_cast(goals, calls, runs, start, amount, trace, stats):
     def show(at, data):
         events.append([at, "o", data])
 
-    body = page(1, "Rust threads")
+    check(trace[2][1:3] == (start, start), "Both buyers must read the starting balance")
+    body = page(1, "First failing schedule / split")
+    body += line(4, f"Two {won(amount)} requests. Both read {won(start)}.", CYAN)
+    body += line(6, f"{'Step':<9}{'A read':>10}{'B read':>10}{'Balance':>10}{'Approved':>11}", MUTED)
+    for i, (step, a, b, left, paid) in enumerate(trace):
+        row = f"{step:<9}{won(a):>10}{won(b):>10}{won(left):>10}{won(paid):>11}"
+        body += line(7 + i, row, RED if paid > start else FG)
+        if i >= 2:
+            show(2 * (i - 2), body)
+            body = ""
+
+    body = page(2, "Rust threads")
     body += line(4, f"Two {won(amount)} requests. One {won(start)} balance.")
     body += line(6, f"{'Update':<18}{'Balance':>9}{'Approved':>12}{'Total':>11}", MUTED)
     for y, name in enumerate(("Mutex", "CAS", "Broken load/store"), 7):
@@ -154,24 +168,16 @@ def make_cast(goals, calls, runs, start, amount, trace, stats):
         label = "Split load/store" if name == "Broken load/store" else name
         body += line(y, f"{label:<18}{won(left):>9}{count:>10}/{total}{won(count * size):>11}",
                      RED if count == 2 else FG)
-    show(0, body + line(11, "The balance alone hides the double refund.", GOLD))
+    show(7, body + line(11, "The balance alone hides the double refund.", GOLD))
 
-    body = page(2, "Lean + property tests")
+    body = page(3, "Lean + property tests")
     body += line(4, "Lean    Rust contract and model proofs", CYAN)
     body += line(5, f"        next_balance  {goals} goals closed")
     body += line(6, "        Model         CAS and mutex conserve funds")
     body += line(8, "PBT     One Rust call at a time", CYAN)
     for y, (name, count) in enumerate(calls.items(), 9):
         body += line(y, f"        {name:<14}{count:,} inputs passed")
-    show(5, body + line(12, "What happens when the requests overlap?", GOLD))
-
-    body = page(3, "DST / replay first.json")
-    body += line(4, "Split load/store   /   First failing schedule", CYAN)
-    body += line(6, f"{'Step':<9}{'A read':>10}{'B read':>10}{'Balance':>10}{'Approved':>11}", MUTED)
-    for i, (step, a, b, left, paid) in enumerate(trace):
-        row = f"{step:<9}{won(a):>10}{won(b):>10}{won(left):>10}{won(paid):>11}"
-        show(11 + i, body + line(7 + i, row, RED if paid > start else FG))
-        body = ""
+    show(12, body + line(12, "What happens when the requests overlap?", GOLD))
 
     body = page(4, "DST / all schedules")
     body += line(4, "How many schedules approved both refunds?", CYAN)
@@ -189,28 +195,39 @@ def make_cast(goals, calls, runs, start, amount, trace, stats):
                    for event in events).encode()
 
 
+def checksums(cast, gif):
+    return (f"{hashlib.sha256(cast).hexdigest()}  refunds.cast\n"
+            f"{hashlib.sha256(gif).hexdigest()}  refunds.gif\n")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check", action="store_true", help="Compare the cast without writing")
+    parser.add_argument("--check", action="store_true", help="Check both assets without rendering")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         goals, calls, runs = rust_checks(work)
         data = make_cast(goals, calls, runs, *simulation(work, runs))
-        cast = HERE / "refunds.cast"
+        cast, gif, sums = HERE / "refunds.cast", HERE / "refunds.gif", HERE / "SHA256SUMS"
         if args.check:
-            check(cast.read_bytes() == data, "The cast differs from the current results")
+            check(cast.read_bytes().replace(b"\r\n", b"\n") == data,
+                  "The cast differs from the current results")
+            check(sums.read_text(encoding="utf-8") == checksums(data, gif.read_bytes()),
+                  "The recording differs from SHA256SUMS")
             print("The checked-in cast matches the fresh runs.")
             return
-        source, preview = work / cast.name, work / "refunds.gif"
+        source, preview = work / cast.name, work / gif.name
         source.write_bytes(data)
         # Hold the summary until the cursor is restored. Omit that last cursor-only frame.
         run("agg", "--font-family", "Menlo,DejaVu Sans Mono", "--font-size", "28",
             "--line-height", "1.3", "--idle-time-limit", "10", "--select", f"..{SECONDS - 1}",
             "--last-frame-duration", str(SECONDS - SUMMARY_AT),
             source, preview)
+        image = preview.read_bytes()
+        check(image.startswith(b"GIF89a"), "Expected an animated GIF")
         cast.write_bytes(data)
-        (HERE / preview.name).write_bytes(preview.read_bytes())
+        gif.write_bytes(image)
+        sums.write_bytes(checksums(data, image).encode())
 
 
 if __name__ == "__main__":
