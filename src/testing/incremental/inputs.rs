@@ -1,24 +1,28 @@
-//! program::module pools literal hints across a compiled batch. A cache
-//! hit must never change the candidates for a remaining function. Group
-//! enumerations freely and sample together only with identical hints.
+//! A direct test depends on its retained definitions and, when sampling,
+//! the literal hints supplied by the whole direct program.
 use super::super::{
     Generation, Method, MethodRun, MethodStatus, TestTarget, Tester,
     analyze::{File, Function, Plan},
     generation::{Kind, plan::probes},
     mentions::Mentions,
-    types::Pass,
+    program::Hints,
+    types::{Pass, Types},
 };
 use crate::incremental::Key;
-use proc_macro2::{TokenStream, TokenTree};
-use std::collections::BTreeSet;
 use syn::{FnArg, Item, ReturnType, Type};
 
-#[derive(Eq, Ord, PartialEq, PartialOrd)]
-pub(super) enum Batch<'a> {
-    Bypass,
-    Enumerate,
-    Sample(BTreeSet<&'a str>),
-    Separate(&'a str),
+// Even a primitive spelling can refer to a user type such as `type i32 = String`.
+fn width(name: &str, types: &Types) -> Option<u32> {
+    if types.declared.contains(name) || types.imports.contains_key(name) {
+        return None;
+    }
+    if name == "bool" {
+        return Some(1);
+    }
+    match Kind::integer(name)? {
+        Kind::Unsigned(bits) | Kind::Signed(bits) => Some(bits),
+        _ => None,
+    }
 }
 
 // The direct runner enumerates at most 2^16 choices. For scalar inputs
@@ -31,19 +35,12 @@ pub(super) struct Domain {
 }
 
 impl Domain {
-    fn new(plan: &Plan, cases: u64) -> Self {
+    fn new(plan: &Plan, cases: u64, types: &Types) -> Self {
         let bits = plan.params.iter().try_fold(0u32, |bits, p| {
             if p.pass != Pass::Value {
                 return None;
             }
-            let width = match p.storage.as_str() {
-                "bool" => 1,
-                t => match Kind::integer(t)? {
-                    Kind::Unsigned(bits) | Kind::Signed(bits) => bits,
-                    _ => return None,
-                },
-            };
-            bits.checked_add(width)
+            bits.checked_add(width(&p.storage, types)?)
         });
         let probes = plan.generation.as_ref().map_or(0, |p| {
             if p.kinds.iter().all(|k| *k == Kind::Other) {
@@ -80,19 +77,18 @@ impl Domain {
 struct Source<'a> {
     text: &'a str,
     scalar: bool,
-    literals: BTreeSet<String>,
-    parts: bool,
 }
 
 pub(super) struct Inputs<'a> {
     options: Key,
     whole: Key,
     cases: u64,
+    types: &'a Types,
     items: Vec<Option<Source<'a>>>,
 }
 
 impl<'a> Inputs<'a> {
-    pub fn new(tester: &Tester, source: &'a str, file: &File, sample: bool) -> Option<Self> {
+    pub fn new(tester: &Tester, source: &'a str, file: &'a File, sample: bool) -> Option<Self> {
         if tester.replay.is_some()
             || tester.verifier.keep.is_some()
             || !tester.verifier.reuse_dependencies
@@ -135,17 +131,12 @@ impl<'a> Inputs<'a> {
             .enumerate()
             .map(|(i, item)| {
                 let text = original.get(file.items[i].clone())?;
-                let tokens: TokenStream = text.parse().ok()?;
-                if !closed(&Mentions::new(tokens.clone())) {
+                if !closed(&Mentions::new(text.parse().ok()?)) {
                     return None;
                 }
-                let mut hints = BTreeSet::new();
-                literals(tokens, &mut hints);
                 Some(Source {
                     text,
-                    scalar: scalar(item),
-                    literals: hints,
-                    parts: !file.parts[i].is_empty(),
+                    scalar: scalar(item, &file.types),
                 })
             })
             .collect();
@@ -153,15 +144,17 @@ impl<'a> Inputs<'a> {
             options,
             whole,
             cases: tester.cases as u64,
+            types: &file.types,
             items,
         })
     }
 
-    pub fn request<'b>(
-        &'b self,
-        function: &'b Function,
+    pub fn request(
+        &self,
+        function: &Function,
         target: &TestTarget,
-    ) -> Option<(Key, Batch<'b>, Domain)> {
+        hints: &Hints,
+    ) -> Option<(Key, Domain)> {
         let plan = function.plan.as_ref().ok()?;
         let [run] = target.methods.as_slice() else {
             return None;
@@ -182,13 +175,9 @@ impl<'a> Inputs<'a> {
         // Read original bytes, including contracts stripped from file.text.
         let mut key = self.options.clone();
         let mut narrow = true;
-        let mut parts = false;
-        let mut hints = BTreeSet::new();
         for &i in plan.kept.keys() {
             let item = self.items.get(i)?.as_ref()?;
             narrow &= item.scalar;
-            parts |= item.parts;
-            hints.extend(item.literals.iter().map(String::as_str));
             key.add(item.text);
         }
         if !narrow {
@@ -203,26 +192,26 @@ impl<'a> Inputs<'a> {
             .add(format!("{:?}", target.classes))
             .add(run.method.as_str());
 
-        let domain = Domain::new(plan, self.cases);
-        let batch = if domain.enumerates() && narrow {
-            Batch::Enumerate
-        } else if parts {
-            // Only some methods of the impl contribute hints.
-            Batch::Separate(&function.name)
-        } else {
-            Batch::Sample(hints)
-        };
-        Some((key, batch, domain))
+        let domain = Domain::new(plan, self.cases, self.types);
+        // Enumeration never consults the sampler. Integer and boolean
+        // arguments cannot draw from the text table.
+        if !domain.enumerates() {
+            key.add("sample").add(format!("{:?}", hints.numbers));
+            if domain.bits.is_none() {
+                key.add(format!("{:?}", hints.texts));
+            }
+        }
+        Some((key, domain))
     }
 }
 
-fn scalar(item: &Item) -> bool {
+fn scalar(item: &Item, types: &Types) -> bool {
     let Item::Fn(f) = item else { return false };
     let primitive = |ty: &Type| {
         let Type::Path(t) = ty else { return false };
         t.path
             .get_ident()
-            .is_some_and(|id| id == "bool" || Kind::integer(&id.to_string()).is_some())
+            .is_some_and(|id| width(&id.to_string(), types).is_some())
     };
     f.sig.generics.params.is_empty()
         && f.sig
@@ -233,18 +222,6 @@ fn scalar(item: &Item) -> bool {
             ReturnType::Default => true,
             ReturnType::Type(_, ty) => primitive(ty),
         }
-}
-
-fn literals(tokens: TokenStream, hints: &mut BTreeSet<String>) {
-    for token in tokens {
-        match token {
-            TokenTree::Group(g) => literals(g.stream(), hints),
-            TokenTree::Literal(l) => {
-                hints.insert(l.to_string());
-            }
-            _ => {}
-        }
-    }
 }
 
 // The generated crate admits no dependencies on arbitrary external crates.

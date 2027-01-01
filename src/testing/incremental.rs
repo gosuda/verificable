@@ -7,15 +7,16 @@ mod tests;
 use super::{
     Generation, Method, MethodRun, MethodStatus, Status, TestReport, TestTarget, Tester,
     analyze::{File, Function},
+    program,
 };
 use crate::incremental::{Entry, Method as Check, active};
-use inputs::{Batch, Domain, Inputs};
+use inputs::{Domain, Inputs};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
 
-#[derive(Default)]
 pub(super) struct Work {
-    pub batches: Vec<Vec<usize>>,
+    pub direct: Vec<usize>,
+    pub tasks: Vec<usize>,
+    pub hints: program::Hints,
     pending: Vec<(usize, Entry, Domain)>,
 }
 
@@ -29,23 +30,27 @@ impl Work {
         report: &mut TestReport,
         sample: bool,
     ) -> Self {
+        let (tasks, direct): (Vec<usize>, Vec<usize>) = runnable
+            .iter()
+            .partition(|&&i| selected[i].plan.as_ref().is_ok_and(|p| p.overlap.is_some()));
+        let hints = program::hints(source, file, direct.iter().map(|&i| selected[i]));
+        let mut work = Self {
+            direct,
+            tasks,
+            hints,
+            pending: Vec::new(),
+        };
         if !active() {
-            return Self {
-                batches: vec![runnable],
-                ..Self::default()
-            };
+            return work;
         }
 
         let inputs = Inputs::new(tester, source, file, sample);
-        let mut work = Self::default();
-        let mut groups = BTreeMap::new();
         for i in runnable {
             let target = &mut report.targets[i];
-            let request = inputs.as_ref().and_then(|p| p.request(selected[i], target));
-            let (key, batch, domain) = match request {
-                Some((key, batch, domain)) => (Some(key), batch, Some(domain)),
-                None => (None, Batch::Bypass, None),
-            };
+            let (key, domain) = inputs
+                .as_ref()
+                .and_then(|p| p.request(selected[i], target, &work.hints))
+                .unzip();
             let mut entry = Entry::new(Check::Pbt, &target.name, key);
             if let Some(domain) = domain {
                 if let Some(run) = entry.lookup(|v| decode(v, target, domain)) {
@@ -60,13 +65,14 @@ impl Work {
                 }
                 work.pending.push((i, entry, domain));
             }
-            let group = groups.entry(batch).or_insert_with(|| {
-                work.batches.push(Vec::new());
-                work.batches.len() - 1
-            });
-            work.batches[*group].push(i);
         }
+        work.direct
+            .retain(|&i| report.targets[i].status == Status::Incomplete);
         work
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.direct.is_empty() && self.tasks.is_empty()
     }
 
     pub fn store(&self, report: &TestReport) {

@@ -8,8 +8,30 @@ fn candidate(source: &str) -> Option<(TestTarget, Domain)> {
     let target = report.targets.pop().unwrap();
     assert_eq!(target.status, Status::Incomplete, "{target:?}");
     let inputs = Inputs::new(&tester, source, &file, false)?;
-    let (_, _, domain) = inputs.request(selected[0], &target)?;
+    let hints = program::hints(source, &file, selected.iter().copied());
+    let (_, domain) = inputs.request(selected[0], &target, &hints)?;
     Some((target, domain))
+}
+
+#[test]
+fn hints_include_contracts_and_reachable_methods_only() {
+    let source = concat!(
+        "\u{feff}",
+        r#"struct Limit;
+impl Limit {
+    fn keep(x: i32) -> i32 { let _ = ("", "é", 'é', b'A'); x.min(0xc8) }
+    fn other(x: i32) -> i32 { let _ = "unused"; x.min(999) }
+}
+#[hax_lib::requires(x >= 100)]
+fn subject(x: i32) -> i32 { Limit::keep(x) }"#
+    );
+    let file = analyze::analyze(source).unwrap();
+    let (_, selected) = Tester::default()
+        .prepare(&file, Some("subject"), false)
+        .unwrap();
+    let hints = program::hints(source, &file, selected.into_iter());
+    assert_eq!(hints.numbers, [65, 100, 200]);
+    assert_eq!(hints.texts, ["é"]);
 }
 
 #[test]

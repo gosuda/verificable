@@ -428,20 +428,57 @@ pub(super) struct Program {
 /// Functions by their position in the program.
 type Group<'a> = Vec<(usize, &'a Function, &'a Plan)>;
 
-/// One module with the needed part of the user's file and the checkers.
-fn module(
-    source: &str,
-    file: &File,
-    group: &Group<'_>,
-    numbers: &mut BTreeSet<u64>,
-    texts: &mut BTreeSet<String>,
-) -> Result<String, Error> {
+fn kept<'a>(plans: impl Iterator<Item = &'a Plan>) -> BTreeMap<usize, BTreeSet<usize>> {
     let mut kept = BTreeMap::<usize, BTreeSet<usize>>::new();
-    for (_, _, plan) in group {
+    for plan in plans {
         for (item, parts) in &plan.kept {
             kept.entry(*item).or_default().extend(parts);
         }
     }
+    kept
+}
+
+/// The runtime shares these sorted, bounded hints across both modules.
+/// Collect them before removing any functions satisfied by prior runs.
+pub(super) struct Hints {
+    pub numbers: Vec<u64>,
+    pub texts: Vec<String>,
+}
+
+pub(super) fn hints<'a>(
+    source: &str,
+    file: &File,
+    functions: impl Iterator<Item = &'a Function>,
+) -> Hints {
+    let (mut numbers, mut texts) = (BTreeSet::new(), BTreeSet::new());
+    for (i, wanted) in kept(functions.filter_map(|f| f.plan.as_ref().ok())) {
+        // Read the original text, so literals in contracts count.
+        let range = &file.items[i];
+        let mut text =
+            source.as_bytes()[range.start + file.offset..range.end + file.offset].to_vec();
+        for (j, part) in file.parts[i].iter().enumerate() {
+            if let Piece::Method(part) = part
+                && !wanted.contains(&j)
+            {
+                analyze::blank(&mut text, part.start - range.start..part.end - range.start);
+            }
+        }
+        let text = String::from_utf8(text).unwrap_or_default();
+        literals(text.parse().unwrap_or_default(), &mut numbers, &mut texts);
+    }
+    Hints {
+        numbers: numbers.into_iter().take(256).collect(),
+        texts: texts
+            .into_iter()
+            .filter(|t| !t.is_empty())
+            .take(256)
+            .collect(),
+    }
+}
+
+/// One module with the needed part of the user's file and the checkers.
+fn module(file: &File, group: &Group<'_>) -> Result<String, Error> {
+    let kept = kept(group.iter().map(|(_, _, plan)| *plan));
     let mut bytes = file.text.as_bytes().to_vec();
     let mut imports = String::new();
     for (i, range) in file.items.iter().enumerate() {
@@ -449,15 +486,11 @@ fn module(
             analyze::blank(&mut bytes, range.clone());
             continue;
         };
-        // Read the original text, so literals in contracts count.
-        let mut text =
-            source.as_bytes()[range.start + file.offset..range.end + file.offset].to_vec();
         for (j, part) in file.parts[i].iter().enumerate() {
             match part {
                 Piece::Import(_) => analyze::blank(&mut bytes, range.clone()),
                 Piece::Method(part) if !wanted.contains(&j) => {
                     analyze::blank(&mut bytes, part.clone());
-                    analyze::blank(&mut text, part.start - range.start..part.end - range.start);
                 }
                 Piece::Method(_) => {}
             }
@@ -467,8 +500,6 @@ fn module(
                 let _ = writeln!(imports, "{text}");
             }
         }
-        let text = String::from_utf8(text).unwrap_or_default();
-        literals(text.parse().unwrap_or_default(), numbers, texts);
     }
     let text = String::from_utf8(bytes).map_err(|_| Error::Input("invalid source range".into()))?;
     let declared = kept.keys().filter_map(|&i| file.declares[i].clone());
@@ -488,6 +519,17 @@ pub(super) fn generate(
     flavor: Flavor,
     edition: Edition,
 ) -> Result<Program, Error> {
+    let hints = hints(source, file, functions.iter().copied());
+    generate_with_hints(file, functions, flavor, edition, &hints)
+}
+
+pub(super) fn generate_with_hints(
+    file: &File,
+    functions: &[&Function],
+    flavor: Flavor,
+    edition: Edition,
+    hints: &Hints,
+) -> Result<Program, Error> {
     let all = functions
         .iter()
         .enumerate()
@@ -502,7 +544,6 @@ pub(super) fn generate(
         Flavor::Tokio => "extern crate verificable_tokio as tokio;\n".into(),
         _ => "extern crate verificable_tokio as tokio;\nuse verificable_runtime::tasks;\n".into(),
     };
-    let (mut numbers, mut texts) = (BTreeSet::new(), BTreeSet::new());
     let mut files = Vec::new();
     let mut targets = vec![String::new(); functions.len()];
     for (name, path, lint, group) in [
@@ -534,15 +575,10 @@ pub(super) fn generate(
                  generation: {generation}, shared: &{shared:?} }}, "
             );
         }
-        let text = module(source, file, group, &mut numbers, &mut texts)?;
+        let text = module(file, group)?;
         files.push((path, text));
     }
-    let numbers: Vec<_> = numbers.into_iter().take(256).collect();
-    let texts: Vec<_> = texts
-        .into_iter()
-        .filter(|t| !t.is_empty())
-        .take(256)
-        .collect();
+    let Hints { numbers, texts } = hints;
     let lines = file.text.lines().count();
     // Every path to std or tokio in the user's file now leads to the
     // replacements, also through aliases, macros and core.
