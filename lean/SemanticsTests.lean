@@ -99,6 +99,24 @@ example : Eval (w := .U8) (.bin .bne (.not (.bool false)) (.bool false)) (.ok tr
 example : Eval (.bin .bne (.bool true) (.not panicTest)) .panic := eval_exec _
 example : Eval (.bin .beq panicTest (.bool false)) .panic := eval_exec _
 
+-- Check all four Boolean pairs against the order on 0 and 1.
+example (x y : Bool) :
+    Eval (w := .U8) (.bin .blt (.bool x) (.bool y)) (.ok (decide (x.toNat < y.toNat))) ∧
+    Eval (w := .U8) (.bin .ble (.bool x) (.bool y)) (.ok (decide (x.toNat ≤ y.toNat))) ∧
+    Eval (w := .U8) (.bin .bgt (.bool x) (.bool y)) (.ok (decide (x.toNat > y.toNat))) ∧
+    Eval (w := .U8) (.bin .bge (.bool x) (.bool y)) (.ok (decide (x.toNat ≥ y.toNat))) := by
+  cases x <;> cases y <;> exact ⟨eval_exec _, eval_exec _, eval_exec _, eval_exec _⟩
+
+-- Even when the left value determines the comparison, the right side runs.
+example : Eval (.bin .blt (.bool true) panicTest) .panic := eval_exec _
+example : Eval (.bin .ble (.bool false) panicTest) .panic := eval_exec _
+example : Eval (.bin .bgt (.bool false) panicTest) .panic := eval_exec _
+example : Eval (.bin .bge (.bool true) panicTest) .panic := eval_exec _
+
+example (x : Bool) :
+    Eval (.bin .eq (.ite (.bool x) (.uint 1#u8) (.uint 0#u8)) (.uint 1#u8)) (.ok x) := by
+  cases x <;> exact eval_exec _
+
 end Verificable.Semantics.PacketTests
 
 -- The audit must insist on the actual arity and the actual guard.

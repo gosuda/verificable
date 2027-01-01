@@ -2,6 +2,7 @@
 //! by hax, the symbolic interpreter, or the postcondition normalizer.
 //! Every variable occurrence becomes a positional value in a closed term.
 use crate::{Mode, input::Target};
+use syn::visit::Visit;
 use syn::{BinOp, Block, Expr, FnArg, ItemFn, Lit, Pat, ReturnType, Stmt, Type, UnOp};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,6 +61,24 @@ fn tail(block: &Block) -> Option<&Expr> {
     }
 }
 
+fn word_width(name: &str) -> Option<u32> {
+    match name {
+        "u8" => Some(8),
+        "u16" => Some(16),
+        "u32" => Some(32),
+        "u64" => Some(64),
+        _ => None,
+    }
+}
+
+impl Visit<'_> for Context {
+    fn visit_lit_int(&mut self, lit: &syn::LitInt) {
+        if self.width.is_none() {
+            self.width = word_width(lit.suffix());
+        }
+    }
+}
+
 impl Context {
     fn scalar(&mut self, ty: &Type) -> Option<Kind> {
         let Type::Path(path) = ty else { return None };
@@ -68,13 +87,19 @@ impl Context {
         }
         let bits = match path.path.get_ident()?.to_string().as_str() {
             "bool" => return Some(Kind::Bool),
-            "u8" => 8,
-            "u16" => 16,
-            "u32" => 32,
-            "u64" => 64,
-            _ => return None,
+            name => word_width(name)?,
         };
         (*self.width.get_or_insert(bits) == bits).then_some(Kind::Word)
+    }
+
+    fn read_root(&mut self, expr: &Expr) -> Option<Term> {
+        // In (if x { 1 } else { 0 }) == 1u16 the first suffix comes last.
+        // It sets the tree's width. `read` still checks every suffix and
+        // requires a typed operand in each integer comparison.
+        if self.width.is_none() {
+            self.visit_expr(expr);
+        }
+        self.read(expr)
     }
 
     fn read(&self, expr: &Expr) -> Option<Term> {
@@ -91,7 +116,7 @@ impl Context {
                     let bits = self.width?;
                     let kind = if n.suffix().is_empty() {
                         Literal
-                    } else if n.suffix() == format!("u{bits}") {
+                    } else if word_width(n.suffix()) == Some(bits) {
                         Word
                     } else {
                         return None;
@@ -131,6 +156,10 @@ impl Context {
                     (Or(_), Bool) => (Bool, "or"),
                     (Eq(_), Bool) => (Bool, "bin .beq"),
                     (Ne(_), Bool) => (Bool, "bin .bne"),
+                    (Lt(_), Bool) => (Bool, "bin .blt"),
+                    (Le(_), Bool) => (Bool, "bin .ble"),
+                    (Gt(_), Bool) => (Bool, "bin .bgt"),
+                    (Ge(_), Bool) => (Bool, "bin .bge"),
                     (Eq(_), Word) => (Bool, "bin .eq"),
                     (Ne(_), Word) => (Bool, "bin .ne"),
                     (Lt(_), Word) => (Bool, "bin .lt"),
@@ -151,8 +180,8 @@ impl Context {
         Some(term)
     }
 
-    fn predicate(&self, expr: &Expr) -> Option<String> {
-        match self.read(expr)? {
+    fn predicate(&mut self, expr: &Expr) -> Option<String> {
+        match self.read_root(expr)? {
             Term(Kind::Bool, term) => Some(term),
             _ => None,
         }
@@ -183,7 +212,7 @@ impl Function {
             return None;
         };
         let result = ctx.scalar(ty)?;
-        let Term(actual, body) = ctx.read(tail(&f.block)?)?;
+        let Term(actual, body) = ctx.read_root(tail(&f.block)?)?;
         actual.same(result)?;
         let mut pre = None;
         let mut post = None;

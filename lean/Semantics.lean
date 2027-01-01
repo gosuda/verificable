@@ -24,6 +24,10 @@ inductive Bin (w : UScalarTy) : Type → Type → Type where
   | ge : Bin w (UScalar w) Bool
   | beq : Bin w Bool Bool
   | bne : Bin w Bool Bool
+  | blt : Bin w Bool Bool
+  | ble : Bin w Bool Bool
+  | bgt : Bin w Bool Bool
+  | bge : Bin w Bool Bool
 
 /-- One width per function. A leaf holds a typed literal or the value of a
     Rust binder. Quantifying over those binders covers every substitution. -/
@@ -79,6 +83,11 @@ inductive Computes {w : UScalarTy} :
   | ge {x y : UScalar w} : Computes .ge x y (.ok (decide (x.val ≥ y.val)))
   | beq {x y : Bool} : Computes .beq x y (.ok (decide (x = y)))
   | bne {x y : Bool} : Computes .bne x y (.ok (decide (x ≠ y)))
+  -- Rust orders false before true. Both operands are already values.
+  | blt {x y : Bool} : Computes .blt x y (.ok (!x && y))
+  | ble {x y : Bool} : Computes .ble x y (.ok (!x || y))
+  | bgt {x y : Bool} : Computes .bgt x y (.ok (x && !y))
+  | bge {x y : Bool} : Computes .bge x y (.ok (x || !y))
 
 /-- Left-to-right evaluation. A right operand needs a successful left
     operand. A branch or short-circuit rule only needs the selected arm. -/
@@ -136,6 +145,10 @@ def Bin.exec : {α β : Type} → Bin w α β → α → α → Outcome β
   | _, _, .ge, x, y => .ok (decide (x.val ≥ y.val))
   | _, _, .beq, x, y => .ok (decide (x = y))
   | _, _, .bne, x, y => .ok (decide (x ≠ y))
+  | _, _, .blt, x, y => .ok (!x && y)
+  | _, _, .ble, x, y => .ok (!x || y)
+  | _, _, .bgt, x, y => .ok (x && !y)
+  | _, _, .bge, x, y => .ok (x || !y)
 
 def exec : {α : Type} → Expr w α → Outcome α
   | _, .uint x => .ok x
@@ -257,6 +270,10 @@ def Bin.compile : {α β : Type} → Bin w α β → α → α → RustM β
   | _, _, .ge, x, y => .ok (decide (x ≥ y))
   | _, _, .beq, x, y => .ok (decide (x = y))
   | _, _, .bne, x, y => .ok (x != y)
+  | _, _, .blt, x, y => .ok (decide (x < y))
+  | _, _, .ble, x, y => .ok (decide (x ≤ y))
+  | _, _, .bgt, x, y => .ok (decide (x > y))
+  | _, _, .bge, x, y => .ok (decide (x ≥ y))
 
 def compile : {α : Type} → Expr w α → RustM α
   | _, .uint x => .ok x
@@ -301,6 +318,8 @@ theorem Computes.compile_eq {op : Bin w α β} {x y : α} {o : Outcome β}
     apply congrArg RustM.ok
     apply Bool.eq_iff_iff.mpr
     simp
+  | @blt x y | @ble x y | @bgt x y | @bge x y =>
+    cases x <;> cases y <;> rfl
   | _ => rfl
 
 theorem complement_eq (x : UScalar w) : Source.complement x = complement x := by

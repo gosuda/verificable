@@ -102,6 +102,101 @@ fn all_supported_widths_and_checked_operators_have_distinct_constructors() {
 }
 
 #[test]
+fn boolean_order_uses_strict_comparisons_in_bodies_and_contracts() {
+    for (op, name) in [("<", "blt"), ("<=", "ble"), (">", "bgt"), (">=", "bge")] {
+        let generated = generate(&format!(
+            "#[hax_lib::requires(x < 255 && a {op} b)]
+             #[hax_lib::ensures(|r| r == (a {op} b))]
+             fn cmp(x:u8,a:bool,b:bool)->bool{{a {op} b}}"
+        ));
+        assert_eq!(generated.names, ["cmp"]);
+        let comparison = format!("(.bin .{name} (.bool v1) (.bool v2))");
+        assert_eq!(generated.source.matches(&comparison).count(), 3);
+        assert!(
+            generated
+                .source
+                .contains(&format!("(.bin .beq (.bool ret) {comparison})"))
+        );
+        assert!(generated.audit.contains("Eval (pre v0 v1 v2) (.ok true)"));
+    }
+}
+
+#[test]
+fn a_boolean_signature_can_get_one_width_from_any_expression() {
+    for bits in [8, 16, 32, 64] {
+        for expr in [
+            format!("(if x{{1u{bits}}}else{{0u{bits}}})==1u{bits}"),
+            format!("(if x{{0x1}}else{{0u{bits}}})==1"),
+            format!("(if x{{1}}else{{0}})==1u{bits}"),
+        ] {
+            for source in [
+                format!("fn bit(x:bool)->bool{{{expr}}}"),
+                format!(
+                    "#[hax_lib::requires({expr})] #[hax_lib::ensures(|r| r)] fn bit(x:bool)->bool{{x}}"
+                ),
+                format!("#[hax_lib::ensures(|r| r == ({expr}))] fn bit(x:bool)->bool{{x}}"),
+            ] {
+                let generated = generate(&source);
+                assert_eq!(generated.names, ["bit"], "{source}");
+                let trees = generated
+                    .source
+                    .split_once("namespace Verificable.Semantics.Subjects.")
+                    .unwrap()
+                    .1;
+                assert!(trees.contains(&format!("def body (v0 : Bool) : Expr .U{bits} Bool")));
+                let one = format!("(.uint (literal .U{bits} 1 rfl))");
+                let zero = format!("(.uint (literal .U{bits} 0 rfl))");
+                assert!(
+                    trees.contains(&format!("(.bin .eq (.ite (.bool v0) {one} {zero}) {one})")),
+                    "{source}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_extraction_copy_cannot_choose_the_order_or_literal_width() {
+    let original = "#[hax_lib::requires(a <= b)] #[hax_lib::ensures(|r| r == a)]
+                    fn bit(a:bool,b:bool)->bool{(if a{1}else{0})==1u16}";
+    let changed = original.replace("<=", "<").replace("u16", "u8");
+    let copy = input::parse(&changed).unwrap();
+    let generated = correspondence::generate(original, &copy, &[]).unwrap();
+    assert_eq!(generated.names, ["bit"]);
+    assert!(
+        generated
+            .source
+            .contains("(.bin .ble (.bool v0) (.bool v1))")
+    );
+    assert!(generated.source.contains("(literal .U16 1 rfl)"));
+    assert_eq!(generated.source, generate(original).source);
+    assert_ne!(generated.source, generate(&changed).source);
+}
+
+#[test]
+fn a_suffix_cannot_type_an_unrelated_comparison_or_hide_another_width() {
+    for source in [
+        "fn f(x:bool)->bool{(if x{1}else{0})==1}",
+        "fn f(x:bool)->bool{(if x{1i8}else{0})==1}",
+        "fn f(x:bool)->bool{(if x{1u128}else{0})==1}",
+        "fn f(x:bool)->bool{(if x{1usize}else{0})==1}",
+        "fn f(x:bool)->bool{(if x{256}else{0})==1u8}",
+        "fn f(x:bool)->bool{(if x{1u16}else{0})==1 && 2-3 < 1}",
+        "fn f(x:bool)->bool{(1u8 == 1) && (2u16 == 2)}",
+        "#[hax_lib::ensures(|r| r == (1u16 == 1))] fn f(x:bool)->bool{(if x{1u8}else{0})==1}",
+        "#[hax_lib::ensures(|r| r == (2-3 < 1))] fn f(x:bool)->bool{(if x{1u8}else{0})==1}",
+    ] {
+        let generated = generate(source);
+        assert!(
+            generated.names.is_empty() && generated.audit.is_empty(),
+            "{source}"
+        );
+        assert!(!generated.source.contains("Verificable.Semantics"));
+        assert!(generated.source.contains("theorem «f».body_eq"));
+    }
+}
+
+#[test]
 fn unanchored_numerals_and_mixed_widths_do_not_gain_a_semantic_claim() {
     let input = input::parse("fn f(x:u8)->bool{x==0}").unwrap();
     for source in [
